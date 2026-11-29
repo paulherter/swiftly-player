@@ -32,7 +32,7 @@ Status is one of `planned`, `in progress` or `done`. The app collects no data; p
 ## Next update
 
 Planned for the next update: Live TV (SP-073), long titles in episode and version lists (SP-075), settings that
-sync between devices (SP-074), simpler settings (SP-077, SP-024) and Seerr sign-in with your Jellyfin or Plex account
+sync between devices (SP-074), simpler settings (SP-077, SP-024), a new welcome and sign-in page (SP-078) and Seerr sign-in with your Jellyfin or Plex account
 (SP-029, SP-076).
 
 ## The list
@@ -78,6 +78,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024) and Seerr sign-
 | SP-056 | 2 | Library | Save on a Plex title adds it to your Plex Watchlist, and the Watchlist keeps its sorting and filters. (1.1.1) | done |
 | SP-074 | 3 | Settings | A setting changed on one device is the same on all your other devices, with Jellyfin, Emby and Plex. | planned |
 | SP-077 | 3 | Settings | The settings are simpler and easier to scan, Home customization included. | planned |
+| SP-078 | 3 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. | planned |
 | SP-024 | 3 | Settings | The Home settings are cleaner and easier to find. | in progress |
 | SP-025 | 3 | Languages | The audio and subtitle language you picked for a series is remembered across devices, with one rule shared by every platform. | planned |
 | SP-026 | 3 | Languages | Times, durations and ratings follow the chosen app language on every platform. | planned |
