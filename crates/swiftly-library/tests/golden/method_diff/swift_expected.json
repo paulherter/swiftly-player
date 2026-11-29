@@ -1347,10 +1347,6 @@
     "m00|The Matrix|Movie|1990|60000000000|-|-|the matrix|P|n|-|-|-|-|Action|Imdb=tt0000000;Tmdb=1000|-|-",
     "m09|Straße|Movie|1999|60000000009|-|-|straße|u|F|-|-|-|-|Comedy|Imdb=tt0000009;Tmdb=1009|-|-"
   ],
-  "post_last" : "NIL",
-  "post_mid" : "s1-2-4|Folge 4|Episode|-|25000000000|4|2|folge 4|u|n|-|-|-|-||Tvdb=9144|s1|s1-2",
-  "post_s2e10" : "s1-2-11|Folge 11|Episode|-|25000000000|20|2|folge 11|u|n|-|-|-|-||Tvdb=9151|s1|s1-2",
-  "post_unknown" : "NIL",
   "remembered_0" : {
     "items" : [
       "m13|A Quiet Place|Movie|2003|60000000013|-|-|a quiet place|u|F|-|-|-|-||Imdb=tt0000013;Tmdb=1013|-|-",

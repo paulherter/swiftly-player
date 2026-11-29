@@ -103,6 +103,20 @@ final class TakeoverModel {
         }
     }
 
+    /// **The signed-in account changed** (profile switch): the core flow judges sessions for the new user
+    /// from now on and drops what it offered for the old one (`HandoffFlowModel.rebind`, the one owner of
+    /// the user id). Without this the flow kept the id it was built with until the app restarted, so
+    /// "Continue here" offered the old account's sessions (u1-4).
+    func accountChanged(_ model: AppModel) {
+        guard let flow, let account = model.session.flatMap({ AppCore.shared.account($0) }) else { return }
+        _ = flow.rebind(deviceId: account.deviceId, userId: account.userId)
+        offerings = []
+        lastAnswer = []
+        answered = [:]
+        adopting = nil
+        takesOver = false
+    }
+
     func finish() {
         tick?.cancel()
         tick = nil

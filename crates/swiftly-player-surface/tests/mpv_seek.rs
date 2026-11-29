@@ -12,8 +12,7 @@ fn a_seek_is_answered_with_seek_landed() {
     let e = match MpvEngine::new() {
         Ok(e) => e,
         Err(m) => {
-            eprintln!("skipped: {m}");
-            return;
+            swiftly_test_support::skip!(format!("{m}"));
         }
     };
     e.load(EngineLoad {

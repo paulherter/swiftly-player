@@ -31,6 +31,8 @@ struct PlaylistView: View {
     private var disrupted: Bool { failedOpen || (core?.page.disrupted ?? false) }
     /// No session, so the core could not even be opened: say so instead of loading forever.
     @State private var failedOpen = false
+    /// Why the load failed: the core page call threw it with its cause.
+    @State private var trouble = Trouble.unreachable
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -40,7 +42,7 @@ struct PlaylistView: View {
                                              wide: wide))
             }
             if disrupted {
-                EmptyState.serverDived(model, retry: { Task { await load() } })
+                EmptyState.serverDived(model, trouble: trouble, retry: { Task { await load() } })
             } else if shown.isEmpty, !loads {
                 EmptyState(symbol: "tray",
                            headerLine: "Hier ist noch nichts",
@@ -64,7 +66,12 @@ struct PlaylistView: View {
     private func load() async {
         if core == nil { core = try? AppCore.shared.playlist(session: model.session, playlist: playlist, art: art) }
         failedOpen = core == nil
-        try? await core?.load()
+        do {
+            try await core?.load()
+            trouble = .unreachable
+        } catch {
+            trouble = Trouble(error)
+        }
     }
 
     private var header: some View {
@@ -111,7 +118,7 @@ struct PlaylistView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
                                      count: columns),
                       alignment: .leading, spacing: Theme.gridRowGap) {
-                ForEach(shown, id: \.id) { tile in
+                ForEach(shown, id: \.rowKey) { tile in
                     let item = Item(rust: tile)
                     NavigationLink(value: item) {
                         PosterTile(model: model, item: item, width: nil, coreLook: RustTileLook(tile))

@@ -16,8 +16,8 @@ mod store;
 
 pub use account::{Account, identity_of_address};
 pub use bundle::AccountBundle;
-pub use bundles::{POINTER_KEY, ServerBundles, bundle_storage_key};
+pub use bundles::{POINTER_KEY, ServerBundles, SignInHint, StartState, bundle_storage_key};
 pub use curve::AccountSwitchCurve;
 pub use flow::{AddOutcome, RevokedOutcome, add_account, sign_out_revoked};
 pub use session::{Session, SessionEvent, SignInMethod};
-pub use store::{MemorySecretStore, SecretStore, load_bundles, save_bundles};
+pub use store::{MemorySecretStore, SecretRead, SecretStore, load_bundles, save_bundles};

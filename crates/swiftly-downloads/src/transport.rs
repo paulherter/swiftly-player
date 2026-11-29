@@ -67,6 +67,14 @@ pub enum TransferEvent {
         /// Resume data.
         resume: Option<Vec<u8>>,
     },
+    /// The server refused the file (a status like 404 or 401) or the file could not be written: permanent, no
+    /// new try. A request that did not get through or broke off is [`TransferEvent::Failed`] without resume data.
+    Rejected {
+        /// Which transfer.
+        parts: TaskParts,
+        /// Readable reason.
+        reason: String,
+    },
     /// Resume data that arrived after a cancel.
     ResumeData {
         /// Item id.
@@ -111,6 +119,7 @@ impl TransferEvent {
                 reason,
                 resume,
             },
+            Self::Rejected { parts, reason } => Intent::TransferRejected { parts, reason },
             Self::ResumeData {
                 id,
                 generation,

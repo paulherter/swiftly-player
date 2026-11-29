@@ -26,6 +26,10 @@ impl LegacyLibrary {
         self.inner.offering_load().await;
         Ok(())
     }
+    /// The libraries that are switched off (`bibliothekenAus`): the title menu and the pages leave them out.
+    pub fn set_libraries_off(&self, off: Vec<String>) {
+        self.inner.set_libraries_off(off);
+    }
     /// `Kern.startSelection`: libraries and collections still offered as own home rows.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn start_selection(&self, selected: String) -> Result<String, CoreError> {
@@ -51,10 +55,10 @@ impl LegacyLibrary {
         since: i64,
         count: i64,
     ) -> Result<String, CoreError> {
-        Ok(self
-            .inner
+        self.inner
             .section_page(&art, &choice, &sorting, &filter, since, count)
-            .await?)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.collections`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -106,7 +110,10 @@ impl LegacyLibrary {
     /// `Kern.playlistPage`.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn playlist_page(&self, id: String, art: String) -> Result<String, CoreError> {
-        Ok(self.inner.playlist_page(&id, &art).await?)
+        self.inner
+            .playlist_page(&id, &art)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.playlistStart`: the first entry's id, empty if there is none.
     #[uniffi::method(async_runtime = "tokio")]
@@ -142,10 +149,10 @@ impl LegacyLibrary {
         since: i64,
         count: i64,
     ) -> Result<String, CoreError> {
-        Ok(self
-            .inner
+        self.inner
             .collection_page(&id, &art, &sorting, &filter, since, count)
-            .await?)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
     /// `Kern.collectionsForTitle`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -169,6 +176,12 @@ pub fn legacy_default_page_sorting() -> String {
         .to_owned()
 }
 
+/// How many titles a list needs before it gets the alphabet strip: one rule for every host.
+#[uniffi::export]
+pub fn legacy_alphabet_rail_minimum_titles() -> u64 {
+    swiftly_rules::alphabet_index::AlphabetIndex::MINIMUM_TITLES as u64
+}
+
 /// The order a collection page starts on (premiere year, raw value): one rule for every host.
 #[uniffi::export]
 pub fn legacy_collection_page_sorting() -> String {
@@ -176,4 +189,22 @@ pub fn legacy_collection_page_sorting() -> String {
     swiftly_library::LibraryState::COLLECTION_PAGE_SORTING
         .raw_value()
         .to_owned()
+}
+
+/// How far from the bottom of the picture the subtitles stand while the controls show (`swiftly_rules::subtitle_lift`): one rule for every
+/// host. `controls_top` is where the controls start, measured from the picture's top edge; pass the look's margin as `base_margin`, or 0 to get
+/// the clearance alone. Negative `controls_top` means "not measured" (the base margin).
+#[uniffi::export]
+pub fn subtitle_bottom_margin(
+    base_margin: f64,
+    picture_height: f64,
+    controls_top: f64,
+    spacing: f64,
+) -> f64 {
+    swiftly_rules::subtitle_lift::subtitle_bottom_margin(
+        base_margin,
+        picture_height,
+        (controls_top >= 0.0).then_some(controls_top),
+        spacing,
+    )
 }

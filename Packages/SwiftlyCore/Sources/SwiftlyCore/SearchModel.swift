@@ -28,6 +28,8 @@ public final class SearchModel {
 
     /// The text field changed.
     public func query(_ text: String) { vm.send(intent: .query(text: text)) }
+    /// The libraries that are switched off (`bibliothekenAus`): the next search skips them.
+    public func setLibrariesOff(_ off: [String]) { vm.setLibrariesOff(off: off) }
     /// A recent term was tapped.
     public func pick(_ term: String) { vm.send(intent: .pick(term: term)) }
     /// A result was opened: remember the term.

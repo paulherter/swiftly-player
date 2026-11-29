@@ -2,6 +2,7 @@ import Foundation
 import JellyfinKit
 import Observation
 
+
 /// The Jellyseerr/Overseerr integration, as seen by the UI.
 ///
 /// **An add-on, not a foundation.** Users without it should see nothing of it:
@@ -24,9 +25,15 @@ final class SeerrModel {
     /// Jellyfin server, machine of a Plex one) of the server the currently loaded account
     /// belongs to; each has its own keychain entry.
     private(set) var server: String?
+    /// The media server user the session belongs to. **The session is tied to the profile, not only to the server**:
+    /// the core names the slot (`seerrSessionSlot`), so another profile of the same server never reads this cookie.
+    private(set) var profile: String?
     private var key: String {
-        server.map { Self.key + "|" + $0 } ?? Self.key
+        guard let server, let profile, !profile.isEmpty else { return Self.key }
+        return SeerrSlots.session(server: server, user: profile)
     }
+    /// The slot of the earlier version (one session per server, shared by all its profiles).
+    private func serverSlot(_ server: String) -> String { Self.key + "|" + server }
 
     private(set) var access: SeerrAccess?
     /// What the last check (or sign-in) found. `.unreachable` is not an expired session.
@@ -68,9 +75,12 @@ final class SeerrModel {
         return hub
     }
     @ObservationIgnored private var hubMade: (access: SeerrAccess?, hub: SeerrCore.Hub)?
-    private var passwordKey: String { key + "|passwort" }
-    /// The media server account's password for the automatic sign-in, read from the Keychain only when one is needed.
-    var passwordSource: KeychainSeerrPassword { KeychainSeerrPassword(key: passwordKey) }
+    /// The media server account's password for the automatic sign-in: one Keychain slot per server and user, read only
+    /// when a sign-in is needed. `nil` while the server or the user is not known.
+    var passwordSource: KeychainSeerrPassword? {
+        guard let server, let user = userName?(), !user.isEmpty else { return nil }
+        return KeychainSeerrPassword(server: server, user: user)
+    }
 
     /// Is the signed-in media server account an administrator? Only an admin types the Seerr address (once per server).
     @ObservationIgnored var isAdmin: (@MainActor () async -> Bool)?
@@ -94,7 +104,7 @@ final class SeerrModel {
     func adopt(_ new: SeerrAccess?) {
         guard new != access else { return }
         if let old = access?.address, old != new?.address { Self.cookiesForget(for: old) }
-        if let new { secure(new) } else { Keychain.delete(key: key); Keychain.delete(key: passwordKey) }
+        if let new { secure(new) } else { Keychain.delete(key: key); passwordSource?.forget() }
         access = new
         sessionState = .invalid
         error = nil
@@ -118,22 +128,30 @@ final class SeerrModel {
     ///
     /// On first call, credentials from before the second server was added move
     /// over to the server that is then active, which is the one they belonged to.
-    func serverSwitched(_ identity: String?) {
+    func serverSwitched(_ identity: String?, user: String?) {
         let new = identity
-        guard new != server else { return }
+        guard new != server || user != profile else { return }
         server = new
+        profile = user
+        // An earlier version kept one password per server for every profile: dropped, each profile asks once.
+        if let new { Keychain.delete(key: KeychainSeerrPassword.legacySlot(server: new)) }
         #if DEBUG
         // `-SwiftlySeerrReset` (the sign-in live tests): every run starts without a session, password or stored address.
         if ProcessInfo.processInfo.arguments.contains("-SwiftlySeerrReset"), let new {
-            Keychain.delete(key: Self.key + "|" + new)
-            Keychain.delete(key: Self.key + "|" + new + "|passwort")
+            Keychain.delete(key: serverSlot(new))
+            Keychain.delete(key: key)
+            Keychain.delete(key: KeychainSeerrPassword.legacySlot(server: new))
             if let suffix = serverSuffix?() { UserDefaults.standard.removeObject(forKey: "seerrServer" + suffix) }
         }
         #endif
-        if let new, Keychain.load(key: Self.key + "|" + new) == nil,
-           let alt = Keychain.load(key: Self.key) {
-            try? Keychain.save(alt, key: Self.key + "|" + new)
-            Keychain.delete(key: Self.key)
+        // A session from before profiles were told apart goes to the profile signed in at the first start after the
+        // update (and only to it): the old key is gone afterwards.
+        if let new, user?.isEmpty == false, Keychain.load(key: key) == nil {
+            if let old = Keychain.load(key: serverSlot(new)) ?? Keychain.load(key: Self.key) {
+                try? Keychain.save(old, key: key)
+                Keychain.delete(key: serverSlot(new))
+                Keychain.delete(key: Self.key)
+            }
         }
         access = loaded()
         sessionState = .invalid
@@ -159,7 +177,7 @@ final class SeerrModel {
         // and the user had to type `https://` themselves. The media server already
         // falls back to the other scheme in that case; Seerr now does too. If the
         // user typed the scheme, there is no second attempt: that is a decision.
-        guard !Seerr.addresses(from: typedInput).isEmpty else {
+        guard TypedAddress.seerrIsReadable(typedInput) else {
             error = String(localized: "Das ist keine gültige Adresse.")
             return
         }
@@ -173,7 +191,7 @@ final class SeerrModel {
                                                  headers: headers)
             secure(new)
             // The same password signs in again when the session expires (Keychain, this device only).
-            try? Keychain.save(Data(password.utf8), key: passwordKey)
+            passwordSource?.remember(password: password)
             access = new
             sessionState = .valid
             error = nil
@@ -188,7 +206,7 @@ final class SeerrModel {
     /// account, so it can sign in again by itself when the session expires.
     func signedIn(_ new: SeerrAccess, serverConfig: String?, password: String?) {
         secure(new)
-        if let password { try? Keychain.save(Data(password.utf8), key: passwordKey) }
+        if let password { passwordSource?.remember(password: password) }
         if let serverConfig, let suffix = serverSuffix?() {
             UserDefaults.standard.set(Data(serverConfig.utf8), forKey: "seerrServer" + suffix)
         }
@@ -205,7 +223,7 @@ final class SeerrModel {
         // next sign-in (see `Seerr.cookiesForget`).
         if let address = access?.address { Self.cookiesForget(for: address) }
         Keychain.delete(key: key)
-        Keychain.delete(key: passwordKey)
+        passwordSource?.forget()
         access = nil
         sessionState = .invalid
         error = nil
@@ -226,9 +244,10 @@ final class SeerrModel {
     /// stored password nothing happens (the row asks for the manual sign-in); a refusal is shown, not retried.
     private func signInAgain() async {
         guard let stored = access, let user = userName?(), !user.isEmpty else { return }
+        guard let secret = passwordSource else { return }
         let started = key
         let result = await SeerrCore.autoSignIn(
-            stored: stored, user: user, secret: KeychainSeerrPassword(key: passwordKey), headers: stored.headers)
+            stored: stored, user: user, secret: secret, headers: stored.headers)
         guard started == key, access == stored else { return }
         switch result {
         case .signedIn(let new):

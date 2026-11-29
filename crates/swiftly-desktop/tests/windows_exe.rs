@@ -26,8 +26,7 @@ fn a_built_windows_release_exe_has_no_console_subsystem() {
     let root = common::manifest_dir()
         .join("../../target/x86_64-pc-windows-msvc/release/swiftly-desktop.exe");
     let Ok(bytes) = std::fs::read(&root) else {
-        eprintln!("no cross-built exe at {}, skipped", root.display());
-        return;
+        swiftly_test_support::skip!(format!("no cross-built exe at {}, skipped", root.display()));
     };
     assert_eq!(
         subsystem(&bytes),

@@ -1,5 +1,7 @@
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import func SwiftlyCore.moodDecay
+import func SwiftlyCore.ratingText
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -916,7 +918,7 @@ struct SelectionSheet<Record: Identifiable>: View {
                                 // top of each other like fine print. Feedback: "the spacing between rows is too
                                 // small, the rows themselves are so thin, it looks squeezed."
                                 //
-                                // 17 is Apple's `body` (read out with `Werkzeuge/systemcolors.sh`) and the size
+                                // 17 is Apple's `body` and the size
                                 // every system menu uses here; 52 gives the row a good 17 pt of air above and
                                 // below.
                                 HStack(spacing: 14) {
@@ -1484,7 +1486,7 @@ struct PageTab: View {
                             Text(pair.element)
                         }
                         if pair.offset == 0, firstChevron || firstChevronReserved {
-                            Image(systemName: "chevron.down")
+                            Image(icon: "chevron.down")
                                 .font(.system(size: 11, weight: .semibold))
                                 .rotationEffect(.degrees(chevronOpen ? 180 : 0))
                                 .opacity(firstChevron ? 1 : 0)
@@ -2220,12 +2222,13 @@ enum Region: Int, CaseIterable, Identifiable {
     /// outside the `NavigationStack` and a link without a stack points nowhere.
     ///
     /// Switched off in Appearance, the watchlist is not in the bar at all.
-    static func visibleOnes(downloads: Bool, wide: Bool = false, watchlist: Bool = true) -> [Region] {
+    static func visibleOnes(downloads: Bool, wide: Bool = false, watchlist: Bool = true,
+                            hidden: Set<Region> = []) -> [Region] {
         var list: [Region] = [.start, .movies, .seriesList]
         if wide, watchlist { list.append(.watchlist) }
         if downloads { list.append(.downloads) }
         list.append(.search)
-        return list
+        return list.filter { !hidden.contains($0) }
     }
 
     var name: LocalizedStringKey {
@@ -2367,6 +2370,7 @@ private struct SectionButton: View {
 /// to us: blurred background in our tone, hairline on top, filled icons.
 struct NavBar: View {
     @Binding var selected: Region
+    @Environment(\.hiddenRegions) private var hidden
     /// without the setting the fifth slot does not exist.
     var withDownloads = false
     var runningCount = 0
@@ -2383,7 +2387,7 @@ struct NavBar: View {
         // squeezed columns. A form that results from air at Apple results in tightness
         // at ours.
         HStack(spacing: 0) {
-            ForEach(Region.visibleOnes(downloads: withDownloads)) { section in
+            ForEach(Region.visibleOnes(downloads: withDownloads, hidden: hidden)) { section in
                 SectionButton(section: section, active: section == selected,
                               runningCount: section == .downloads ? runningCount : 0) {
                     selected = section
@@ -2795,6 +2799,7 @@ private struct SectionBar: ViewModifier {
 /// retreating gives back 54 pt of height; here it would give back 88 pt of width
 /// and shift every poster. A horizontal jump disturbs more than a vertical one.
 struct Sidebar: View {
+    @Environment(\.hiddenRegions) private var hidden
     @Environment(\.windowButtons) private var windowButtons
     /// Optional, as in `HeaderTargets`: without the model in the environment there is
     /// simply no offer.
@@ -2823,7 +2828,7 @@ struct Sidebar: View {
             }
 
             ForEach(Region.visibleOnes(downloads: downloads.an, wide: true,
-                                       watchlist: watchlistShown)) { section in
+                                       watchlist: watchlistShown, hidden: hidden)) { section in
                 SectionButton(section: section,
                               active: section == selected && !inProfile,
                               height: 64,
@@ -3529,7 +3534,7 @@ struct ProofRow: View {
                 mark("star.fill", Text(verbatim: ratingText), color: Theme.fontQuiet, weight: .semibold)
             } else if let rating {
                 mark("star.fill",
-                      Text(verbatim: String(format: "%.1f", rating).replacingOccurrences(of: ".", with: ",")),
+                      Text(verbatim: SwiftlyCore.ratingText(value: rating, language: AppCore.language)),
                       color: Theme.fontQuiet, weight: .semibold)
             }
 
@@ -4313,6 +4318,14 @@ struct SheetModifier<SheetContent: View>: ViewModifier {
                                                topTrailingRadius: Theme.cornerSheet,
                                                style: .continuous)
                             .strokeBorder(Theme.margin, lineWidth: 1)
+                            // **Only the top edge and its two corners.** The card is flush with the
+                            // screen, so the side strokes ran straight down along the display's edge
+                            // and ended in the square cut of the surface beyond the screen: a faint
+                            // vertical line where the display's own bottom corners should be the
+                            // only edge.
+                            .mask(alignment: .top) {
+                                Rectangle().frame(height: Theme.cornerSheet)
+                            }
                     }
                     .padding(.bottom, -400)
                     .ignoresSafeArea(edges: .bottom)
@@ -4795,14 +4808,9 @@ extension EmptyState {
     static func serverDived(_ model: AppModel, loads: Bool = false, trouble: Trouble = .unreachable,
                                  retry: (() -> Void)?,
                                  switchTo: (() -> Void)? = nil) -> EmptyState {
-        let (headerLine, text) = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
-        return EmptyState(
-            symbol: "wifi.exclamationmark",
-            headerLine: headerLine,
-            text: text,
-            loads: loads,
-            primaryButton: loads ? nil : retry.map { (title: LocalizedStringKey("Erneut versuchen"), perform: $0) },
-            quietButton: loads ? nil : switchTo.map { (title: LocalizedStringKey("Server wechseln"), perform: $0) })
+        let page = TroublePage(trouble, model: model, loads: loads, retry: retry, switchTo: switchTo)
+        return EmptyState(symbol: page.symbol, headerLine: page.title, text: page.text, loads: loads,
+                          primaryButton: page.primary, quietButton: page.quiet)
     }
 }
 

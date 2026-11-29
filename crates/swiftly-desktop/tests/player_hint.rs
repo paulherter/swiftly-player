@@ -27,7 +27,7 @@ fn paused_key_hint_is_not_truncated() {
     let img = s.render_software(&list);
     let path =
         common::manifest_dir().join("../swiftly-ui/tests/golden/player_desktop_paused_hint.png");
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path).expect("golden");
         return;
     }

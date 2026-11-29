@@ -116,6 +116,7 @@ public protocol MediaServer: AnyObject, Sendable, HomePageSource {
     func title(genre: String, limit: Int) async -> [Item]?
     func titleWithNumber(person id: String, limit: Int, startIndex: Int) async -> (items: [Item], total: Int)?
     func titleWithNumber(genre: String, limit: Int, startIndex: Int) async -> (items: [Item], total: Int)?
+    func titleWithNumberChecked(genre: String, limit: Int, startIndex: Int) async throws -> (items: [Item], total: Int)
 
     // MARK: Details
     func item(id: String) async throws -> Item
@@ -125,7 +126,6 @@ public protocol MediaServer: AnyObject, Sendable, HomePageSource {
     func seasons(seriesID: String) async throws -> [Item]
     func episodes(seriesID: String, seasonID: String?) async throws -> [Item]
     func nextEpisodeSeries(seriesID: String) async throws -> Item?
-    func episodePost(itemID: String, seriesID: String) async throws -> Item?
     func stateInSeries(_ seriesID: String) async -> Item?
     func stateInSeriesChecked(_ seriesID: String) async throws -> Item?
     func metadataRefresh(_ itemID: String) async throws
@@ -208,6 +208,10 @@ public extension MediaServer {
     func titleWithNumber(person id: String, limit: Int = 60,
                          startIndex: Int = 0) async -> (items: [Item], total: Int)? {
         await titleWithNumber(person: id, limit: limit, startIndex: startIndex)
+    }
+    func titleWithNumberChecked(genre: String, limit: Int = 24,
+                                startIndex: Int = 0) async throws -> (items: [Item], total: Int) {
+        try await titleWithNumberChecked(genre: genre, limit: limit, startIndex: startIndex)
     }
     func titleWithNumber(genre: String, limit: Int = 24,
                          startIndex: Int = 0) async -> (items: [Item], total: Int)? {

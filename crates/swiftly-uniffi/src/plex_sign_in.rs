@@ -4,6 +4,7 @@
 //! `AppModel+Servers.swift`; the screen state is `swiftly_vm::PlexSignInModel` and stays on
 //! the host side. Created from the accounts model (`AccountsModel::plex_sign_in`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -183,6 +184,16 @@ pub struct PlexSignIn {
     identity: PlexIdentity,
     service: PlexAccountService<ForeignTransport>,
     held: Mutex<Held>,
+    /// The generation of the sign-in: every step that makes older answers stale (a new code, a
+    /// reset, `back`, another profile) bumps it. An answer that was started under an older
+    /// generation is dropped and never saved. Kept outside `Held`, which is replaced as a whole.
+    generation: AtomicU64,
+}
+
+fn superseded() -> CoreError {
+    CoreError::Failed {
+        message: "superseded by a later step".to_owned(),
+    }
 }
 
 fn sleeper() -> Sleep {
@@ -209,7 +220,17 @@ impl PlexSignIn {
             transport,
             identity,
             held: Mutex::new(Held::default()),
+            generation: AtomicU64::new(0),
         })
+    }
+
+    /// Makes every answer that is still on its way stale; returns the new generation.
+    fn bump(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn current(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     fn held<R>(&self, f: impl FnOnce(&mut Held) -> R) -> R {
@@ -332,6 +353,7 @@ impl PlexSignIn {
             link_url: self.service.link_page().map(|u| u.to_string()),
             seconds: i64::try_from(life.as_secs()).unwrap_or(i64::MAX),
         };
+        self.bump();
         self.held(|h| {
             *h = Held {
                 pin: Some(pin),
@@ -382,7 +404,13 @@ impl PlexSignIn {
             TokenState::Valid(account) => account,
             TokenState::Invalid => return Ok(PlexAccountEnd::Expired),
         };
-        let users = self.service.home_users(&token).await.unwrap_or_default();
+        // A failed profile list stops here: signing in without it would skip the profile page and
+        // the PIN of the owner.
+        let users = self
+            .service
+            .home_users(&token)
+            .await
+            .map_err(|e| self.failed(&e))?;
         let profiles: Vec<PlexProfile> = if users.len() > 1 {
             users
                 .iter()
@@ -420,6 +448,8 @@ impl PlexSignIn {
         pin: Option<String>,
     ) -> Result<PlexProfileEnd, CoreError> {
         let token = self.token_of()?;
+        // Another profile makes a connect or a server list of the old one stale at once.
+        let generation = self.bump();
         let Some(user) = self.held(|h| h.home_users.iter().find(|u| u.uuid == id).cloned()) else {
             return Err(CoreError::Failed {
                 message: "unknown profile".to_owned(),
@@ -431,10 +461,20 @@ impl PlexSignIn {
             .await
         {
             Ok(profile_token) => {
-                self.held(|h| {
+                // A later pick, a back or a reset won while plex.tv was answering: this one is stale.
+                let kept = self.held(|h| {
+                    if self.current() != generation {
+                        return false;
+                    }
                     h.profile = Some(user);
                     h.profile_token = Some(profile_token);
+                    // The servers were asked with the other profile's token; they are not this one's.
+                    h.servers.clear();
+                    true
                 });
+                if !kept {
+                    return Err(superseded());
+                }
                 Ok(PlexProfileEnd::Accepted)
             }
             Err(PlexError::ProfilePinWrong) => Ok(PlexProfileEnd::PinWrong),
@@ -446,6 +486,7 @@ impl PlexSignIn {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn servers(&self) -> Result<Vec<PlexServerOption>, CoreError> {
         let token = self.servers_token()?;
+        let generation = self.current();
         let found = match self.service.servers(&token).await {
             Ok(found) => found,
             Err(PlexError::NoServer) => Vec::new(),
@@ -463,7 +504,16 @@ impl PlexSignIn {
                 online: s.presence,
             })
             .collect();
-        self.held(|h| h.servers = found);
+        let kept = self.held(|h| {
+            if self.current() != generation {
+                return false;
+            }
+            h.servers = found;
+            true
+        });
+        if !kept {
+            return Err(superseded());
+        }
         Ok(options)
     }
 
@@ -492,16 +542,23 @@ impl PlexSignIn {
         &self,
         server_id: &str,
     ) -> Result<Option<(Account, PlexChosenConnection, String)>, CoreError> {
+        let generation = self.current();
         let account_token = self.token_of()?;
-        let profile_token = self
-            .held(|h| h.profile_token.clone())
-            .unwrap_or_else(|| account_token.clone());
-        let Some(server) = self.held(|h| {
-            h.servers
-                .iter()
-                .find(|s| s.machine_identifier == *server_id)
-                .cloned()
-        }) else {
+        // Everything the account is made of is read once, here, under one generation: the profile,
+        // its token and the server list belong together. Nothing is read again after the probe.
+        let (profile_token, profile, account, server) = self.held(|h| {
+            (
+                h.profile_token.clone(),
+                h.profile.clone(),
+                h.account.clone(),
+                h.servers
+                    .iter()
+                    .find(|s| s.machine_identifier == *server_id)
+                    .cloned(),
+            )
+        });
+        let profile_token = profile_token.unwrap_or_else(|| account_token.clone());
+        let Some(server) = server else {
             return Err(CoreError::Failed {
                 message: "unknown server".to_owned(),
             });
@@ -520,7 +577,11 @@ impl PlexSignIn {
         let Ok(connection) = chosen else {
             return Ok(None);
         };
-        let (profile, account) = self.held(|h| (h.profile.clone(), h.account.clone()));
+        // The person went back, took another profile or started over while the server answered:
+        // the answer is dropped, nothing is saved.
+        if self.current() != generation {
+            return Ok(None);
+        }
         let user_id = profile
             .as_ref()
             .map(|p| p.id.clone())
@@ -609,7 +670,15 @@ impl PlexSignIn {
 
     /// Forgets everything held (another account): the next step is `start` again.
     pub fn reset(&self) {
+        self.bump();
         self.held(|h| *h = Held::default());
+    }
+
+    /// The arrow at the top (a step back or out of the flow): whatever is still on its way, a
+    /// connect, a profile switch or a server list, is dropped when it answers and saves nothing.
+    /// What is held stays, so the profile page can be shown again.
+    pub fn back(&self) {
+        self.bump();
     }
 }
 
@@ -668,6 +737,15 @@ impl PlexSignIn {
 pub(crate) mod legacy;
 
 #[cfg(test)]
+mod check_support;
+#[cfg(test)]
+mod check_u6b_1;
+#[cfg(test)]
+mod check_u6b_2;
+#[cfg(test)]
+mod guard_interleaving;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::stores::SecretStore;
@@ -702,11 +780,12 @@ mod tests {
     #[derive(Default)]
     struct Secrets(Mutex<HashMap<String, String>>);
     impl SecretStore for Secrets {
-        fn get(&self, name: String) -> Option<String> {
-            self.0.lock().unwrap().get(&name).cloned()
+        fn get(&self, name: String) -> Result<Option<String>, crate::stores::SecretError> {
+            Ok(self.0.lock().unwrap().get(&name).cloned())
         }
-        fn set(&self, name: String, value: String) {
+        fn set(&self, name: String, value: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().insert(name, value);
+            Ok(())
         }
         fn remove(&self, name: String) {
             self.0.lock().unwrap().remove(&name);
@@ -863,7 +942,10 @@ mod tests {
         assert_eq!(signed_in.account.token, "SERVERTOKEN");
         assert_eq!(signed_in.account.server_kind, ServerKind::Plex);
         assert_eq!(signed_in.account.user_id, "2");
-        let stored = secrets.get("konten.plex".into()).expect("plex bundle");
+        let stored = secrets
+            .get("konten.plex".into())
+            .unwrap()
+            .expect("plex bundle");
         assert!(
             stored.contains("MACHINE1") && stored.contains("KIDTOKEN"),
             "{stored}"
@@ -927,7 +1009,10 @@ mod tests {
                 token: String::new()
             }
         ));
-        let stored = secrets.get("konten.plex".into()).expect("plex bundle");
+        let stored = secrets
+            .get("konten.plex".into())
+            .unwrap()
+            .expect("plex bundle");
         assert!(
             stored.contains("relay.plex.direct")
                 && stored.contains("OTHERTOKEN")

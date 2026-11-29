@@ -17,8 +17,7 @@ fn child_creates_and_drops_one_engine() {
 #[test]
 fn creating_engines_in_parallel_processes_never_crashes() {
     if MpvEngine::new().is_err() {
-        eprintln!("skipped: no libmpv");
-        return;
+        swiftly_test_support::skip!("no libmpv");
     }
     let exe = std::env::current_exe().expect("test exe");
     for round in 0..8 {

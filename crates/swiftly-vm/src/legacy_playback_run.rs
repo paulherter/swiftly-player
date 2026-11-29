@@ -21,6 +21,7 @@ use swiftly_rules::episodes_end;
 use swiftly_rules::episodes_switch::{EpisodeSwitch, Outcome, Phase, Steps, StopLock};
 use swiftly_rules::playback_tick::{self, Reading, Snapshot, TICK_LENGTH};
 
+use crate::autoplay_chain::{AutoplayChain, AutoplayEvent};
 use crate::core_words;
 use crate::legacy_playback::{LegacyPlayback, State};
 use crate::play_display::PlayDisplay;
@@ -40,6 +41,11 @@ pub(crate) struct Live {
     pub(crate) start: f64,
     /// Whether the tick may ask the host to advance to the next episode (see [`Advance`]).
     pub(crate) advance: Advance,
+    /// The held chain was logged for this title (it asks on every tick, the row comes once).
+    pub(crate) held_said: bool,
+    /// Where the chain was held (seconds), once this title would have handed over by itself with the chain used up: it
+    /// stays held until Play (the chain goes on and the held title hands over) or a seek back away from that point.
+    pub(crate) held_at: Option<f64>,
 }
 
 /// A seek back by at least this many seconds from the furthest point reached after a failed switch is a new run up to
@@ -82,6 +88,15 @@ enum Switch {
     Chosen,
 }
 
+/// The four answers one playback tick hands to the shell next to its numbers.
+#[derive(Clone, Copy, Default)]
+struct TickFlags {
+    advance: bool,
+    auto_skip: bool,
+    sleep_fired: bool,
+    hold: HoldOut,
+}
+
 impl Live {
     pub(crate) fn new() -> Self {
         let mut layer = OfferingLayer::new();
@@ -94,6 +109,8 @@ impl Live {
             paused_since: None,
             start: 0.0,
             advance: Advance::Open,
+            held_said: false,
+            held_at: None,
         }
     }
 }
@@ -145,9 +162,17 @@ struct Prepared {
     moment: f64,
 }
 
-struct RunState {
+pub(crate) struct RunState {
     next_automatic: bool,
+    /// The chain of automatic episodes (the "still watching" limit), the same machine as the player's.
+    autoplay: AutoplayChain,
     reported_paused: bool,
+    /// The sleep timer: the minutes it was set to and the deadline on the run clock; the same rule as the player's.
+    pub(crate) sleep: Option<(u32, f64)>,
+    /// The deadline as a fixed point in time (unix ms), set with `sleep`.
+    pub(crate) sleep_wall: Option<i64>,
+    /// The timer was set to the end of the episode: the episode does not hand over by itself, deadline passed or not.
+    pub(crate) sleep_end: bool,
     prepared: Option<Prepared>,
     preparation: Option<String>,
     rows: Vec<String>,
@@ -180,7 +205,11 @@ impl Run {
             switch: Mutex::new(Arc::new(EpisodeSwitch::new())),
             inner: Mutex::new(RunState {
                 next_automatic: true,
+                autoplay: AutoplayChain::default(),
                 reported_paused: false,
+                sleep: None,
+                sleep_wall: None,
+                sleep_end: false,
                 prepared: None,
                 preparation: None,
                 rows: Vec::new(),
@@ -193,7 +222,7 @@ impl Run {
         self.epoch.elapsed().as_secs_f64() + 1.0
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut RunState) -> R) -> R {
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut RunState) -> R) -> R {
         f(&mut self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -299,9 +328,43 @@ struct TickOut {
     advance: bool,
     #[serde(rename = "autoUeberspringen")]
     auto_skip: bool,
+    /// The sleep timer's deadline passed on this tick: the host pauses and says "Schlafzeit abgelaufen."
+    #[serde(
+        rename = "schlafAbgelaufen",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    sleep_fired: bool,
     /// Fill of the skip button's countdown (0..1); only present with auto-skip on and a skip button showing.
     #[serde(rename = "knopfCountdown", skip_serializing_if = "Option::is_none")]
     button_countdown: Option<f64>,
+    /// Milliseconds the host waits before the next tick (the core's pacing: slow while paused).
+    #[serde(rename = "tickMs")]
+    tick_ms: u64,
+    /// Paused long enough that the host stops its foreground work.
+    idle: bool,
+    /// The chain of automatic episodes is held at the end of this one: the host pauses, shows its controls and says this
+    /// one line once (the core's hint line, like Apple); only Play (`playback_present`) lets the chain go on.
+    #[serde(rename = "schaustDuNoch", skip_serializing_if = "Option::is_none")]
+    still_watching: Option<String>,
+    /// The hint line stays until an answer (the held chain's question): every shell follows this one rule, no shell
+    /// times it out on its own.
+    #[serde(rename = "hinweisBleibt", skip_serializing_if = "Option::is_none")]
+    hint_stays: Option<bool>,
+    /// The hold ended without Play (a seek): someone is there, the host plays on from the new point (once).
+    #[serde(rename = "weiterspielen", skip_serializing_if = "Option::is_none")]
+    play_on: Option<bool>,
+}
+
+/// What the tick says about the held chain.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum HoldOut {
+    /// Nothing held.
+    #[default]
+    Free,
+    /// Held: the question, which stays.
+    Held,
+    /// The hold just ended by a seek: play on.
+    Released,
 }
 
 struct Status {
@@ -496,6 +559,63 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         self.locked(|s| s.live.layer.pressed());
     }
 
+    /// Someone is there (a touch or press): the chain of automatic episodes starts again.
+    pub fn playback_present(&self) {
+        self.run
+            .with(|r| r.autoplay = r.autoplay.reduce(AutoplayEvent::Input));
+    }
+
+    /// The app lost the screen (the process came back from death, the activity went to the background, the TV
+    /// slept): no episode starts by itself until someone is there again (`playback_present`).
+    pub fn playback_screen_lost(&self) {
+        self.run
+            .with(|r| r.autoplay = r.autoplay.reduce(AutoplayEvent::ScreenLost));
+    }
+
+    /// The sleep timer in minutes, or off (`PlayerIntent::Sleep`).
+    pub fn sleep_set(&self, minutes: Option<u32>) {
+        let now = self.run.now();
+        self.run.with(|r| {
+            r.sleep = minutes.map(|m| (m, now + f64::from(m) * 60.0));
+            r.sleep_wall = minutes.map(|m| crate::player::wall_ms() + i64::from(m) * 60_000);
+            r.sleep_end = false;
+        });
+    }
+
+    /// The sleep timer at the end of the episode (`PlayerIntent::SleepEndOfEpisode`), at the current speed.
+    pub fn sleep_end_of_episode(&self, tempo: f32) {
+        let now = self.run.now();
+        let snap = self.locked(|s| (s.live.snap.position, s.live.snap.duration));
+        let left = (snap.1 - snap.0).max(0.0) / f64::from(tempo.max(0.1));
+        self.run.with(|r| {
+            r.sleep = Some(((left / 60.0).ceil() as u32, now + left));
+            r.sleep_wall = Some(crate::player::wall_ms() + (left * 1000.0) as i64);
+            r.sleep_end = true;
+        });
+    }
+
+    /// The minutes the timer was set to, `None` when off.
+    pub fn sleep_minutes(&self) -> Option<u32> {
+        self.run.with(|r| r.sleep.map(|(m, _)| m))
+    }
+
+    /// The timer is set to the end of the episode.
+    pub fn sleep_is_end(&self) -> bool {
+        self.run.with(|r| r.sleep.is_some() && r.sleep_end)
+    }
+
+    /// The deadline as a fixed point in time (unix ms), `None` when off.
+    pub fn sleep_deadline_ms(&self) -> Option<i64> {
+        self.run.with(|r| r.sleep.and(r.sleep_wall))
+    }
+
+    /// Seconds left on the timer, `0` when off.
+    pub fn sleep_left(&self) -> f64 {
+        let now = self.run.now();
+        self.run
+            .with(|r| r.sleep.map_or(0.0, |(_, at)| (at - now).max(0.0)))
+    }
+
     /// `Kern.nextAutomaticSet`.
     pub fn next_automatic_set(&self, on: bool) {
         self.run.with(|r| r.next_automatic = on);
@@ -632,10 +752,16 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         job: playback_tick::WorkItem,
         live: &Live,
         ready: &ReadyStart,
-        advance: bool,
-        auto_skip: bool,
+        flags: TickFlags,
     ) -> String {
+        let TickFlags {
+            advance,
+            auto_skip,
+            sleep_fired,
+            hold,
+        } = flags;
         let st = status(live, &ready.sections, ready.next.is_some());
+        let now = self.run.now();
         serde_json::to_string(&TickOut {
             loading_screen_gone: job.loading_screen_gone,
             tracks_apply: job.tracks_apply,
@@ -653,7 +779,15 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             countdown_length: live.layer.countdown_length(),
             advance,
             auto_skip,
+            sleep_fired,
             button_countdown: live.layer.skip_share(),
+            tick_ms: u64::try_from(playback_tick::tick_after(&live.snap, now).as_millis())
+                .unwrap_or(250),
+            idle: playback_tick::is_idle(&live.snap, now),
+            still_watching: (hold == HoldOut::Held)
+                .then(|| Translator::new(self.host.locale.clone()).t(crate::STILL_WATCHING_HINT)),
+            hint_stays: (hold == HoldOut::Held).then_some(true),
+            play_on: (hold == HoldOut::Released).then_some(true),
         })
         .unwrap_or_else(|_| "{}".to_owned())
     }
@@ -674,7 +808,9 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             return "{}".to_owned();
         }
         let now = self.run.now();
-        let automatic = self.run.with(|r| r.next_automatic);
+        let (setting, chain_goes_on) = self
+            .run
+            .with(|r| (r.next_automatic, r.autoplay.allows_automatic()));
         let links_back = self.links_back();
         let mut report: Option<(bool, f64, bool)> = None;
         let text = self.locked(|s| {
@@ -703,11 +839,13 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let spot = live.snap.position;
             let sections = &ready.sections;
             let has_next = ready.next.is_some() && !s.without_next;
+            // The card counts down by the setting alone, like the player core on Apple and desktop
+            // (`offering_catch_up`): whether its end hands over is the chain's call below, not the card's.
             let ready_countdown = catch_up(
                 live,
                 sections,
                 has_next,
-                automatic,
+                setting,
                 running && shows_image && !at_push,
                 TICK_LENGTH.as_secs_f64(),
                 (episodes_end::at_end(spot, live.snap.duration)
@@ -720,20 +858,48 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 self.run.row("Angebot: Countdown abgelaufen".to_owned());
             }
             let may_advance = live.advance_allowed(spot, shows_image, links_back);
-            let proceed = has_next
+            // "Sleep at the end of the episode": the episode the user wants to end on does not hand over by itself.
+            let sleep_holds = self.run.with(|r| r.sleep_end);
+            // ONE decision, as `start_episode` on Apple: would this title hand over by itself now (the card's countdown
+            // ran out, or the end of a file over a minute)? Then the chain of automatic episodes decides: it goes on, or
+            // it is held where the next one would have started. A twelve-second clip only ever hands over through the
+            // card, so a hold that looked at the end-of-file rule alone never came (u1-1b: a frozen frame, no question).
+            let by_itself = has_next
+                && !sleep_holds
                 && may_advance
                 && (ready_countdown
-                    || (live.layer.next_at_end_with(automatic)
+                    || (live.layer.next_at_end_with(setting)
                         && episodes_end::advance(
                             spot,
                             live.snap.duration,
                             now - live.start,
                             live.layer.card_counts(),
                         )));
+            // The card's countdown runs out once: the hold keeps that moment until Play, unless the title can no
+            // longer hand over or the user seeks back away from it.
+            if live.held_at.is_some_and(|at| {
+                !has_next || sleep_holds || !may_advance || (shows_image && spot < at - 2.0)
+            }) {
+                live.held_at = None;
+                live.held_said = false;
+            }
+            let wants_next = by_itself || live.held_at.is_some();
+            let proceed = wants_next && chain_goes_on;
+            let held = wants_next && !chain_goes_on;
+            if held && live.held_at.is_none() {
+                live.held_at = Some(spot);
+            }
+            if proceed {
+                live.held_at = None;
+            }
+            if held && !live.held_said {
+                live.held_said = true;
+                self.run.row("Kette gehalten: Schaust du noch?".to_owned());
+            }
             if job.start_report {
                 live.beat.started(now);
                 report = Some((true, spot, false));
-            } else if live.beat.progress_due(&job, &mut live.snap, now) {
+            } else if live.beat.progress_due(&job, &mut live.snap, now) && !held {
                 // Ten seconds of wall time (the tick count is held at zero): a late host tick must not let the
                 // server fall behind, and a faster one must not report twice.
                 live.beat.reported(now);
@@ -743,7 +909,32 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             if s.without_next {
                 ready_view.next = None;
             }
-            self.tick_out(job, &s.live, &ready_view, proceed, auto_step)
+            if proceed {
+                self.run
+                    .with(|r| r.autoplay = r.autoplay.reduce(AutoplayEvent::Automatic));
+            }
+            // The deadline passing clears the minutes but not `sleep_end` (it can pass before or after the engine's end).
+            let sleep_fired = self.run.with(|r| match r.sleep {
+                Some((_, at)) if now >= at => {
+                    r.sleep = None;
+                    true
+                }
+                _ => false,
+            });
+            if sleep_fired {
+                self.run.row("Schlafzeit abgelaufen".to_owned());
+            }
+            self.tick_out(
+                job,
+                &s.live,
+                &ready_view,
+                TickFlags {
+                    advance: proceed,
+                    auto_skip: auto_step,
+                    sleep_fired,
+                    hold: if held { HoldOut::Held } else { HoldOut::Free },
+                },
+            )
         });
         if let Some((start, spot, paused)) = report {
             self.locked(|s| {
@@ -783,23 +974,42 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
     /// `Kern.jumpReported`: a seek, reported and shown at once.
     pub fn jump_reported(&self, target: f64) -> String {
         let now = self.run.now();
+        // The card follows the setting alone, as in `playback_tick`; the chain decides only whether its end hands over.
         let automatic = self.run.with(|r| r.next_automatic);
         self.locked(|s| {
             let Some(ready) = s.ready.clone() else {
                 return "{}".to_owned();
             };
             playback_tick::jumped(&mut s.live.snap, target, now);
-            s.live.layer.jumped();
+            // A seek away from where the chain is held is someone there: the hold ends, the chain starts again and the
+            // host plays on from the new point (the phone stayed paused on a still).
+            let hold = match s.live.held_at {
+                Some(at) if target < at - 2.0 => {
+                    s.live.held_at = None;
+                    s.live.held_said = false;
+                    self.run
+                        .with(|r| r.autoplay = r.autoplay.reduce(AutoplayEvent::Input));
+                    self.run.row("Kette: Sprung beendet das Halten".to_owned());
+                    HoldOut::Released
+                }
+                Some(_) => HoldOut::Held,
+                None => HoldOut::Free,
+            };
             let has_next = ready.next.is_some() && !s.without_next;
-            let _ = catch_up(
-                &mut s.live,
-                &ready.sections,
-                has_next,
-                automatic,
-                false,
-                0.0,
-                false,
-            );
+            // A hand-over under way (its plan is being fetched) owns the card: a seek neither arms it again nor
+            // ticks it, as `offering_catch_up` in player.rs does not. The tick is answered `{}` meanwhile.
+            if self.run.switch().messages_allowed() {
+                s.live.layer.jumped();
+                let _ = catch_up(
+                    &mut s.live,
+                    &ready.sections,
+                    has_next,
+                    automatic,
+                    false,
+                    0.0,
+                    false,
+                );
+            }
             if self.reportable(s) {
                 let paused = self.run.with(|r| r.reported_paused);
                 self.progress_report(s, s.live.snap.position.max(0.0), paused);
@@ -808,8 +1018,10 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 playback_tick::WorkItem::default(),
                 &s.live,
                 &ready,
-                false,
-                false,
+                TickFlags {
+                    hold,
+                    ..TickFlags::default()
+                },
             )
         })
     }

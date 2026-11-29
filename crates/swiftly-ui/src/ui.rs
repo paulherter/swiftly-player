@@ -279,8 +279,12 @@ impl<P: PartialEq + Clone> Ui<P> {
 
     fn rebuild(&mut self) {
         self.view_runs += 1;
+        crate::probe::rebuilt();
+        let t = std::time::Instant::now();
+        let began = t;
         let win = self.window();
         let node = (self.view)(&self.parts, &self.env, &self.cx);
+        let t = crate::probe::lap(crate::probe::Phase::View, t);
         let old = self.root.take();
         self.seen.clear();
         let mut rec = Rec {
@@ -293,10 +297,13 @@ impl<P: PartialEq + Clone> Ui<P> {
         };
         let id = child_id(0, node.key, 0, node.name);
         let mut root = reconcile(&mut rec, node, id);
+        let t = crate::probe::lap(crate::probe::Phase::Reconcile, t);
         let placed =
             swiftly_layout::layout_aligned(&mirror(&root), self.env.size, Alignment::TOP_LEADING);
+        let t = crate::probe::lap(crate::probe::Phase::Layout, t);
         apply(&mut root, &placed, &mut rec);
         materialize(&mut root, Point::new(0.0, 0.0), win, &mut rec);
+        let t = crate::probe::lap(crate::probe::Phase::Apply, t);
         // A node with an exit transition that is gone now stays as a ghost; one that came back takes its state over.
         let seen = &self.seen;
         self.ghosts.retain(|g| !seen.contains(&g.node.id));
@@ -341,6 +348,11 @@ impl<P: PartialEq + Clone> Ui<P> {
         if self.pointer.pos.is_some() {
             self.refresh_pointer(self.now);
         }
+        crate::probe::lap(crate::probe::Phase::Rest, t);
+        crate::probe::rebuilt_kind(
+            std::any::type_name::<P>(),
+            began.elapsed().as_micros() as u64,
+        );
     }
 
     fn window(&self) -> Win {
@@ -380,6 +392,8 @@ impl<P: PartialEq + Clone> Ui<P> {
             self.rebuild();
         }
         self.tick(now_ms);
+        crate::probe::painted();
+        let paint_began = std::time::Instant::now();
         let mut list = DrawList::new(self.env.size.w, self.env.size.h, self.env.scale);
         let mut ts = self.cx.text.borrow_mut();
         ts.atlas.begin_frame();
@@ -405,6 +419,7 @@ impl<P: PartialEq + Clone> Ui<P> {
                 list.pop_opacity();
             }
         }
+        crate::probe::lap(crate::probe::Phase::Paint, paint_began);
         list
     }
 

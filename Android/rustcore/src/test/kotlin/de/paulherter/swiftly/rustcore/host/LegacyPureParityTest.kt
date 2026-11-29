@@ -11,13 +11,14 @@ import de.paulherter.swiftly.rustcore.legacyEpisodeCardWidth
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
 
 /** Old against new for `can`, `serverName`, `accountDefaults` and the episode card: recorded Swift answers in `src/test/resources/golden`. */
 class LegacyPureParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private fun old(name: String) = javaClass.getResource("/golden/$name.json")!!.readText()
 

@@ -254,6 +254,17 @@ fn audio_output_list(
     Some("alsa,null")
 }
 
+/// The ALSA device to open when [`audio_output_list`] left ALSA as the first choice (no sound server in reach).
+///
+/// ALSA's `default` device is the PipeWire plugin on a PipeWire system (`pcm.!default` in 50-pipewire.conf), so "alsa"
+/// with no PipeWire socket still starts libpipewire's thread loop, and that loop loses its stop wake-up now and then:
+/// `mpv-close` waits for ever on the `alsa-pipewire` thread (measured 2026-11-29: 2 of 600 closes under load, both
+/// abandoned after [`CLOSE_LIMIT`], threads and descriptors never freed). `sysdefault` is the hardware default
+/// card without that plugin, so no PipeWire thread exists to hang.
+fn alsa_device_for(list: &str) -> Option<&'static str> {
+    (list == "alsa,null").then_some("alsa/sysdefault")
+}
+
 /// How many engines were left behind because their close did not finish ([`CLOSE_LIMIT`]). Each one still holds its
 /// threads and handles (about forty descriptors); a stuck audio output repeats, so after [`ABANDON_LIMIT`] of them every
 /// new engine plays through the silent output instead of trying that audio stack again.
@@ -340,6 +351,27 @@ struct Worker {
     handle: usize,
     st: Arc<Mutex<State>>,
     style: Arc<Mutex<Option<SubtitleTextStyle>>>,
+    /// Bumped for every new file: a subtitle thread of an older file stops when it sees another number.
+    generation: Arc<AtomicUsize>,
+    /// Local copies handed to `sub-add`, removed with the next file's subtitles and when the player thread ends.
+    temp: Arc<Mutex<Vec<std::path::PathBuf>>>,
+}
+
+/// What became of one external subtitle address before `sub-add`.
+enum Chained {
+    /// The cue ends were closed (or the text was re-encoded): add this local file.
+    Local(String),
+    /// Not text we read ourselves, or nothing to change: add the address as it is.
+    Original,
+    /// The address did not answer in time (or the file is gone): adding it would only make libmpv wait too.
+    Skip,
+}
+
+enum Fetched {
+    /// The decoded text and whether the bytes already were UTF-8.
+    Text((String, bool)),
+    Failed,
+    TimedOut,
 }
 
 impl Worker {
@@ -354,21 +386,23 @@ impl Worker {
         Some(s)
     }
 
-    /// **One subtitle rule for every renderer** (`swiftly_playback::subtitle_cues::chain_text`): libass shows a cue
-    /// exactly from its start to its end, so back-to-back cues with a small gap flash a blank frame (mpv's own
-    /// `sub-fix-timing` closes 210 ms at most and has no threshold). The external file is read once (through a
-    /// second silent libmpv handle with `stream-dump`, so the player needs no HTTP client and keeps its headers and
-    /// proxies), its ends are held to the next start, and the result is added as a local file. `None` when the
-    /// text is not SRT/WebVTT, has nothing to close, or could not be read.
-    fn chained_sub(&self, url: &str, temp: &mut Vec<std::path::PathBuf>) -> Option<String> {
+    /// Reads an http(s) sidecar once (through a second silent libmpv handle with `stream-dump`, so the player needs no
+    /// HTTP client and keeps its headers and proxies) and hands it over as a UTF-8 local file when its bytes were
+    /// not UTF-8. `Original` when the address can be added as is, `Skip` when the read timed out. The chain rule
+    /// (no blank frame in a short gap) is not applied here: the engine does it for every track (`sub-fix-timing`).
+    fn chained_sub(&self, url: &str, generation: usize) -> Chained {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return None;
+            return Chained::Original;
         }
-        let text = self.fetch_text(url)?;
-        let chained = swiftly_playback::subtitle_cues::chain_text(&text);
-        if chained == text {
-            return None;
+        let (text, raw_utf8) = match self.fetch_text(url, generation) {
+            Fetched::Text(t) => t,
+            Fetched::Failed => return Chained::Original,
+            Fetched::TimedOut => return Chained::Skip,
+        };
+        if raw_utf8 {
+            return Chained::Original;
         }
+        let chained = text;
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let ext = if chained.contains("WEBVTT") {
             "vtt"
@@ -380,24 +414,31 @@ impl Worker {
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));
-        std::fs::write(&path, chained).ok()?;
-        let shown = path.to_str().map(str::to_owned);
+        if std::fs::write(&path, chained).is_err() {
+            return Chained::Original;
+        }
+        let Some(shown) = path.to_str().map(str::to_owned) else {
+            return Chained::Original;
+        };
         // Removed with the next file's subtitles and when the player thread ends: no temp files are left behind.
-        temp.push(path);
-        shown
+        lock(&self.temp).push(path);
+        Chained::Local(shown)
     }
 
     /// The text behind `url`, dumped by a throwaway libmpv handle (no video, no audio, no config, 15 s at most).
-    fn fetch_text(&self, url: &str) -> Option<String> {
+    fn fetch_text(&self, url: &str, generation: usize) -> Fetched {
         const LIMIT: Duration = Duration::from_secs(15);
+        // One path per read: the subtitle files are fetched in parallel.
+        static DUMPS: AtomicUsize = AtomicUsize::new(0);
         let dump = std::env::temp_dir().join(format!(
-            "swiftly-subdump-{}-{}",
+            "swiftly-subdump-{}-{}-{}",
             std::process::id(),
-            self.handle
+            self.handle,
+            DUMPS.fetch_add(1, Ordering::Relaxed)
         ));
         let h = unsafe { (self.api.create)() };
         if h.is_null() {
-            return None;
+            return Fetched::Failed;
         }
         let set = |k: &str, v: &str| {
             let (k, v) = (cstr(k), cstr(v));
@@ -414,29 +455,39 @@ impl Worker {
         ] {
             set(k, v);
         }
-        set("stream-dump", dump.to_str()?);
+        let Some(dump_path) = dump.to_str() else {
+            unsafe { (self.api.terminate_destroy)(h) };
+            return Fetched::Failed;
+        };
+        set("stream-dump", dump_path);
         if let Some(headers) = self.get_string("http-header-fields")
             && !headers.is_empty()
         {
             set("http-header-fields", &headers);
         }
-        let mut text = None;
+        let mut text = Fetched::Failed;
         if unsafe { (self.api.initialize)(h) } >= 0 {
             let args = [cstr("loadfile"), cstr(url)];
             let mut ptrs: Vec<*const c_char> = args.iter().map(|c| c.as_ptr()).collect();
             ptrs.push(std::ptr::null());
             if unsafe { (self.api.command)(h, ptrs.as_mut_ptr()) } >= 0 {
                 let started = std::time::Instant::now();
+                text = Fetched::TimedOut;
                 while started.elapsed() < LIMIT {
+                    if self.generation.load(Ordering::SeqCst) != generation {
+                        text = Fetched::Failed;
+                        break;
+                    }
                     let ev = unsafe { (self.api.wait_event)(h, 0.2) };
                     if ev.is_null() {
                         continue;
                     }
                     let id = unsafe { (*ev).id };
                     if id == EV_END_FILE || id == EV_SHUTDOWN {
-                        text = std::fs::read(&dump)
-                            .ok()
-                            .map(|b| String::from_utf8_lossy(&b).into_owned());
+                        text = std::fs::read(&dump).map_or(Fetched::Failed, |b| {
+                            let utf8 = std::str::from_utf8(&b).is_ok();
+                            Fetched::Text((swiftly_playback::subtitle_cues::decode_text(&b), utf8))
+                        });
                         break;
                     }
                 }
@@ -447,45 +498,107 @@ impl Worker {
         text
     }
 
+    /// The same worker for a subtitle thread (they share the libmpv handle, which is thread-safe).
+    fn twin(&self) -> Worker {
+        Worker {
+            api: Arc::clone(&self.api),
+            handle: self.handle,
+            st: Arc::clone(&self.st),
+            style: Arc::clone(&self.style),
+            generation: Arc::clone(&self.generation),
+            temp: Arc::clone(&self.temp),
+        }
+    }
+
+    /// Adds the external subtitle files, each on its own thread, so a dead address delays only its own file (not the
+    /// 15 s read timeout of every file after it). Runs on its own thread: an address that answers slowly or never
+    /// must not hold back the track list or the picture size (the main worker keeps serving those). Each file's
+    /// engine id (`EXTERNAL_BASE` + its place in the list the core handed over) is written down BEFORE `sub-add`,
+    /// keyed by the name libmpv will report (`external-filename`): a file that fails to load leaves its id unused
+    /// instead of shifting the later ones, and the order the files finish in does not matter.
+    fn add_subs(&self, subs: Vec<translate::PendingSub>, w: u32, h: u32, generation: usize) {
+        let mut files: Vec<std::thread::JoinHandle<()>> = Vec::new();
+        for (place, sub) in subs.into_iter().enumerate() {
+            let twin = self.twin();
+            let spawned = std::thread::Builder::new()
+                .name("mpv-sub".into())
+                .spawn(move || twin.add_sub(place, &sub, generation));
+            if let Ok(t) = spawned {
+                files.push(t);
+            }
+        }
+        for t in files {
+            t.join().ok();
+        }
+        if self.generation.load(Ordering::SeqCst) == generation {
+            apply_style_raw(&self.api, self.handle, &self.style, w, h);
+        }
+    }
+
+    fn add_sub(&self, place: usize, sub: &translate::PendingSub, generation: usize) {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        // Text subtitles come back with short gaps closed (the core's chain rule) and as UTF-8; anything
+        // else, or a failed read, is added from its address as before.
+        let chained = self.chained_sub(&sub.url, generation);
+        let source = match &chained {
+            Chained::Local(path) => path.as_str(),
+            Chained::Original => sub.url.as_str(),
+            Chained::Skip => return,
+        };
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        lock(&self.st)
+            .external_files
+            .push((source.to_owned(), translate::EXTERNAL_BASE + place as i64));
+        let mut args = vec!["sub-add", source, "auto"];
+        if let Some(n) = sub.title.as_deref() {
+            args.push(n);
+        }
+        if let Some(l) = sub.language.as_deref() {
+            if args.len() == 3 {
+                args.push("external");
+            }
+            args.push(l);
+        }
+        let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        unsafe { (self.api.command)(self.handle as *mut c_void, ptrs.as_mut_ptr()) };
+    }
+
     fn run(self, rx: std::sync::mpsc::Receiver<Job>) {
-        let mut temp: Vec<std::path::PathBuf> = Vec::new();
+        let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
         while let Ok(job) = rx.recv() {
             match job {
                 Job::StartFile => {
+                    self.generation.fetch_add(1, Ordering::SeqCst);
                     set_prop_raw(&self.api, self.handle, "pause", "no");
                 }
                 Job::FileLoaded(subs, w, h) => {
-                    for old in temp.drain(..) {
+                    let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                    for old in lock(&self.temp).drain(..) {
                         std::fs::remove_file(old).ok();
                     }
-                    for sub in subs {
-                        // Text subtitles come back with short gaps closed (the core's chain rule); anything
-                        // else, or a failed read, is added from its address as before.
-                        let chained = self.chained_sub(&sub.url, &mut temp);
-                        let source = chained.as_deref().unwrap_or(sub.url.as_str());
-                        let mut args = vec!["sub-add", source, "auto"];
-                        if let Some(n) = sub.title.as_deref() {
-                            args.push(n);
+                    lock(&self.st).external_files.clear();
+                    threads.retain(|t| !t.is_finished());
+                    if !subs.is_empty() {
+                        let twin = self.twin();
+                        if let Ok(t) = std::thread::Builder::new()
+                            .name("mpv-subs".into())
+                            .spawn(move || twin.add_subs(subs, w, h, generation))
+                        {
+                            threads.push(t);
                         }
-                        if let Some(l) = sub.language.as_deref() {
-                            if args.len() == 3 {
-                                args.push("external");
-                            }
-                            args.push(l);
-                        }
-                        let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
-                        let mut ptrs: Vec<*const c_char> =
-                            owned.iter().map(|c| c.as_ptr()).collect();
-                        ptrs.push(std::ptr::null());
-                        unsafe {
-                            (self.api.command)(self.handle as *mut c_void, ptrs.as_mut_ptr())
-                        };
                     }
                     apply_style_raw(&self.api, self.handle, &self.style, w, h);
                 }
                 Job::TrackList => {
                     if let Some(json) = self.get_string("track-list") {
-                        let t = translate::parse_tracks(&json);
+                        let known = lock(&self.st).external_files.clone();
+                        let t = translate::parse_tracks_known(&json, &known);
                         let mut s = lock(&self.st);
                         s.events.push(t.event());
                         s.tracks = t;
@@ -509,7 +622,12 @@ impl Worker {
                 }
             }
         }
-        for old in temp.drain(..) {
+        // The queue is closed: stop the subtitle threads (they check the number between files and while reading).
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        for t in threads {
+            let _ = t.join();
+        }
+        for old in lock(&self.temp).drain(..) {
             std::fs::remove_file(old).ok();
         }
     }
@@ -589,6 +707,8 @@ struct State {
     clock: Option<f64>,
     tracks: ParsedTracks,
     pending_subs: Vec<translate::PendingSub>,
+    /// `(external-filename as libmpv reports it, engine id)` of every subtitle file handed to `sub-add`.
+    external_files: Vec<(String, i64)>,
     loaded: bool,
     eof: EofGate,
     first_frame: bool,
@@ -768,6 +888,8 @@ impl MpvEngine {
                 handle: h as usize,
                 st: Arc::clone(&engine.st),
                 style: Arc::clone(&engine.style),
+                generation: Arc::new(AtomicUsize::new(0)),
+                temp: Arc::new(Mutex::new(Vec::new())),
             };
             engine.worker = std::thread::Builder::new()
                 .name("mpv-events".into())
@@ -802,6 +924,13 @@ impl MpvEngine {
         ] {
             engine.set_option(k, v);
         }
+        // One subtitle rule for every renderer: libass holds a cue across a gap shorter than the core's chain gap
+        // (embedded, local and http tracks alike; measured in `tests/u5_7_ab_bench.rs`).
+        engine.set_option("sub-fix-timing", "yes");
+        engine.set_option(
+            "sub-fix-timing-threshold",
+            &swiftly_playback::subtitle_cues::CHAIN_GAP_MS.to_string(),
+        );
         #[cfg(windows)]
         if gpu && let Some(name) = crate::mpv_gl::adapter_name() {
             // The decoder runs on the GPU the window draws on, never on the basic display adapter.
@@ -817,6 +946,9 @@ impl MpvEngine {
             engine.set_option("ao", "null");
         } else if let Some(list) = audio_output_list(&|k| std::env::var(k).ok(), &|p| p.exists()) {
             engine.set_option("ao", list);
+            if let Some(device) = alsa_device_for(list) {
+                engine.set_option("audio-device", device);
+            }
         }
         // No device opens (a busy or missing one): carry on silently instead of failing the title.
         engine.set_option("audio-fallback-to-null", "yes");
@@ -1366,6 +1498,8 @@ impl PlaybackEngine for MpvEngine {
             (found, codec)
         };
         let Some(id) = id else {
+            // A track the engine does not have (its file did not load): nothing of the previous pick stays drawn.
+            self.set_prop("sid", "no");
             return SubtitleRoute::Unsupported;
         };
         // libass draws every kind (bitmap, ASS, text) into the picture. A native ASS track keeps its own style
@@ -1574,7 +1708,7 @@ pub fn describe(engine: &MpvEngine) -> HashMap<&'static str, String> {
 
 #[cfg(test)]
 mod audio_choice_tests {
-    use super::{ABANDON_LIMIT, audio_output_list, bounded, silent_audio_needed};
+    use super::{ABANDON_LIMIT, alsa_device_for, audio_output_list, bounded, silent_audio_needed};
     use std::path::Path;
     use std::time::Duration;
 
@@ -1597,6 +1731,25 @@ mod audio_choice_tests {
             Some("alsa,null")
         );
         assert_eq!(pick(&[], &[]), Some("alsa,null"));
+    }
+
+    /// Without a sound server ALSA must not open its `default` (the PipeWire plugin: its thread loop can hang on close).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_sound_server_opens_alsa_without_the_pipewire_plugin() {
+        let list = pick(&[], &[]).expect("a list");
+        assert_eq!(alsa_device_for(list), Some("alsa/sysdefault"));
+        let xdg = [("XDG_RUNTIME_DIR", "/run/user/1000")];
+        for with_server in [
+            pick(&xdg, &["/run/user/1000/pipewire-0"]),
+            pick(&xdg, &["/run/user/1000/pulse/native"]),
+        ] {
+            assert_eq!(
+                with_server.and_then(alsa_device_for),
+                None,
+                "a sound server: libmpv's own device"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

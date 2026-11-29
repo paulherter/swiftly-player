@@ -76,7 +76,7 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
         model.load()
         #expect(await eventuallyOnMain { model.status.status == .ready && !model.status.preview })
 
-        #expect(model.rails.rails.map(\.title) == ["Weiterschauen", "Nächste Folge", "Zuletzt hinzugefügt"])
+        #expect(model.rails.rails.map(\.title) == ["Weiterschauen", "Zuletzt hinzugefügt"])
         let resume = try #require(model.rails.rails.first)
         #expect(resume.titleKey == "Weiterschauen")
         #expect(resume.ids == ["r1", "e1"])
@@ -87,7 +87,8 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
         #expect(movie.image?.kind == .backdrop)
         #expect(movie.image?.address.hasPrefix("\(server.address)/Items/r1/Images/Backdrop") == true)
         #expect(resume.tiles[1].subtitle == "S1 · F3")
-        #expect(model.rails.rails[1].ids == ["e2"])
+        // e2 is hidden: e1 of the same series is in progress (one card per series), so rail 1 is "Zuletzt hinzugefügt".
+        #expect(model.rails.rails[1].ids == ["m1", "m2", "m3"])
 
         // What the server saw: the token only in the header, never in the address of a data call.
         let seen = server.seen
@@ -133,7 +134,7 @@ func eventuallyOnMain(_ condition: @MainActor () -> Bool) async -> Bool {
         // The load belongs to the core: it finishes although nobody observes.
         server.release()
         #expect(await eventually { vm.status().status == .ready && !vm.status().preview })
-        #expect(vm.rails().rails.count == 3)
+        #expect(vm.rails().rails.count == 2)
     }
 
     @Test @MainActor func anAccountSwitchMidLoadShowsOnlyTheNewAccount() async throws {

@@ -32,8 +32,7 @@ fn fixture_binary() -> Option<PathBuf> {
             .status()
             .is_ok_and(|s| s.success());
         if !built || !xtask.exists() {
-            println!("skipped: the fixture server (xtask) could not be built");
-            return None;
+            swiftly_test_support::skip!(None; "the fixture server (xtask) could not be built");
         }
     }
     Some(xtask)
@@ -212,7 +211,11 @@ fn c4_a_season_opens_the_item_page_like_the_mac() {
     if !isolated("c4_a_season_opens_the_item_page_like_the_mac") {
         return;
     }
-    let Some(mut app) = App::start() else { return };
+    let Some(mut app) = App::start() else {
+        swiftly_test_support::skip!(
+            "App::start() returned nothing: the machine lacks what this test needs"
+        );
+    };
     app.run(3.0);
     let now = app.now();
     app.suite.open_link(DeepLink::Title("rse1".into()), now);
@@ -236,7 +239,11 @@ fn c6_the_profile_picture_is_asked_for_at_480_through_the_hub() {
     if !isolated("c6_the_profile_picture_is_asked_for_at_480_through_the_hub") {
         return;
     }
-    let Some(mut app) = App::start() else { return };
+    let Some(mut app) = App::start() else {
+        swiftly_test_support::skip!(
+            "App::start() returned nothing: the machine lacks what this test needs"
+        );
+    };
     app.run(5.0);
     let seen = app.seen();
     assert!(
@@ -253,7 +260,11 @@ fn c11_resting_on_a_tile_fetches_its_title_ahead() {
     if !isolated("c11_resting_on_a_tile_fetches_its_title_ahead") {
         return;
     }
-    let Some(mut app) = App::start() else { return };
+    let Some(mut app) = App::start() else {
+        swiftly_test_support::skip!(
+            "App::start() returned nothing: the machine lacks what this test needs"
+        );
+    };
     app.run(5.0);
     let item_reads = |app: &App| {
         app.seen()
@@ -311,7 +322,11 @@ fn collection_page_has_filter_and_sort_pills_that_reload_its_shelf() {
     if !isolated("collection_page_has_filter_and_sort_pills_that_reload_its_shelf") {
         return;
     }
-    let Some(mut app) = App::start() else { return };
+    let Some(mut app) = App::start() else {
+        swiftly_test_support::skip!(
+            "App::start() returned nothing: the machine lacks what this test needs"
+        );
+    };
     app.run(3.0);
     let now = app.now();
     app.suite.goto_tab(1, now);
@@ -376,7 +391,11 @@ fn collections_without_a_picture_get_a_mosaic_of_their_first_posters() {
     if !isolated("collections_without_a_picture_get_a_mosaic_of_their_first_posters") {
         return;
     }
-    let Some(mut app) = App::start() else { return };
+    let Some(mut app) = App::start() else {
+        swiftly_test_support::skip!(
+            "App::start() returned nothing: the machine lacks what this test needs"
+        );
+    };
     app.run(3.0);
     let now = app.now();
     app.suite.goto_tab(1, now);

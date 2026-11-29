@@ -128,11 +128,7 @@ struct WatchlistView: View {
                 // (`WatchlistModel.disrupted`). Only one answer used to be shown, and the wrong one
                 // sends the user to the server instead of the network.
                 if state.disrupted {
-                    EmptyState(
-                        symbol: "externaldrive.badge.xmark",
-                        headerLine: "Server ist abgetaucht",
-                        text: "\(model.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                        primaryButton: ("Erneut versuchen", { Task { await state.load(model) } }))
+                    EmptyState.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model) } })
                 } else {
                     // **The empty state says how to get something in.** Otherwise it is a dead end.
                     EmptyState(symbol: "bookmark",

@@ -404,11 +404,6 @@ pub(crate) fn age_rating_text(text: &TitleText, raw: Option<String>) -> Option<S
     })
 }
 
-/// The community rating as "7,5" (`ProofRow`: a point becomes a comma in every language).
-pub(crate) fn rating_text(rating: f64) -> String {
-    format!("{rating:.1}").replace('.', ",")
-}
-
 /// The rows of the file excerpt (`fileExcerpt`, `FileDetails`).
 pub(crate) fn file_excerpt(text: &TitleText, source: &MediaSource, language: &str) -> FileExcerpt {
     let sep = decimal_separator(language);
@@ -599,11 +594,6 @@ mod tests {
             matches!(&all[1], TrailerCandidate::Web(u) if u.as_str() == "https://www.youtube.com/watch?v=abc-1")
         );
         assert_eq!(trailer_candidates(&local, Some(&remote), false).len(), 1);
-    }
-
-    #[test]
-    fn rating_uses_a_comma() {
-        assert_eq!(rating_text(7.54), "7,5");
     }
 }
 

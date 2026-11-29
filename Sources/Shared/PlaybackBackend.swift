@@ -1,5 +1,6 @@
 import CoreGraphics
 import JellyfinKit
+import SwiftUI
 
 /// **What the player facade needs from the engine** (Aether). The engine lists the server's
 /// streams (`request.source`) as its tracks, so the panels and the track memory work from them.
@@ -34,12 +35,14 @@ protocol PlaybackBackend: AnyObject {
     func volume(_ percent: Int)
     func fill(_ on: Bool)
     func place(in bounds: CGRect)
+    /// The host's wish for the subtitle lift changed (``VLCPlayerView/subtitleLift``): the engine raises or lowers its subtitles.
+    func subtitleLiftChanged(spring: Spring?)
     func switchAudio(to index: Int)
     /// `-1` turns the subtitles off. `false` = this engine cannot show the track (it stays off).
     @discardableResult func selectSubtitle(_ index: Int) -> Bool
     func stop(resetDisplay: Bool)
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     var pipPossible: Bool { get }
     func startPiP()
     func stopPiP()

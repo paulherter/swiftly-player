@@ -276,9 +276,12 @@ impl JsonFileStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
         let mut state = FileState::default();
-        match std::fs::read_to_string(&path) {
-            Ok(text) if text.trim().is_empty() => {}
-            Ok(text) => {
+        match std::fs::read(&path) {
+            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => {}
+            Ok(bytes) => {
+                // A byte that is not UTF-8 is damage like any other (so `open_or_recover` sets the file aside).
+                let text = String::from_utf8(bytes)
+                    .map_err(|e| StoreError::Corrupt(format!("not UTF-8: {e}")))?;
                 let json: serde_json::Value =
                     serde_json::from_str(&text).map_err(|e| StoreError::Corrupt(e.to_string()))?;
                 let serde_json::Value::Object(map) = json else {

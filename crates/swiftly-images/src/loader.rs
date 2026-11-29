@@ -286,6 +286,21 @@ impl<T: HttpTransport + 'static> ImageLoader<T> {
         Slot::Loading
     }
 
+    /// What is known of `url` without asking for it: the picture when it is in memory, the failure when it failed,
+    /// else `Loading`. Starts no job, revives none and moves no priority: for a view that must not cause traffic (the
+    /// rows of an account that is being left).
+    pub fn known(&self, url: &Url) -> Slot {
+        let mut s = lock(&self.shared.state);
+        let key = s.memory.key_for(url);
+        if let Some(hit) = s.memory.get(&key) {
+            return Slot::Ready(Arc::clone(hit));
+        }
+        if let Some(err) = s.failed.get(&key) {
+            return Slot::Failed(err.clone());
+        }
+        Slot::Loading
+    }
+
     /// The tile scrolled away: a queued job is dropped, a running one is flagged and its result discarded.
     pub fn cancel(&self, url: &Url) {
         let mut s = lock(&self.shared.state);

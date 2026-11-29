@@ -208,7 +208,8 @@ impl ImageSelection {
         Self::portrait_of(item, addresses, max_height, true)
     }
 
-    /// [`portrait`](Self::portrait); with `guess` off only an image the item names by a tag (so the server has it).
+    /// [`portrait`](Self::portrait); with `guess` off only an image the item names by its poster tag (so the server has it).
+    /// Order: the tagged `Primary`, the series poster for an episode, the named fallbacks, then the guess.
     fn portrait_of(
         item: &Item,
         addresses: &ImageAddress,
@@ -229,10 +230,43 @@ impl ImageSelection {
             (series, None)
         } else if let Some(mark) = item.image_tags.as_ref().and_then(|t| t.get("Primary")) {
             (item.id.as_str(), Some(mark.as_str()))
+        } else if let Some(hit) = Self::named_fallback(item, guess && jellyfin_like) {
+            // No poster tag, but the server names another picture: jellyfin-web's order (`cardBuilder.js:372-387`).
+            // A named picture beats a guessed one (the guess may be a 404).
+            return addresses.construct(
+                hit.0,
+                hit.1,
+                Some(hit.2),
+                ImageMetric::AtMostHigh(max_height),
+            );
         } else if guess
             && jellyfin_like
-            && matches!(item.type_.as_deref(), Some("Movie" | "Series" | "Season"))
+            && matches!(
+                item.type_.as_deref(),
+                Some(
+                    "Movie"
+                        | "Series"
+                        | "Season"
+                        | "Episode"
+                        | "BoxSet"
+                        | "Video"
+                        | "MusicVideo"
+                        | "Trailer"
+                        | "Playlist"
+                        | "MusicAlbum"
+                        | "MusicArtist"
+                        | "Audio"
+                        | "AudioBook"
+                        | "Book"
+                        | "Photo"
+                        | "PhotoAlbum"
+                        | "Program"
+                        | "LiveTvChannel"
+                )
+            )
         {
+            // Last: the untagged `Primary`, for media types only (folders, views, people and genres often have
+            // none, jellyfin-web shows their placeholder).
             (item.id.as_str(), None)
         } else {
             return None;
@@ -243,6 +277,37 @@ impl ImageSelection {
             mark,
             ImageMetric::AtMostHigh(max_height),
         )
+    }
+
+    /// The pictures the server names besides a `Primary` tag, in jellyfin-web's order: the item's own Backdrop,
+    /// its own Thumb, the parent's Thumb, the parent's Backdrop. `(item id, kind, tag)`; only with `enabled`.
+    fn named_fallback(item: &Item, enabled: bool) -> Option<(&str, ImageKind, &str)> {
+        if !enabled {
+            return None;
+        }
+        let own = item.id.as_str();
+        first_tag(&item.backdrop_image_tags)
+            .map(|t| (own, ImageKind::Background, t))
+            .or_else(|| {
+                let t = item.image_tags.as_ref()?.get("Thumb")?;
+                Some((own, ImageKind::Preview, t.as_str()))
+            })
+            .or_else(|| {
+                let id = item.parent_thumb_item_id.as_deref()?;
+                Some((
+                    id,
+                    ImageKind::Preview,
+                    item.parent_thumb_image_tag.as_deref()?,
+                ))
+            })
+            .or_else(|| {
+                let id = item.parent_backdrop_item_id.as_deref()?;
+                Some((
+                    id,
+                    ImageKind::Background,
+                    first_tag(&item.parent_backdrop_image_tags)?,
+                ))
+            })
     }
 
     /// Default widths and heights of the Swift signatures.

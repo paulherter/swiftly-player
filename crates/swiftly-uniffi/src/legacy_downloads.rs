@@ -92,6 +92,35 @@ pub fn legacy_download_resume_from(entry: String) -> f64 {
 pub fn legacy_download_next_episode(list: String, locale: String) -> String {
     swiftly_vm::download_next_episode(&list, loc(&locale))
 }
+/// `Kern.downloadEpisodeOrder`: the ids of the listed downloads in play order (the core episode rule).
+#[uniffi::export]
+pub fn legacy_download_episode_order(list: String) -> String {
+    swiftly_vm::download_episode_order(&list)
+}
+/// The id of the downloaded episode after `id` for "Next episode" without a server (core rule), or "" when none.
+#[uniffi::export]
+pub fn legacy_download_episode_post(id: String, list: String) -> String {
+    swiftly_vm::download_episode_post(&id, &list)
+}
+/// The one offline play spec of a downloaded title as JSON (`url`, `container`, `source`, `videoCodec`, `next` = id of the
+/// next finished episode or ""): `entry` is the list entry, `list` the downloads list, `path` the file. Empty when unreadable.
+#[uniffi::export]
+pub fn legacy_offline_spec(entry: String, list: String, path: String) -> String {
+    swiftly_vm::offline_spec_json(&entry, &list, &path)
+}
+/// The id of the episode after the download `item` (a one-entry list JSON) in the server's `listed` episodes
+/// (core rule), or "" after the last one.
+#[uniffi::export]
+pub fn legacy_download_following_episode(
+    item: String,
+    listed: Vec<crate::legacy_detail::EpisodeOrderEntry>,
+) -> String {
+    let listed: Vec<_> = listed
+        .into_iter()
+        .map(|e| (e.id, e.season, e.number))
+        .collect();
+    swiftly_vm::download_following_episode(&item, &listed)
+}
 /// `Kern.downloadButtonShow`.
 #[uniffi::export]
 pub fn legacy_download_button_show(rights: String, function_on: bool) -> bool {

@@ -542,7 +542,11 @@ struct TracksLayer: View {
 struct SettingLayer: View {
     let area: VLCPlayerView?
     let mass: PlayerMetric
-    @Binding var sleepMinutes: Int?
+    /// The core's timer; a row only sends the choice.
+    let sleepMinutes: Int?
+    /// The core's deadline (a point in time); the label under the choices only displays it.
+    var sleepDeadlineMs: Int64? = nil
+    let onSleep: (Int?) -> Void
     /// Only when playing from the server; a downloaded file offers no choice.
     let quality: QualitySelection?
     /// Only inside a group: who is present, and the way out.
@@ -601,13 +605,14 @@ struct SettingLayer: View {
                     }
                 }
                 SelectionColumn(title: "Schlafzeit") {
+                    SleepRemainingLabel(deadlineMs: sleepDeadlineMs)
                     LayersRow(text: String(localized: "Aus"), selected: sleepMinutes == nil) {
-                        sleepMinutes = nil
+                        onSleep(nil)
                     }
                     ForEach(SleepTimes.values, id: \.self) { minutes in
                         LayersRow(text: String(localized: "\(minutes) Min."),
                                   selected: sleepMinutes == minutes) {
-                            sleepMinutes = minutes
+                            onSleep(minutes)
                         }
                     }
                 }

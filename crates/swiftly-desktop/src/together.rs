@@ -185,6 +185,7 @@ struct Inner {
     jobs: Sender<Job>,
     events: Mutex<VecDeque<HubEvent>>,
     targets: Mutex<Vec<RemoteSession>>,
+    report_gate: Arc<Mutex<takeover::ReportGate>>,
     error: Mutex<Option<(u64, String)>>,
     seen_errors: Mutex<u64>,
     hint: Mutex<Option<(String, Instant)>>,
@@ -243,6 +244,10 @@ impl Hub {
             jobs,
             events: Mutex::new(VecDeque::new()),
             targets: Mutex::new(Vec::new()),
+            report_gate: takeover::shared_gate(&format!(
+                "{}|{}",
+                account.user_id, account.device_id
+            )),
             error: Mutex::new(None),
             seen_errors: Mutex::new(0),
             hint: Mutex::new(None),
@@ -902,6 +907,9 @@ impl Inner {
     fn capabilities(&self) {
         match self.core.client_for(&self.account) {
             Ok(c) => {
+                if !lock(&self.report_gate).connect(now()) {
+                    return;
+                }
                 if let Err(e) = futures_executor::block_on(c.report_capabilities()) {
                     self.note(format!("capabilities: {e:?}"));
                 }
@@ -919,7 +927,8 @@ impl Inner {
             lock(&self.vm).sessions_polled(&[], now());
             return;
         };
-        if takeover::must_report(&all, &self.account.device_id) {
+        let missing = takeover::must_report(&all, &self.account.device_id);
+        if lock(&self.report_gate).due(missing, now()) {
             let _ = futures_executor::block_on(c.report_capabilities());
         }
         let t = now();

@@ -26,11 +26,11 @@ use swiftly_playback::playback_plan::PlaybackPlan;
 
 use crate::account::AccountRef;
 use crate::bell::{Bell, Changed, part};
-use crate::detail::{CastTile, PlayAction, VersionOption, play_action};
+use crate::detail::{CastTile, PlayAction, VersionOption, cast_tiles, play_action};
 use crate::detail::{Server, clients, watcher_tile};
 use crate::detail_more::WatcherTile;
 use crate::detail_more::{
-    MenuEntry, MenuKind, ProofPart, ProofPhase, TrailerCandidate, age_rating_text, rating_text,
+    MenuEntry, MenuKind, ProofPart, ProofPhase, TrailerCandidate, age_rating_text,
     trailer_candidates,
 };
 use crate::home::Client;
@@ -38,7 +38,7 @@ use crate::host::Host;
 use crate::load_state::{FailKind, Load, LoadFailure};
 use crate::parts::{ImageKind, ImageRef, Tile};
 use crate::plex::Plex;
-use crate::tile::Words;
+use crate::tile::{Words, keyed_tiles};
 use crate::title_text::{
     TitleText, header_blur_hash, header_image_waiting, logo_image, person_image, progress,
     resume_from, similar_cleaned, still_blur_hash, without_double,
@@ -658,7 +658,8 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
                 swiftly_cache::CacheChange::ItemsChanged(s, ids) => {
                     (s, ids.contains(&inner.series.id))
                 }
-                swiftly_cache::CacheChange::ScopeDropped(_) => return true,
+                swiftly_cache::CacheChange::ScopeDropped(_)
+                | swiftly_cache::CacheChange::WatchlistChanged(_) => return true,
             };
             let own = inner.live().scope.clone();
             let now = inner.host.clock.now();
@@ -1228,7 +1229,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 visible: live.plan_present || mark.is_some(),
                 direct_play: shown.0,
                 hint: shown.1,
-                rating: rating.community_rating.map(rating_text),
+                rating: rating
+                    .community_rating
+                    .map(|r| crate::rating_text(r, self.text.locale().language())),
                 age_rating: age_rating_text(&self.text, rating.age_rating),
             },
             effect_seq: live.effect_seq,
@@ -1246,26 +1249,20 @@ impl<T: HttpTransport + 'static> Inner<T> {
             .unwrap_or_else(|| self.series.actors());
         let more = MorePart {
             version: live.more.version,
-            cast: folks
-                .into_iter()
-                .take(CAST_LIMIT)
-                .map(|p| CastTile {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    role: p.role.clone(),
-                    image: addr
-                        .as_ref()
-                        .and_then(|a| person_image(&p.id, p.primary_image_tag.as_deref(), a)),
-                })
-                .collect(),
+            cast: cast_tiles(folks, CAST_LIMIT, |p| {
+                addr.as_ref()
+                    .and_then(|a| person_image(&p.id, p.primary_image_tag.as_deref(), a))
+            }),
             extras: server.as_ref().map_or_else(Vec::new, |c| {
-                live.extras.iter().map(|i| c.tile(i, &self.words)).collect()
+                keyed_tiles(live.extras.iter().map(|i| c.tile(i, &self.words)).collect())
             }),
             similar: server.as_ref().map_or_else(Vec::new, |c| {
-                live.similar
-                    .iter()
-                    .map(|i| c.tile(i, &self.words))
-                    .collect()
+                keyed_tiles(
+                    live.similar
+                        .iter()
+                        .map(|i| c.tile(i, &self.words))
+                        .collect(),
+                )
             }),
             watchers: live
                 .watchers
@@ -1755,6 +1752,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     SeriesEffect::StateChanged
                 };
                 inner.queue(&mut live, effect);
+                let scope = live.scope.clone();
+                drop(live);
+                if let (true, Some(cache), Some(scope)) = (watchlist, &inner.host.cache, scope) {
+                    cache.watchlist_changed(&scope);
+                }
             }
         }));
     }

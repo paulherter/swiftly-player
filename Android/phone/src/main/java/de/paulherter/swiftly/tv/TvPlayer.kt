@@ -3,6 +3,9 @@ package de.paulherter.swiftly.tv
 import de.paulherter.swiftly.rustcore.host.CoreWords
 import de.paulherter.swiftly.rustcore.PlayerStartVeil
 import de.paulherter.swiftly.rustcore.playerStartFailure
+import de.paulherter.swiftly.rustcore.AppLifecycle
+import de.paulherter.swiftly.rustcore.LifecycleDecision
+import de.paulherter.swiftly.rustcore.lifecycleWallNow
 import de.paulherter.swiftly.rustcore.SubtitleSearchIntent
 import de.paulherter.swiftly.rustcore.SubtitleSearchPhase
 import de.paulherter.swiftly.rustcore.SubtitleSearchVm
@@ -113,6 +116,7 @@ import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.KernRules
+import de.paulherter.swiftly.measureControlsTop
 import de.paulherter.swiftly.seriesRead
 import de.paulherter.swiftly.selectionRead
 import de.paulherter.swiftly.timeText
@@ -160,21 +164,35 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
 
     val mediaWork = remember { PlayItem(app, context, run) }
     val area = remember { arrayOfNulls<android.widget.FrameLayout>(1) }
+    val captionArea = remember { arrayOfNulls<android.widget.FrameLayout>(1) }
     @Suppress("DEPRECATION")
     val lifeRun = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    val lifecycle = remember { AppLifecycle() }
     DisposableEffect(lifeRun) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) mediaWork.backgroundReport()
             // **Home means pause.** A TV has no small window for the player to retreat to; without this VLC
-            // kept playing behind the home screen, audible only. Same as tvOS pausing a backgrounded app.
+            // kept playing behind the home screen, audible only. The core machine (`AppLifecycle`, the same as
+            // iOS and tvOS) decides pause and the resume on return; this shell only reports facts and acts.
             // The pause is reported through VLC's `Paused`; in a group the request goes to everyone (`toggle`).
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && mediaWork.player.isPlaying
-                && activity?.isChangingConfigurations != true && activity?.isInPictureInPictureMode != true) {
-                AppLog.writeOut("[Player] verlassen: anhalten")
-                mediaWork.toggle()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                val kept = activity?.isChangingConfigurations == true || activity?.isInPictureInPictureMode == true
+                val answer = lifecycle.enteredBackground(mediaWork.player.isPlaying, false, kept, lifecycleWallNow())
+                if (answer is LifecycleDecision.Pause) {
+                    AppLog.writeOut("[Player] verlassen: anhalten")
+                    mediaWork.toggle()
+                }
+            }
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) {
+                val answer = lifecycle.returned(lifecycleWallNow())
+                if (answer is LifecycleDecision.Play && !mediaWork.player.isPlaying) {
+                    AppLog.writeOut("[Player] zurueck: weiter")
+                    if (mediaWork.inGroup) mediaWork.toggle() else mediaWork.resume()
+                }
             }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START && !mediaWork.player.isAttached()) {
                 area[0]?.let { mediaWork.player.attach(it) }
+                captionArea[0]?.let { mediaWork.player.attachCaptions(it) }
             }
         }
         lifeRun.addObserver(observer)
@@ -214,8 +232,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     var touched by remember { mutableIntStateOf(0) }
     // **Time left or end time**, as on phone and Apple TV: "-12:34" or "Ends at 22:41", same spot;
     // the choice persists. Down on the bar toggles it (`keyButton`).
-    var asEnd by remember { mutableStateOf(app.store.rememberValue("restzeitAlsEnde") == "1") }
-    fun asEndSet(an: Boolean) { asEnd = an; app.store.remember("restzeitAlsEnde", if (an) "1" else "0") }
+    // The same setting the TV settings row writes (`endTimeInPlayer`, key `endzeitImPlayer`).
+    var asEnd by remember { mutableStateOf(app.settings.endTimeInPlayer) }
+    fun asEndSet(an: Boolean) { asEnd = an; app.settings.endTimeInPlayer = an }
     /** `tracks`, `episodes` or `settings`. */
     var openLayer by remember { mutableStateOf<String?>(null) }
     // The core's menus (box in the capsule's place, and the season box under the "Staffel N" pill of the Folgen panel).
@@ -233,7 +252,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     LaunchedEffect(visible, mediaWork.running, openLayer, touched, menuSession.kind) {
         if (visible && mediaWork.running && openLayer == null && menuSession.kind == null) { delay(4000); visible = false }
     }
-    LaunchedEffect(mediaWork.hint) { if (mediaWork.hint != null) { delay(5000); mediaWork.hint = null } }
+    de.paulherter.swiftly.HintTimer(mediaWork.hint, mediaWork.hintStays || mediaWork.chainHeld) { mediaWork.hint = null }
+    LaunchedEffect(mediaWork.holdReleasedCount) { if (mediaWork.holdReleasedCount > 0) { visible = true; touched++ } }
 
     fun showItem() { visible = true; touched++ }
 
@@ -280,11 +300,11 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         // Pause/resume means "here", not "there": a pending target is discarded.
         markDiscard()
         // Resuming after a long pause steps back a little (`PauseJumpBack`, via `werk.resume`).
-        if (should) mediaWork.resume() else mediaWork.halt()
+        if (should) { mediaWork.playPressed(); mediaWork.resume() } else mediaWork.halt()
         AppLog.writeOut("[Taste] $source: ${if (should) "abspielen" else "anhalten"}")
         showItem()
     }
-    fun toggle(source: String) = runSet(if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source)
+    fun toggle(source: String) { lifecycle.userChose(); runSet(if (mediaWork.inGroup) !mediaWork.running else !wanted[0], source) }
 
     // **Holding left/right** (mirrors tvOS `holdBegins`): the key repeat starts after about half a second;
     // from then on the film pauses and the marker runs, 10, then 30, then 90 s per second (a step faster
@@ -323,7 +343,47 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         showItem()
     }
 
+    // **Holding OK** (mirrors the phone's hold on the picture, `PlayItem.holdStart`/`holdEnd`, one engine path for both):
+    // with the controls hidden and the film playing, OK held for about half a second runs the engine at 2x until the key
+    // is released. The chosen speed is never touched. So that a hold cannot pause first, a short press acts on the
+    // release (as the phone acts on the tap that ends); a hold swallows its release (no pause, no controls).
+    val okTimer = remember { arrayOfNulls<Job>(1) }
+    val okIsDown = remember { booleanArrayOf(false) }
+    val okRuns = remember { booleanArrayOf(false) }
+    fun okForget() { okIsDown[0] = false; okRuns[0] = false; okTimer[0]?.cancel(); okTimer[0] = null }
+    val holdWhy = if (layerOpen || menuSession.isOpen || seasonSession.isOpen || seekTarget != null || holding[0] || !mediaWork.running)
+        "layer=$layerOpen menu=${menuSession.isOpen} season=${seasonSession.isOpen} marker=${seekTarget != null} run=${holding[0]} running=${mediaWork.running}" else null
+    val holdWhyNow by rememberUpdatedState(holdWhy)
+    // Whatever takes the picture away from the key ends the hold: a layer or menu, a marker, a pause, another title, leaving the app.
+    LaunchedEffect(holdWhy) { if (holdWhy != null) { mediaWork.holdEnd(); okForget() } }
+    DisposableEffect(lifeRun) {
+        val leave = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { mediaWork.holdEnd(); okForget() }
+        }
+        lifeRun.addObserver(leave)
+        onDispose { lifeRun.removeObserver(leave); mediaWork.holdEnd() }
+    }
+    fun okDown() {
+        okForget()
+        okIsDown[0] = true
+        okTimer[0] = run.launch {
+            delay(500)
+            val active = lifeRun.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            okRuns[0] = mediaWork.holdStart(holdWhyNow, active)
+        }
+    }
+    /** The release of OK: ends a hold and swallows the key; otherwise it is the short press that waited for it. False if no press is pending. */
+    fun okUp(): Boolean {
+        if (!okIsDown[0]) return false
+        val held = okRuns[0]
+        okForget()
+        if (held) mediaWork.holdEnd() else toggle("Klick")
+        return true
+    }
+
     val remoteHandset = remember { FocusRequester() }
+    // The core holds the chain ("Schaust du noch?"): the controls show and focus lands on Play (the idle surface, OK plays).
+    LaunchedEffect(mediaWork.chainHeldCount) { if (mediaWork.chainHeldCount > 0) { visible = true; touched++; runCatching { remoteHandset.requestFocus() } } }
     val buttonTracks = remember { FocusRequester() }
     val buttonEpisodes = remember { FocusRequester() }
     val buttonSettings = remember { FocusRequester() }
@@ -339,7 +399,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     val barFirst = if (hasEpisodes || mediaWork.chapterCount > 0) buttonEpisodes else buttonTracks
     val title = plan?.headerLine?.takeIf { it.isNotEmpty() } ?: plan?.title.orEmpty()
     val meta = plan?.let {
-        if (it.episode && it.seasonNr != null && it.episodeNr != null) "S${it.seasonNr} · F${it.episodeNr} · ${it.subtitle}" // 1.1: "S1 · F3 · Name", not in the catalog on tvOS either
+        if (it.episode && it.seasonNr != null && it.episodeNr != null) tvEpisodeMeta(it.seasonNr, it.episodeNr, it.title)
         else if (it.episode) it.subtitle.takeIf { u -> u.isNotEmpty() }
         else it.secondaryLine?.takeIf { n -> n.isNotEmpty() }
     }
@@ -350,6 +410,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         if (controlsTarget) 1f else 0f,
         if (controlsTarget) tween(180, easing = Motion.soft) else tween(340, easing = Motion.soft),
         label = "steuerung")
+    // The captions stand above the bar while the controls show (the core's rule, as on the phone).
+    val barTop = remember { de.paulherter.swiftly.ControlsTop() }
+    de.paulherter.swiftly.SubtitleClearanceEffect(mediaWork.player, controlsTarget, barTop)
     // While a layer is open the controls stay attached (invisible): the button that opened the layer
     // must be able to take focus on close, **before** the layer goes away.
     // **Also in the frame after closing:** `coverage` is still 0 there and the fade-in only starts.
@@ -466,7 +529,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
                 if (e.nativeKeyEvent.repeatCount > 0) return true
                 val target = seekTarget
-                if (target != null) { showItem(); markDiscard(); mediaWork.vault(target) } else toggle("Klick")
+                if (target != null) { showItem(); markDiscard(); mediaWork.vault(target) }
+                // Playing with the controls hidden: the press waits for the release, a hold of half a second is the 2x hold.
+                else if (!controlsTarget && mediaWork.running) okDown()
+                else toggle("Klick")
             }
             Key.DirectionLeft -> if (e.nativeKeyEvent.repeatCount > 0) holdStep(-1) else scrub(-mediaWork.backS)
             Key.DirectionRight -> if (e.nativeKeyEvent.repeatCount > 0) holdStep(1) else scrub(mediaWork.preS)
@@ -488,7 +554,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // **Play/pause applies everywhere in the player** (`onPlayPauseCommand`), also on a button or in a
     // layer. Held keys do not repeat.
     fun playbackKey(e: KeyEvent): Boolean {
+        mediaWork.present() // any key: someone is there, the core's chain of automatic episodes starts again
         val k = e.key
+        if (e.type == KeyEventType.KeyUp && (k == Key.DirectionCenter || k == Key.Enter || k == Key.NumPadEnter || k == Key.Spacebar) && okUp()) return true
         if (holding[0] && e.type == KeyEventType.KeyUp && (k == Key.DirectionLeft || k == Key.DirectionRight)) { holdEnd(jump = true); return true }
         if (k != Key.MediaPlayPause && k != Key.MediaPlay && k != Key.MediaPause) return false
         if (e.type != KeyEventType.KeyDown || e.nativeKeyEvent.repeatCount > 0) return true
@@ -506,6 +574,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             .focusRequester(remoteHandset).onFocusChanged { barFocus = it.isFocused }.focusable().onKeyEvent { keyButton(it) }) {
         AndroidView(factory = { ctx -> android.widget.FrameLayout(ctx).also { area[0] = it; mediaWork.videoArea = it; mediaWork.player.attach(it) } },
                     modifier = Modifier.fillMaxSize())
+
+        // **The "2×" pill while OK is held**: the phone's pill (`HoldPill`) at the top centre, TV sizes.
+        de.paulherter.swiftly.HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = TvTheme.edgeTop),
+            icon = TvPlayerMetric.holdIcon, text = TvPlayerMetric.previewTime, sidePad = TvPlayerMetric.holdSide, topPad = TvPlayerMetric.holdTop)
 
         if (!mediaWork.imageFree && mediaWork.cardsSwitch == null) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -556,6 +628,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             // The design's one gradient over the whole picture (mirrors `scrim`): .65 black at the top, clear from
             // 32 % to 62 %, .8 black at the bottom.
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = coverage }.background(PlayerScrim))
+        }
+        // **The captions above the gradient, below the controls** (r12-r8): inside the video frame they lay under it and came out grey.
+        de.paulherter.swiftly.CaptionHost(mediaWork.player, captionArea)
+        if (itemWitnessPresent) {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = coverage }
                     .padding(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.edgeTop, bottom = TvPlayerMetric.bottom)) {
                 val seeks = seekTarget != null
@@ -597,7 +673,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                         }
                     }
                 }
-                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().measureControlsTop(barTop)
                         .semantics(mergeDescendants = true) {
                             contentDescription = translated("Abspielstelle")
                             // With chapter: "12:00 / 45:00, chapter name"; the name comes from the server, untranslated.
@@ -764,6 +840,10 @@ private object TvPlayerMetric {
     val meta = TvTheme.small
     val time = 13.sp
     val previewTime = 15.sp
+    /** The "2×" pill of the OK hold: the phone's capsule, one step larger for three meters. */
+    val holdIcon = 14.dp
+    val holdSide = 14.dp
+    val holdTop = 7.dp
     val barReason = Color.White.copy(alpha = 0.25f)
     val titleSpacing = 5.dp
     val button = 44.dp
@@ -1260,3 +1340,14 @@ private fun TvSubtitleSearch(vm: SubtitleSearchVm, added: (Long?) -> Unit) {
         }
     }
 }
+
+/**
+ * The 10-foot player header of a numbered episode: the core's season and episode line (catalog key `S%lld · F%lld`, "S1 · E4" in
+ * English, "S1 · F4" in German) and the episode's own name. It was once built by hand with a literal German "F" and the core's
+ * context line (which already says season and episode) behind it: "S1 · F4 · S1 • E4 • Name".
+ */
+internal fun tvEpisodeMeta(season: Int, episode: Int, name: String): String = tvEpisodeMetaLine(translated("S%lld · F%lld", season, episode), name)
+
+/** The joining part of [tvEpisodeMeta], apart from the texts table (it needs an Android context, a plain unit test has none). */
+internal fun tvEpisodeMetaLine(seasonEpisode: String, name: String): String =
+    listOf(seasonEpisode, name).filter { it.isNotEmpty() }.joinToString(" · ")

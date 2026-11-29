@@ -503,6 +503,10 @@ fn text_block_height(cx: &Cx, m: &Metrics) -> f32 {
 /// The Mac progress bar of a poster: 4 pt flush at the bottom inside the picture's rounded mask, so the lower corners
 /// follow the rounding (`MacComponents.swift:373`). `share` 0...1.
 pub(crate) fn progress_bar(width: f32, corner: f32, share: f32) -> Node {
+    // Settings > "Fortschritt auf Kacheln" off: no bar anywhere (the one place every tile draws it, like `TileProgress`).
+    if !crate::live::progress_on_tiles() {
+        return Node::spacer().frame(Some(0.0), Some(0.0), Alignment::BOTTOM_LEADING);
+    }
     let share = share.clamp(0.0, 1.0);
     let strip = |w: f32, color: Color| {
         // A rounded rectangle tall enough for the smoothed corner (two corner zones, a shorter one would count as a
@@ -538,6 +542,7 @@ fn tile_node(
     tile: &Tile,
     landscape: bool,
     continue_rail: bool,
+    leaving: bool,
     key: &str,
 ) -> Node {
     let size = if landscape { m.landscape } else { m.poster };
@@ -565,7 +570,12 @@ fn tile_node(
                 .frame(Some(size.w), Some(size.h), Alignment::CENTER);
             back.overlay(
                 remote_node(
-                    hub.slot(tile.image.as_ref(), size.w, size.h, Priority::Visible),
+                    // The rows of the account that is being left show what is in memory and ask for nothing.
+                    if leaving {
+                        hub.slot_quiet(tile.image.as_ref(), size.w, size.h, Priority::Visible)
+                    } else {
+                        hub.slot(tile.image.as_ref(), size.w, size.h, Priority::Visible)
+                    },
                     size.w,
                     size.h,
                     m.corner,
@@ -673,7 +683,7 @@ fn tile_node(
         // Right click opens the menu (the touch long press stays); the focus ring sits on the picture above.
         n = n
             .on_secondary(Action::from(format!("{menu}:{}", tile.id).as_str()))
-            .on_hover_rest(Action::from(format!("rest:{}", tile.id).as_str()));
+            .on_hover_rest(Action::from(format!("rest:{}", tile.row_key).as_str()));
     }
     n
 }
@@ -752,6 +762,7 @@ fn rail_node(
     rails: &Arc<RailsPart>,
     index: usize,
     hover: &Option<(String, bool, bool)>,
+    leaving: bool,
 ) -> Node {
     let rail: &Rail = &rails.rails[index];
     let landscape = rail
@@ -798,6 +809,7 @@ fn rail_node(
                 &t,
                 landscape,
                 continue_rail,
+                leaving,
                 &tile_key(&rail.id, i),
             ),
             None => Node::fixed(slot.w, slot.h),
@@ -2520,7 +2532,17 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
     let mut rails: Vec<Node> = (0..p.rails.rails.len())
         .map(|i| {
             stagger_row(
-                rail_node(cx, &m, form, pad, ctx, &p.rails, i, &p.rail_hover),
+                rail_node(
+                    cx,
+                    &m,
+                    form,
+                    pad,
+                    ctx,
+                    &p.rails,
+                    i,
+                    &p.rail_hover,
+                    p.rails_out,
+                ),
                 i,
                 p.stagger,
                 p.rails_out,
@@ -2537,6 +2559,7 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
             lk: crate::detail_screen::look(env),
             art: &ctx.seerr_art,
             icons: &ctx.icons,
+            mood: (false, None),
         };
         let page_w = env.size.w
             - if form == Form::Desktop {
@@ -3256,7 +3279,7 @@ impl HomeScreen {
             let key = |id: &str| {
                 Action::from(format!("{}:{id}", if cw { "cmenu" } else { "menu" }).as_str())
             };
-            if let Some(t) = r.tiles.iter().find(|t| *a == key(&t.id)) {
+            if let Some(t) = r.tiles.iter().find(|t| *a == key(&t.row_key)) {
                 return Some((t.clone(), cw));
             }
             if let Some(at) = r.ids.iter().position(|id| *a == key(id))
@@ -3624,7 +3647,7 @@ impl HomeScreen {
                     .rails
                     .iter()
                     .flat_map(|r| r.tiles.iter())
-                    .find(|t| *a == Action::from(format!("rest:{}", t.id).as_str()))
+                    .find(|t| *a == Action::from(format!("rest:{}", t.row_key).as_str()))
             {
                 // The Mac's `TileWrapper`: after 150 ms of rest the title behind the tile is fetched ahead.
                 self.rested.push(t.id.clone());
@@ -3659,7 +3682,7 @@ impl HomeScreen {
                             if action == Action::from(format!("resume:{}", t.id).as_str()) {
                                 self.resumed.push(t.id.clone());
                             }
-                        } else if action == Action::from(format!("tile:{}", t.id).as_str()) {
+                        } else if action == Action::from(format!("tile:{}", t.row_key).as_str()) {
                             self.opened.push(t.id.clone());
                         }
                     }
@@ -4082,6 +4105,7 @@ mod no_demo_art_tests {
         let m = metrics(Form::Desktop, false);
         let tile = Tile {
             id: "t1".into(),
+            row_key: "t1".into(),
             title: "Ohne Bild".into(),
             subtitle: None,
             progress: None,
@@ -4101,6 +4125,7 @@ mod no_demo_art_tests {
                 &icons,
                 &tile,
                 landscape,
+                false,
                 false,
                 "k",
             );

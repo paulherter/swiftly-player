@@ -21,6 +21,7 @@ pub mod list;
 pub mod load_selection;
 pub mod machine;
 pub mod manager;
+pub mod orphans;
 pub mod rules;
 pub mod size_text;
 pub mod state;
@@ -34,8 +35,9 @@ pub use load_selection::{CheckboxState, LoadSelection};
 pub use machine::{ItemEvent, ItemPhase, Network, PausedBy, QueuePhase};
 pub use manager::{
     DownloadManagerState, Effect, FileKind, Intent, NetworkInfo, REASON_NO_ADDRESS,
-    REASON_NOT_ENOUGH_SPACE, REASON_NOT_STORED, Report, RunningTransfer,
+    REASON_NOT_ENOUGH_SPACE, REASON_NOT_STORED, RETRY_DELAYS, Report, RunningTransfer,
 };
+pub use orphans::{FolderFile, OrphanFile, Orphans, find_orphans};
 pub use rules::{
     DownloadRules, FootSpace, NetworkVerdict, PADDING, POINT_OFF, ProgressEstimator, ProgressSync,
     SpaceInfo, SyncEvent, SyncRefused, WATCHED_OFF,

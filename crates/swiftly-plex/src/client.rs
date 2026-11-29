@@ -124,8 +124,20 @@ struct State {
     preview_cache: Option<(String, Option<Arc<PlexBif>>)>,
     /// The kind (`collection`, `show`, ...) the server named for an id.
     parent_kinds: HashMap<String, String>,
+    /// `ratingKey` -> `plex://` guid of titles a list showed, so a detail page can ask plex.tv for the
+    /// heart at the same time as it asks the server (see `detail`).
+    guids: HashMap<String, String>,
     switching: Option<Switching>,
 }
+
+/// What the Merkliste loads resolved: (library, `plex://` guid) -> ratingKey on this server, `None` for a title the
+/// library does not have. Kept for the session so a filter change resolves nothing again, and so a list knows which
+/// of its titles are on the watchlist. The window builds one client per page (Merkliste, Filme, ...): the host hands
+/// every client of one account the same memory ([`PlexClient::with_memory`]); a Merken clears it for all of them.
+#[derive(Clone, Default)]
+pub struct WatchlistMemory(Resolved);
+
+type Resolved = Arc<Mutex<HashMap<(String, String), Option<String>>>>;
 
 /// A Plex Media Server client over any [`HttpTransport`].
 pub struct PlexClient<T: HttpTransport> {
@@ -137,8 +149,11 @@ pub struct PlexClient<T: HttpTransport> {
     pub session_id: String,
     route: Mutex<Route>,
     state: Mutex<State>,
+    /// Shared by the clients of one account, see [`WatchlistMemory`].
+    resolved: Resolved,
     resolver: Option<Resolver>,
-    sleep: Option<Sleep>,
+    pub(crate) providers: crate::watchlist::Providers,
+    pub(crate) sleep: Option<Sleep>,
     log: Option<LogSink>,
     pub(crate) mapper: PlexMapper,
 }
@@ -147,7 +162,7 @@ fn lock<V>(m: &Mutex<V>) -> MutexGuard<'_, V> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl<T: HttpTransport> PlexClient<T> {
+impl<T: HttpTransport + 'static> PlexClient<T> {
     /// **How long a stored address may stay silent before the others are tried** (:~185). The
     /// address a stored account comes back with is the one from the last launch; on another
     /// network it hangs until the request gives up. After this the addresses are looked up
@@ -160,12 +175,14 @@ impl<T: HttpTransport> PlexClient<T> {
             transport,
             identity,
             session_id: random_uuid().to_uppercase(),
+            resolved: Resolved::default(),
             route: Mutex::new(Route {
                 base,
                 token: token.into(),
             }),
             state: Mutex::new(State::default()),
             resolver: None,
+            providers: crate::watchlist::Providers::default(),
             sleep: None,
             log: None,
             mapper: PlexMapper::new(),
@@ -207,6 +224,13 @@ impl<T: HttpTransport> PlexClient<T> {
         self
     }
 
+    /// Shares what the Merkliste loads resolved with the other clients of the account.
+    #[must_use]
+    pub fn with_memory(mut self, memory: &WatchlistMemory) -> Self {
+        self.resolved = Arc::clone(&memory.0);
+        self
+    }
+
     /// Where the client writes its log lines (`LogRing`).
     #[must_use]
     pub fn with_log(mut self, log: LogSink) -> Self {
@@ -235,6 +259,15 @@ impl<T: HttpTransport> PlexClient<T> {
     /// The address in use. Changes when the client switches.
     pub fn base_url(&self) -> Url {
         lock(&self.route).base.clone()
+    }
+
+    /// The plex.tv token of the profile (the Watchlist is an account thing, not a server one).
+    pub(crate) fn account_token(&self) -> Option<String> {
+        lock(&self.state)
+            .details
+            .as_ref()
+            .map(|d| d.account_token.clone())
+            .filter(|t| !t.is_empty())
     }
 
     /// The token in use.
@@ -544,13 +577,16 @@ impl<T: HttpTransport> PlexClient<T> {
     }
 
     pub(crate) fn items_of(&self, listing: &PlexListing) -> Vec<Item> {
-        swiftly_model::switches::without_hollow_series(
+        self.remember_guids(&listing.metadata);
+        let mut items = swiftly_model::switches::without_hollow_series(
             listing
                 .metadata
                 .iter()
                 .map(|m| self.mapper.item(m))
                 .collect(),
-        )
+        );
+        self.mark_known_hearts(&mut items);
+        items
     }
 
     // MARK: Server
@@ -613,6 +649,18 @@ impl<T: HttpTransport> PlexClient<T> {
         start: i64,
         size: i64,
     ) -> Result<PlexPage, PlexError> {
+        if filter == LibraryFilter::Watchlist {
+            return self
+                .watchlist_list(
+                    section,
+                    type_,
+                    Self::sort_value(sort),
+                    genre_id,
+                    start,
+                    size,
+                )
+                .await;
+        }
         let sort_value = Self::sort_value(sort);
         let mut query: Vec<(&str, String)> = vec![("sort", sort_value.to_string())];
         if let Some(number) = type_.and_then(PlexMapper::plex_type_number) {
@@ -621,8 +669,8 @@ impl<T: HttpTransport> PlexClient<T> {
         match filter {
             LibraryFilter::Begun => query.push(("inProgress", "1".into())),
             LibraryFilter::Unwatched => query.push(("unwatched", "1".into())),
-            // A favourite is a rating of 9 or more (hearts are written as 10).
-            LibraryFilter::Watchlist => query.push(("userRating>>", "9".into())),
+            // Merken is the account's Plex Watchlist: answered from plex.tv, below.
+            LibraryFilter::Watchlist => {}
             LibraryFilter::All => {}
         }
         if let Some(g) = genre_id {
@@ -740,21 +788,31 @@ impl<T: HttpTransport> PlexClient<T> {
 
     /// `GET /library/metadata/{id}` with markers and chapters (:457).
     pub async fn detail(&self, rating_key: &str) -> Result<PlexDetail, PlexError> {
-        let answer = self
-            .listing(
-                &format!("/library/metadata/{rating_key}"),
-                &[("includeChapters", "1"), ("includeMarkers", "1")],
-                None,
-                None,
-            )
-            .await?;
-        let metadata = answer
+        let path = format!("/library/metadata/{rating_key}");
+        let ask = self.listing(
+            &path,
+            &[("includeChapters", "1"), ("includeMarkers", "1")],
+            None,
+            None,
+        );
+        // A title a list already showed has its guid: plex.tv is asked for the heart while the
+        // server answers, so the page does not wait for the two one after the other.
+        let (answer, early) = match self.cached_guid(rating_key) {
+            Some(guid) => {
+                let (answer, on) = futures_util::future::join(ask, self.heart_of(&guid)).await;
+                (answer, Some(on))
+            }
+            None => (ask.await, None),
+        };
+        let metadata = answer?
             .metadata
             .into_iter()
             .next()
             .ok_or(ErrorKind::NoPlayableSource)?;
+        let mut item = self.mapper.item(&metadata);
+        self.mark_watchlisted(&mut item, &metadata, early).await;
         Ok(PlexDetail {
-            item: self.mapper.item(&metadata),
+            item,
             segments: self.mapper.segments(&metadata.markers, metadata.duration),
             chapters: self.mapper.chapters(&metadata.chapters),
             metadata,
@@ -917,20 +975,6 @@ impl<T: HttpTransport> PlexClient<T> {
             &[
                 ("key".into(), rating_key.into()),
                 ("identifier".into(), "com.plexapp.plugins.library".into()),
-            ],
-        )
-        .await
-    }
-
-    /// A favourite is a rating of 10; taking it away removes the rating (`-1`) (:534).
-    pub async fn set_favorite(&self, rating_key: &str, favorite: bool) -> Result<(), PlexError> {
-        self.command(
-            Method::Put,
-            "/:/rate",
-            &[
-                ("key".into(), rating_key.into()),
-                ("identifier".into(), "com.plexapp.plugins.library".into()),
-                ("rating".into(), if favorite { "10" } else { "-1" }.into()),
             ],
         )
         .await
@@ -1206,6 +1250,53 @@ impl<T: HttpTransport> PlexClient<T> {
     /// The address of the notifications socket for the current server address and token.
     pub fn notifications_url(&self) -> Option<Url> {
         crate::notifications::socket_url(&self.base_url(), &self.access_token())
+    }
+
+    pub(crate) fn remember_guids(&self, metadata: &[PlexMetadata]) {
+        let mut state = lock(&self.state);
+        for m in metadata {
+            if let Some(guid) = m.plex_guid.as_ref().filter(|g| Self::watchlistable(g)) {
+                state.guids.insert(m.rating_key.clone(), guid.clone());
+            }
+        }
+    }
+
+    pub(crate) fn resolved_key(&self, section: &str, guid: &str) -> Option<Option<String>> {
+        lock(&self.resolved)
+            .get(&(section.to_string(), guid.to_string()))
+            .cloned()
+    }
+
+    pub(crate) fn remember_resolved(&self, section: &str, guid: &str, key: Option<String>) {
+        lock(&self.resolved).insert((section.to_string(), guid.to_string()), key);
+    }
+
+    /// The watchlist changed (add or remove): look every title up again.
+    pub(crate) fn forget_resolved(&self) {
+        lock(&self.resolved).clear();
+    }
+
+    /// The titles this session already resolved for the Merkliste (guid -> ratingKey, kept by the watchlist loads) are
+    /// on the watchlist: a list item among them is remembered. No request; unknown titles stay as they are.
+    pub(crate) fn mark_known_hearts(&self, items: &mut [Item]) {
+        let resolved = lock(&self.resolved);
+        if resolved.is_empty() {
+            return;
+        }
+        for item in items.iter_mut() {
+            let known = resolved
+                .values()
+                .any(|k| k.as_deref() == Some(item.id.as_str()));
+            if known {
+                item.user_data
+                    .get_or_insert_with(Default::default)
+                    .is_favorite = Some(true);
+            }
+        }
+    }
+
+    pub(crate) fn cached_guid(&self, rating_key: &str) -> Option<String> {
+        lock(&self.state).guids.get(rating_key).cloned()
     }
 
     pub(crate) fn kind_cache_get(&self, id: &str) -> Option<String> {

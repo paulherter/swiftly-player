@@ -327,6 +327,55 @@ pub fn set_fullscreen(window: &Window, on: bool) {
     }
 }
 
+/// What the window does about the player, in ONE place: the window state from before the player is the state to return to
+/// when the player closes, whichever way it closes (Close button, Esc, Back, end of the film, an error, a replaced player).
+/// The player's own fullscreen button only toggles the window; before this, nothing gave it back, so the whole app stayed
+/// fullscreen over the taskbar after the player was gone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayerWindow {
+    /// No player is open.
+    #[default]
+    NoPlayer,
+    /// A player is open.
+    Open {
+        /// The window was already fullscreen when the player opened.
+        was_fullscreen: bool,
+    },
+}
+
+/// What the window must do after a frame's look at the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// Leave the window as it is.
+    Nothing,
+    /// Leave fullscreen: it was the player that put the window there.
+    LeaveFullscreen,
+}
+
+impl PlayerWindow {
+    /// The next state and what to do, from what this frame shows: the player open or not, the window fullscreen or not.
+    pub fn step(self, player_open: bool, fullscreen: bool) -> (Self, Restore) {
+        match (self, player_open) {
+            (Self::NoPlayer, true) => (
+                Self::Open {
+                    was_fullscreen: fullscreen,
+                },
+                Restore::Nothing,
+            ),
+            // Closed: give the window back unless the viewer already had it fullscreen before the player.
+            (Self::Open { was_fullscreen }, false) => (
+                Self::NoPlayer,
+                if fullscreen && !was_fullscreen {
+                    Restore::LeaveFullscreen
+                } else {
+                    Restore::Nothing
+                },
+            ),
+            (state, _) => (state, Restore::Nothing),
+        }
+    }
+}
+
 /// Carries out an action. Returns whether it was used (a redraw is due).
 pub fn apply(action: Action, window: &Window, shell: &mut Shell, now: f64) -> bool {
     match action {
@@ -857,5 +906,92 @@ mod tests {
     fn the_minimum_size_and_theme_are_fixed() {
         assert_eq!(MIN_SIZE, (900.0, 560.0));
         assert_eq!(THEME, Theme::Dark);
+    }
+
+    /// Runs the frames of a session through the state machine and returns the window's fullscreen state after each,
+    /// the way `app.rs` does: a `Restore::LeaveFullscreen` leaves fullscreen.
+    fn run_frames(start_full: bool, frames: &[(bool, Option<bool>)]) -> Vec<bool> {
+        let (mut st, mut full) = (PlayerWindow::default(), start_full);
+        let mut out = Vec::new();
+        for &(open, set_full) in frames {
+            if let Some(f) = set_full {
+                full = f; // the player's button, F11 or Esc changed the window
+            }
+            let (next, restore) = st.step(open, full);
+            st = next;
+            if restore == Restore::LeaveFullscreen {
+                full = false;
+            }
+            out.push(full);
+        }
+        out
+    }
+
+    #[test]
+    fn a_player_that_went_fullscreen_gives_the_window_back_when_it_closes() {
+        // windowed -> player opens -> fullscreen button -> player closes: windowed again
+        let after = run_frames(
+            false,
+            &[
+                (false, None),
+                (true, None),
+                (true, Some(true)),
+                (false, None),
+            ],
+        );
+        assert_eq!(after, vec![false, false, true, false]);
+        // and one frame later still windowed (no flip back)
+        let after = run_frames(
+            false,
+            &[
+                (true, None),
+                (true, Some(true)),
+                (false, None),
+                (false, None),
+            ],
+        );
+        assert_eq!(after, vec![false, true, false, false]);
+    }
+
+    #[test]
+    fn a_window_that_was_fullscreen_before_the_player_stays_fullscreen() {
+        let after = run_frames(true, &[(false, None), (true, None), (false, None)]);
+        assert_eq!(after, vec![true, true, true]);
+    }
+
+    #[test]
+    fn leaving_fullscreen_in_the_player_then_closing_changes_nothing() {
+        let after = run_frames(
+            false,
+            &[
+                (true, None),
+                (true, Some(true)),
+                (true, Some(false)),
+                (false, None),
+            ],
+        );
+        assert_eq!(after, vec![false, true, false, false]);
+    }
+
+    #[test]
+    fn a_fullscreen_chosen_without_a_player_is_never_taken_back() {
+        let after = run_frames(false, &[(false, None), (false, Some(true)), (false, None)]);
+        assert_eq!(after, vec![false, true, true]);
+    }
+
+    #[test]
+    fn every_close_path_is_the_same_edge_even_when_one_player_replaces_another() {
+        // player A opens, fullscreen, A closes and B opens in one frame (autoplay chain): the window stays as the
+        // viewer has it while a player is open, and B's close brings it back.
+        let after = run_frames(
+            false,
+            &[
+                (true, None),
+                (true, Some(true)),
+                (true, None),
+                (false, None),
+            ],
+        );
+        assert_eq!(after, vec![false, true, true, false]);
     }
 }

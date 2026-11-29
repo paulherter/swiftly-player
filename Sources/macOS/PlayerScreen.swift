@@ -10,9 +10,9 @@ import SwiftUI
 /// adapted to mouse, keyboard and window:
 /// - Controls appear when the pointer moves, not on tap.
 /// - Seeking uses the arrow keys instead of double-tap zones.
-/// - Instead of Picture in Picture there is a small window (`WindowHolder`).
-///   This is not a choice: VLC does not expose an `AVSampleBufferDisplayLayer`
-///   on macOS.
+/// - Picture in Picture is the system window (right-click on the picture, or the "Wiedergabe" menu);
+///   the engine hands its layer over (`AetherPlayerEngine.rebuildPiP`). Besides it there is a
+///   small window (`WindowHolder`), the same window made smaller.
 /// - A dedicated full-screen button, because a window has full screen and a
 ///   phone does not.
 struct PlayerScreen: View {
@@ -64,6 +64,9 @@ struct PlayerScreen: View {
     /// The next plan comes from a quality choice; used for the hint.
     @State private var qualitySwitched = false
     @State private var area: VLCPlayerView?
+    /// The system's Picture in Picture window: whether this file can go into it, and whether it is out now.
+    @State private var pipPossible = false
+    @State private var pipActive = false
     /// Counts only while the badge is on; see `TechBadge`.
     @AppStorage("technikschild") private var techBadge = false
     @State private var playValues: PlayValues?
@@ -101,8 +104,6 @@ struct PlayerScreen: View {
     @State private var seasonPicker = SeasonPicker()
     /// The season list: a second box over the Folgen box (its own session, as on iPhone).
     @State private var seasonMenu = PlayerMenuSession()
-    /// "Ende dieser Folge" sets the timer itself; the sleep minutes going to nil must not cancel it.
-    @State private var sleepSkipCancel = false
     /// Where the pointer was last. Without this comparison every redraw resets the
     /// timer, and the loop redraws every 500 ms, so the timer would never expire.
     @State private var pointerLast: CGPoint?
@@ -125,6 +126,13 @@ struct PlayerScreen: View {
     /// catches up.
     @State private var jumpDisplay: (bearing: Int, seconds: Int)?
     @State private var jumpTick = 0
+    /// **Hold on the picture** (as on iPhone): while the primary button stays down for about half a second without the
+    /// pointer moving, the engine runs at 2x and the "2×" label shows; on release it returns to the chosen speed
+    /// (`VLCPlayerView.holdBoost`, which never touches the chosen speed itself). One state for the whole gesture;
+    /// `holdPressing` is the button (it falls back by itself when the gesture ends or is cancelled).
+    @State private var pictureHold = PictureHold.idle
+    @GestureState private var holdPressing = false
+    @State private var holdEnded: Date?
     /// **Hide the video surface first when closing.**
     ///
     /// On the Mac the video output is a `VLCOpenGLVideoView`. An OpenGL view draws
@@ -143,8 +151,6 @@ struct PlayerScreen: View {
     /// alternating between forward and back seeks.
     @State private var tickBack = 0
     @State private var tickPre = 0
-    @State private var sleepMinutes: Int?
-    @State private var sleepTask: Task<Void, Never>?
     @State private var sinceStart = Date()
     @State private var controlsPresent = true
     /// The picture is currently being handed off as a card to another device.
@@ -236,6 +242,12 @@ struct PlayerScreen: View {
 
     /// The picture, the controls and their animations; `screen` adds the window, input and lifecycle handlers.
     /// Two properties, not one: as a single ~460-line expression the type checker gave up.
+    /// Into the system window, or back. Does nothing while the engine says it cannot (the item is greyed out then).
+    private func pictureInPictureToggle() {
+        guard let area else { return }
+        if pipActive { area.stopPiP() } else if area.isPiPPossible { area.startPiP() }
+    }
+
     private var stage: some View {
         ZStack {
             Color.black
@@ -248,6 +260,8 @@ struct PlayerScreen: View {
                          softwareDecoder: beginning.plan.softwareDecoder,
                          tracks: trackRequest(title, beginning.plan)) { new in
                 area = new
+                new.onPiPAvailable = { pipPossible = $0 }
+                new.onPiPStateChanged = { pipActive = $0 }
                 new.volumeSet(Int((volume * 100).rounded()))
                 // The button follows VLC's own report, not the tick and not the click; see
                 // `runsDisplay`. The server is told at the same moment. `model` is
@@ -308,11 +322,32 @@ struct PlayerScreen: View {
             )
             // **A click on the picture** deliberately brings up the controls, which also
             // dismisses a running "Next episode" card, unlike pointer movement.
-            .simultaneousGesture(TapGesture().onEnded { controlsShow() })
+            .simultaneousGesture(TapGesture().onEnded { if !tapIsHoldRelease { controlsShow() } })
+            // Any click or touch on the player is someone being there: the core's chain of automatic episodes starts again.
+            .simultaneousGesture(DragGesture(minimumDistance: 0).onEnded { _ in area?.corePresent() })
+            // The Mac going to sleep is the screen lost: no episode starts by itself until someone is back.
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+                area?.coreScreenLost()
+            }
+            // **Press and hold on the picture: 2x while the button stays down.** The pointer moving more than a few
+            // points before the half second cancels it (a drag is not a hold). Simultaneous, so the clicks keep working.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($holdPressing) { _, state, _ in state = true }
+                    .onChanged { value in
+                        if hypot(value.translation.width, value.translation.height) > Self.holdSlop { holdMoved() }
+                    }
+            )
             // **Double-click on the picture: full screen** (as in QuickTime, IINA, VLC). A
             // single click only shows the controls and toggles nothing, so it harmlessly
             // runs twice during a double-click.
-            .simultaneousGesture(TapGesture(count: 2).onEnded { holder.fullscreenToggle() })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if !tapIsHoldRelease { holder.fullscreenToggle() } })
+            // **Right-click on the picture: "Bild im Bild"** (as in Safari). Greyed out while the engine
+            // cannot hand this file to the system window.
+            .contextMenu {
+                Button(pipActive ? "Bild im Bild beenden" : "Bild im Bild") { pictureInPictureToggle() }
+                    .disabled(!pipActive && !pipPossible)
+            }
 
             // **Opaque**, not just a spinner. Previously a transparent `Loader()` was used
             // and the video played visibly underneath: VLC could be seen starting at the
@@ -340,6 +375,17 @@ struct PlayerScreen: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
+
+            // The hold's label, under the top row so it covers neither the title nor the buttons.
+            VStack {
+                if pictureHold.boosting { HoldPill().transition(.opacity) }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, mass.iconTop + mass.button + 8)
+            .animation(Motion.select, value: pictureHold.boosting)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             // **What happens in the group, briefly at the top**, so nobody wonders why the
             // film is paused.
@@ -577,16 +623,85 @@ struct PlayerScreen: View {
         }
     }
 
+    // MARK: Hold on the picture
+
+    /// How long the button must stay down, and how far the pointer may wander meanwhile (points).
+    private static let holdAfter: Duration = .milliseconds(500)
+    private static let holdSlop: CGFloat = 4
+
+    /// Whatever takes the picture away from the pointer: a layer, a menu, a card, a title switch, a start that has not
+    /// finished or failed.
+    private var holdBlocked: Bool {
+        openLayer != nil || menu.isOpen || seasonMenu.isOpen || cardsSwitch != nil || switches || startFailed
+            || !screenDistance
+    }
+
+    /// The release of a hold (or the second half of a click that began as one) is not a click: it would show the controls,
+    /// and as the first click of a pair it would toggle full screen. Both clicks of that pair fall inside the window.
+    private var tapIsHoldRelease: Bool {
+        pictureHold.boosting || (holdEnded.map { Date().timeIntervalSince($0) < 0.7 } ?? false)
+    }
+
+    /// The button went down on the picture, or came up (or the gesture was cancelled).
+    private func holdPress(_ down: Bool) {
+        guard down else { holdEnd(); return }
+        guard case .idle = pictureHold else { return }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: Self.holdAfter)
+            guard !Task.isCancelled else { return }
+            holdStart()
+        }
+        pictureHold = .waiting(timer)
+    }
+
+    private func holdMoved() {
+        guard case .waiting(let timer) = pictureHold else { return }
+        timer.cancel()
+        pictureHold = .idle
+    }
+
+    private func holdStart() {
+        guard case .waiting = pictureHold else { return }
+        pictureHold = .idle
+        // One line per hold: it started (the engine writes it), or which guard refused it.
+        if holdBlocked {
+            AppLog.writeOut("[Player] Halten: abgelehnt, gesperrt (layer=\(openLayer != nil) menu=\(menu.isOpen) season=\(seasonMenu.isOpen) card=\(cardsSwitch != nil) switch=\(switches) failed=\(startFailed) start=\(!screenDistance))")
+            return
+        }
+        guard NSApp.isActive, holder.window?.isKeyWindow == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, Fenster nicht aktiv")
+            return
+        }
+        guard area?.isPlaying == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, spielt nicht")
+            return
+        }
+        guard area?.holdBoost(true) == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, Engine")
+            return
+        }
+        pictureHold = .boosting
+    }
+
+    private func holdEnd() {
+        switch pictureHold {
+        case .idle: break
+        case .waiting(let timer): timer.cancel(); pictureHold = .idle
+        case .boosting:
+            pictureHold = .idle
+            holdEnded = Date()
+            area?.holdBoost(false)
+        }
+    }
+
     private var screen: some View {
         framed
         .onChange(of: state.running) { _, new in
             fillSet()
             if runsDisplay == new { runsDisplay = nil }
         }
-        .onChange(of: sleepMinutes) {
-            if sleepSkipCancel { sleepSkipCancel = false; return }
-            sleepTimeSet(sleepMinutes)
-        }
+        .modifier(PictureHoldWatch(pressing: holdPressing, blocked: holdBlocked, running: runsNow, itemID: title.id,
+                                   window: { holder.window }, press: holdPress, end: holdEnd))
         // A method of its own: inline in this modifier chain the closures made the type checker give up.
         .task { await lookUpNextAndSections() }
         // Check once per title whether the server has thumbnails.
@@ -611,7 +726,6 @@ struct PlayerScreen: View {
         .onDisappear {
             HandoffStage.shared.playerDistance(title.id)
             idleTask?.cancel()
-            sleepTask?.cancel()
             holder.cleanUp()
             hub.handIn()
             model.remoteCommand = nil
@@ -660,6 +774,7 @@ struct PlayerScreen: View {
             guard openLayer == nil, let command = CommandPost.receiveMore(post) else { return }
             switch command {
             case .playTracks: openMenu(.tracks)
+            case .pictureInPicture: pictureInPictureToggle()
             default: break
             }
         }
@@ -944,14 +1059,9 @@ struct PlayerScreen: View {
         host.inputs = { menuInputs() }
         host.perform = { performMenu($0) }
         host.quality = { limit in qualitySelection?.select(limit.map(Int.init)) }
-        host.sleep = { sleepMinutes = $0.map(Int.init) }
-        host.sleepEndOfEpisode = {
-            let left = max(1, (state.duration - state.position) / Double(max(area?.tempo ?? 1, 0.1)))
-            if sleepMinutes != nil { sleepSkipCancel = true; sleepMinutes = nil }
-            sleepTimerStart(seconds: left)
-        }
         host.fill = { UserDefaults.standard.set($0, forKey: "bildfuellend") }
         host.afterPlayerAction = { pollCoreSwitch() }
+        host.sleepDeadlineMs = { area?.coreSleepDeadlineMs }
         return host
     }
 
@@ -964,7 +1074,7 @@ struct PlayerScreen: View {
             PlayerMenuHandoffDevice(id: $0.id, name: PlayTargets.name(of: $0), kind: .tv, detail: nil)
         }
         let seasons = seasonPicker.seasons.map { SwiftlyCore.SeasonRow(id: $0.id, name: $0.name, number: $0.indexNumber.map(Int64.init)) }
-        return PlayerMenusInputs(decimalSeparator: Locale.current.decimalSeparator ?? ".",
+        return PlayerMenusInputs(language: AppCore.language,
                                  techBadge: UserDefaults.standard.bool(forKey: "technikschild"), group: group,
                                  look: model.subtitleLook.info, seasons: seasons, shownSeason: seasonPicker.selected?.id,
                                  handoff: menu.handoffBusy.map { .handing(devices: devices, busy: $0) } ?? .devices(devices: devices), airplay: false)
@@ -1070,7 +1180,7 @@ struct PlayerScreen: View {
                                      size: mass.meta)
                     } else if let metaText { Text(verbatim: metaText) }
                     if !plan.isLossless {
-                        Label(plan.method.rawValue, systemImage: "exclamationmark.triangle.fill")
+                        Label(plan.method.rawValue, icon: "exclamationmark.triangle.fill")
                             .foregroundStyle(Theme.warning)
                     }
                 }
@@ -1128,7 +1238,7 @@ struct PlayerScreen: View {
         case .tracks:
             TracksLayer(area: area, mass: mass, close: layerClose)
         case .settings:
-            SettingLayer(area: area, mass: mass, sleepMinutes: $sleepMinutes,
+            SettingLayer(area: area, mass: mass, sleepMinutes: area?.coreSleepMinutes.map(Int.init), sleepDeadlineMs: area?.coreSleepDeadlineMs, onSleep: { area?.coreSleep($0) },
                               quality: qualitySelection,
                               gemeinsam: inGroup ? gemeinsam : nil,
                               groupLeave: { finish() },
@@ -1218,24 +1328,7 @@ struct PlayerScreen: View {
 
     // MARK: Actions
 
-    /// When time runs out, playback is paused and the reason is given, not silently
-    /// stopped. Same as the iPhone version.
-    private func sleepTimeSet(_ minutes: Int?) {
-        sleepTask?.cancel()
-        guard let minutes else { return }
-        sleepTimerStart(seconds: Double(minutes * 60))
-    }
 
-    private func sleepTimerStart(seconds: Double) {
-        sleepTask?.cancel()
-        sleepTask = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            area?.pause()
-            controlsShow()
-            notify(String(localized: "Schlafzeit abgelaufen."))
-        }
-    }
 
     /// Click on the speaker and key M: mute, and a second time restore the previous
     /// value.
@@ -2246,6 +2339,7 @@ struct JumpButton: View {
         .onHover { hovers = $0 }
         .animation(Theme.timeFloat, value: hovers)
         .accessibilityLabel(Text(label))
+        .accessibilityIdentifier("control-\(symbol)")
     }
 }
 
@@ -2287,7 +2381,7 @@ private struct TimeRow: View {
     /// On release: where to seek.
     let vault: (Double) -> Void
 
-    /// **Remaining time, or the end time** when Settings → Playback → "Endzeit im Player"
+    /// **Remaining time, or the end time** when Settings → Playback → Endzeit im Player
     /// is on (``PlayerEndTime``, off by default). Plain text, no second line.
     @AppStorage(PlayerEndTime.key) private var asEnd = PlayerEndTime.standard
 
@@ -2816,5 +2910,43 @@ private extension Double {
     func rounded(toPlaces set: Int) -> Double {
         let f = pow(10.0, Double(set))
         return (self * f).rounded() / f
+    }
+}
+
+
+// MARK: - Hold on the picture
+
+/// The state of a press on the picture: nothing, waiting for the half second, or the engine running at 2x.
+private enum PictureHold {
+    case idle
+    case waiting(Task<Void, Never>)
+    case boosting
+
+    var boosting: Bool { if case .boosting = self { true } else { false } }
+}
+
+/// Starts and ends the hold from outside the screen's big body (which the compiler cannot type-check with more modifiers).
+/// The hold ends with whatever takes the picture away from the pointer: a pause, a layer or menu, another title, the window
+/// losing key, the app resigning active, leaving the screen.
+private struct PictureHoldWatch: ViewModifier {
+    let pressing: Bool
+    let blocked: Bool
+    let running: Bool
+    let itemID: String
+    let window: () -> NSWindow?
+    let press: (Bool) -> Void
+    let end: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: pressing) { _, down in press(down) }
+            .onChange(of: blocked) { _, now in if now { end() } }
+            .onChange(of: running) { _, now in if !now { end() } }
+            .onChange(of: itemID) { _, _ in end() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in end() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+                if let own = window(), note.object as? NSWindow === own { end() }
+            }
+            .onDisappear(perform: end)
     }
 }

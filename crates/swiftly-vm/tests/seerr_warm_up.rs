@@ -151,8 +151,45 @@ fn a_warm_up_never_runs_twice_at_the_same_time() {
     let (a, b) = run(async { futures_util::future::join(h.warm_up(), h.warm_up()).await });
     assert!(a ^ b, "one ran, the other turned away: {a} {b}");
     assert_eq!(asked(&w, "auth/me"), 1, "the account was read once");
-    // Once it is over, the next start may warm again.
+    // Once it is over, a hub of the next start (nothing warmed on it) may warm again.
+    let next = world(ADMIN);
+    assert!(run(hub(&next, &stash, &log).warm_up()));
+}
+
+#[test]
+fn a_return_to_the_start_page_does_not_warm_up_again_while_the_stash_is_fresh() {
+    let (stash, log) = fresh();
+    let w = world(ADMIN);
+    let h = hub(&w, &stash, &log);
     assert!(run(h.warm_up()));
+    let calls = w.requests().len();
+    // Every return to Start asks again: nothing is read, nothing is waited for.
+    assert!(!run(h.warm_up()), "the second ask found the stash fresh");
+    assert!(!run(h.warm_up()));
+    assert_eq!(w.requests().len(), calls, "no call went out");
+    assert_eq!(asked(&w, "auth/me"), 1);
+}
+
+#[test]
+fn the_home_block_paints_from_the_stash_moments_after_it_was_read() {
+    let (stash, log) = fresh();
+    let w = world(ADMIN);
+    let h = hub(&w, &stash, &log);
+    let lists = SeerrListsScreen::new(Arc::clone(&h));
+    // The page read the block live; the warm-up that follows keeps it in the stash.
+    run(lists.load_home(Vec::new(), true, true, |_, _| async { None }));
+    assert!(run(h.warm_up()));
+    let calls = w.requests().len();
+    // Back on Start: a screen over the same connection paints the last answer with no call, even with a warm-up fresh.
+    let again = SeerrListsScreen::new(h.stale_twin());
+    assert!(run(again.restore_home(
+        Vec::new(),
+        true,
+        true,
+        |_, _| async { None }
+    )));
+    assert!(again.home().show);
+    assert_eq!(w.requests().len(), calls, "the paint went to Seerr");
 }
 
 #[test]

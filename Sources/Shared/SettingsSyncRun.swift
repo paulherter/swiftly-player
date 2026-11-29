@@ -139,7 +139,7 @@ final class SettingsSyncRun {
 
     /// When the Seerr connection last changed here, per server; see `SettingsSync.seerrStep`.
     private func seerrTimeKey(_ session: Session) -> String {
-        "seerrSyncZeit|" + session.serverIdentity
+        SeerrSlots.time(server: session.serverIdentity, user: session.userName)
     }
 
     private func seerrChanged() {
@@ -156,7 +156,7 @@ final class SettingsSyncRun {
     /// when it last changed here. Only while the Seerr model is on this server; otherwise neither,
     /// so the run can neither push nor take a connection for the wrong server.
     private func seerrState(session: Session) -> (json: String?, changed: Double?, onServer: Bool) {
-        guard let seerr = model?.seerr, seerr.server == session.serverIdentity else { return (nil, nil, false) }
+        guard let seerr = model?.seerr, seerr.server == session.serverIdentity, seerr.profile == session.userName else { return (nil, nil, false) }
         let json = seerr.access.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) }
         let ms = UserDefaults.standard.object(forKey: seerrTimeKey(session)) as? Double
         return (json, ms.map { $0 / 1000 }, true)
@@ -265,6 +265,13 @@ final class SettingsSyncRun {
     /// `SettingsSyncModel.runWithSeerr`; this only reads the device before and keeps the stamps after.
     private func runOnce(client: any DisplayPreferencesServer, session: Session, leaving pending: Pending? = nil) async {
         let leaving = pending != nil
+        // The change stamp belongs to the account that left: this account's first run starts without one, so the old
+        // account's values are not written into its server copy (the rule is the core's).
+        if !leaving, settingsSyncAccountSwitched(stored: UserDefaults.standard.string(forKey: Self.accountKey),
+                                                 account: session.accountKey) {
+            UserDefaults.standard.removeObject(forKey: Self.timeKey)
+        }
+        if !leaving { model?.scopeProfileSlots() }
         let localChanged = pending.map(\.changed) ?? self.localChanged
         lastRun = Date()
         #if DEBUG
@@ -306,7 +313,9 @@ final class SettingsSyncRun {
             guard !leaving else { return }
             // Changed here while the answer was on its way: that change must not be overwritten. The run
             // starts again; the device is newer then and goes out.
-            if (store.object(forKey: Self.timeKey) as? Double) != started { again = true; return }
+            let step = settingsSyncSettle(kind: .applied, changed: changed, started: started,
+                                          current: store.object(forKey: Self.timeKey) as? Double)
+            if !step.applyValues { again = step.again; return }
             apply(Self.values(of: remote), changed: Date(timeIntervalSince1970: changed))
             store.set(accountKey, forKey: Self.accountKey)
             AppLog.writeOut("[Abgleich] Einstellungen vom Server übernommen")
@@ -315,7 +324,11 @@ final class SettingsSyncRun {
                 AppLog.writeOut("[Abgleich] Einstellungen des alten Kontos geschrieben")
                 return
             }
-            store.set(changed * 1000, forKey: Self.timeKey)
+            // Changed here while the push was on its way: its stamp stays, and the next run sends it.
+            let step = settingsSyncSettle(kind: .pushed, changed: changed, started: started,
+                                          current: store.object(forKey: Self.timeKey) as? Double)
+            if let time = step.writeTime { store.set(time, forKey: Self.timeKey) }
+            if step.again { again = true }
             store.set(changed * 1000, forKey: Self.remoteKey)
             store.set(accountKey, forKey: Self.accountKey)
             AppLog.writeOut("[Abgleich] Einstellungen zum Server geschrieben")
@@ -371,6 +384,7 @@ extension AppModel {
             case ("startReihen", .list(let l)): startRails = StartRailsEpisode.applicable(stored: l)
             case ("startAus", .list(let l)): startOut = Set(l.compactMap(StartRail.init(rawValue:)))
             case ("startGenres", .list(let l)): startGenres = l
+            case ("bibliothekenAus", .list(let l)): store.set(l, forKey: "bibliothekenAus" + (session?.serverSuffix ?? "")); refreshLibrariesOff()
             case ("startBibliotheken", .json(let d)): startLibraries = StartLibraries.read(d)
             case ("seerrServer", .json(let d)): store.set(d, forKey: "seerrServer" + (session?.serverSuffix ?? ""))
             // The ones the views keep with `@AppStorage` (intro skip, remaining time as

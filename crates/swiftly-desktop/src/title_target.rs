@@ -55,6 +55,7 @@ mod tests {
     fn tile(id: &str, kind: &str, facts: TileFacts) -> Tile {
         Tile {
             id: id.into(),
+            row_key: id.into(),
             title: "Hafenlichter".into(),
             subtitle: None,
             progress: None,

@@ -19,6 +19,7 @@ pub fn load_core_switches<S: KeyValueStore>(settings: &Settings<S>) {
 /// "automatic" switch (it does its work once), then the core-owned switches. Idempotent; cheap.
 pub fn apply_stored_settings<S: KeyValueStore>(settings: &Settings<S>) {
     // A store that fails to write only skips the migration; the switches are read all the same.
+    let _ = settings.migrate_double_bar_keys();
     let _ = settings.migrate_subtitle_auto();
     load_core_switches(settings);
 }

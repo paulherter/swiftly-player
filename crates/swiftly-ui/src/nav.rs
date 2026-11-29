@@ -10,10 +10,11 @@
 //! Sources: measurements of the Apple screens (Mac push: easeInOut 0.45, page below -30 %, ground dim
 //! 28 %) and research notes on the interactive back swipe. The numbers are in [`tuning`].
 
+use crate::drive::{DrawDrive, Driven};
 use crate::env::{Env, Idiom};
 use crate::ui::{Phase, UiEvent};
 use crate::view::{Action, Edge, Key, Node, Paint};
-use swiftly_layout::{Alignment, EdgeInsets};
+use swiftly_layout::Alignment;
 use swiftly_motion::catalogue::Id;
 use swiftly_motion::{Blend, Spring, SpringAnim, scroll::project};
 use swiftly_render::{Color, ShadowStyle};
@@ -436,66 +437,180 @@ pub fn place(style: NavStyle, layers: &Layers, index: usize, width: f32) -> Page
     }
 }
 
+/// Which part of a page stack a node is, for [`NavDrive`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NavSlot {
+    /// Page `index`: slides sideways.
+    Page(usize),
+    /// The dim over page `index`.
+    Dim(usize),
+    /// The shadow on the left edge of page `index`.
+    Shadow(usize),
+    /// The gradient strip left of the top page.
+    Edge,
+}
+
+/// Where the pages of a stack are right now. The nodes of [`stack_view`] are laid out once; every frame they read their
+/// place from here at draw time, so a slide costs a repaint and not a rebuild of the pages (the dim, shadow and edge
+/// follow too). The owner of the [`Nav`] sets the layers before each frame.
+pub struct NavDrive {
+    layers: std::cell::Cell<Layers>,
+    style: std::cell::Cell<NavStyle>,
+    width: std::cell::Cell<f32>,
+}
+
+impl NavDrive {
+    /// A drive standing at `layers`.
+    pub fn new(style: NavStyle, layers: Layers) -> std::rc::Rc<NavDrive> {
+        std::rc::Rc::new(NavDrive {
+            layers: std::cell::Cell::new(layers),
+            style: std::cell::Cell::new(style),
+            width: std::cell::Cell::new(0.0),
+        })
+    }
+
+    /// Moves the pages to `layers`.
+    pub fn set(&self, layers: Layers) {
+        self.layers.set(layers);
+    }
+
+    /// Where the pages are.
+    pub fn layers(&self) -> Layers {
+        self.layers.get()
+    }
+
+    fn read(&self, slot: NavSlot) -> Driven {
+        let (style, layers, w) = (self.style.get(), self.layers.get(), self.width.get());
+        match slot {
+            NavSlot::Page(i) => {
+                let at = place(style, &layers, i, w);
+                Driven {
+                    dx: at.x,
+                    opacity: 1.0,
+                    skip: at.x >= w || at.x <= -w,
+                }
+            }
+            NavSlot::Dim(i) => {
+                let a = place(style, &layers, i, w).dim;
+                Driven {
+                    dx: 0.0,
+                    opacity: a,
+                    skip: a <= 0.0,
+                }
+            }
+            NavSlot::Shadow(i) => {
+                let a = place(style, &layers, i, w).shadow;
+                Driven {
+                    dx: 0.0,
+                    opacity: a,
+                    skip: a <= 0.0,
+                }
+            }
+            NavSlot::Edge => {
+                let top_x = place(style, &layers, layers.top, w).x;
+                Driven {
+                    // The strip is laid out at the window's left edge and ends where the top page begins.
+                    dx: top_x - tuning::DESKTOP_EDGE_WIDTH,
+                    opacity: 1.0,
+                    skip: layers.below.is_none() || top_x <= 0.0,
+                }
+            }
+        }
+    }
+}
+
+/// One node of the stack, placed by the drive.
+struct Placed(std::rc::Rc<NavDrive>, NavSlot);
+
+impl DrawDrive for Placed {
+    fn read(&self) -> Driven {
+        self.0.read(self.1)
+    }
+}
+
+fn placed(drive: &std::rc::Rc<NavDrive>, slot: NavSlot) -> std::rc::Rc<dyn DrawDrive> {
+    std::rc::Rc::new(Placed(std::rc::Rc::clone(drive), slot))
+}
+
 /// Arranges the page nodes of a stack (bottom first, each with its serial from [`Nav::pages`]) for `layers`.
 ///
 /// The result fills the window and clips. On `Touch` the top page takes the back swipe ([`BACK_SWIPE`]) when there is a
-/// page below it.
+/// page below it. The pages are placed at draw time, see [`stack_view_driven`]; this one stands still at `layers`.
 pub fn stack_view(env: &Env, style: NavStyle, layers: &Layers, pages: Vec<(u64, Node)>) -> Node {
+    let drive = NavDrive::new(style, *layers);
+    stack_view_driven(env, style, &drive, pages)
+}
+
+/// [`stack_view`] with the pages placed by `drive` at draw time: the tree built here does not depend on how far the top
+/// page has come in, only on the pages and on whether a slide is under way (the dim, the shadow and the edge are always
+/// there and show as much as the drive says). Build again when the pages or that role change; set the drive per frame.
+pub fn stack_view_driven(
+    env: &Env,
+    style: NavStyle,
+    drive: &std::rc::Rc<NavDrive>,
+    pages: Vec<(u64, Node)>,
+) -> Node {
     let (w, h) = (env.size.w, env.size.h);
+    drive.width.set(w);
+    drive.style.set(style);
     let count = pages.len();
+    let top = drive.layers().top;
     let dim_colour = match style {
         NavStyle::Desktop => {
             crate::components::color(swiftly_design::tokens_generated::color::SURFACE_BASE)
         }
         NavStyle::Touch => Color::new(0.0, 0.0, 0.0, 1.0),
     };
-    let top_x = place(style, layers, layers.top, w).x;
     let mut children: Vec<Node> = pages
         .into_iter()
         .enumerate()
         .map(|(i, (serial, content))| {
-            let at = place(style, layers, i, w);
-            let mut page = content.frame(Some(w), Some(h), Alignment::TOP_LEADING);
-            if at.dim > 0.0 {
-                page = page.overlay(
-                    Node::rect(
-                        Color::new(dim_colour.r, dim_colour.g, dim_colour.b, at.dim),
-                        0.0,
-                    )
-                    .key("nav-dim"),
-                    Alignment::CENTER,
+            let mut layers_of_page = vec![content.frame(Some(w), Some(h), Alignment::TOP_LEADING)];
+            // Same shape in every role, so the page keeps its retained state when its role changes.
+            if style == NavStyle::Touch {
+                layers_of_page.insert(
+                    0,
+                    Node::rect(Color::CLEAR, 0.0)
+                        .paint(Paint::Shadow {
+                            style: ShadowStyle {
+                                color: Color::new(0.0, 0.0, 0.0, 1.0),
+                                dx: -3.0,
+                                dy: 0.0,
+                                blur: 12.0,
+                                spread: 0.0,
+                            },
+                            radius: 0.0,
+                        })
+                        .frame(Some(w), Some(h), Alignment::TOP_LEADING)
+                        .driven_by(placed(drive, NavSlot::Shadow(i)))
+                        .key("nav-shadow"),
                 );
             }
-            // Same wrapper shape in every role, so the page keeps its retained state when its role changes.
+            let page = Node::zstack(Alignment::TOP_LEADING, layers_of_page).frame(
+                Some(w),
+                Some(h),
+                Alignment::TOP_LEADING,
+            );
+            let page = page.overlay(
+                Node::rect(
+                    Color::new(dim_colour.r, dim_colour.g, dim_colour.b, 1.0),
+                    0.0,
+                )
+                .driven_by(placed(drive, NavSlot::Dim(i)))
+                .key("nav-dim"),
+                Alignment::CENTER,
+            );
             let mut wrapper = page
-                .frame(Some(w + at.x.min(0.0)), Some(h), Alignment::TOP_TRAILING)
-                .padding(EdgeInsets {
-                    top: 0.0,
-                    leading: at.x.max(0.0),
-                    bottom: 0.0,
-                    trailing: 0.0,
-                })
+                .frame(Some(w), Some(h), Alignment::TOP_LEADING)
+                .driven_by(placed(drive, NavSlot::Page(i)))
                 .key(serial);
-            if at.shadow > 0.0 {
-                wrapper = wrapper.paint(Paint::Shadow {
-                    style: ShadowStyle {
-                        color: Color::new(0.0, 0.0, 0.0, at.shadow),
-                        dx: -3.0,
-                        dy: 0.0,
-                        blur: 12.0,
-                        spread: 0.0,
-                    },
-                    radius: 0.0,
-                });
-            }
-            if style == NavStyle::Touch && i == layers.top && count > 1 {
+            if style == NavStyle::Touch && i == top && count > 1 {
                 wrapper = wrapper.on_edge_pan(Edge::Left, BACK_SWIPE);
             }
             wrapper
         })
         .collect();
-    if style == NavStyle::Desktop && layers.below.is_some() && top_x > 0.0 {
-        let sw = tuning::DESKTOP_EDGE_WIDTH.min(top_x);
+    if style == NavStyle::Desktop {
         let clear = Color::new(dim_colour.r, dim_colour.g, dim_colour.b, 0.0);
         let edge = Color::new(
             dim_colour.r,
@@ -504,23 +619,20 @@ pub fn stack_view(env: &Env, style: NavStyle, layers: &Layers, pages: Vec<(u64, 
             tuning::DESKTOP_EDGE_ALPHA,
         );
         // The visible part of the strip is its right end: the gradient is cut off by the window, not squeezed.
-        let full = tuning::DESKTOP_EDGE_WIDTH;
-        let g = Node::flexible()
-            .paint(Paint::Linear {
-                gradient: swiftly_render::LinearGradient::horizontal(clear, edge),
-                radius: 0.0,
-            })
-            .frame(Some(full), Some(h), Alignment::TOP_LEADING)
-            .frame(Some(sw), Some(h), Alignment::TOP_TRAILING)
-            .clipped()
-            .padding(EdgeInsets {
-                top: 0.0,
-                leading: top_x - sw,
-                bottom: 0.0,
-                trailing: 0.0,
-            })
-            .key("nav-edge");
-        children.push(g);
+        children.push(
+            Node::flexible()
+                .paint(Paint::Linear {
+                    gradient: swiftly_render::LinearGradient::horizontal(clear, edge),
+                    radius: 0.0,
+                })
+                .frame(
+                    Some(tuning::DESKTOP_EDGE_WIDTH),
+                    Some(h),
+                    Alignment::TOP_LEADING,
+                )
+                .driven_by(placed(drive, NavSlot::Edge))
+                .key("nav-edge"),
+        );
     }
     Node::zstack(Alignment::TOP_LEADING, children)
         .frame(Some(w), Some(h), Alignment::TOP_LEADING)
@@ -915,11 +1027,12 @@ mod tests {
             at_edge < near_edge || at_edge < 120,
             "strongest at the page edge: {at_edge}"
         );
-        assert!(rig.ui.node_values("nav-edge").is_some());
         rig.run_to(t0 + 600.0);
+        // The strip stays in the tree and is placed at draw time: once the page has left nothing of it is painted.
+        let (a, b) = (blue(rig.pixel(194, 300)), blue(rig.pixel(150, 300)));
         assert!(
-            rig.ui.node_values("nav-edge").is_none(),
-            "no strip once the page has left"
+            (a - b).abs() < 8,
+            "no strip once the page has left: {a} vs {b}"
         );
         let mut touch = Rig::new(NavStyle::Touch, 2);
         let t1 = touch.now;

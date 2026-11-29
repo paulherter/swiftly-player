@@ -1,4 +1,5 @@
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import func SwiftlyCore.moodDecay
 import OSLog
 import SwiftUI
@@ -27,6 +28,8 @@ struct SidebarRow: View {
     /// The menu shortcut, shown quietly at the right edge ("⌘2"): the sidebar is where
     /// the shortcuts are learned. `nil` for rows without one.
     var shortcut: String?
+    /// The accessibility identifier (`sidebar-start`, ...), so a test finds the row in the AX tree without its translated text.
+    var identifier: String?
     let pick: () -> Void
 
     @State private var hovers = false
@@ -64,6 +67,8 @@ struct SidebarRow: View {
         .buttonStyle(Theme.PressRow())
         .onHover { hovers = $0 }
         .animation(Theme.timeFloat, value: hovers)
+        .accessibilityLabel(name.map { Text(verbatim: $0) } ?? Text(label))
+        .accessibilityIdentifier(identifier ?? "")
         .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -259,6 +264,7 @@ struct ActionButton: View {
         .onHover { hovers = $0 }
         .animation(Theme.timeFloat, value: hovers)
         .accessibilityLabel(title.map { Text($0) } ?? Text(verbatim: symbol))
+        .accessibilityIdentifier("control-\(symbol)")
         .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -668,6 +674,8 @@ struct EmptyState: View {
     var loads = false
     var primaryButton: (title: LocalizedStringKey, perform: () -> Void)?
     var quietButton: (title: LocalizedStringKey, perform: () -> Void)?
+    /// The icon of the main button: loading again by default.
+    var primarySymbol = "arrow.clockwise"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -705,7 +713,7 @@ struct EmptyState: View {
             }
 
             if let primaryButton {
-                PrimaryButton(label: primaryButton.title, symbol: "arrow.clockwise",
+                PrimaryButton(label: primaryButton.title, symbol: primarySymbol,
                            pick: primaryButton.perform)
                     .fixedSize()
                     .padding(.top, 24)
@@ -729,6 +737,18 @@ struct EmptyState: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 34)
         .transition(.opacity.combined(with: .scale(scale: 0.97)))
+    }
+}
+
+extension EmptyState {
+    /// **The failed page of the Mac** (r12-r8): icon, words and buttons from `TroublePage`, the same decision as on iPhone and
+    /// Apple TV (`Trouble` in SwiftlyCore); only the metrics are the Mac's.
+    static func serverDived(_ model: AppModel, trouble: Trouble = .unreachable, retry: (() -> Void)?,
+                            switchTo: (() -> Void)? = nil) -> EmptyState {
+        let page = TroublePage(trouble, model: model, retry: retry, switchTo: switchTo)
+        return EmptyState(symbol: page.symbol, headerLine: page.title, text: page.text,
+                          primaryButton: page.primary, quietButton: page.quiet,
+                          primarySymbol: trouble.primary == .signInAgain ? "lock" : "arrow.clockwise")
     }
 }
 
@@ -769,28 +789,41 @@ struct DisturbHint: View {
     var address: String?
     /// A retry is on its way: the button waits instead of vanishing, so the block keeps its height.
     var loads = false
+    /// Why it failed (r12-r8): words, icon and the sign-in button follow the cause, as on the whole page.
+    var trouble: Trouble = .unreachable
 
     var body: some View {
+        let copy = trouble.copy(server: address ?? model?.serverAddress ?? String(localized: "Der Server"))
         VStack(spacing: 0) {
-            Image(icon: "externaldrive.badge.xmark")
+            Image(icon: trouble == .denied ? trouble.symbol : "externaldrive.badge.xmark")
                 .font(.app(size: 30))
                 .foregroundStyle(Theme.fontQuiet)
                 .padding(.bottom, 14)
 
-            Text("Server ist abgetaucht")
+            Text(copy.title)
                 .font(Theme.rail)
                 .tracking(Theme.lockRail)
                 .foregroundStyle(Theme.font)
                 .padding(.bottom, 6)
 
-            Text("\(address ?? model?.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?")
+            Text(copy.text)
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .lineSpacing(2)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 262)
 
-            if let retry {
+            if trouble.primary == .signInAgain, let model {
+                Button(action: { model.signInAgainFromPage() }) {
+                    Text("Neu anmelden")
+                        .font(Theme.body.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(Theme.PressButton())
+                .padding(.top, 6)
+            } else if let retry {
                 Button(action: retry) {
                     Text("Erneut versuchen")
                         .font(Theme.body.weight(.medium))

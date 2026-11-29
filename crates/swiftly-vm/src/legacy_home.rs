@@ -37,12 +37,22 @@ pub struct LegacyHomeArgs {
     pub as_chips: bool,
     /// The stored choice of own library rows (JSON of `StartLibraries`).
     pub libraries: Vec<u8>,
+    /// The libraries switched off (`bibliothekenAus`): their rows and the rows asked of every library leave them out
+    /// ([`swiftly_library::LibraryScope`], the rule the Start page of the Apple apps uses). Empty: as before.
+    pub libraries_off: Vec<String>,
+    /// Setting `naechsteWiederschauen` off: leave rewatched series out of "next episode".
+    pub next_up_skip_rewatched: bool,
+    /// Setting `naechsteMaxTage`; `None` = Jellyfin Web's 365.
+    pub next_up_max_days: Option<i64>,
 }
 
 /// `TileResponse`.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct LegacyTile {
     pub id: String,
+    /// Unique within its rail (set when the rails are put together); the shells key the rail on it.
+    #[serde(rename = "row_key")]
+    pub row_key: String,
     pub name: String,
     #[serde(rename = "typ")]
     pub kind: String,
@@ -182,6 +192,7 @@ pub fn legacy_tile(
     let episode = item.kind() == ItemKind::Episode;
     LegacyTile {
         id: item.id.clone(),
+        row_key: item.id.clone(),
         name: item
             .series_name
             .clone()
@@ -260,7 +271,19 @@ async fn home_with(
     let mut shown: Vec<Item> = Vec::new();
     let words = Words::new(host.locale.clone());
     let text = TitleText::new(host.locale.clone());
-    let choice = StartLibraries::read(Some(&args.libraries));
+    // With nothing switched off nothing is asked extra; else the libraries are asked once for the scope.
+    let scope = if args.libraries_off.is_empty() {
+        swiftly_library::LibraryScope::All
+    } else {
+        match client.libraries().await {
+            Some(all) => swiftly_library::LibraryScope::from_off(&all, &args.libraries_off),
+            None => swiftly_library::LibraryScope::All,
+        }
+    };
+    let choice: Vec<_> = StartLibraries::read(Some(&args.libraries))
+        .into_iter()
+        .filter(|l| scope.shows(&l.id))
+        .collect();
     let library_rails = async {
         if choice.is_empty() {
             Vec::new()
@@ -273,8 +296,17 @@ async fn home_with(
         .film_library(none_if_empty(&args.film_library).as_deref())
         .series_library(none_if_empty(&args.series_library).as_deref());
     wish.genres = (!args.as_chips).then(|| args.genres.clone());
-    let (library_state, state) =
-        futures_util::future::join(library_rails, HomeLoader::load(client, &wish)).await;
+    wish.next_up = swiftly_library::home_state::HomePrefs {
+        next_up_skip_rewatched: args.next_up_skip_rewatched,
+        next_up_max_days: args.next_up_max_days,
+        ..swiftly_library::home_state::HomePrefs::default()
+    }
+    .next_up_options(host.clock.now());
+    let (library_state, state) = futures_util::future::join(
+        library_rails,
+        HomeLoader::load_scoped(client, &wish, &scope),
+    )
+    .await;
 
     let hidden: std::collections::HashSet<String> = args.from.iter().cloned().collect();
     let mut rails: Vec<LegacyRail> = Vec::new();
@@ -354,6 +386,13 @@ async fn home_with(
             jump_art: None,
             jump_sorting: None,
         });
+    }
+    for rail in &mut rails {
+        let keys =
+            crate::legacy_library::unique_keys(rail.tiles.iter().map(|t| t.id.clone()).collect());
+        for (tile, key) in rail.tiles.iter_mut().zip(keys) {
+            tile.row_key = key;
+        }
     }
     let (load, failure) = home_load(
         state.disrupted,

@@ -1,4 +1,5 @@
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import SwiftUI
 
 /// **All titles of a genre**, from the chips on the home page.
@@ -27,6 +28,7 @@ struct GenreView: View {
     @State private var loads = true
     /// The fetch failed, which is not the same as "the genre is empty".
     @State private var disrupted = false
+    @State private var trouble = Trouble.unreachable
     /// How far it is scrolled, for the fade and the header's scroll edge.
     ///
     /// **No feedback loop:** this header is always the same height (no value row that
@@ -46,7 +48,7 @@ struct GenreView: View {
                 // **`nil` means failed, `[]` means empty.** `model.title` returns both
                 // separately, and `?? []` used to be here, discarding the difference, so a
                 // network error became the statement "there is nothing in this genre".
-                EmptyState.serverDived(model, retry: { Task { await fetch() } })
+                EmptyState.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
             } else if !loads, items.isEmpty {
                 EmptyState(symbol: "tag",
                             headerLine: "Nichts in diesem Genre",
@@ -83,6 +85,7 @@ struct GenreView: View {
         } else {
             // A list that stays is better than an error message.
             disrupted = items.isEmpty
+            trouble = model.lastTrouble
         }
         loads = false
     }

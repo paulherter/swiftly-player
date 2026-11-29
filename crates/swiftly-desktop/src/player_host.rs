@@ -276,9 +276,11 @@ impl TechFacts {
         let container = self.container.as_deref().map(|c| {
             let name = c.split(',').next().unwrap_or(c).to_uppercase();
             match self.size.filter(|b| *b > 0) {
-                Some(b) if b >= 1_000_000_000 => {
-                    format!("{name} · {:.1} GB", b as f64 / 1e9).replace('.', ",")
-                }
+                Some(b) if b >= 1_000_000_000 => format!("{name} · {:.1} GB", b as f64 / 1e9)
+                    .replace(
+                        '.',
+                        swiftly_vm::decimal_separator(swiftly_l10n::current_locale().language()),
+                    ),
                 Some(b) => format!("{name} · {} MB", (b as f64 / 1e6).round() as i64),
                 None => name,
             }

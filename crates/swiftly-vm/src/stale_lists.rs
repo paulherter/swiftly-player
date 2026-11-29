@@ -30,7 +30,9 @@ impl StaleLists {
             let Some(this) = weak.upgrade() else {
                 return false;
             };
-            if let swiftly_cache::CacheChange::ListsStale(scope) = change {
+            if let swiftly_cache::CacheChange::ListsStale(scope)
+            | swiftly_cache::CacheChange::WatchlistChanged(scope) = change
+            {
                 this.bell(&scope.0).bump(&[0]);
             }
             true

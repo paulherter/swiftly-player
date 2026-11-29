@@ -38,6 +38,30 @@ pub enum Advice {
     NewConnect,
 }
 
+/// What a player error says about the stream, for the hosts that get the error from the engine (Media3, libVLC).
+///
+/// A **decoder failure** (the device's decoder refused or broke on a codec, bit depth or picture size) is never a dropped
+/// connection: the stream is fine, a rebuild would fail the same way and loop. It is answered by another decoder or a
+/// server transcode, and only then by the message. Any other error is a dead stream only when the title was shown
+/// (`pictures_ever`), is past its first second and still well before its end (`duration - END_MARGIN`, or, with an
+/// unknown length, right after a network change: `fresh_network_change`).
+pub fn error_is_dead_stream(
+    decoder_failure: bool,
+    position: f64,
+    duration: f64,
+    pictures_ever: bool,
+    fresh_network_change: bool,
+) -> bool {
+    if decoder_failure || !pictures_ever || position <= 1.0 {
+        return false;
+    }
+    if duration > 0.0 {
+        position < duration - END_MARGIN
+    } else {
+        fresh_network_change
+    }
+}
+
 /// `StreamWatch.rat`.
 ///
 /// - `standstill_since`: how long the picture has been frozen.
@@ -593,5 +617,23 @@ mod tests {
         assert_eq!(c.woke(1009.0, 321.0, true), None);
         let again = c.woke(1011.0, 330.0, true).expect("rebuild");
         assert!(!again.paused);
+    }
+
+    #[test]
+    fn a_decoder_failure_is_never_a_dead_stream() {
+        // The same moment that counts as a dead stream for a plain error (picture shown, mid-film).
+        assert!(error_is_dead_stream(false, 2164.0, 3600.0, true, false));
+        assert!(!error_is_dead_stream(true, 2164.0, 3600.0, true, false));
+        // Unknown length: a decoder failure right after a network change still is not a dropped stream.
+        assert!(error_is_dead_stream(false, 500.0, 0.0, true, true));
+        assert!(!error_is_dead_stream(true, 500.0, 0.0, true, true));
+    }
+
+    #[test]
+    fn a_plain_error_is_a_dead_stream_only_mid_film_after_a_picture() {
+        assert!(!error_is_dead_stream(false, 0.5, 3600.0, true, false));
+        assert!(!error_is_dead_stream(false, 500.0, 3600.0, false, false));
+        assert!(!error_is_dead_stream(false, 3595.0, 3600.0, true, false));
+        assert!(!error_is_dead_stream(false, 500.0, 0.0, true, false));
     }
 }

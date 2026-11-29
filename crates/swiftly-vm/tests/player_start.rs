@@ -160,7 +160,6 @@ fn episode_server() -> Arc<Script> {
             );
         }
         if p.ends_with("/Shows/sr/Episodes") {
-            assert!(r.url.query().unwrap_or("").contains("adjacentTo=e1"));
             return Some(
                 serde_json::json!({"Items": [
                     {"Id": "e1", "Name": "Folge 1", "Type": "Episode", "SeriesId": "sr"},

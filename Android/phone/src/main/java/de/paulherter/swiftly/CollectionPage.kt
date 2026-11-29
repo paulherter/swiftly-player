@@ -38,11 +38,11 @@ import org.json.JSONObject
 // MARK: Collections; mirrors `Sources/Shared/CollectionDetailPage.swift`
 
 /** A collection in a section (`ItemCollection` in the package); `poster` is missing without its own image. */
-data class CollectionTile(val id: String, val name: String, val poster: String?, val count: Int)
+data class CollectionTile(val id: String, val name: String, val poster: String?, val count: Int, val rowKey: String = id)
 
 /** Reads an entry from `Kern.collections`. */
 fun collectionTileRead(o: JSONObject) =
-    CollectionTile(o.getString("id"), o.getString("name"), o.fieldText("plakat"), o.optInt("anzahl"))
+    CollectionTile(o.getString("id"), o.getString("name"), o.fieldText("plakat"), o.optInt("anzahl"), o.optString("row_key").ifEmpty { o.getString("id") })
 
 /**
  * The route to the collection page, `CollectionRoute`: the collection and its section (`movies`,
@@ -260,7 +260,7 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
                 modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }
-                items(state.items, key = { it.id }, contentType = { "kachel" }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
+                items(state.items, key = { it.rowKey }, contentType = { "kachel" }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
                 if (state.items.isNotEmpty() && state.stillMorePresent) items(count, key = { "nachschub$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }
             }
             if (shownLetters.isNotEmpty()) {
@@ -270,13 +270,16 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
                 AlphabetRail(shownLetters, current,
                              Modifier.align(Alignment.TopEnd).navigationBarsPadding()
                                  .padding(end = (lane - AlphabetRailWidth) / 2, top = headerDp + 8.dp, bottom = 40.dp)) { letter ->
-                    section.launch { state.jumpTarget(app.rk, letter)?.let { grid.animateScrollToItem(it) } }
+                    section.launch {
+                        // Under the title, not under the faded pills (see `LibraryPage`); the first row stays.
+                        state.jumpTarget(app.rk, letter)?.let {
+                            grid.animateScrollToItem(it, if (it >= count) with(density) { Theme.valueRailsDistance.roundToPx() } else 0)
+                        }
+                    }
                 }
             }
             if (state.disrupted) {
-                EmptyState(Glyph.WlanDisruption, translated("Server ist abgetaucht"),
-                    translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()),
-                    primaryButton = translated("Erneut versuchen") to { section.launch { state.load(app.rk) } })
+                PageDisruption(app, retry = { section.launch { state.load(app.rk) } })
             } else if (state.items.isEmpty() && !state.loads) {
                 val all = state.filter == "alle"
                 EmptyState(if (all) Glyph.Store else Glyph.Filter,
@@ -327,7 +330,7 @@ fun CollectionRail(rails: List<CollectionRailsData>, open: (Destination) -> Unit
             }
             LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing),
                     horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-                items(rail.title, key = { it.id }) { k ->
+                items(rail.title, key = { it.rowKey }) { k ->
                     GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) }
                 }
             }

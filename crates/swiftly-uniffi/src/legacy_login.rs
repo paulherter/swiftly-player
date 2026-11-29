@@ -111,20 +111,15 @@ impl LegacyLogin {
         headers: String,
         onboarding: bool,
     ) -> Result<String, CoreError> {
-        let first = swiftly_jellyfin::normalize_server_url_string(&address)
-            .ok_or_else(|| self.accounts.failed_text(&ErrorKind::InvalidServerUrl))?;
-        let mut candidates = vec![first];
-        // The other scheme only for an address typed without one (an explicit `://` is taken as meant).
-        if !address.contains("://")
-            && let Some(other) = swiftly_jellyfin::reversed_server_url_string(&candidates[0])
-        {
-            candidates.push(other);
+        let candidates = typed_server_addresses(address.clone());
+        if candidates.is_empty() {
+            return Err(self.accounts.failed_text(&ErrorKind::InvalidServerUrl));
         }
         let own: Vec<swiftly_jellyfin::OwnHeader> =
             serde_json::from_str(&headers).unwrap_or_default();
         let mark = self.mark.fetch_add(1, Ordering::SeqCst) + 1;
         let mut last: Option<CoreError> = None;
-        for candidate in candidates {
+        for (index, candidate) in candidates.iter().cloned().enumerate() {
             let url = swiftly_net::Url::parse(&candidate).ok();
             let cleaned = OwnHeaders::cleaned(&own);
             let before = url.as_ref().map(OwnHeaders::registered);
@@ -170,13 +165,44 @@ impl LegacyLogin {
                             &candidate,
                         ),
                     });
-                    if !e.fallback_pays_off() {
-                        break;
+                    match self
+                        .accounts
+                        .http_gate(&e, candidates.get(index + 1).map(String::as_str))
+                    {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(prompt) => {
+                            // Nothing goes over http before the answer.
+                            let shown = match &last {
+                                Some(CoreError::Failed { message }) => message.clone(),
+                                _ => String::new(),
+                            };
+                            return Ok(Self::insecure_json(
+                                &prompt,
+                                candidates.get(index + 1).map_or("", String::as_str),
+                                &shown,
+                            ));
+                        }
                     }
                 }
             }
         }
         Err(last.unwrap_or_else(|| self.accounts.failed_text(&ErrorKind::InvalidServerUrl)))
+    }
+
+    /// The `InsecureServer` answer of an address check: `{"unsicher":true,"adresse":<http address>,
+    /// "host","frage","detail","erlauben","ablehnen","fehler"}`. All texts come from the core.
+    fn insecure_json(
+        prompt: &swiftly_vm::InsecurePrompt,
+        http_address: &str,
+        shown: &str,
+    ) -> String {
+        json!({
+            "unsicher": true, "adresse": http_address, "host": prompt.host,
+            "frage": prompt.question, "detail": prompt.detail,
+            "erlauben": prompt.allow_label, "ablehnen": prompt.decline_label, "fehler": shown,
+        })
+        .to_string()
     }
 
     fn session_text(s: &Session) -> Result<String, CoreError> {
@@ -188,6 +214,13 @@ impl LegacyLogin {
 
 #[uniffi::export]
 impl LegacyLogin {
+    /// The answer to the `InsecureServer` question of an address check (`adresse` of its answer,
+    /// `true` = connect anyway). Remembered for that server on this device. After `true` the shell
+    /// checks the typed address again; after `false` it shows `fehler`.
+    pub fn insecure_answer(&self, address: String, allow: bool) {
+        self.accounts.remember_insecure(&address, allow);
+    }
+
     /// `Kern.sessionSet`: the connected server is the one of this session.
     pub fn session_set(&self, json: String) {
         if let Ok(s) = serde_json::from_str::<Session>(&json) {
@@ -381,20 +414,15 @@ impl LegacyLogin {
     pub async fn emby_check(&self, address: String, headers: String) -> String {
         let out = |v: Value| v.to_string();
         let blank = |result: &str| json!({ "result": result, "name": "", "version": "", "adresse": "", "konten": [] });
-        let Some(first) = swiftly_jellyfin::normalize_server_url_string(&address) else {
+        let candidates = typed_server_addresses(address.clone());
+        if candidates.is_empty() {
             return out(blank("badAddress"));
-        };
-        let mut candidates = vec![first];
-        if !address.contains("://")
-            && let Some(other) = swiftly_jellyfin::reversed_server_url_string(&candidates[0])
-        {
-            candidates.push(other);
         }
         let own: Vec<swiftly_jellyfin::OwnHeader> =
             serde_json::from_str(&headers).unwrap_or_default();
         let mark = self.mark.fetch_add(1, Ordering::SeqCst) + 1;
         let mut last: Option<ErrorKind> = None;
-        for candidate in candidates {
+        for (index, candidate) in candidates.iter().cloned().enumerate() {
             let url = swiftly_net::Url::parse(&candidate).ok();
             let cleaned = OwnHeaders::cleaned(&own);
             let before = url.as_ref().map(OwnHeaders::registered);
@@ -412,12 +440,23 @@ impl LegacyLogin {
                     if let (Some(u), Some(b), false) = (url.as_ref(), before, cleaned.is_empty()) {
                         OwnHeaders::set_down(&b, u);
                     }
-                    let go_on = e.fallback_pays_off();
+                    let next = candidates.get(index + 1).map(String::as_str);
+                    let gate = self.accounts.http_gate(&e, next);
                     last = Some(e);
-                    if !go_on {
-                        break;
+                    match gate {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(prompt) => {
+                            let mut o = blank("insecure");
+                            o["adresse"] = Value::String(next.unwrap_or_default().to_owned());
+                            o["host"] = Value::String(prompt.host);
+                            o["frage"] = Value::String(prompt.question);
+                            o["detail"] = Value::String(prompt.detail);
+                            o["erlauben"] = Value::String(prompt.allow_label);
+                            o["ablehnen"] = Value::String(prompt.decline_label);
+                            return out(o);
+                        }
                     }
-                    continue;
                 }
             };
             if self.mark.load(Ordering::SeqCst) != mark {
@@ -624,4 +663,34 @@ impl LegacyLogin {
         });
         Self::session_text(&s)
     }
+}
+
+/// The addresses a typed server address stands for, in the order a check tries them: the address
+/// with the scheme the core guessed (or the one that was typed), then, only for an address typed
+/// without a scheme, the same address with the other scheme. Empty for unreadable input.
+///
+/// The ONE place a shell learns this from (u7-2b). A shell never guesses a scheme and never
+/// classifies a host itself: it shows `first()` and keeps its own header table for both. Whether
+/// the second address may be tried at all is the core's decision in the check itself
+/// (`link_up`, `onboarding_connect`, `emby_check` and `swiftly_net::scheme_fallback`).
+#[uniffi::export]
+pub fn typed_server_addresses(raw: String) -> Vec<String> {
+    let Some(first) = swiftly_jellyfin::normalize_server_url_string(&raw) else {
+        return Vec::new();
+    };
+    let mut candidates = vec![first];
+    // The other scheme only for an address typed without one (an explicit `://` is taken as meant).
+    if !raw.contains("://")
+        && let Some(other) = swiftly_jellyfin::reversed_server_url_string(&candidates[0])
+    {
+        candidates.push(other);
+    }
+    candidates
+}
+
+/// The same for a typed Seerr address (`Seerr::addresses`): scheme guessed by the same rule,
+/// `/api/v1` and trailing slashes removed. Empty for unreadable input.
+#[uniffi::export]
+pub fn typed_seerr_addresses(raw: String) -> Vec<String> {
+    swiftly_seerr::Seerr::addresses(&raw)
 }

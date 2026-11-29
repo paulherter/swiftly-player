@@ -201,35 +201,26 @@ pub fn reversed(url: &Url) -> Option<Url> {
     Some(other)
 }
 
-/// `AppModelURLNormalizer.isHomeNetwork` (ServerURL.swift:69): IP literals, `.local`, `.lan`,
-/// `.home`, `.internal`, `localhost` and bare host names.
+/// Does an address typed without a scheme start on plain `http`? `text` is what stands behind the
+/// missing scheme (host, optional port and path) or a host alone.
+///
+/// The host is read by the URL parser first, then `swiftly_net::starts_on_http` decides: the local
+/// network (private, loopback, link-local, CGNAT and ULA ranges, `localhost`, `.local`) and the home
+/// names (`.lan`, `.home`, `.internal`, a bare name). A public IP literal is NOT home (u7-2b): the
+/// Swift rule this replaced took every IP literal for the home network, so a password typed for a
+/// public IP went out over plain http unasked.
 pub fn is_home_network(text: &str) -> bool {
-    let name = text.split('/').find(|s| !s.is_empty()).unwrap_or(text);
-    if let Some(rest) = name.strip_prefix('[') {
-        return rest.find(']').is_some_and(|i| is_ipv6(&rest[..i]));
-    }
-    if is_ipv6(name) {
-        return true;
-    }
-    let without_port = name.split(':').find(|s| !s.is_empty()).unwrap_or(name);
-    let small = without_port.to_lowercase();
-    if [".local", ".lan", ".home", ".internal"]
-        .iter()
-        .any(|s| small.ends_with(s))
-        || small == "localhost"
-    {
-        return true;
-    }
-    if !small.contains('.') {
-        return true;
-    }
-    let parts: Vec<&str> = small.split('.').collect();
-    parts.len() == 4
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.chars().all(|c| c.is_ascii_digit())
-                && p.parse::<u32>().is_ok_and(|n| n < 256)
-        })
+    let text = text.trim();
+    let bracketed = if !text.starts_with('[') && is_ipv6(text) {
+        format!("[{text}]")
+    } else {
+        text.to_string()
+    };
+    let (probe, _) = split_zone(&format!("https://{bracketed}"));
+    Url::parse(&probe)
+        .ok()
+        .and_then(|u| u.host_str().map(swiftly_net::starts_on_http))
+        .unwrap_or(false)
 }
 
 /// `AppModelURLNormalizer.isIPv6`: at least two colons, otherwise only hex digits and dots; a

@@ -47,15 +47,18 @@ fn gpu() -> Option<GpuContext> {
             Some(ctx)
         }
         Err(e) => {
-            println!("SKIP: no GPU adapter ({e}); software renderer only");
-            None
+            swiftly_test_support::skip!(None; format!("no GPU adapter ({e}); software renderer only"));
         }
     }
 }
 
 #[test]
 fn wgpu_matches_software_on_the_fixture_scenes() {
-    let Some(ctx) = gpu() else { return };
+    let Some(ctx) = gpu() else {
+        swiftly_test_support::skip!(
+            "gpu() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Rgba8Unorm).unwrap();
     for scene in all_scenes() {
         let soft = SoftwareRenderer::render(&scene.list, scene.clear, &scene.sources());
@@ -78,7 +81,11 @@ fn wgpu_matches_software_on_the_fixture_scenes() {
 
 #[test]
 fn wgpu_matches_software_at_fractional_scale_and_bgra() {
-    let Some(ctx) = gpu() else { return };
+    let Some(ctx) = gpu() else {
+        swiftly_test_support::skip!(
+            "gpu() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Bgra8Unorm).unwrap();
     let mut scene = common::card_shadow();
     scene.list = scene.list.with_scale(1.5);
@@ -96,7 +103,11 @@ fn wgpu_matches_software_at_fractional_scale_and_bgra() {
 
 #[test]
 fn wgpu_blur_matches_software() {
-    let Some(ctx) = gpu() else { return };
+    let Some(ctx) = gpu() else {
+        swiftly_test_support::skip!(
+            "gpu() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Bgra8Unorm).unwrap();
     let mut scene = common::card_shadow();
     let (w, h) = (scene.list.width(), scene.list.height());
@@ -116,7 +127,11 @@ fn wgpu_blur_matches_software() {
 
 #[test]
 fn atlas_dirty_rect_update_reaches_the_gpu() {
-    let Some(ctx) = gpu() else { return };
+    let Some(ctx) = gpu() else {
+        swiftly_test_support::skip!(
+            "gpu() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Rgba8Unorm).unwrap();
     let mut scene = common::glyphs_and_clip();
     let first = renderer
@@ -150,7 +165,11 @@ fn bench_5k_quads() {
         "software, 5000 quads, 1280x720: {:.1} ms/frame",
         t.elapsed().as_secs_f64() * 1000.0 / runs as f64
     );
-    let Some(ctx) = gpu() else { return };
+    let Some(ctx) = gpu() else {
+        swiftly_test_support::skip!(
+            "gpu() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Rgba8Unorm).unwrap();
     let gpu_img = renderer
         .render_to_image(&scene.list, scene.clear, &src)
@@ -201,7 +220,11 @@ fn bench_5k_quads() {
 
 #[test]
 fn the_bars_around_a_video_are_black_whatever_the_ground_colour() {
-    let Some(ctx) = gpu() else { return };
+    let Some(ctx) = gpu() else {
+        swiftly_test_support::skip!(
+            "gpu() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Rgba8Unorm).unwrap();
     let list = swiftly_render::DrawList::new(64.0, 64.0, 1.0);
     let grey = swiftly_render::Color::new(0.0627451, 0.0627451, 0.0627451, 1.0);

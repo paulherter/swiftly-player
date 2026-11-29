@@ -310,6 +310,8 @@ private fun TvRowView(spec: RowSpec, landing: (String) -> Modifier, act: (TvAct)
             MenuText(spec.label, if (lit) Theme.reason else if (spec.destructive) Theme.accent else Theme.font)
         }
         is RowSpec.Section -> MenuText(spec.text, Theme.fontVeryQuiet, Modifier.padding(horizontal = TvMenuMetric.pad, vertical = 6.dp), size = TvMenuMetric.detail, semibold = false)
+        // The TV menu builds its specs without a sleep deadline today (no row is produced); the phone shows "noch 14 Min.".
+        is RowSpec.SleepLeft -> Unit
         is RowSpec.Hint -> MenuText(spec.text, Theme.fontVeryQuiet, Modifier.padding(horizontal = TvMenuMetric.pad, vertical = 6.dp), size = TvMenuMetric.detail, semibold = false, lines = 4)
         RowSpec.Divider -> Box(Modifier.fillMaxWidth().padding(horizontal = TvMenuMetric.pad, vertical = 3.dp).height(1.dp).background(TvTheme.hairline))
     }

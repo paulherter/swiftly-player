@@ -203,6 +203,12 @@ struct ServerAdminView: View {
             if !page.resolutions.isEmpty {
                 SheetLine()
                 ServerNumbers(entries: page.resolutions)
+            } else if page.resolutionsLoading {
+                // The counts come after the page itself (#69): a small spinner holds their place.
+                SheetLine()
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityHidden(true)
             }
         }
     }

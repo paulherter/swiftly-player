@@ -36,10 +36,133 @@ pub enum AppTransport {
     Real(ReqwestTransport, tokio::runtime::Handle),
     /// The platform's own stack (`HostHttp`), called on a blocking thread of the runtime.
     Host(std::sync::Arc<dyn HostHttp>, tokio::runtime::Handle),
+    /// Another transport whose 401 answers are reported (with the token the request carried) to the callback: the
+    /// app learns about a revoked token on any page, not only at the start check (u7-5b).
+    Watched(Box<AppTransport>, RevokedWatch),
+}
+
+/// Called with the access token of a request the server answered with 401.
+pub type RevokedWatch = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The access token a request carries (Jellyfin/Emby `Authorization … Token="…"`, `X-Emby-Token`, `X-Plex-Token`).
+fn token_of(request: &HttpRequest) -> Option<String> {
+    for (name, value) in &request.headers {
+        let name = name.to_ascii_lowercase();
+        if name == "x-emby-token" || name == "x-plex-token" || name == "x-mediabrowser-token" {
+            return Some(value.clone());
+        }
+        if name == "authorization"
+            && let Some(rest) = value.split("Token=\"").nth(1)
+            && let Some(t) = rest.split('"').next()
+        {
+            return Some(t.to_owned());
+        }
+    }
+    None
 }
 
 impl HttpTransport for AppTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        match self {
+            AppTransport::Watched(inner, watch) => {
+                let token = token_of(&request);
+                let answer = inner.send_plain(request).await;
+                note_answer(&answer);
+                if let (Ok(r), Some(t)) = (&answer, token)
+                    && r.status == 401
+                {
+                    watch(&t);
+                }
+                answer
+            }
+            other => other.send_plain(request).await,
+        }
+    }
+}
+
+/// Why the last page request failed (the core's words, `LoadFailure`): the pages that have no rows to show read it for
+/// their error text, so a refused token reads "Anmeldung abgelehnt" and not "Server ist abgetaucht" (r12-r8; the
+/// desktop pages only kept a flag before). `None` while the last answer was fine.
+static LAST_FAILURE: std::sync::Mutex<Option<swiftly_net::ErrorTopic>> =
+    std::sync::Mutex::new(None);
+
+/// The failure group of an answer, `Some(None)` for a good one that clears the note, `None` for one that says nothing about
+/// the page (a missing image, a 404 on one title).
+fn topic_of(answer: &Result<HttpResponse, ErrorKind>) -> Option<Option<swiftly_net::ErrorTopic>> {
+    use swiftly_net::ErrorTopic;
+    match answer {
+        Err(e) => Some(Some(e.topic())),
+        Ok(r) if r.status == 401 || r.status == 403 => Some(Some(ErrorTopic::Auth)),
+        Ok(r) if r.status >= 500 => Some(Some(ErrorTopic::Server)),
+        Ok(r) if (200..300).contains(&r.status) => Some(None),
+        Ok(_) => None,
+    }
+}
+
+fn note_answer(answer: &Result<HttpResponse, ErrorKind>) {
+    if let Some(t) = topic_of(answer) {
+        *LAST_FAILURE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = t;
+    }
+}
+
+/// The cause the pages name when they have nothing to show: unreachable until a request said otherwise.
+#[must_use]
+pub fn page_failure() -> swiftly_vm::LoadFailure {
+    let t = *LAST_FAILURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    t.map_or(
+        swiftly_vm::LoadFailure::Offline,
+        swiftly_vm::LoadFailure::from_topic,
+    )
+}
+
+/// The heading and sentence of a page's whole-page error for `failure`. The two "does not answer" causes keep the
+/// page's own sentence (`own`: "Die Titel kommen gerade nicht an."); a refused sign-in and an unreadable answer use the
+/// core's words (`LoadFailure::copy`), because "does it still run?" is the wrong question for them.
+#[must_use]
+pub fn trouble_words(
+    failure: swiftly_vm::LoadFailure,
+    own: &str,
+    server: &str,
+) -> (String, String) {
+    use swiftly_vm::{FailKind, LoadFailure};
+    let args = [server.to_owned().into()];
+    match failure {
+        LoadFailure::Offline | LoadFailure::Failed(FailKind::Server) => (
+            swiftly_l10n::tr("Server ist abgetaucht").to_owned(),
+            own.to_owned(),
+        ),
+        LoadFailure::Failed(FailKind::Denied) => (
+            swiftly_l10n::tr("Anmeldung abgelehnt").to_owned(),
+            swiftly_l10n::t_args(
+                "%@ hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an.",
+                &args,
+            ),
+        ),
+        LoadFailure::Failed(FailKind::Unreadable) => (
+            swiftly_l10n::tr("Antwort unlesbar").to_owned(),
+            swiftly_l10n::t_args(
+                "%@ hat etwas geschickt, das die App nicht lesen kann. Versuch es gleich nochmal.",
+                &args,
+            ),
+        ),
+    }
+}
+
+/// [`trouble_words`] for the last failure and the active server; `own` may hold `%@` for the server's name.
+#[must_use]
+pub fn page_trouble(own: &str) -> (String, String) {
+    let server = crate::desk::card().server_name().to_owned();
+    let own = own.replace("%@", &server);
+    trouble_words(page_failure(), &own, &server)
+}
+
+impl AppTransport {
+    /// The three real transports (a watched one wraps one of them, never another watcher).
+    async fn send_plain(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
         match self {
             AppTransport::Mock(m) => m.send(request).await,
             AppTransport::Real(r, handle) => {
@@ -56,6 +179,57 @@ impl HttpTransport for AppTransport {
                     .await
                     .unwrap_or(Err(ErrorKind::Cancelled))
             }
+            AppTransport::Watched(..) => Err(ErrorKind::Cancelled),
         }
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use swiftly_net::ErrorTopic;
+    use swiftly_vm::{FailKind, LoadFailure};
+
+    fn answer(status: u16) -> Result<HttpResponse, ErrorKind> {
+        Ok(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body: Vec::new(),
+            url: None,
+        })
+    }
+
+    #[test]
+    fn answers_name_the_cause_of_a_page_failure() {
+        assert_eq!(topic_of(&answer(401)), Some(Some(ErrorTopic::Auth)));
+        assert_eq!(topic_of(&answer(403)), Some(Some(ErrorTopic::Auth)));
+        assert_eq!(topic_of(&answer(502)), Some(Some(ErrorTopic::Server)));
+        assert_eq!(topic_of(&answer(200)), Some(None));
+        assert_eq!(
+            topic_of(&answer(404)),
+            None,
+            "one missing image says nothing about the page"
+        );
+        assert_eq!(
+            topic_of(&Err(ErrorKind::Network { code: -1009 })),
+            Some(Some(ErrorTopic::Network))
+        );
+    }
+
+    #[test]
+    fn a_refused_token_gets_its_own_words_not_the_server_went_dark() {
+        let own = "Der Server antwortet nicht.";
+        let denied = LoadFailure::Failed(FailKind::Denied);
+        let (t, b) = trouble_words(denied, own, "Plex-Server");
+        assert_eq!(t, "Anmeldung abgelehnt");
+        assert!(b.contains("Plex-Server") && b.contains("abgelehnt"), "{b}");
+        assert_eq!(
+            trouble_words(LoadFailure::Offline, own, "x"),
+            ("Server ist abgetaucht".to_owned(), own.to_owned())
+        );
+        assert_eq!(
+            trouble_words(LoadFailure::Failed(FailKind::Unreadable), own, "x").0,
+            "Antwort unlesbar"
+        );
     }
 }

@@ -8,7 +8,6 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import javax.crypto.spec.SecretKeySpec
 
@@ -18,6 +17,8 @@ import javax.crypto.spec.SecretKeySpec
  * `cargo run -p xtask -- fixture-server --port 8099` and `SWIFTLY_FIXTURE_URL=http://127.0.0.1:8099`; skipped without it.
  */
 class CoreFixtureTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val prefs = object : StringPrefs {
         val map = HashMap<String, String>()

@@ -240,6 +240,64 @@ pub fn must_report(sessions: &[RemoteSession], own_device_id: &str) -> bool {
         .any(|s| s.device_id.as_deref() == Some(own_device_id))
 }
 
+/// At most one capabilities report per [`ReportGate::MIN_GAP`] seconds because the own session is
+/// missing from the list. A server that never lists us (socket down, session filtered) would
+/// otherwise get a `POST Sessions/Capabilities/Full` on every poll.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReportGate {
+    last: Option<f64>,
+}
+
+impl ReportGate {
+    /// Seconds between two "own session missing" reports.
+    pub const MIN_GAP: f64 = 60.0;
+
+    /// Whether the report may go out now (`missing` from [`must_report`]); counts it as sent when it may.
+    pub fn due(&mut self, missing: bool, now: f64) -> bool {
+        if !missing {
+            return false;
+        }
+        if self
+            .last
+            .is_some_and(|t| (0.0..Self::MIN_GAP).contains(&(now - t)))
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+
+    /// Seconds in which a second report on a connect is a duplicate (connect report and first poll answer).
+    pub const CONNECT_DEDUPE: f64 = 10.0;
+
+    /// The report a host sends when its control channel connects; counts it as sent when it may go out.
+    /// The server keeps the capabilities per device and restores them for a new session, so one report
+    /// per start is enough; only a second one right behind the first (poll answer) is a duplicate.
+    pub fn connect(&mut self, now: f64) -> bool {
+        if self
+            .last
+            .is_some_and(|t| (0.0..Self::CONNECT_DEDUPE).contains(&(now - t)))
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+/// The one gate per user and device of this process, shared by every caller of the report
+/// (connect, poll, takeover list), so they cannot add up to two POSTs.
+pub fn shared_gate(key: &str) -> std::sync::Arc<std::sync::Mutex<ReportGate>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+    static GATES: OnceLock<Mutex<HashMap<String, Arc<Mutex<ReportGate>>>>> = OnceLock::new();
+    let mut all = GATES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    std::sync::Arc::clone(all.entry(key.to_owned()).or_default())
+}
+
 /// Which device: guessed from the name, the server gives no more. The glyphs stay with the
 /// platform; only the decision is shared (`RemoteSession.DevicesKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -964,6 +1022,36 @@ mod tests {
             "PlayableMediaTypes": if video { json!(["Audio", "Video"]) } else { json!(["Audio"]) },
         }))
         .expect("session")
+    }
+
+    #[test]
+    fn connect_report_and_first_poll_report_are_one_report() {
+        let gate = shared_gate("cap1b-test-user|cap1b-test-device");
+        let mut connect = gate.lock().unwrap();
+        assert!(connect.connect(1000.0), "the first report goes out");
+        assert!(
+            !connect.due(true, 1000.042),
+            "the poll 42 ms later must not repeat it"
+        );
+        assert!(
+            !connect.connect(1003.0),
+            "a second connect call within the dedupe window is a duplicate"
+        );
+        assert!(
+            connect.connect(1000.0 + ReportGate::CONNECT_DEDUPE + 1.0),
+            "a restart later reports again"
+        );
+    }
+
+    #[test]
+    fn report_gate_lets_one_report_per_minute_through() {
+        let mut g = ReportGate::default();
+        assert!(!g.due(false, 0.0));
+        assert!(g.due(true, 100.0));
+        assert!(!g.due(true, 105.0) && !g.due(true, 159.0));
+        assert!(g.due(true, 160.0));
+        // A clock that jumped back does not lock the gate for good.
+        assert!(g.due(true, 10.0));
     }
 
     #[test]

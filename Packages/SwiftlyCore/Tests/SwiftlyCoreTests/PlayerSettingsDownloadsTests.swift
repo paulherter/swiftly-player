@@ -118,7 +118,10 @@ let playerPrefs = PlayerPrefs(
                 if case .switch = $0.control { return $0.enabled }
                 return false
             })
-        guard case .switch(let before) = target.control else { return }
+        guard case .switch(let before) = target.control else {
+            Issue.record("the row \(target.key) was picked as a switch but its control is not one")
+            return
+        }
         try model.setSwitch(target.key, !before)
         #expect(
             await eventuallyOnMain {
@@ -145,7 +148,10 @@ let playerPrefs = PlayerPrefs(
                 if case .switch = $0.control { return $0.enabled }
                 return false
             })
-        guard case .switch(let before) = target.control else { return }
+        guard case .switch(let before) = target.control else {
+            Issue.record("the row \(target.key) was picked as a switch but its control is not one")
+            return
+        }
         try model.setSwitch(target.key, !before)
         store.flush()
         // The row key is the @AppStorage key itself, stored as a plain Bool.
@@ -192,7 +198,7 @@ let playerPrefs = PlayerPrefs(
         let model = DownloadsModel(vm: vm)
         let observing = Task { @MainActor in await model.observe() }
 
-        try model.send(.signIn(account: "u1", client: true))
+        try await signInAndWait(model, vm)
         try model.send(.networkChanged(wlan: true, none: false))
         try model.send(
             .start(
@@ -207,7 +213,8 @@ let playerPrefs = PlayerPrefs(
         #expect(host.log.contains("space"))
         try model.send(.spaceChanged(bytes: 10_000_000_000))
         try model.send(.tick)
-        #expect(host.log.contains { $0.hasPrefix("address m1") }, "host log: \(host.log)")
+        let asked = host.log.contains { $0.hasPrefix("address m1") }
+        #expect(asked, "host log: \(host.log)")
         #expect(await eventuallyOnMain { model.list.rows.count == 1 })
 
         let generation = host.generation("m1") ?? 0
@@ -235,7 +242,8 @@ func settingsFacts() -> SettingsFacts {
     SettingsFacts(
         platform: .phone, seerr: true, settingsSync: true, downloads: true, server: "", canConvert: true,
         watchersPlugin: false, landscapeLockPossible: true, seerrConnected: false, ownHeaders: 0,
-        subtitleLookSummary: "", storedDownloads: 0, storedBytes: 0, accountNextAuto: nil)
+        subtitleLookSummary: "", storedDownloads: 0, storedBytes: 0, accountNextAuto: nil,
+        libraries: [])
 }
 
 final class FakeDownloadHost: DownloadHost {
@@ -264,6 +272,7 @@ final class FakeDownloadHost: DownloadHost {
     func fetchSubtitles(id: String, source: String?) { add("subtitles \(id)") }
     func fetchSections(id: String) { add("sections \(id)") }
     func lookupSuccessor(id: String, seriesId: String) { add("successor \(id) \(seriesId)") }
+    func listFolder() { add("list") }
 }
 
 final class FakeGroup: PlayerGroupHook {

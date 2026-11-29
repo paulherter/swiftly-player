@@ -34,6 +34,8 @@ const UNSAFE_ALLOWED: &[&str] = &[
     // commented where it is used, plus the display-language query (`GetUserPreferredUILanguages`, two calls).
     "crates/swiftly-desktop/src/win_gpu_video.rs",
     "crates/swiftly-desktop/src/device_language.rs",
+    // The Windows credential store: DPAPI `CryptProtectData` / `CryptUnprotectData` for the secret file (each block commented).
+    "crates/swiftly-desktop/src/store.rs",
     // The libmpv OpenGL engine on Windows (WGL context, GL entry points loaded at run time) and its two probe tools.
     "crates/swiftly-player-surface/src/mpv_gl_win.rs",
     "crates/swiftly-player-surface/examples/wgl_probe.rs",

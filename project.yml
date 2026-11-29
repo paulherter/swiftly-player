@@ -31,14 +31,14 @@ settings:
     # Must match the version in App Store Connect, otherwise the build cannot be
     # attached there. Do not attach another build to an already released
     # version; that does not work cleanly.
-    MARKETING_VERSION: "1.1.0"
+    MARKETING_VERSION: "1.1.1"
     # Must be incremented on EVERY upload: Apple does not accept the same build
     # number twice per version (error 90189).
     #
     # The counter applies per version, so it restarts at 1 for a new version.
     # Before resetting it, check the highest build number already uploaded for
     # that version on all platforms in App Store Connect.
-    CURRENT_PROJECT_VERSION: "51"
+    CURRENT_PROJECT_VERSION: "54"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -223,11 +223,14 @@ targets:
       - path: Sources/Shared/AppModel+Servers.swift
       - path: Sources/Shared/WatchersText.swift
       - path: Sources/Shared/SettingsSyncRun.swift
+      - path: Sources/Shared/InsecureServerAlert.swift
+      - path: Sources/Shared/UnreadableAccounts.swift
       # **Only the management, not the views.** Downloads exist only on iPhone
       # and iPad, but `AppModel` holds them and `AppModel` is shared. The class
       # sits idle here: `downloadsAn` is off, so neither the network watcher nor
       # the background session ever starts.
       - path: Sources/Shared/DownloadManager.swift
+      - path: Sources/Shared/CoreDownloadOrder.swift
       - path: Sources/Shared/LoginModel.swift
       - path: Sources/Shared/PlayRequest.swift
       - path: Sources/Shared/Colors.swift
@@ -256,6 +259,7 @@ targets:
       # the views on top are per platform.
       - path: Sources/Shared/ServerKindLook.swift
       - path: Sources/Shared/SignInModels.swift
+      - path: Sources/Shared/TestPublicHosts.swift
       - path: Sources/Shared/GridJump.swift
       # The flow around a purchase (looks panel, sheet, thank-you page) and SupportChoice.
       - path: Sources/Shared/SupportFlow.swift
@@ -303,6 +307,7 @@ targets:
       - path: Sources/Shared/OfflineRun.swift
       # The running-app matrix (DEBUG only), driven by `Werkzeuge/live-lauf.py tv` in the tvOS simulator.
       - path: Sources/Shared/LiveRun.swift
+      - path: Sources/Shared/PasswordProof.swift
       - path: Sources/Shared/DiscordIndicator.swift
       - path: Sources/Shared/HomePageModel.swift
       - path: Sources/Shared/AppCore.swift
@@ -319,6 +324,7 @@ targets:
       - path: Sources/Shared/SettingsRowsFeed.swift
       - path: Sources/Shared/RustHome.swift
       - path: Sources/Shared/DetailCore.swift
+      - path: Sources/Shared/TroublePage.swift
       - path: Sources/Shared/SeriesCore.swift
       # Seerr - the integration itself; views stay platform-specific.
       - path: Sources/Shared/SeerrModel.swift
@@ -338,7 +344,6 @@ targets:
       - path: Sources/Shared/Version.swift
       # "Support Swiftly": StoreKit, watch time and when to ask; views per platform.
       - path: Sources/Shared/SupportModel.swift
-      - path: Sources/Shared/SupportAppleKey.swift
       - path: Sources/Shared/LibraryModel.swift
       - path: Sources/Shared/WatchlistModel.swift
       # **The series store existed a second time here.** The shared file was
@@ -353,6 +358,7 @@ targets:
       # Carries the platform's view class. VLCPlayer depends on it since there
       # is also an AppKit arm.
       - path: Sources/Shared/BaseView.swift
+      - path: Sources/Shared/HoldPill.swift
       - path: Sources/Shared/VLCPlayer.swift
       - path: Sources/Shared/VLCPlayerView+Engine.swift
       - path: Sources/Shared/SubtitleOverlay.swift
@@ -499,7 +505,7 @@ targets:
         # The Rust core (`Packages/SwiftlyCore`) is built for arm64 only. A generic build must not ask
         # for x86_64; Intel simulators are gone. Open for the Mac before release: add an x86_64 slice.
         "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
-        MARKETING_VERSION: "1.1.0"
+        MARKETING_VERSION: "1.1.1"
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly
         # Same reason as on iOS: without the access group the keychain refuses
         # writes (-34018) and the login would be lost on every launch.
@@ -566,7 +572,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.topshelf
-        MARKETING_VERSION: "1.1.0"
+        MARKETING_VERSION: "1.1.1"
         CODE_SIGN_ENTITLEMENTS: Sources/TopShelf/TopShelf.entitlements
 
   # **Comparison app for the Rust UI .** A separate app next to the real one, never a
@@ -656,11 +662,17 @@ targets:
       - path: Sources/Shared/AppModel+Servers.swift
       - path: Sources/Shared/WatchersText.swift
       - path: Sources/Shared/SettingsSyncRun.swift
+      - path: Sources/Shared/UnreadableAccounts.swift
+      - path: Sources/Shared/SleepRemainingLabel.swift
+      - path: Sources/Shared/InsecureServerAlert.swift
+      - path: Sources/Shared/UnreadableAccounts.swift
       # **Only the management, not the views.** Downloads exist only on iPhone
       # and iPad, but `AppModel` holds them and `AppModel` is shared. The class
       # sits idle here: `downloadsAn` is off, so neither the network watcher nor
       # the background session ever starts.
       - path: Sources/Shared/DownloadManager.swift
+      - path: Sources/Shared/DownloadOrphanRows.swift
+      - path: Sources/Shared/CoreDownloadOrder.swift
       - path: Sources/Shared/LoginModel.swift
       - path: Sources/Shared/PlayRequest.swift
       # The home page loads identically for all platforms, and has to, or they
@@ -682,6 +694,7 @@ targets:
       - path: Sources/Shared/RustHome.swift
       - path: Sources/Shared/RustDetail.swift
       - path: Sources/Shared/DetailCore.swift
+      - path: Sources/Shared/TroublePage.swift
       - path: Sources/Shared/SeriesCore.swift
       # Seerr - the integration itself; views stay platform-specific.
       - path: Sources/Shared/SeerrModel.swift
@@ -707,7 +720,6 @@ targets:
       - path: Sources/Shared/Version.swift
       # "Support Swiftly": StoreKit, watch time and when to ask; views per platform.
       - path: Sources/Shared/SupportModel.swift
-      - path: Sources/Shared/SupportAppleKey.swift
       # Series, seasons and episodes in memory - shared once instead of built
       # twice, with its own account check.
       - path: Sources/Shared/SeriesCache.swift
@@ -760,10 +772,12 @@ targets:
       - path: Sources/Shared/PlayerMenuLayer.swift
       - path: Sources/Shared/PlayerMenuWords+Text.swift
       - path: Sources/Shared/PlayerGlass.swift
+      - path: Sources/Shared/HoldPill.swift
       # Name, sentence and mark of each server kind, and the state of the Plex/Emby sign-in;
       # the views on top are per platform.
       - path: Sources/Shared/ServerKindLook.swift
       - path: Sources/Shared/SignInModels.swift
+      - path: Sources/Shared/TestPublicHosts.swift
       # The breathing mark, code boxes, account circle and sign-in window of the Plex and
       # Emby pages; the Mac draws them with its own views.
       - path: Sources/Shared/SignInParts.swift
@@ -800,6 +814,7 @@ targets:
       # trick, the same stall detection. Picture-in-Picture in it is excluded
       # with `#if os(iOS)`; on the Mac it does not work anyway.
       - path: Sources/Shared/LiveRun.swift
+      - path: Sources/Shared/PasswordProof.swift
       - path: Sources/Shared/VLCPlayer.swift
       - path: Sources/Shared/VLCPlayerView+Engine.swift
       - path: Sources/Shared/SubtitleOverlay.swift
@@ -984,6 +999,11 @@ targets:
         # otherwise it looks larger than its neighbors in the Dock. iOS is the
         # opposite, hence a separate asset.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        # The sandbox stays ON in every build we prove. Only Debug may also write ~/Downloads (proof PNGs + result JSON);
+        # Release keeps Swiftly.entitlements, and the release check fails when its app carries the Downloads entitlement.
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Sources/macOS/Swiftly-Debug.entitlements
 
   # **The running-app matrix** (see `LiveTests/` and `Werkzeuge/live-lauf.sh`): drives the DEBUG app signed in to the
   # fixture server and takes screenshots; judged by `Werkzeuge/live-pixel.py`. One target per platform, one source folder.
@@ -1032,7 +1052,7 @@ targets:
 
 schemes:
   # The app schemes are spelled out: once a shared scheme exists, Xcode stops making the automatic ones that
-  # Werkzeuge/to-iphone.sh and the release scripts build.
+  # the release build needs.
   Swiftly-iOS:
     build:
       targets:

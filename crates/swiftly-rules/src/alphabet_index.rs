@@ -94,6 +94,13 @@ impl AlphabetIndex {
     pub const HOLD_SECONDS: i64 = 5;
     /// How much height a dot takes, as a share of an entry's row.
     pub const GAP_SHARE: f64 = 0.5;
+    /// Lists with fewer titles get no strip: for a handful of titles it is noise. One rule for every host.
+    pub const MINIMUM_TITLES: usize = 40;
+
+    /// Whether a strip is shown for a list of this size (`MINIMUM_TITLES`) and these entries.
+    pub fn is_shown(&self) -> bool {
+        self.count >= Self::MINIMUM_TITLES && self.is_useful()
+    }
 
     /// "By name" strip from (name, sort name) of every title in list order.
     /// (`AlphabetIndex.swift:55-65`)
@@ -475,6 +482,22 @@ fn label_for(key: &str, sorting: Sorting, monthly: bool, month_names: &[&str]) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn strip_needs_forty_titles_and_two_entries() {
+        let strip = |count: usize, n: usize| AlphabetIndex {
+            entries: (0..n)
+                .map(|i| Entry::new(&format!("{i}"), i, None, false))
+                .collect(),
+            count,
+            sorting: Sorting::Name,
+            monthly: false,
+        };
+        assert_eq!(AlphabetIndex::MINIMUM_TITLES, 40);
+        assert!(!strip(39, 5).is_shown());
+        assert!(strip(40, 5).is_shown());
+        assert!(!strip(300, 1).is_shown());
+    }
+
     // Swift: letters()
     #[test]
     fn letters() {
@@ -729,6 +752,54 @@ mod tests {
             ["r7", "r10", "\u{2014}"]
         );
         assert_eq!(r.entries[0].label, "7");
+    }
+
+    // Mapping of the strip tests deleted in f91961e490 (they lived in swiftly-vm's `library_list`):
+    // - rating strip "truncates and marks unrated": truncation, clamp and the dash were covered by `year_scale_and_months`;
+    //   the grouping of several titles under one truncated key, `first` and the gap flags were not (this test).
+    // - release strip "premiere date before production year": not covered (this test).
+    // - latest strip "German months within a single year" / "years across two years": covered by `year_scale_and_months`
+    //   (monthly, keys, label); the German month names by `library_list::tests` (SHORT_MONTHS).
+    #[test]
+    fn the_rating_strip_groups_by_truncated_rating_and_marks_unrated_titles() {
+        let rated = |r: Option<f64>| item(None, r);
+        let index = AlphabetIndex::from_items(
+            &[
+                rated(Some(8.7)),
+                rated(Some(8.1)),
+                rated(Some(6.0)),
+                rated(None),
+            ],
+            Sorting::Rating,
+            &[],
+        );
+        let keys: Vec<&str> = index.entries.iter().map(|e| e.letter.as_str()).collect();
+        assert_eq!(keys, ["r8", "r6", "\u{2014}"]);
+        assert_eq!(index.entries[0].label, "8");
+        assert_eq!(index.entries[1].first, 2);
+        assert!(index.entries[1].gap && !index.entries[0].gap);
+    }
+
+    #[test]
+    fn the_release_strip_uses_the_premiere_date_before_the_production_year() {
+        let film = |premiere: Option<&str>, year: Option<i64>| IndexItem {
+            name: "x".into(),
+            premiere_date: premiere.map(Into::into),
+            production_year: year,
+            ..IndexItem::default()
+        };
+        let index = AlphabetIndex::from_items(
+            &[
+                film(Some("2024-05-01T00:00:00Z"), Some(1999)),
+                film(None, Some(2020)),
+                film(None, None),
+            ],
+            Sorting::Erscheinung,
+            &[],
+        );
+        let keys: Vec<&str> = index.entries.iter().map(|e| e.letter.as_str()).collect();
+        assert_eq!(keys, ["2024", "2020", "\u{2014}"]);
+        assert_eq!(index.entries[0].label, "24");
     }
 
     #[test]

@@ -43,7 +43,7 @@ enum EmbyLive {
     }
 }
 
-@Suite("Emby live", .serialized, .enabled(if: EmbyLive.reachable))
+@Suite("Emby live", .serialized, .enabled(if: EmbyLive.reachable || swiftlyRequire))
 struct EmbyLiveTests {
 
     @Test("Emby meldet sich mit Version 4 und ohne Anmeldung")
@@ -121,8 +121,6 @@ struct EmbyLiveTests {
         #expect(try await c.episodes(seriesID: series.id, seasonID: seasons[0].id).count == 4)
         let first = try #require(try await c.firstEpisode(seriesID: series.id))
         #expect(first.indexNumber == 1)
-        let after = try await c.episodePost(itemID: first.id, seriesID: series.id)
-        #expect(after?.indexNumber == 2)
         // Nobody started the series: Emby's NextUp is empty, the client falls back to episode 1.
         #expect(try await c.nextEpisodeSeries(seriesID: series.id)?.indexNumber == 1)
         _ = try await c.nextUp()

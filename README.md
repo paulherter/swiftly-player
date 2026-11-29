@@ -17,7 +17,7 @@ Every file plays as Direct Play or Direct Stream, never transcoded.
 </p>
 
 <p>
-<sub><a href="https://testflight.apple.com/join/BKtrBmbz">TestFlight beta</a> · <a href="https://github.com/paulherter/swiftly-player/releases">Android APK</a> · <a href="#windows">Windows</a> · <a href="#linux">Linux</a> · <a href="https://discord.gg/MeGwfv3UwN">Discord</a></sub>
+<sub><a href="https://testflight.apple.com/join/BKtrBmbz">TestFlight beta</a> · <a href="#android">Android</a> · <a href="#windows">Windows</a> · <a href="#linux">Linux</a> · <a href="https://discord.gg/MeGwfv3UwN">Discord</a></sub>
 </p>
 
 </div>
@@ -172,21 +172,19 @@ in or out; the television already asked who is watching.
 
 <br>
 
-## Platforms
+## Platforms and downloads
 
-One app, one design, sized for the screen you are on. Server access, device
-profile and playback timing are shared; only the views differ, and only where
-distance, input or window size demand it.
+One app, one design, sized for the screen you are on. The logic (server access,
+device profile, playback rules, settings, downloads) is one Rust core shared by
+all eight platforms; only the views differ, and only where distance, input or
+window size demand it.
 
-| Platform | Where |
+| Platform | Where to get it |
 |---|---|
-| iPhone, iPad, Mac, Apple TV | [App Store](https://apps.apple.com/app/id6806824067), one download for all four; the newest version lands first on [TestFlight](https://testflight.apple.com/join/BKtrBmbz) |
-| Android, Android TV | Google Play beta and APK, see [Android](#android) |
+| iPhone, iPad, Mac, Apple TV | [App Store](https://apps.apple.com/app/id6806824067), one download for all four. The newest version lands first on [TestFlight](https://testflight.apple.com/join/BKtrBmbz). |
+| Android, Android TV | [Google Play](https://play.google.com/store/apps/details?id=de.paulherter.swiftly), or an APK from the [releases page](https://github.com/paulherter/swiftly-player/releases), see [Android](#android) |
 | Linux | `.deb`, `.rpm` and `.tar.gz` from the [releases page](https://github.com/paulherter/swiftly-player/releases), see [Linux](#linux) |
 | Windows | installer and portable zip from the [releases page](https://github.com/paulherter/swiftly-player/releases), see [Windows](#windows) |
-
-The TestFlight build's release notes name the handful of things to test. That
-is usually five specific things, not "have a look around".
 
 <br>
 
@@ -197,40 +195,23 @@ Direct Play through Media3, downloads, continue on this device, several
 accounts, Seerr, skip intro, Picture in Picture and Quick Connect. Android TV
 follows the Apple TV app screen by screen.
 
-Joining the beta takes about two minutes. **Use the same Google account for every
-step**, the one signed in to the Play Store on your device.
+**Google Play** is the easiest way: search for Swiftly Player in the Play Store
+on your phone or on your TV, or open the
+[store page](https://play.google.com/store/apps/details?id=de.paulherter.swiftly).
 
-1. **Join the tester group:**
-   [groups.google.com/g/swiftly-beta](https://groups.google.com/g/swiftly-beta),
-   then *Join group*. You will not receive any emails.
-2. **Become a tester:**
-   [play.google.com/apps/testing/de.paulherter.swiftly](https://play.google.com/apps/testing/de.paulherter.swiftly),
-   then *Become a tester*.
-3. **Install** from that same page, or search for Swiftly Player in the Play
-   Store, on your phone or on your TV.
+**Rather install it yourself?** Each release on the
+[releases page](https://github.com/paulherter/swiftly-player/releases) carries
+two APKs, each for phones and Android TV. On a TV without a browser, use an app
+like Downloader or `adb install`.
 
-<details>
-<summary>The app does not show up</summary>
+| File | What it is |
+|---|---|
+| `Swiftly-Player-<version>-Android-Google-Play-version.apk` | The build that is on Google Play, with Google Play Billing for the Supporter subscription. Use this one with [Obtainium](https://obtainium.imranr.dev). |
+| `Swiftly-Player-<version>-Android-without-Google-Play.apk` | The same app without any Google Play component and without the BILLING permission. A Supporter key from the website unlocks the Supporter extras. |
 
-- It can take up to 15 minutes after step 2 before the Play Store lists it.
-- *Item not found* almost always means a different Google account. Check which
-  account the Play Store uses and repeat steps 1 and 2 with that one.
-- Several Google accounts on the device: open both links in a browser where only
-  that account is signed in.
-
-</details>
-
-**Rather install it yourself?** Take the APK from the
-[releases page](https://github.com/paulherter/swiftly-player/releases) (newest at the top):
-one APK for phones and Android TV. On a TV without a browser, use an app like
-Downloader or `adb install`.
-
-`Swiftly-<version>.apk` is the Play-signed build and the one to use with
-[Obtainium](https://obtainium.imranr.dev). If Obtainium or Android shows a Play
-Store window instead of installing, use `Swiftly-<version>-upload-signed.apk`
-(filter regex `^Swiftly-.*-upload-signed\.apk$`). The two are signed with
-different keys and cannot be installed over each other: uninstall one before
-installing the other.
+Both are the same app with the same package name, signed with different keys,
+so they cannot be installed over each other: uninstall one before installing
+the other.
 
 <br>
 
@@ -261,8 +242,8 @@ it yourself. glibc 2.35 means Debian 12, Ubuntu 22.04 and everything newer.
 <details>
 <summary>Package source for apt, dnf, pacman and zypper</summary>
 
-The package source currently carries the earlier 1.0.x release line, not the
-1.1 betas. Install the betas from the releases page as described above.
+The package source still carries the earlier 1.0.x release line and is not
+updated for 1.1. Install 1.1 from the releases page as described above.
 
 > **Renamed in September 2026.** The app used to be called Swiftly for
 > Jellyfin. The packages keep the name `swiftly-jellyfin`, so the commands
@@ -366,6 +347,42 @@ inside the installer and the zip.
 
 <br>
 
+## Building from source
+
+```bash
+git clone https://github.com/paulherter/swiftly-player.git
+cd swiftly-player
+cargo test --workspace                                   # the Rust core and the desktop UI
+cargo build -p swiftly-desktop --release --features mpv  # the Windows and Linux app, libmpv is needed to play
+```
+
+- **Windows and Linux:** `crates/swiftly-desktop`, built with Cargo as above;
+  `Werkzeuge/package-desktop.sh` makes the `.deb`, `.rpm`, `.tar.gz`,
+  installer and zip.
+- **Apple:** Xcode 26 or newer and `xcodegen`. `Werkzeuge/rust-kern.sh` builds
+  the Rust core framework and generates `Swiftly.xcodeproj`; then build the
+  `Swiftly-iOS`, `Swiftly-tvOS` or `Swiftly-macOS` scheme.
+- **Android:** JDK, Android SDK and NDK 27. `Werkzeuge/rust-kern-android.sh`
+  builds the core for Android, then `cd Android && ./gradlew :phone:assembleDirectDebug`
+  (or `assemblePlayDebug` for the Google Play flavor).
+
+Rust 1.99.0 is pinned in `rust-toolchain.toml`. The steps in full, including a
+fake Jellyfin server for development, are in
+[Documentation/Building.md](Documentation/Building.md).
+
+<br>
+
+## Contributing
+
+Bug reports, translations and pull requests are welcome. The one rule: **a
+change that makes the server transcode will not be merged.** Keep one change
+per pull request, put logic in the shared core (`crates/`) rather than copying
+it into a platform, and say how you tested it.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the layout of the repository and the
+rules for changes.
+
+<br>
+
 ## Documentation
 
 - [Building](Documentation/Building.md): build the apps, run the tests, package the desktop app
@@ -404,14 +421,6 @@ for Jellyfin and Navidrome on the iPhone: Direct Play with FLAC, timed lyrics,
 downloads, and Sonos with the iPhone as the remote. Its `JellyfinKit` is a copy
 from this repository. The beta is open on
 [TestFlight](https://testflight.apple.com/join/Ws5snXzX).
-
-<br>
-
-## Built with Claude
-
-Swiftly Player was written together with Anthropic's Claude. The decisions, the
-testing and the responsibility are mine; a good deal of the typing was not. It
-seemed more honest to say that here than to let someone work it out.
 
 <br>
 

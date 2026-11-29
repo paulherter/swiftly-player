@@ -75,3 +75,4 @@ target/
 /cov.json
 /hp*-out/
 /crates/swiftly-hardening/oracle-*/
+default.profraw

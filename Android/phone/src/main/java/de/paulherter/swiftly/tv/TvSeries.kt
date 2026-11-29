@@ -317,14 +317,14 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 }
                 val folks = series?.actors.orEmpty()
                 if (folks.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "besetzung")) {
-                    items(folks, key = { it.id }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
+                    items(folks, key = { it.rowKey }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
                 }
                 TvWatchedBy(watchers, Modifier.tvInFade(fadeInAlpha).tvSection(a, "gesehenvon"))
                 if (similar.isNotEmpty()) TvStrip(translated("Ähnliches"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "aehnliche")) {
-                    items(similar, key = { it.id }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
+                    items(similar, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
                 }
                 if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "extras")) {
-                    items(extras, key = { it.id }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
+                    items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
                 }
                 Spacer(Modifier.height(40.dp))
         }

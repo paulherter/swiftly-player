@@ -22,7 +22,7 @@ use swiftly_ui::icons::Icons;
 use swiftly_ui::popover::{self, Anchor, MenuController, MenuEntry, MenuItem, MenuOutcome};
 use swiftly_ui::{Action, Cx, Env, ImageId, Motion, Node, Paint, PressStyle, Ui, UiEvent, feel};
 use swiftly_vm::{
-    DownloadRow, DownloadServices, DownloadsIntent, DownloadsVm, ItemRow, ListPart, RowState,
+    DownloadRow, DownloadServices, DownloadsIntent, DownloadsVm, ListPart, OrphansPart, RowState,
     StoragePart,
 };
 
@@ -312,6 +312,10 @@ struct Parts {
     settled: bool,
     /// Only the sheet draws: the page it floats over is the title page the sheet was opened from.
     sheet_only: bool,
+    /// Finished files no list entry claims (u2-1b), read from the core.
+    orphans: Arc<OrphansPart>,
+    /// "Unbekannte Dateien entfernen" asked: the row shows the confirmation instead of the button.
+    confirm_orphans: bool,
 }
 
 struct Ctx {
@@ -749,7 +753,11 @@ fn with_lines(rows: Vec<Node>) -> Vec<Node> {
 
 fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
     if p.list.rows.is_empty() {
-        return vec![empty_state(cx, ctx)];
+        return if has_orphans(p) {
+            vec![orphan_rows(cx, ctx, f, p)]
+        } else {
+            vec![empty_state(cx, ctx)]
+        };
     }
     let mut out = Vec::new();
     let s = &p.storage;
@@ -863,22 +871,154 @@ fn body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
         ));
         out.extend(with_lines(done_rows));
     }
+    if has_orphans(p) {
+        out.push(Node::fixed(0.0, 26.0));
+        out.push(orphan_rows(cx, ctx, f, p));
+    }
     out
+}
+
+/// Files in the downloads folder that no list entry claims (`DownloadsVm::orphans`, u2-1b).
+fn has_orphans(p: &Parts) -> bool {
+    !p.orphans.unknown.is_empty() || !p.orphans.offers.is_empty()
+}
+
+/// The rows for files in the downloads folder that no list entry claims (the Apple and Android rows, u2-1b):
+/// "Fertige Downloads gefunden" offers them again, "Unbekannte Dateien entfernen" cleans up the rest. The button of the
+/// second first turns into "N Dateien l\u{00F6}schen? Das geht nicht r\u{00FC}ckg\u{00E4}ngig." with Delete and Cancel; nothing is
+/// deleted before that confirmation.
+fn orphan_rows(cx: &Cx, _ctx: &Ctx, f: &Fm, p: &Parts) -> Node {
+    let pill = |key: &str, label: &str, tone: swiftly_design::Colour| {
+        let n = text(
+            cx,
+            label,
+            st(15.0, 600),
+            tone,
+            Some(1),
+            swiftly_text::Align::Center,
+        )
+        .padding(ins(0.0, 16.0, 0.0, 16.0))
+        .frame(None, Some(40.0), Alignment::CENTER)
+        .background(
+            Node::rect(color(color::SURFACE_CONTROL), 10.0),
+            Alignment::CENTER,
+        )
+        .hover_surface(color(color::SURFACE_HOVER), 10.0);
+        forms::tappable_kb(n, f, key, 10.0).a11y(A11yNode::new("", Role::Button, label))
+    };
+    let row = |title: &str, explain: &str, error: bool, trail: Node| {
+        let words = Node::vstack(
+            Align::Start,
+            Some(3.0),
+            vec![
+                text(
+                    cx,
+                    title,
+                    st(17.0, 600),
+                    color::TEXT_PRIMARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                ),
+                text(
+                    cx,
+                    explain,
+                    st(13.0, 400),
+                    if error {
+                        color::STATE_ERROR
+                    } else {
+                        color::TEXT_SECONDARY
+                    },
+                    Some(3),
+                    swiftly_text::Align::Start,
+                ),
+            ],
+        );
+        browse::wide(
+            Node::hstack(
+                Align::Center,
+                Some(14.0),
+                vec![words, Node::spacer(), trail],
+            ),
+            Alignment::LEADING,
+        )
+        .padding(ins(12.0, 14.0, 12.0, 14.0))
+    };
+    let mut rows = Vec::new();
+    if !p.orphans.offers.is_empty() {
+        rows.push(row(
+            swiftly_l10n::tr("Fertige Downloads gefunden"),
+            swiftly_l10n::tr("Die Dateien sind noch da, nur die Liste kennt sie nicht mehr."),
+            false,
+            pill(
+                "orphans.reclaim",
+                swiftly_l10n::tr("Wieder aufnehmen"),
+                color::TEXT_PRIMARY,
+            ),
+        ));
+    }
+    if !p.orphans.unknown.is_empty() {
+        let count = p.orphans.unknown.len() as i64;
+        let (explain, trail) = if p.confirm_orphans {
+            (
+                swiftly_l10n::plural(
+                    "%lld Dateien l\u{00F6}schen? Das geht nicht r\u{00FC}ckg\u{00E4}ngig.",
+                    count,
+                    &[],
+                ),
+                Node::hstack(
+                    Align::Center,
+                    Some(10.0),
+                    vec![
+                        pill(
+                            "orphans.cancel",
+                            swiftly_l10n::tr("Abbrechen"),
+                            color::TEXT_PRIMARY,
+                        ),
+                        pill(
+                            "orphans.delete",
+                            swiftly_l10n::tr("L\u{00F6}schen"),
+                            color::STATE_ERROR,
+                        ),
+                    ],
+                ),
+            )
+        } else {
+            (
+                swiftly_l10n::tr(
+                    "Diese Dateien liegen im Download-Ordner, aber in deiner Liste fehlt der Eintrag dazu.",
+                )
+                .to_owned(),
+                pill(
+                    "orphans.ask",
+                    swiftly_l10n::tr("Entfernen"),
+                    color::TEXT_PRIMARY,
+                ),
+            )
+        };
+        rows.push(row(
+            swiftly_l10n::tr("Unbekannte Dateien entfernen"),
+            &explain,
+            p.confirm_orphans,
+            trail,
+        ));
+    }
+    Node::vstack(Align::Start, Some(8.0), rows)
 }
 
 /// The episodes of one series by season ("Staffel N"), each row with its own still and the context menu.
 fn series_body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str) -> Vec<Node> {
     let mut out = Vec::new();
-    let Some(r) = p.list.rows.iter().find(|r| r.id == id) else {
+    if !p.list.rows.iter().any(|r| r.id == id) {
         return out;
-    };
+    }
+    // The core order (`DownloadRules::episode_order`): seasons in the order they first appear in it.
+    let ordered = episodes_of(p, id);
     let mut seasons: Vec<Option<i64>> = Vec::new();
-    for i in &r.items {
-        if !seasons.contains(&i.season) {
-            seasons.push(i.season);
+    for d in &ordered {
+        if !seasons.contains(&d.season) {
+            seasons.push(d.season);
         }
     }
-    seasons.sort_by_key(|s| s.unwrap_or(i64::MAX));
     for season in seasons {
         if let Some(n) = season {
             let t = swiftly_design::TextStyle {
@@ -898,11 +1038,9 @@ fn series_body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str) -> Ve
                 Alignment::LEADING,
             ));
         }
-        let mut eps: Vec<&ItemRow> = r.items.iter().filter(|i| i.season == season).collect();
-        eps.sort_by_key(|i| i.episode.unwrap_or(i64::MAX));
-        let rows: Vec<Node> = eps
+        let rows: Vec<Node> = ordered
             .iter()
-            .filter_map(|i| p.items.iter().find(|d| d.id == i.id))
+            .filter(|d| d.season == season)
             .map(|d| {
                 line(
                     cx,
@@ -928,7 +1066,12 @@ fn episodes_of<'a>(p: &'a Parts, id: &str) -> Vec<&'a DownloadItem> {
         .iter()
         .filter_map(|i| p.items.iter().find(|d| d.id == i.id))
         .collect();
-    v.sort_by_key(|d| (d.season.unwrap_or(0), d.episode.unwrap_or(0)));
+    let all: Vec<DownloadItem> = v.iter().map(|d| (*d).clone()).collect();
+    let order: Vec<String> = DownloadRules::episode_order(&all)
+        .iter()
+        .map(|d| d.id.clone())
+        .collect();
+    v.sort_by_key(|d| order.iter().position(|id| *id == d.id));
     v
 }
 
@@ -1044,8 +1187,11 @@ fn series_hero(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str, title
         next.is_some(),
     )];
     rail.push(buttons(ctx, f, p, 12.0));
+    // The header column is 640 pt, but never wider than the page between the 36 pt margins.
+    let edge = 36.0;
+    let col_w = crate::detail_screen::capped(640.0, env.size.w, edge);
     // `minimumScaleFactor(0.62)` in a 640 x 42 frame: a long name shrinks to fit, down to 62 %, and only then truncates.
-    let t = fitted_title(cx, title, 640.0, 0.62);
+    let t = fitted_title(cx, title, col_w, 0.62);
     let block = Node::vstack(
         Align::Start,
         Some(0.0),
@@ -1058,7 +1204,7 @@ fn series_hero(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str, title
                 Some(1),
                 swiftly_text::Align::Start,
             )
-            .frame(Some(640.0), Some(42.0), Alignment::LEADING),
+            .frame(Some(col_w), Some(42.0), Alignment::LEADING),
             Node::text(
                 cx,
                 &format!(
@@ -1075,7 +1221,7 @@ fn series_hero(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str, title
             Node::hstack(Align::Center, Some(12.0), rail).padding(ins(22.0, 0.0, 0.0, 0.0)),
         ],
     )
-    .padding(ins(52.0 + 98.0, 36.0, 0.0, 0.0));
+    .padding(ins(52.0 + 98.0, edge, 0.0, 0.0));
     // No back control of its own: the window's back button (and Esc, the mouse back button) is the one way back, as on the
     // Mac, where the pushed `DownloadSeriesOverviewPage` has only the toolbar's chevron (`go_back` closes the page).
     base.overlay(block, Alignment::TOP_LEADING)
@@ -1189,7 +1335,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
                 Alignment::LEADING,
             )
             .padding(ins(58.0, 0.0, 0.0, 0.0));
-            if any {
+            if any || has_orphans(p) {
                 widgets::mac_page(env, None, head, body(cx, env, &f, p, ctx), overlay)
             } else {
                 // The empty state sits in the page; a sheet or menu comes over it.
@@ -1250,6 +1396,9 @@ pub struct DownloadsScreen {
     sheet_dirty: bool,
     settled: bool,
     sheet_only: bool,
+    confirm_orphans: bool,
+    /// "Wieder aufnehmen" was pressed: the host fetches the server items of the offers ([`Self::take_reclaim`]).
+    reclaim_wanted: bool,
 }
 
 impl DownloadsScreen {
@@ -1315,6 +1464,8 @@ impl DownloadsScreen {
             sheet: None,
             settled: false,
             sheet_only: false,
+            orphans: vm.orphans(),
+            confirm_orphans: false,
         };
         let ctx = Rc::new(Ctx {
             icons: Icons::new(&cx, env.scale),
@@ -1359,6 +1510,8 @@ impl DownloadsScreen {
             sheet_dirty: false,
             settled: false,
             sheet_only: false,
+            confirm_orphans: false,
+            reclaim_wanted: false,
         };
         s.clock(0.0);
         s.sync();
@@ -1410,6 +1563,29 @@ impl DownloadsScreen {
         let id = key.trim_start_matches("row:").trim_start_matches("grp:");
         self.open_menu(id, Point::new(260.0, 240.0));
     }
+    /// The ids of the finished files the list lost, once after "Wieder aufnehmen": the host reads their server items and
+    /// hands them to [`Self::reclaim`].
+    pub fn take_reclaim(&mut self) -> Option<Vec<String>> {
+        if !std::mem::take(&mut self.reclaim_wanted) {
+            return None;
+        }
+        let ids: Vec<String> = self
+            .vm
+            .orphans()
+            .offers
+            .iter()
+            .map(|o| o.id.clone())
+            .collect();
+        (!ids.is_empty()).then_some(ids)
+    }
+
+    /// The server items of the offered files: they come back as finished downloads (the core ignores other ids).
+    pub fn reclaim(&mut self, items: Vec<DownloadItem>) {
+        let _ = self
+            .vm
+            .send(DownloadsIntent::Engine(Box::new(Intent::Reclaim(items))));
+    }
+
     /// Presses a control by its key (`edit`, `delete`, `row:<id>`, `ring:<id>`, `grp:<id>`, `next`), for tests.
     pub fn press(&mut self, key: &str) {
         self.tapped(&Action::from(key));
@@ -1467,6 +1643,10 @@ impl DownloadsScreen {
             self.sheet_rev += 1;
             self.sheet_dirty = false;
         }
+        let orphans = self.vm.orphans();
+        if orphans.unknown.is_empty() {
+            self.confirm_orphans = false;
+        }
         let list = self.vm.list();
         // The last episode gone, the page gone.
         if self
@@ -1494,6 +1674,8 @@ impl DownloadsScreen {
             }),
             settled: self.settled,
             sheet_only: self.sheet_only,
+            orphans,
+            confirm_orphans: self.confirm_orphans,
         });
     }
 
@@ -1696,7 +1878,19 @@ impl DownloadsScreen {
             }
             return;
         }
-        if is("edit") {
+        if is("orphans.reclaim") {
+            self.reclaim_wanted = true;
+        } else if is("orphans.ask") {
+            self.confirm_orphans = true;
+        } else if is("orphans.cancel") {
+            self.confirm_orphans = false;
+        } else if is("orphans.delete") {
+            // Only after the confirmation row: the core deletes the files it listed as unknown.
+            self.confirm_orphans = false;
+            let _ = self.vm.send(DownloadsIntent::Engine(Box::new(
+                Intent::RemoveUnknownFiles,
+            )));
+        } else if is("edit") {
             self.edit = !self.edit;
             self.selected.clear();
         } else if is("delete") {
@@ -2027,7 +2221,7 @@ mod ring_state_tests {
             state,
             progress: None,
             size: String::new(),
-            items: vec![ItemRow {
+            items: vec![swiftly_vm::ItemRow {
                 id: id.into(),
                 title: String::new(),
                 season: None,
@@ -2062,6 +2256,92 @@ mod ring_state_tests {
             ring_state(&[], &item),
             RowState::Done,
             "unlisted: the stored state"
+        );
+    }
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+
+    fn labels(s: &DownloadsScreen) -> Vec<String> {
+        s.a11y_nodes().into_iter().map(|n| n.label).collect()
+    }
+
+    fn page_with_stray_file() -> DownloadsScreen {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let mut s = DownloadsScreen::new(env, Cx::deterministic(), Scenario::Empty);
+        let _ = s
+            .vm()
+            .send(DownloadsIntent::Engine(Box::new(Intent::FolderListed(
+                vec![
+                    swiftly_downloads::FolderFile::new("u1-ra0.mp4", 1),
+                    swiftly_downloads::FolderFile::new("stray.mkv", 1),
+                ],
+            ))));
+        let _ = s.frame(0.0);
+        s
+    }
+
+    /// u2-1b: the files no entry claims are listed on the page (the core fills `orphans()`; no screen read it), and
+    /// nothing is deleted before the user confirmed.
+    #[test]
+    fn unknown_files_are_listed_and_removed_only_after_confirming() {
+        let mut s = page_with_stray_file();
+        assert_eq!(s.vm().orphans().unknown, vec!["stray.mkv".to_owned()]);
+        let before = labels(&s);
+        assert!(
+            before.iter().any(|l| l == "Unbekannte Dateien entfernen"),
+            "{before:?}"
+        );
+        s.press("orphans.ask");
+        let _ = s.frame(16.0);
+        assert_eq!(s.vm().orphans().unknown.len(), 1, "asking deletes nothing");
+        assert!(labels(&s).iter().any(|l| l == "L\u{00F6}schen"));
+        s.press("orphans.cancel");
+        let _ = s.frame(32.0);
+        assert_eq!(s.vm().orphans().unknown.len(), 1, "cancel deletes nothing");
+        s.press("orphans.ask");
+        s.press("orphans.delete");
+        let _ = s.frame(48.0);
+        assert!(
+            s.vm().orphans().unknown.is_empty(),
+            "confirmed: the core removed the files"
+        );
+        assert!(
+            !labels(&s)
+                .iter()
+                .any(|l| l == "Unbekannte Dateien entfernen")
+        );
+    }
+
+    /// u2-1b: finished files the list lost are offered again; the host gets their ids and hands the server items back.
+    #[test]
+    fn lost_finished_files_are_offered_again() {
+        let mut s = page_with_stray_file();
+        assert!(labels(&s).iter().any(|l| l == "Wieder aufnehmen"));
+        assert_eq!(s.take_reclaim(), None, "nothing is asked before the press");
+        s.press("orphans.reclaim");
+        assert_eq!(s.take_reclaim(), Some(vec!["ra0".to_owned()]));
+        s.reclaim(vec![DownloadItem::new(
+            "ra0",
+            "u1",
+            Art::Film,
+            "Film",
+            10,
+            0.0,
+        )]);
+        let _ = s.frame(16.0);
+        assert!(s.vm().orphans().offers.is_empty());
+        assert!(
+            s.vm()
+                .entries()
+                .iter()
+                .any(|e| e.id == "ra0" && e.state == DownloadState::Done)
         );
     }
 }

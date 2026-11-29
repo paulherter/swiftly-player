@@ -23,6 +23,8 @@ use crate::error::CoreError;
 use crate::stores::KeyValueStore;
 
 const LIST_KEY: &str = "downloads.list";
+/// The raw copy of a list that has an entry this build cannot read (`liste.defekt.json` on the Mac and iPhone).
+const LIST_BROKEN_KEY: &str = "downloads.list.defekt";
 
 #[uniffi::remote(Enum)]
 pub enum RowState {
@@ -134,6 +136,34 @@ pub trait DownloadHost: Send + Sync {
     /// A watched title may have a successor: fetch the episodes of `series_id`, answer with
     /// `DownloadsIntent::SuccessorFound` (`None` keeps it pending).
     fn lookup_successor(&self, id: String, series_id: String);
+    /// List the files in the downloads folder (not folders) with their size on disk; answer with
+    /// `DownloadsIntent::FolderListed`, an empty list when the folder cannot be read.
+    fn list_folder(&self);
+}
+
+/// A plain file in the downloads folder: its name and its size on disk in bytes.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct DownloadFolderFile {
+    pub name: String,
+    pub bytes: i64,
+}
+
+/// A finished file no entry claims whose title can be offered again.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct DownloadOffer {
+    /// Server item id read from the file name.
+    pub id: String,
+    pub file: String,
+    pub container: String,
+}
+
+/// Finished files in the downloads folder that no entry claims. Nothing here is deleted until
+/// the user chooses "Unbekannte Dateien entfernen".
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct DownloadOrphans {
+    pub version: u64,
+    pub offers: Vec<DownloadOffer>,
+    pub unknown: Vec<String>,
 }
 
 /// What the server says about one title's watch state (`UserData`).
@@ -325,6 +355,25 @@ pub enum DownloadsIntent {
         image: Option<String>,
         now: f64,
     },
+    /// The server refused the file (a status like 404 or 401) or it could not be written: the title fails at once.
+    /// `TransferFailed` without resume data is a temporary network failure and is tried again by the core.
+    TransferRejected {
+        id: String,
+        generation: i64,
+        file: String,
+        reason: String,
+    },
+    /// Answer to `list_folder`: the plain files in the downloads folder with their sizes on disk.
+    FolderListed {
+        files: Vec<DownloadFolderFile>,
+    },
+    /// The server items (as download requests) for ids in `DownloadOrphans.offers`: they come
+    /// back as finished downloads. Other ids are ignored.
+    Reclaim {
+        items: Vec<DownloadRequest>,
+    },
+    /// The user confirmed "Unbekannte Dateien entfernen": delete the files listed as unknown.
+    RemoveUnknownFiles,
 }
 
 /// Bit of `Change.parts`: the list.
@@ -337,6 +386,12 @@ pub fn part_downloads_list() -> u32 {
 #[uniffi::export]
 pub fn part_downloads_storage() -> u32 {
     swiftly_vm::downloads_part::STORAGE
+}
+
+/// Bit of `Change.parts`: the orphaned files.
+#[uniffi::export]
+pub fn part_downloads_orphans() -> u32 {
+    swiftly_vm::downloads_part::ORPHANS
 }
 
 pub(crate) use swiftly_vm::TrackNames;
@@ -379,11 +434,33 @@ struct Services {
     platform: Arc<dyn Platform>,
 }
 
+impl Services {
+    /// Before any write: a stored list with an entry this build cannot decode is kept byte for byte, so a write
+    /// that holds fewer entries never destroys the only copy (every account's downloads are in that file).
+    fn keep_unreadable_list(&self) {
+        let Some(raw) = self.kv.get(LIST_KEY.to_owned()) else {
+            return;
+        };
+        if load_list(Some(&raw)).broken.is_some()
+            && self.kv.get(LIST_BROKEN_KEY.to_owned()).as_deref() != Some(&raw)
+        {
+            self.platform.log(format!(
+                "downloads: list has unreadable entries, {} bytes kept as liste.defekt.json",
+                raw.len()
+            ));
+            self.kv.set(LIST_BROKEN_KEY.to_owned(), raw);
+        }
+    }
+}
+
 impl DownloadServices for Services {
     fn run(&self, effect: &Effect) {
         match effect {
             Effect::Persist(items) => match swiftly_downloads::encode_list(items) {
-                Ok(bytes) => self.kv.set(LIST_KEY.to_owned(), bytes),
+                Ok(bytes) => {
+                    self.keep_unreadable_list();
+                    self.kv.set(LIST_KEY.to_owned(), bytes);
+                }
                 Err(e) => self
                     .platform
                     .log(format!("downloads: list not written: {e}")),
@@ -412,6 +489,7 @@ impl DownloadServices for Services {
             ),
             Effect::FetchImage { name, url } => self.host.fetch_image(name.clone(), url.clone()),
             Effect::MeasureSpace => self.host.measure_space(),
+            Effect::ListFolder => self.host.list_folder(),
             Effect::FetchSubtitles { item } => self
                 .host
                 .fetch_subtitles(item.id.clone(), item.source.clone()),
@@ -424,11 +502,44 @@ impl DownloadServices for Services {
     }
 }
 
+/// The core's item for a request.
+fn request_item(r: DownloadRequest) -> DownloadItem {
+    let art = if r.episode_kind {
+        Art::Episode
+    } else {
+        Art::Film
+    };
+    let mut item = DownloadItem::new(r.id, r.account, art, r.title, r.bytes, r.created);
+    item.series = r.series;
+    item.series_identifier = r.series_id;
+    item.season = r.season;
+    item.episode = r.episode;
+    item.runtime_ticks = r.runtime_ticks;
+    item.container = r.container;
+    item.source = r.source;
+    item.quality = r
+        .quality
+        .as_deref()
+        .and_then(swiftly_rules::download_quality::DownloadQuality::from_raw_value);
+    item.audio_index = r.audio_index;
+    item.audio_language = r.audio_language;
+    item.video_codec = r.video_codec;
+    item.replaces = r.replaces;
+    item
+}
+
 #[derive(uniffi::Object)]
 pub struct DownloadsVm {
     vm: Vm<HostTransport>,
     kv: Arc<dyn KeyValueStore>,
     host: Arc<dyn DownloadHost>,
+    /// How many sign-in lookups of the transfer layer have been answered (applied or dropped as stale).
+    answered: tokio::sync::watch::Sender<u64>,
+    /// Which sign-in the lookups belong to: counts up with every sign-in. A lookup's answer is only taken while its
+    /// number is still the current one, and the check and the send happen under this lock, so no sign-in comes
+    /// between them.
+    session: std::sync::Mutex<u64>,
+    platform: Arc<dyn Platform>,
 }
 
 impl DownloadsVm {
@@ -451,8 +562,8 @@ impl DownloadsVm {
         );
         let services = Arc::new(Services {
             host: Arc::clone(&host),
-            kv: Arc::clone(&kv),
-            platform,
+            kv: Arc::clone(&kv) as Arc<dyn KeyValueStore>,
+            platform: Arc::clone(&platform),
         });
         let vm = Vm::new(
             Arc::new(HostTransport(Arc::clone(&host))),
@@ -461,7 +572,14 @@ impl DownloadsVm {
             machine,
             only_over_wlan,
         );
-        Arc::new(Self { vm, kv, host })
+        Arc::new(Self {
+            vm,
+            kv,
+            host,
+            answered: tokio::sync::watch::channel(0).0,
+            session: std::sync::Mutex::new(0),
+            platform,
+        })
     }
 
     fn convert(&self, intent: DownloadsIntent) -> VmIntent {
@@ -484,28 +602,7 @@ impl DownloadsVm {
                         if let Some(url) = &r.image {
                             images.insert(r.id.clone(), url.clone());
                         }
-                        let art = if r.episode_kind {
-                            Art::Episode
-                        } else {
-                            Art::Film
-                        };
-                        let mut item =
-                            DownloadItem::new(r.id, r.account, art, r.title, r.bytes, r.created);
-                        item.series = r.series;
-                        item.series_identifier = r.series_id;
-                        item.season = r.season;
-                        item.episode = r.episode;
-                        item.runtime_ticks = r.runtime_ticks;
-                        item.container = r.container;
-                        item.source = r.source;
-                        item.quality = r.quality.as_deref().and_then(
-                            swiftly_rules::download_quality::DownloadQuality::from_raw_value,
-                        );
-                        item.audio_index = r.audio_index;
-                        item.audio_language = r.audio_language;
-                        item.video_codec = r.video_codec;
-                        item.replaces = r.replaces;
-                        item
+                        request_item(r)
                     })
                     .collect();
                 VmIntent::Start {
@@ -513,6 +610,20 @@ impl DownloadsVm {
                     images,
                     check_space,
                 }
+            }
+            DownloadsIntent::FolderListed { files } => {
+                VmIntent::Engine(Box::new(Intent::FolderListed(
+                    files
+                        .into_iter()
+                        .map(|f| swiftly_downloads::FolderFile::new(f.name, f.bytes))
+                        .collect(),
+                )))
+            }
+            DownloadsIntent::Reclaim { items } => VmIntent::Engine(Box::new(Intent::Reclaim(
+                items.into_iter().map(request_item).collect(),
+            ))),
+            DownloadsIntent::RemoveUnknownFiles => {
+                VmIntent::Engine(Box::new(Intent::RemoveUnknownFiles))
             }
             DownloadsIntent::Pause { id } => VmIntent::Pause(id),
             DownloadsIntent::Resume { id } => VmIntent::Resume(id),
@@ -592,6 +703,15 @@ impl DownloadsVm {
                 parts: parts(id, generation, file),
                 reason,
                 resume,
+            }),
+            DownloadsIntent::TransferRejected {
+                id,
+                generation,
+                file,
+                reason,
+            } => VmIntent::Transfer(TransferEvent::Rejected {
+                parts: parts(id, generation, file),
+                reason,
             }),
             DownloadsIntent::ResumeData {
                 id,
@@ -681,6 +801,24 @@ impl DownloadsVm {
         StoragePart::clone(&self.vm.storage())
     }
 
+    /// Finished files no entry claims (found when the list loads).
+    pub fn orphans(&self) -> DownloadOrphans {
+        let part = self.vm.orphans();
+        DownloadOrphans {
+            version: part.version,
+            offers: part
+                .offers
+                .iter()
+                .map(|o| DownloadOffer {
+                    id: o.id.clone(),
+                    file: o.file.clone(),
+                    container: o.container.clone(),
+                })
+                .collect(),
+            unknown: part.unknown.clone(),
+        }
+    }
+
     /// The signed-in account's whole items as the list file's JSON array (German keys, the
     /// running progress merged in). The host decodes it with the item type it already has.
     pub fn items_json(&self) -> Vec<u8> {
@@ -732,7 +870,7 @@ impl DownloadsVm {
     }
 
     /// An intent. A title that is unknown or in a state the intent does not fit throws.
-    pub fn send(&self, intent: DownloadsIntent) -> Result<(), CoreError> {
+    pub fn send(self: Arc<Self>, intent: DownloadsIntent) -> Result<(), CoreError> {
         let sign_in = matches!(intent, DownloadsIntent::SignIn { .. });
         let failed = |r| CoreError::Failed {
             message: match r {
@@ -740,15 +878,57 @@ impl DownloadsVm {
                 DownloadsRejected::WrongState => "download is in another state".to_owned(),
             },
         };
+        let session = sign_in.then(|| {
+            let mut current = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            *current += 1;
+            *current
+        });
         self.vm.send(self.convert(intent)).map_err(failed)?;
-        if sign_in {
-            // The machine waits for the transfers of an earlier run before it starts anything.
-            let found = DownloadsIntent::RunningTransfers {
-                found: self.host.running_transfers(),
-            };
-            self.vm.send(self.convert(found)).map_err(failed)?;
+        if let Some(session) = session {
+            // The machine waits for the transfers of an earlier run before it starts anything. The host's answer may
+            // wait for the system (Apple: up to 3 s) and this runs on the caller of `send`, the main thread for a
+            // sign-in: it goes to a worker and the answer comes back as an intent.
+            std::thread::spawn(move || {
+                let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.host.running_transfers()
+                }))
+                .unwrap_or_else(|_| {
+                    // Without an answer the machine would hold every start back for good: carry on as if the
+                    // system had no transfers of an earlier run.
+                    self.platform.log(
+                        "[Download] the transfer lookup panicked, going on without it".to_owned(),
+                    );
+                    Vec::new()
+                });
+                {
+                    let current = self.session.lock().unwrap_or_else(|e| e.into_inner());
+                    if *current == session {
+                        let found = DownloadsIntent::RunningTransfers { found };
+                        if self.vm.send(self.convert(found)).is_err() {
+                            self.platform.log(
+                                "[Download] the transfer lookup's answer was rejected".to_owned(),
+                            );
+                        }
+                    } else {
+                        self.platform.log(
+                            "[Download] a transfer lookup of an earlier sign-in was dropped"
+                                .to_owned(),
+                        );
+                    }
+                }
+                self.answered.send_modify(|n| *n += 1);
+            });
         }
         Ok(())
+    }
+
+    /// Waits until more than `seen` sign-in lookups of the transfer layer have been answered and returns how many
+    /// there are. The lookup runs on a worker; until its answer is in, the machine holds every start back.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn transfers_answered(&self, seen: u64) -> Result<u64, CoreError> {
+        let mut rx = self.answered.subscribe();
+        let n = rx.wait_for(|n| *n > seen).await.map(|n| *n);
+        Ok(n.unwrap_or(seen))
     }
 
     #[uniffi::method(async_runtime = "tokio")]
@@ -767,5 +947,414 @@ impl DownloadsVm {
         only_wifi: bool,
     ) -> crate::state_more::DownloadQueuePhase {
         self.vm.queue_phase(network.into(), only_wifi).into()
+    }
+}
+
+#[cfg(test)]
+mod list_guard_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use swiftly_downloads::{Art, DownloadItem};
+
+    struct Quiet;
+    impl Platform for Quiet {
+        fn device_name(&self) -> String {
+            "test".to_owned()
+        }
+        fn log(&self, _line: String) {}
+        fn cache_dir(&self) -> Option<String> {
+            None
+        }
+    }
+    #[derive(Default)]
+    struct Map(Mutex<HashMap<String, Vec<u8>>>);
+    impl KeyValueStore for Map {
+        fn get(&self, key: String) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn set(&self, key: String, value: Vec<u8>) {
+            self.0.lock().unwrap().insert(key, value);
+        }
+        fn remove(&self, key: String) {
+            self.0.lock().unwrap().remove(&key);
+        }
+    }
+    struct NoHost;
+    impl DownloadHost for NoHost {
+        fn start_transfer(&self, _: String, _: i64, _: String, _: String, _: Option<Vec<u8>>) {}
+        fn cancel_transfer(&self, _: String, _: Option<i64>, _: i64, _: bool) {}
+        fn resume_transfer(&self, _: String) {}
+        fn running_transfers(&self) -> Vec<RunningTransferInfo> {
+            Vec::new()
+        }
+        fn request_address(&self, _: String, _: i64, _: Option<String>, _: String, _: Option<i64>) {
+        }
+        fn delete_file(&self, _: String, _: String) {}
+        fn fetch_image(&self, _: String, _: String) {}
+        fn measure_space(&self) {}
+        fn fetch_subtitles(&self, _: String, _: Option<String>) {}
+        fn fetch_sections(&self, _: String) {}
+        fn lookup_successor(&self, _: String, _: String) {}
+        fn list_folder(&self) {}
+    }
+
+    #[derive(Default)]
+    struct Recording {
+        listed: Mutex<u32>,
+        deleted: Mutex<Vec<(String, String)>>,
+    }
+    impl DownloadHost for Recording {
+        fn start_transfer(&self, _: String, _: i64, _: String, _: String, _: Option<Vec<u8>>) {}
+        fn cancel_transfer(&self, _: String, _: Option<i64>, _: i64, _: bool) {}
+        fn resume_transfer(&self, _: String) {}
+        fn running_transfers(&self) -> Vec<RunningTransferInfo> {
+            Vec::new()
+        }
+        fn request_address(&self, _: String, _: i64, _: Option<String>, _: String, _: Option<i64>) {
+        }
+        fn delete_file(&self, kind: String, name: String) {
+            self.deleted.lock().unwrap().push((kind, name));
+        }
+        fn fetch_image(&self, _: String, _: String) {}
+        fn measure_space(&self) {}
+        fn fetch_subtitles(&self, _: String, _: Option<String>) {}
+        fn fetch_sections(&self, _: String) {}
+        fn lookup_successor(&self, _: String, _: String) {}
+        fn list_folder(&self) {
+            *self.listed.lock().unwrap() += 1;
+        }
+    }
+
+    /// u2-1b host level: the core asks the shell to list the folder, the answer sorts the files, and only
+    /// the explicit action deletes.
+    #[test]
+    fn the_folder_listing_reaches_the_core_and_only_the_action_deletes() {
+        let host = Arc::new(Recording::default());
+        let vm = DownloadsVm::new(
+            Arc::clone(&host) as Arc<dyn DownloadHost>,
+            Arc::new(Map::default()),
+            Arc::new(Quiet),
+            "de",
+            false,
+            false,
+        );
+        Arc::clone(&vm)
+            .send(DownloadsIntent::SignIn {
+                account: Some("u1".into()),
+                client: false,
+            })
+            .unwrap();
+        assert_eq!(
+            *host.listed.lock().unwrap(),
+            1,
+            "sign-in asks for the folder listing"
+        );
+        Arc::clone(&vm)
+            .send(DownloadsIntent::FolderListed {
+                files: ["u1-abc.mkv", "stray.mkv", "cover.jpg"]
+                    .map(|n| DownloadFolderFile {
+                        name: n.into(),
+                        bytes: 1,
+                    })
+                    .to_vec(),
+            })
+            .unwrap();
+        let found = vm.orphans();
+        assert_eq!(found.offers.len(), 1);
+        assert_eq!(found.offers[0].id, "abc");
+        assert_eq!(found.unknown, vec!["stray.mkv".to_owned()]);
+        assert!(
+            host.deleted.lock().unwrap().is_empty(),
+            "listing deletes nothing"
+        );
+        Arc::clone(&vm)
+            .send(DownloadsIntent::RemoveUnknownFiles)
+            .unwrap();
+        assert_eq!(
+            *host.deleted.lock().unwrap(),
+            vec![("media".to_owned(), "stray.mkv".to_owned())]
+        );
+        assert!(vm.orphans().unknown.is_empty());
+        assert_eq!(vm.orphans().offers.len(), 1, "offers stay until reclaimed");
+    }
+
+    #[test]
+    fn a_list_with_an_unreadable_entry_is_kept_aside_before_the_first_write() {
+        let raw = br#"[{"id":"z","stand":"from-a-newer-build"}]"#.to_vec();
+        let kv = Arc::new(Map::default());
+        kv.set(LIST_KEY.to_owned(), raw.clone());
+        let services = Services {
+            host: Arc::new(NoHost),
+            kv: Arc::clone(&kv) as Arc<dyn KeyValueStore>,
+            platform: Arc::new(Quiet),
+        };
+        let item = DownloadItem::new("a", "u1", Art::Film, "A", 1, 0.0);
+        services.run(&Effect::Persist(vec![item]));
+        assert_eq!(kv.get(LIST_BROKEN_KEY.to_owned()), Some(raw));
+        let written = kv.get(LIST_KEY.to_owned()).unwrap();
+        assert_eq!(load_list(Some(&written)).items.len(), 1);
+    }
+
+    /// Guard (store class "partial load causes data loss", u2-1): whatever one byte of one entry becomes, the entries
+    /// next to it are still loaded, the next write holds all of them, and the raw file is kept byte for byte.
+    mod corrupted_byte {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn spans(items: &[DownloadItem]) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+            let mut file = vec![b'['];
+            let mut spans = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    file.push(b',');
+                }
+                let bytes = swiftly_downloads::encode_list(std::slice::from_ref(item)).unwrap();
+                let inner = &bytes[1..bytes.len() - 1];
+                spans.push(file.len()..file.len() + inner.len());
+                file.extend_from_slice(inner);
+            }
+            file.push(b']');
+            (file, spans)
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(400))]
+            #[test]
+            fn good_entries_survive_and_the_raw_file_is_set_aside(
+                n in 2usize..6,
+                titles in proptest::collection::vec("[ -~]{0,12}", 6),
+                victim in 0usize..6,
+                offset in 0usize..400,
+                byte in any::<u8>(),
+            ) {
+                let items: Vec<DownloadItem> = (0..n)
+                    .map(|i| DownloadItem::new(format!("id{i}"), "u1", Art::Film, titles[i].clone(), 7, 1.0))
+                    .collect();
+                let (mut file, spans) = spans(&items);
+                let victim = victim % n;
+                let at = spans[victim].start + offset % spans[victim].len();
+                // A quote or backslash can swallow the neighbours' text by itself; every other byte must cost one entry at most.
+                prop_assume!(byte != b'"' && byte != b'\\');
+                file[at] = byte;
+
+                let loaded = load_list(Some(&file));
+                for (i, item) in items.iter().enumerate().filter(|(i, _)| *i != victim) {
+                    prop_assert!(
+                        loaded.items.iter().any(|l| l.id == item.id),
+                        "entry {i} next to the damaged entry {victim} was dropped (byte {at} -> {byte:#x}), file: {}",
+                        String::from_utf8_lossy(&file)
+                    );
+                }
+
+                // The next write holds everything that could be read, plus the new download, and the raw file is kept.
+                let kv = Arc::new(Map::default());
+                kv.set(LIST_KEY.to_owned(), file.clone());
+                let services = Services { host: Arc::new(NoHost), kv: Arc::clone(&kv) as Arc<dyn KeyValueStore>, platform: Arc::new(Quiet) };
+                let mut next = loaded.items.clone();
+                next.push(DownloadItem::new("new", "u1", Art::Film, "N", 1, 2.0));
+                services.run(&Effect::Persist(next.clone()));
+                let written = load_list(kv.get(LIST_KEY.to_owned()).as_deref()).items;
+                prop_assert!(written.len() > loaded.items.len());
+                if loaded.broken.is_some() {
+                    prop_assert_eq!(kv.get(LIST_BROKEN_KEY.to_owned()), Some(file));
+                }
+            }
+
+            /// u2-1b: whatever one byte does to the list, every finished file on disk is either in the list or
+            /// offered again or listed for cleanup, and nothing is deleted on its own.
+            #[test]
+            fn every_finished_file_is_listed_or_offered(
+                n in 2usize..6,
+                victim in 0usize..6,
+                offset in 0usize..400,
+                byte in any::<u8>(),
+            ) {
+                use swiftly_downloads::{DownloadManagerState, Effect, Intent};
+                let items: Vec<DownloadItem> = (0..n)
+                    .map(|i| {
+                        let mut it = DownloadItem::new(format!("id{i}"), "u1", Art::Film, format!("T{i}"), 7, 1.0);
+                        it.container = Some("mp4".into());
+                        it.state = swiftly_downloads::DownloadState::Done;
+                        it
+                    })
+                    .collect();
+                let files: Vec<String> = items.iter().map(DownloadItem::file_name).collect();
+                let (mut file, spans) = spans(&items);
+                let victim = victim % n;
+                let at = spans[victim].start + offset % spans[victim].len();
+                file[at] = byte;
+
+                let loaded = load_list(Some(&file));
+                let mut m = DownloadManagerState::new(1, false, false, Box::new(TrackNames::new("de")));
+                let fx = m.handle(Intent::SignIn { account: Some("u1".into()), stored: loaded.items, client: false });
+                prop_assert!(fx.contains(&Effect::ListFolder));
+                let fx = m.handle(Intent::FolderListed(files.iter().map(|f| swiftly_downloads::FolderFile::new(f.clone(), 1)).collect()));
+                let deletes = fx.iter().any(|e| matches!(e, Effect::DeleteFile { .. }));
+                prop_assert!(!deletes);
+                for f in &files {
+                    let listed = m.entries().iter().any(|e| &e.file_name() == f);
+                    let offered = m.orphans().recoverable.iter().any(|r| &r.file == f)
+                        || m.orphans().unknown.contains(f);
+                    prop_assert!(listed || offered, "{f} is neither in the list nor offered");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod stale_lookup_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    struct Quiet;
+    impl Platform for Quiet {
+        fn device_name(&self) -> String {
+            "test".to_owned()
+        }
+        fn log(&self, _line: String) {}
+        fn cache_dir(&self) -> Option<String> {
+            None
+        }
+    }
+    #[derive(Default)]
+    struct Map(Mutex<HashMap<String, Vec<u8>>>);
+    impl KeyValueStore for Map {
+        fn get(&self, key: String) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn set(&self, key: String, value: Vec<u8>) {
+            self.0.lock().unwrap().insert(key, value);
+        }
+        fn remove(&self, key: String) {
+            self.0.lock().unwrap().remove(&key);
+        }
+    }
+
+    /// Every `running_transfers` call tells the test it has started (`entered`) and then waits for its own gate, in
+    /// call order, so the test decides when each lookup answers.
+    struct GatedHost {
+        gates: Mutex<VecDeque<Receiver<()>>>,
+        entered: Mutex<Sender<()>>,
+        addresses: Mutex<Vec<String>>,
+    }
+    impl DownloadHost for GatedHost {
+        fn start_transfer(&self, _: String, _: i64, _: String, _: String, _: Option<Vec<u8>>) {}
+        fn cancel_transfer(&self, _: String, _: Option<i64>, _: i64, _: bool) {}
+        fn resume_transfer(&self, _: String) {}
+        fn running_transfers(&self) -> Vec<RunningTransferInfo> {
+            let gate = self.gates.lock().unwrap().pop_front().unwrap();
+            self.entered.lock().unwrap().send(()).unwrap();
+            gate.recv().unwrap();
+            Vec::new()
+        }
+        fn request_address(
+            &self,
+            id: String,
+            _: i64,
+            _: Option<String>,
+            _: String,
+            _: Option<i64>,
+        ) {
+            self.addresses.lock().unwrap().push(id);
+        }
+        fn delete_file(&self, _: String, _: String) {}
+        fn fetch_image(&self, _: String, _: String) {}
+        fn measure_space(&self) {}
+        fn fetch_subtitles(&self, _: String, _: Option<String>) {}
+        fn fetch_sections(&self, _: String) {}
+        fn lookup_successor(&self, _: String, _: String) {}
+        fn list_folder(&self) {}
+    }
+
+    fn request(id: &str, account: &str) -> DownloadRequest {
+        DownloadRequest {
+            id: id.to_owned(),
+            account: account.to_owned(),
+            episode_kind: false,
+            title: "Film".to_owned(),
+            series: None,
+            series_id: None,
+            season: None,
+            episode: None,
+            runtime_ticks: None,
+            container: Some("mkv".to_owned()),
+            source: None,
+            bytes: 1000,
+            created: 1.0,
+            image: None,
+            quality: None,
+            audio_index: None,
+            audio_language: None,
+            video_codec: None,
+            replaces: None,
+        }
+    }
+
+    /// Sign-in A, sign-in B; A's lookup answers after B signed in. B must not take it: B's titles wait for B's own
+    /// lookup (otherwise they start next to a transfer of an earlier run that B has not found yet).
+    #[test]
+    fn a_lookup_of_an_earlier_sign_in_is_not_taken_by_the_next_one() {
+        let (g1, r1) = channel();
+        let (g2, r2) = channel();
+        let (entered, entered_rx) = channel();
+        let host = Arc::new(GatedHost {
+            gates: Mutex::new(VecDeque::from([r1, r2])),
+            entered: Mutex::new(entered),
+            addresses: Mutex::default(),
+        });
+        let vm = DownloadsVm::new(
+            Arc::clone(&host) as Arc<dyn DownloadHost>,
+            Arc::new(Map::default()),
+            Arc::new(Quiet),
+            "de",
+            false,
+            false,
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        Arc::clone(&vm)
+            .send(DownloadsIntent::SignIn {
+                account: Some("a".to_owned()),
+                client: true,
+            })
+            .unwrap();
+        entered_rx.recv().unwrap();
+        Arc::clone(&vm)
+            .send(DownloadsIntent::SignIn {
+                account: Some("b".to_owned()),
+                client: true,
+            })
+            .unwrap();
+        entered_rx.recv().unwrap();
+        Arc::clone(&vm)
+            .send(DownloadsIntent::NetworkChanged {
+                wlan: true,
+                none: false,
+            })
+            .unwrap();
+        Arc::clone(&vm)
+            .send(DownloadsIntent::Start {
+                items: vec![request("m1", "b")],
+                images: Vec::new(),
+                check_space: false,
+            })
+            .unwrap();
+
+        g1.send(()).unwrap();
+        assert_eq!(rt.block_on(vm.transfers_answered(0)).unwrap(), 1);
+        assert!(
+            host.addresses.lock().unwrap().is_empty(),
+            "B started a title on A's lookup: {:?}",
+            host.addresses.lock().unwrap()
+        );
+
+        g2.send(()).unwrap();
+        assert_eq!(rt.block_on(vm.transfers_answered(1)).unwrap(), 2);
+        assert_eq!(*host.addresses.lock().unwrap(), vec!["m1".to_owned()]);
     }
 }

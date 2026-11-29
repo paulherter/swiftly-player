@@ -51,6 +51,18 @@ pub struct Entry {
     /// The device key carries the server address as a suffix; the suffix is not part of the
     /// synced name.
     pub per_server: bool,
+    /// Whose it is: the profile's (taste, follows the account) or the device's (hardware). A device entry is never
+    /// written into a profile document and never read from one.
+    pub owner: Owner,
+}
+
+/// Who owns a synced setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// Personal taste: parked per profile on the device, written into the profile's own server document.
+    Profile,
+    /// Hardware or this device's own choice: one owner key for the device, never in a profile document.
+    Device,
 }
 
 const fn e(name: &'static str, kind: Kind, per_server: bool) -> Entry {
@@ -58,20 +70,39 @@ const fn e(name: &'static str, kind: Kind, per_server: bool) -> Entry {
         name,
         kind,
         per_server,
+        owner: Owner::Profile,
     }
+}
+
+/// The device-owned names that stay out of every profile document (none of the 25 synced keys is hardware today; see
+/// the key scopes table in the u4 notes).
+pub fn device_names() -> Vec<&'static str> {
+    ENTRIES
+        .iter()
+        .filter(|e| e.owner == Owner::Device)
+        .map(|e| e.name)
+        .collect()
+}
+
+/// The names of the profile-owned entries, per-server ones (`true`) or device-wide ones (`false`).
+pub fn profile_names(per_server: bool) -> Vec<&'static str> {
+    ENTRIES
+        .iter()
+        .filter(|e| e.owner == Owner::Profile && e.per_server == per_server)
+        .map(|e| e.name)
+        .collect()
 }
 
 /// The synced settings, in the order of `SettingsSync.entries` (`SettingsSync.swift:59-79`).
 /// **Per user and independent of the device, nothing else:** Wi-Fi only, volume, fill screen,
 /// buffer, counters, debug and everything about downloads stay on the device.
-pub const ENTRIES: [Entry; 22] = [
+pub const ENTRIES: [Entry; 25] = [
     e("tonSprache", Kind::Text, false),
     e("utSprache", Kind::Text, false),
     e("utAuto", Kind::Bool, false),
     e("utAussehen", Kind::Json, false),
     e("naechsteAuto", Kind::Bool, false),
     e("introAbspannAuto", Kind::Bool, false),
-    e("restzeitAlsEnde", Kind::Bool, false),
     e("vorSek", Kind::Int, false),
     e("zurueckSek", Kind::Int, false),
     e("titelAlsLogo", Kind::Bool, false),
@@ -87,6 +118,11 @@ pub const ENTRIES: [Entry; 22] = [
     e("startGenres", Kind::List, false),
     e("startBibliotheken", Kind::Json, true),
     e("seerrServer", Kind::Json, true),
+    // Appended last: the setting "end time in the player" (it replaces the old key `restzeitAlsEnde`, retired).
+    e("endzeitImPlayer", Kind::Bool, false),
+    e("naechsteWiederschauen", Kind::Bool, false),
+    e("naechsteMaxTage", Kind::Int, false),
+    e("bibliothekenAus", Kind::List, true),
 ];
 
 /// The entry for a device key as `UserDefaults` knows it; a `|server` suffix is ignored.
@@ -160,7 +196,7 @@ pub fn collect(
     read: impl Fn(&str, Kind) -> Option<SyncValue>,
 ) -> BTreeMap<String, SyncValue> {
     let mut result = BTreeMap::new();
-    for e in &ENTRIES {
+    for e in ENTRIES.iter().filter(|e| e.owner == Owner::Profile) {
         let key = if e.per_server {
             crate::key::server_key(e.name, server)
         } else {
@@ -242,7 +278,7 @@ fn millis(text: &str) -> Option<i64> {
 /// Picks our entries out of the whole `CustomPrefs` and ignores the rest.
 pub fn remote_from(prefs: &BTreeMap<String, String>) -> Remote {
     let mut values = BTreeMap::new();
-    for e in &ENTRIES {
+    for e in ENTRIES.iter().filter(|e| e.owner == Owner::Profile) {
         if let Some(v) = prefs
             .get(&format!("{PREFIX}{}", e.name))
             .and_then(|t| SyncValue::decode(t, e.kind))
@@ -261,7 +297,10 @@ pub fn remote_from(prefs: &BTreeMap<String, String>) -> Remote {
 pub fn fields_for(values: &BTreeMap<String, SyncValue>, changed: i64) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (name, value) in values {
-        if ENTRIES.iter().any(|e| e.name == name) {
+        if ENTRIES
+            .iter()
+            .any(|e| e.name == name && e.owner == Owner::Profile)
+        {
             out.insert(format!("{PREFIX}{name}"), value.encoded());
         }
     }

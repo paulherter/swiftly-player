@@ -220,8 +220,28 @@ struct SyncPlaySameStepTests {
         })
         let offsetA = await a.reconcile.offset, offsetB = await b.reconcile.offset
         jotDown("Uhr: A \(Int(offsetA * 1000)) ms, B \(Int(offsetB * 1000)) ms (Server geht 2500 ms vor)")
-        #expect(abs(offsetA - GroupsServer.clockPreRun) < 0.1)
-        #expect(abs(offsetB - GroupsServer.clockPreRun) < 0.1)
+        // The real measurement is judged against what a round trip can guarantee: the
+        // server stamped its time somewhere inside [sent, receive], so the offset is wrong
+        // by at most half the measured round trip (plus the millisecond the stamp is
+        // rounded to). That holds on any machine, however slow the first cold request was.
+        for (offset, s) in [(offsetA, a), (offsetB, b)] {
+            let best = await s.reconcile.best
+            let bound = (best?.runtime ?? .infinity) / 2 + 0.002
+            #expect(abs(offset - GroupsServer.clockPreRun) <= bound)
+        }
+        // The steps below are about the two players staying in step, not about how good one
+        // cold first round trip was (on a loaded runner it was off by 60 ms, which showed up
+        // as a 45 ms start gap). Pin each clock to an exact reading: zero round trip beats
+        // every real measurement (the best is the shortest), so the schedule is the same
+        // on every machine.
+        let exact = Date()
+        let reading = TimeReconcile.Reading(
+            sent: exact, serverReceive: exact.addingTimeInterval(GroupsServer.clockPreRun),
+            serverSent: exact.addingTimeInterval(GroupsServer.clockPreRun), receive: exact)
+        await a.adopt(reading)
+        await b.adopt(reading)
+        #expect(abs(await a.reconcile.offset - GroupsServer.clockPreRun) < 1e-6)
+        #expect(abs(await b.reconcile.offset - GroupsServer.clockPreRun) < 1e-6)
 
         func spacing(_ was: String) async -> Double {
             let sa = await playerA.spot(), sb = await playerB.spot()

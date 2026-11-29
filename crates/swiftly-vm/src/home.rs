@@ -36,6 +36,7 @@ use crate::parts::{
 };
 use crate::plex::{Plex, build_plex_client, is_plex};
 use crate::tile::{Words, kind_of, tile_at};
+use crate::unique_keys;
 use swiftly_images::{ImageAddress, ImageSelection};
 use swiftly_library::home::HomePageSource;
 
@@ -114,6 +115,8 @@ struct Live<T: HttpTransport + 'static> {
     row_order: Vec<String>,
     /// The fixed rows the user switched off (`startAus`, raw values of the rows).
     hidden_rails: Vec<String>,
+    /// The libraries switched off (`bibliothekenAus`), set by the host.
+    libraries_off: Vec<String>,
 }
 
 struct Inner<T: HttpTransport + 'static> {
@@ -211,6 +214,14 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         swiftly_library::StartOrder::seerr_places(&order, &ids)
     }
 
+    /// Sets the libraries that are switched off (`bibliothekenAus`, per server) before a load, or after the user
+    /// switched one; empty (the default): every request is as before. See `swiftly_library::library_scope`.
+    pub fn set_libraries_off(&self, off: Vec<String>) {
+        let mut live = self.inner.live();
+        live.libraries_off = off;
+        self.inner.publish(&mut live);
+    }
+
     /// Sets the stored combined row order (`startReihenfolge`: fixed raw values and `library:<id>`) before a load, or
     /// after the user moved a row; the rails part updates at once. Empty: the old order.
     pub fn set_row_order(&self, order: Vec<String>) {
@@ -274,6 +285,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             libraries: Vec::new(),
             row_order: Vec::new(),
             hidden_rails: Vec::new(),
+            libraries_off: Vec::new(),
         };
         let inner = Arc::new(Inner {
             transport,
@@ -305,11 +317,14 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             let Some(inner) = weak.upgrade() else {
                 return false;
             };
-            if let swiftly_cache::CacheChange::ListsStale(scope) = change {
+            if let swiftly_cache::CacheChange::ListsStale(scope)
+            | swiftly_cache::CacheChange::WatchlistChanged(scope) = change
+            {
                 let own = inner.live().account.as_ref().map(|a| a.key());
                 let now = inner.host.clock.now();
                 let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-                if own.as_deref() == Some(scope.0.as_str()) && now - *last >= 3.0 {
+                let edit = matches!(change, swiftly_cache::CacheChange::WatchlistChanged(_));
+                if own.as_deref() == Some(scope.0.as_str()) && (edit || now - *last >= 3.0) {
                     *last = now;
                     drop(last);
                     HomeVm { inner }.send(HomeIntent::Load);
@@ -371,11 +386,17 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         let Some((kind, items)) = rail_items(&live, &self.inner.prefs, rail) else {
             return Vec::new();
         };
+        // Keys are made over the whole rail, so a repeat keeps the same key whichever window shows it.
+        let keys = unique_keys(items.iter().map(|i| i.id.clone()).collect());
         items
             .iter()
+            .zip(keys)
             .skip(start)
             .take(count)
-            .map(|i| tile_at(i, kind, client.addresses(), &self.inner.words))
+            .map(|(i, key)| Tile {
+                row_key: key,
+                ..tile_at(i, kind, client.addresses(), &self.inner.words)
+            })
             .collect()
     }
 
@@ -478,8 +499,10 @@ fn all_rails<'a, T: HttpTransport + 'static>(
     rails.retain(|r| !live.hidden_rails.contains(&r.0));
     // The chosen libraries and collections, in the chosen order, before the genre rows. They reuse the genre kind so
     // the host API does not change; the id starts with `library:` (`Rail::is_library`).
+    let scope = swiftly_library::LibraryScope::from_off(&live.views, &live.libraries_off);
     for lib in s.library_rails_for(&live.libraries) {
-        if !lib.items.is_empty() {
+        // A pinned library that is switched off is hidden; it stays stored and comes back when switched on.
+        if !lib.items.is_empty() && scope.shows(&lib.id) {
             rails.push((
                 format!("library:{}", lib.id),
                 "",
@@ -532,11 +555,18 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     title_key: key.to_owned(),
                     count: u32::try_from(items.len()).unwrap_or(u32::MAX),
                     ids: items.iter().map(|i| i.id.clone()).collect(),
-                    tiles: items
-                        .iter()
-                        .take(window)
-                        .map(|i| tile_at(i, kind, client.addresses(), &self.words))
-                        .collect(),
+                    tiles: {
+                        let keys = unique_keys(items.iter().map(|i| i.id.clone()).collect());
+                        items
+                            .iter()
+                            .zip(keys)
+                            .take(window)
+                            .map(|(i, key)| Tile {
+                                row_key: key,
+                                ..tile_at(i, kind, client.addresses(), &self.words)
+                            })
+                            .collect()
+                    },
                     kind,
                     id,
                 });
@@ -926,9 +956,28 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
             let live = inner.live();
             let mut wish = LoadRequest::new(prefs.disconnected);
             wish.until_from_continue_watching = live.state.continue_watching.clone();
+            wish.next_up = prefs.next_up_options(inner.host.clock.now());
             (wish, prefs.start_genres.clone())
         };
-        let choice = inner.live().libraries.clone();
+        let off = inner.live().libraries_off.clone();
+        let known_views = inner.live().views.clone();
+        let views = ViewsOnce::new(client, known_views);
+        // With nothing switched off nothing waits and every request is the plain one.
+        let scope = if off.is_empty() {
+            swiftly_library::LibraryScope::All
+        } else {
+            match views.libraries().await {
+                Some(all) => swiftly_library::LibraryScope::from_off(&all, &off),
+                None => swiftly_library::LibraryScope::All,
+            }
+        };
+        let choice: Vec<_> = inner
+            .live()
+            .libraries
+            .iter()
+            .filter(|l| scope.shows(&l.id))
+            .cloned()
+            .collect();
         let mut library_rows = pin!(maybe_done(async {
             if choice.is_empty() {
                 Vec::new()
@@ -941,18 +990,16 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
             if chips || names.is_empty() {
                 Vec::<GenreRail>::new()
             } else {
-                HomeLoader::genre_rails(client, &names).await
+                HomeLoader::genre_rails_scoped(client, &names, &scope).await
             }
         }));
         // The libraries are asked once: from the snapshot when it had them, else in the same wave as the rows.
-        let known_views = inner.live().views.clone();
-        let views = ViewsOnce::new(client, known_views);
         let mut views_load = pin!(maybe_done(async {
             if wait_views {
                 self.load_views(&views).await;
             }
         }));
-        let mut load = pin!(HomeLoader::load(&views, &wish));
+        let mut load = pin!(HomeLoader::load_scoped(&views, &wish, &scope));
         let home = std::future::poll_fn(|cx| {
             let _ = genres.as_mut().poll(cx);
             let _ = library_rows.as_mut().poll(cx);

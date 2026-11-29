@@ -140,10 +140,10 @@ pub fn golden_path(name: &str) -> PathBuf {
         .join(format!("{name}.png"))
 }
 
-/// Compares with the golden (1 level allowed), or writes it with `UPDATE_GOLDENS=1` or when it does not exist yet.
+/// Compares with the golden (1 level allowed), or writes it on an explicit bless (`SWIFTLY_BLESS=1` or `UPDATE_GOLDENS=1`); a missing golden fails.
 pub fn check_golden(name: &str, img: &RgbaImage) {
     let path = golden_path(name);
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path)
             .unwrap_or_else(|e| panic!("golden {name}: {e}"));
         println!("golden {name}: written");

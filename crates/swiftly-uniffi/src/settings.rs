@@ -266,6 +266,32 @@ pub struct SettingsFacts {
     pub stored_downloads: u32,
     pub stored_bytes: i64,
     pub account_next_auto: Option<bool>,
+    /// The account's libraries (id, name, collection type), for the libraries page.
+    pub libraries: Vec<SettingsLibrary>,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SettingsLibrary {
+    pub id: String,
+    pub name: String,
+    /// The server's collection type (`movies`, `tvshows`, `mixed`, ...).
+    pub kind: String,
+}
+
+/// One switch of the libraries page.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SettingsLibraryRow {
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+    pub enabled: bool,
+}
+
+/// A group of the libraries page; `kind` is `movies`, `tvshows` or `mixed`.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SettingsLibrarySection {
+    pub kind: String,
+    pub rows: Vec<SettingsLibraryRow>,
 }
 
 impl From<SettingsFacts> for SettingsContext {
@@ -292,6 +318,19 @@ impl From<SettingsFacts> for SettingsContext {
             stored_downloads: f.stored_downloads as usize,
             stored_bytes: f.stored_bytes,
             account_next_auto: f.account_next_auto,
+            // Apple (AVPlayer window) and Android (Media3 load control) read the buffer level.
+            buffer_level_honoured: true,
+            title_logo_honoured: true,
+            libraries: f
+                .libraries
+                .into_iter()
+                .map(|l| swiftly_model::Item {
+                    id: l.id,
+                    name: l.name,
+                    collection_type: Some(l.kind),
+                    ..swiftly_model::Item::default()
+                })
+                .collect(),
             ..Self::default()
         }
     }
@@ -357,12 +396,31 @@ pub struct SettingsStatus {
 
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]
 pub enum SettingsIntent {
-    SetSwitch { key: String, on: bool },
-    SetChoice { key: String, value: String },
-    ConfirmDisableDownloads { delete: bool },
+    SetSwitch {
+        key: String,
+        on: bool,
+    },
+    SetChoice {
+        key: String,
+        value: String,
+    },
+    ConfirmDisableDownloads {
+        delete: bool,
+    },
     CancelConfirm,
-    Facts { facts: SettingsFacts },
+    Facts {
+        facts: SettingsFacts,
+    },
     Reload,
+    SetLibrary {
+        id: String,
+        on: bool,
+    },
+    /// "Alle aus" / "Alle ein" of a group (`movies`, `tvshows`, `mixed`).
+    SetLibraryGroup {
+        kind: String,
+        on: bool,
+    },
 }
 
 /// What the host must do after a change.
@@ -489,6 +547,32 @@ impl SettingsVm {
         }
     }
 
+    /// The libraries page: groups of switches (empty when there are fewer than two libraries to switch).
+    pub fn library_toggles(&self) -> Vec<SettingsLibrarySection> {
+        self.vm
+            .library_toggles()
+            .into_iter()
+            .map(|s| SettingsLibrarySection {
+                kind: match s.kind {
+                    swiftly_library::ScopeKind::Movies => "movies",
+                    swiftly_library::ScopeKind::Shows => "tvshows",
+                    swiftly_library::ScopeKind::Mixed => "mixed",
+                }
+                .to_owned(),
+                rows: s
+                    .rows
+                    .into_iter()
+                    .map(|r| SettingsLibraryRow {
+                        id: r.id,
+                        name: r.name,
+                        on: r.on,
+                        enabled: r.enabled,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     pub fn status(&self) -> SettingsStatus {
         let part = self.vm.status();
         SettingsStatus {
@@ -511,6 +595,15 @@ impl SettingsVm {
             SettingsIntent::CancelConfirm => VmIntent::CancelConfirm,
             SettingsIntent::Facts { facts } => VmIntent::Context(Box::new(facts.into())),
             SettingsIntent::Reload => VmIntent::Reload,
+            SettingsIntent::SetLibrary { id, on } => VmIntent::SetLibrary { id, on },
+            SettingsIntent::SetLibraryGroup { kind, on } => VmIntent::SetLibraryGroup {
+                kind: match kind.as_str() {
+                    "tvshows" => swiftly_library::ScopeKind::Shows,
+                    "mixed" => swiftly_library::ScopeKind::Mixed,
+                    _ => swiftly_library::ScopeKind::Movies,
+                },
+                on,
+            },
         };
         self.vm.send(intent).map_err(|rejected| CoreError::Failed {
             message: match rejected {
@@ -531,4 +624,20 @@ impl SettingsVm {
     pub async fn changed(&self, seen: u64) -> Result<Change, CoreError> {
         Ok(self.vm.changed(seen).await)
     }
+}
+
+/// The off list that counts for the account's libraries: empty when it would switch off every library there is (the
+/// app is never empty), else the ids of the libraries that are off. Hosts pass this to the screens, never their own copy.
+#[uniffi::export]
+pub fn effective_libraries_off(libraries: Vec<SettingsLibrary>, off: Vec<String>) -> Vec<String> {
+    let views: Vec<swiftly_model::Item> = libraries
+        .into_iter()
+        .map(|l| swiftly_model::Item {
+            id: l.id,
+            name: l.name,
+            collection_type: Some(l.kind),
+            ..swiftly_model::Item::default()
+        })
+        .collect();
+    swiftly_library::LibraryScope::effective_off(&views, &off)
 }

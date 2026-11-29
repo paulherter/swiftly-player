@@ -2429,6 +2429,104 @@ fn progress_goes_out_every_ten_seconds_for_a_whole_film_also_with_late_ticks() {
     }
 }
 
+/// A player held on pause tells the server once, at the pause itself (u9a-3: the long heartbeat is
+/// `PAUSED_HEARTBEAT`, fifteen minutes, so 38 s of held pause add nothing). Nothing else adds to it.
+#[test]
+fn a_held_pause_reports_once_at_the_pause() {
+    let r = rig();
+    r.picture(101.0, 6.0, 3600.0);
+    r.vm.tick(101.5);
+    r.vm.send(PlayerIntent::TogglePlay, 102.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), 102.0);
+    let mut t = 102.0;
+    while t < 140.0 {
+        t += 0.5;
+        r.vm.engine_event(
+            EngineEvent::Clock {
+                position: 6.0,
+                source_time: 6.0,
+            },
+            t,
+        );
+        r.vm.tick(t);
+    }
+    let kinds = r.reports.kinds();
+    // Start and the pause; no ten-second beat while paused.
+    assert_eq!(
+        kinds,
+        vec![ReportKind::Start, ReportKind::Progress { paused: true },],
+        "{kinds:?}"
+    );
+}
+
+/// The keep-alive of a held pause fires: `PAUSED_HEARTBEAT` (900 s) after the pause report one more
+/// progress report goes out, and again 900 s after that. Fake clock only (every `now` is passed in).
+#[test]
+fn a_held_pause_sends_one_keep_alive_per_fifteen_minutes() {
+    use swiftly_rules::playback_tick::PAUSED_HEARTBEAT;
+    let r = rig();
+    r.picture(101.0, 6.0, 3600.0);
+    r.vm.tick(101.5);
+    r.vm.send(PlayerIntent::TogglePlay, 102.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), 102.0);
+    let paused_at = 102.0;
+    let paused_reports = |r: &Rig| {
+        r.reports
+            .kinds()
+            .into_iter()
+            .filter(|k| matches!(k, ReportKind::Progress { paused: true }))
+            .count()
+    };
+    let hold = |r: &Rig, from: f64, to: f64| {
+        let mut t = from;
+        while t < to - 1e-9 {
+            t += 0.5;
+            r.vm.engine_event(
+                EngineEvent::Clock {
+                    position: 6.0,
+                    source_time: 6.0,
+                },
+                t,
+            );
+            r.vm.tick(t);
+        }
+    };
+    assert_eq!(paused_reports(&r), 1, "the pause itself reports once");
+    // 899 s paused: still only the pause report.
+    hold(&r, paused_at, paused_at + PAUSED_HEARTBEAT - 1.0);
+    assert_eq!(paused_reports(&r), 1, "no keep-alive before 900 s");
+    // Past 900 s: exactly one keep-alive.
+    hold(
+        &r,
+        paused_at + PAUSED_HEARTBEAT - 1.0,
+        paused_at + PAUSED_HEARTBEAT + 5.0,
+    );
+    assert_eq!(paused_reports(&r), 2, "one keep-alive after 900 s");
+    // Still one 1790 s into the pause, then a second one past 1800 s.
+    hold(
+        &r,
+        paused_at + PAUSED_HEARTBEAT + 5.0,
+        paused_at + 2.0 * PAUSED_HEARTBEAT - 10.0,
+    );
+    assert_eq!(paused_reports(&r), 2, "no second keep-alive before 1800 s");
+    hold(
+        &r,
+        paused_at + 2.0 * PAUSED_HEARTBEAT - 10.0,
+        paused_at + 2.0 * PAUSED_HEARTBEAT + 5.0,
+    );
+    assert_eq!(paused_reports(&r), 3, "the second keep-alive after 1800 s");
+    // Every report after the pause one is a keep-alive about the same position, paused.
+    assert_eq!(
+        r.reports.kinds(),
+        vec![
+            ReportKind::Start,
+            ReportKind::Progress { paused: true },
+            ReportKind::Progress { paused: true },
+            ReportKind::Progress { paused: true },
+        ]
+    );
+}
+
 #[test]
 fn background_reports_the_position_at_once_playing_or_paused() {
     let r = rig();
@@ -3238,4 +3336,239 @@ fn bar_stays_through_a_slow_load_then_hides_after_the_picture() {
         !r.vm.controls().visible,
         "hidden by the idle timer after the picture"
     );
+}
+
+/// Hold on the picture: 2x on the engine and the label up while it lasts, the chosen speed (the menu's mark, the
+/// transport's `tempo`) untouched, back on the release; a panel, a pause and a new title end it.
+#[test]
+fn hold_on_the_picture_runs_at_2x_and_the_chosen_speed_stays() {
+    let r = rig();
+    r.picture(101.0, 100.0, 3600.0);
+    r.vm.send(PlayerIntent::Tempo(1.25), 102.0);
+    let marked = |r: &Rig| {
+        r.vm.menu(".")
+            .speeds
+            .iter()
+            .find(|s| s.selected)
+            .map(|s| s.value)
+    };
+    assert_eq!(marked(&r), Some(1.25));
+
+    r.vm.send(PlayerIntent::Hold(true), 103.0);
+    assert!(r.engine.calls().last().unwrap() == "rate 2");
+    assert!(r.vm.transport().holding);
+    assert_eq!((r.vm.transport().tempo, marked(&r)), (1.25, Some(1.25)));
+
+    r.vm.send(PlayerIntent::Hold(false), 104.0);
+    assert!(r.engine.calls().last().unwrap() == "rate 1.25");
+    assert!(!r.vm.transport().holding);
+    assert_eq!((r.vm.transport().tempo, marked(&r)), (1.25, Some(1.25)));
+
+    // A panel under the picture: no start; one that opens during a hold ends it.
+    r.vm.send(PlayerIntent::Layer(Some(PlayerLayer::Settings)), 105.0);
+    r.vm.send(PlayerIntent::Hold(true), 105.1);
+    assert!(!r.vm.transport().holding);
+    r.vm.send(PlayerIntent::Layer(None), 105.2);
+    r.vm.send(PlayerIntent::Hold(true), 105.3);
+    assert!(r.vm.transport().holding);
+    r.vm.send(PlayerIntent::Layer(Some(PlayerLayer::Tracks)), 105.4);
+    assert!(!r.vm.transport().holding);
+    assert!(r.engine.calls().last().unwrap() == "rate 1.25");
+    r.vm.send(PlayerIntent::Layer(None), 105.5);
+
+    // A pause ends it; the report of the engine does not start it again.
+    r.vm.send(PlayerIntent::Hold(true), 106.0);
+    r.vm.send(PlayerIntent::TogglePlay, 106.5);
+    assert!(!r.vm.transport().holding);
+    r.vm.engine_event(EngineEvent::State(EngineState::Paused), 106.6);
+    assert!(!r.vm.transport().holding);
+    r.vm.send(PlayerIntent::Hold(true), 106.7);
+    assert!(!r.vm.transport().holding, "nothing plays");
+
+    // A new title ends a hold and starts at normal speed.
+    r.vm.send(PlayerIntent::TogglePlay, 107.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Playing), 107.1);
+    r.vm.send(PlayerIntent::Hold(true), 107.2);
+    assert!(r.vm.transport().holding);
+    let mut other = spec(0.0, false);
+    other.item_id = "film".into();
+    other.series_id = None;
+    r.vm.load_title(other, 108.0);
+    assert!(!r.vm.transport().holding);
+    assert!(r.engine.calls().last().unwrap() == "rate 1");
+}
+
+#[test]
+fn auto_skip_intro_acts_once_with_late_sections_and_prefs() {
+    for (next, late_sections, late_prefs, start) in [
+        (true, false, false, 0.0),
+        (true, true, true, 0.0),
+        (false, true, true, 0.0),
+        (true, true, true, 3.0),
+    ] {
+        let prefs = if late_prefs {
+            PlayerPrefs::default()
+        } else {
+            PlayerPrefs {
+                auto_skip: true,
+                ..PlayerPrefs::default()
+            }
+        };
+        let r = rig_with(start, next, prefs);
+        r.picture(101.0, start, 3600.0);
+        r.run(101.0, 103.0, start);
+        if late_sections {
+            r.vm.set_sections(vec![Segment::new(Art::IntroSegment, 0.0, 90.0)]);
+            r.vm.set_prefs(PlayerPrefs {
+                auto_skip: true,
+                ..PlayerPrefs::default()
+            });
+        } else {
+            r.vm.set_sections(vec![Segment::new(Art::IntroSegment, 0.0, 90.0)]);
+        }
+        r.run(103.0, 125.0, start + 2.0);
+        assert_eq!(
+            seek_count(&r),
+            1,
+            "next={next} late_sections={late_sections} late_prefs={late_prefs} start={start}"
+        );
+    }
+}
+
+/// A preview of the next episode runs to the end of the file: its skip button shows first, and the closing seconds
+/// still open the next-episode card (before, the offered segment kept the card away on such series).
+#[test]
+fn the_closing_card_opens_over_an_end_of_file_preview() {
+    let r = rig_with(0.0, true, PlayerPrefs::default());
+    r.vm.set_sections(vec![Segment::new(Art::Preview, 1470.0, 1500.0)]);
+    r.picture(101.0, 1478.0, 1500.0);
+    r.run(101.0, 103.0, 1478.0);
+    assert!(
+        matches!(
+            r.vm.offer().view,
+            OfferView::Button {
+                next_episode: false,
+                ..
+            }
+        ),
+        "the skip button shows first"
+    );
+    r.run(103.0, 117.0, 1480.0);
+    assert!(
+        matches!(r.vm.offer().view, OfferView::Card { .. }),
+        "the card is up in the closing seconds"
+    );
+}
+
+// MARK: Automatic skip on a series episode (next episode known, segments as the server sends them)
+
+/// `MediaSegments/{id}` exactly as Jellyfin 10.10+ answers: extra keys, ticks, `Items` wrapper.
+fn jellyfin_segments(json: &str) -> Vec<Segment> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap();
+    v["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| serde_json::from_value(s.clone()).unwrap())
+        .collect()
+}
+
+const EPISODE_SEGMENTS: &str = r#"{"Items":[
+ {"Id":"a1","ItemId":"ep","Type":"Intro","StartTicks":350000000,"EndTicks":1250000000},
+ {"Id":"a2","ItemId":"ep","Type":"Outro","StartTicks":23000000000,"EndTicks":24000000000}],
+ "TotalRecordCount":2,"StartIndex":0}"#;
+
+const EPISODE_SEGMENTS_RECAP: &str = r#"{"Items":[
+ {"Id":"r0","ItemId":"ep","Type":"Recap","StartTicks":0,"EndTicks":300000000},
+ {"Id":"a1","ItemId":"ep","Type":"Intro","StartTicks":300000000,"EndTicks":900000000}],
+ "TotalRecordCount":2,"StartIndex":0}"#;
+
+fn series_prefs() -> PlayerPrefs {
+    PlayerPrefs {
+        auto_skip: true,
+        ..PlayerPrefs::default()
+    }
+}
+
+#[test]
+fn auto_skip_acts_on_a_series_episode_with_a_next_episode() {
+    let r = rig_with(0.0, true, series_prefs());
+    r.vm.set_sections(jellyfin_segments(EPISODE_SEGMENTS));
+    r.picture(101.0, 0.0, 2400.0);
+    r.run(101.0, 181.0, 0.0);
+    assert_eq!(seek_count(&r), 1, "intro 35 s -> 125 s skipped once");
+    assert!(r.engine.has("seek 125"), "{:?}", r.engine.calls());
+}
+
+#[test]
+fn auto_skip_does_recap_then_intro_with_a_next_episode() {
+    let r = rig_with(0.0, true, series_prefs());
+    r.vm.set_sections(jellyfin_segments(EPISODE_SEGMENTS_RECAP));
+    r.picture(101.0, 0.0, 2400.0);
+    r.run(101.0, 200.0, 0.0);
+    assert!(r.engine.has("seek 30"), "recap: {:?}", r.engine.calls());
+    assert!(r.engine.has("seek 90"), "intro: {:?}", r.engine.calls());
+}
+
+#[test]
+fn auto_skip_works_when_the_segments_arrive_after_the_start() {
+    let r = rig_with(0.0, true, series_prefs());
+    r.picture(101.0, 0.0, 2400.0);
+    r.run(101.0, 110.0, 0.0);
+    r.vm.set_sections(jellyfin_segments(EPISODE_SEGMENTS));
+    r.run(110.0, 190.0, 9.0);
+    assert!(
+        r.engine.has("seek 125"),
+        "late segments: {:?}",
+        r.engine.calls()
+    );
+    // Arriving while already inside the intro.
+    let r = rig_with(0.0, true, series_prefs());
+    r.picture(101.0, 0.0, 2400.0);
+    r.run(101.0, 121.0, 0.0);
+    r.vm.set_sections(jellyfin_segments(EPISODE_SEGMENTS));
+    r.run(121.0, 200.0, 20.0);
+    assert!(
+        r.engine.has("seek 125"),
+        "inside intro: {:?}",
+        r.engine.calls()
+    );
+}
+
+/// The Apple host starts the core without a next episode and sections and hands them over one after the
+/// other (next, then sections, each followed by the prefs), exactly like `CorePlaybackBackend.adopt`.
+#[test]
+fn auto_skip_works_when_next_episode_sections_and_prefs_are_handed_over_one_by_one() {
+    let r = rig_with(0.0, false, PlayerPrefs::default());
+    r.picture(101.0, 0.0, 2400.0);
+    r.run(101.0, 105.0, 0.0);
+    r.vm.set_next(Some(NextEpisode {
+        id: "ep2".into(),
+        title: "Folge 2".into(),
+    }));
+    r.vm.set_prefs(series_prefs());
+    r.run(105.0, 110.0, 4.0);
+    r.vm.set_sections(jellyfin_segments(EPISODE_SEGMENTS));
+    r.vm.set_prefs(series_prefs());
+    r.run(110.0, 200.0, 9.0);
+    assert!(r.engine.has("seek 125"), "{:?}", r.engine.calls());
+}
+
+/// p5-fwd1: one Right/Forward on a title that has ended must not load it again (the desktop used to reload the
+/// whole stream once; nothing lies ahead of the last frame).
+#[test]
+fn forward_on_an_ended_title_does_nothing() {
+    let r = rig_with(0.0, true, PlayerPrefs::default());
+    r.picture(101.0, 3590.0, 3600.0);
+    r.run(101.0, 103.0, 3590.0);
+    r.vm.engine_event(EngineEvent::State(EngineState::Ended), 104.0);
+    assert_eq!(r.vm.transport().phase, Phase::Ended);
+    let before = r.engine.calls();
+    r.vm.send(PlayerIntent::Forward, 105.0);
+    assert_eq!(
+        r.engine.calls(),
+        before,
+        "no load, no seek for a Forward on an ended title"
+    );
+    assert_eq!(r.vm.transport().phase, Phase::Ended, "it stays over");
 }

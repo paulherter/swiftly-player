@@ -143,10 +143,16 @@ impl OfferingLayer {
     }
 
     /// After a jump the countdown starts over (OfferingLayer.swift:127-130).
+    ///
+    /// A card whose countdown already ran out (`triggered`) is armed again too: when its hand-over was held
+    /// ("Schaust du noch?") and the user then seeks back, the card must count down once more, or a short
+    /// episode (no end-of-file rule under a minute) stays paused on its last frame (u1-1b round 4). A hand-over
+    /// that is really under way is guarded by the switch, not by this flag, and `new_episode` resets it.
     pub fn jumped(&mut self) {
-        if self.occasion != Occasion::NextEpisode || self.closed || self.triggered {
+        if self.occasion != Occasion::NextEpisode || self.closed {
             return;
         }
+        self.triggered = false;
         self.run = 0.0;
     }
 
@@ -1044,6 +1050,23 @@ mod tests {
             panic!("keine Karte");
         };
         assert_eq!(share, 0.0);
+    }
+
+    // Extra (not in Swift): a card whose countdown ran out and was held counts down again after a seek (u1-1b r4).
+    #[test]
+    fn jump_arms_a_card_that_already_ran_out() {
+        let mut e = OfferingLayer::new();
+        assert!(
+            tick_next(&mut e, true, COUNTDOWN + 1.0),
+            "the card did not run out"
+        );
+        assert!(!e.card_counts());
+        e.jumped();
+        assert!(e.card_counts(), "the card stays spent after a seek");
+        assert!(
+            tick_next(&mut e, true, COUNTDOWN + 1.0),
+            "the card does not hand over a second time"
+        );
     }
 
     // Extra (not in Swift): the policy block and the derived values.

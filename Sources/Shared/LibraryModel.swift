@@ -1,5 +1,6 @@
 import Foundation
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import Observation
 
 /// A library with filter, sorting and paging, for both platforms.
@@ -111,6 +112,11 @@ final class LibraryModel {
         let store = UserDefaults.standard
         if let raw = store.string(forKey: "sortierung.\(rememberName)"),
            let value = Sorting(rawValue: raw) { sorting = value }
+        #if DEBUG
+        // `-SwiftlyLiveSort name|neueste|bewertung|erscheinung`: pins the order of every list for this run (never stored), so a
+        // proof run can open a long name-sorted list without UI input (the alphabet strip, the scroll indicator).
+        if let pinned = LiveRun.pinnedSort { sorting = pinned }
+        #endif
         if let raw = store.string(forKey: "filter.\(rememberName)"),
            let value = LibraryFilter(rawValue: raw) { filter = value }
     }
@@ -271,33 +277,27 @@ final class LibraryModel {
         return items.indices.contains(start) ? items[start].id : nil
     }
 
-    /// **The title to scroll to for a letter**, loading until it is there. Loads in steps
-    /// sized by where the letter starts on the server, so a jump to the end of a long
-    /// library takes a few requests, not dozens.
+    /// **The title to scroll to for a letter**, loading until it is there. The core's `jump_target` gives the
+    /// letter's position in the whole list and sizes the next load more to reach it in one request, so this only
+    /// asks again after each answer (no page-size arithmetic of its own, the same call on every platform).
     func jumpTarget(_ letter: String, model: AppModel, from source: ShelfSource) async -> String? {
-        guard let alphabet else { return nil }
+        guard alphabet != nil else { return nil }
         // Swiping over the rail asks for many letters; only the newest may scroll, even when
         // an older one finishes loading later.
         jumpAsked += 1
         let asked = jumpAsked
-        // **The title is the strip's own position, not a key search over the loaded tiles** (they carry no sort name,
-        // so their keys differ from the strip's). The core answers with where the letter starts in the whole ordered
-        // list, which the grid follows; while that lies past the loaded tiles it answers nil: load more, ask again.
-        let start = alphabet.entries.first { $0.letter == letter }?.first ?? 0
         for _ in 0..<20 {
-            if let id = target(of: letter, in: alphabet) {
+            if let id = target(of: letter, in: alphabet!) {
                 return asked == jumpAsked ? id : nil
             }
             guard stillMorePresent else { break }
-            // A page being appended right now blocks `loadMore`; wait for it instead of
-            // giving up.
+            // A page being appended right now blocks `loadMore`; wait for it instead of giving up.
             if loadsPost || loads {
                 try? await Task.sleep(for: .milliseconds(100))
                 continue
             }
             let before = items.count
-            await loadMore(model, from: source,
-                           count: max(AppModel.pagesSize, start - items.count + AppModel.pagesSize))
+            await loadMore(model, from: source)
             if items.count == before { break }
         }
         return items.last?.id
@@ -415,10 +415,8 @@ final class LibraryModel {
         loads = false
     }
 
-    /// - Parameter count: How many to fetch; a jump in the alphabet strip asks for more than
-    ///   a page so it does not walk there sixty titles at a time.
-    func loadMore(_ model: AppModel, from source: ShelfSource,
-                  count: Int = AppModel.pagesSize) async {
+    func loadMore(_ model: AppModel, from source: ShelfSource) async {
+        let count = AppModel.pagesSize
         // **Nothing is appended after an account switch.** What is shown belongs to
         // the previous account; the second page would come from the new one, and
         // together they would form a collection that exists nowhere. Loading more

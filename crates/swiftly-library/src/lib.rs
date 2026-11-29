@@ -22,6 +22,7 @@ pub mod home_store;
 pub mod jump_target;
 pub mod library_filter;
 pub mod library_genre;
+pub mod library_scope;
 pub mod library_state;
 pub mod list_rules;
 pub mod narrowing;
@@ -43,6 +44,7 @@ pub use home_state::{HomeCommand, HomeState};
 pub use home_store::HomeStore;
 pub use library_filter::{LibraryFilter, RememberGenre, SortingExt};
 pub use library_genre::{LibraryGenre, LibraryShare};
+pub use library_scope::{LibraryScope, ScopeKind, ScopeLibrary};
 pub use library_state::{LibraryCommand, LibraryState};
 pub use list_rules::ListRules;
 pub use narrowing::{

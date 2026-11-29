@@ -61,6 +61,7 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
     host: &Host,
     account: &AccountRef,
     term: &str,
+    libraries_off: &[String],
 ) -> Result<String, ErrorKind> {
     let source = build_source(transport, host, account)?;
     let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
@@ -70,7 +71,7 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
     }
     let found = match &source {
         Source::Jellyfin(c) => {
-            let main = c.search(&clean, 40).await?;
+            let main = crate::search::search_in_libraries_on(c, &clean, 40, libraries_off).await?;
             swiftly_library::client_ext::items_in_times(&**c, &main, false, None).await
         }
         Source::Plex(c) => MediaServer::search(&**c, &clean, 40).await?,
@@ -90,15 +91,17 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
     };
     let words = Words::new(host.locale.clone());
     let text = TitleText::new(host.locale.clone());
-    let tiles: Vec<LegacyGridTile> = ListRules::without_double(&found)
-        .iter()
-        .map(|i| {
-            let mut tile = grid_tile_sorted(i, &a, &words, Sorting::Name);
-            tile.subline = Some(hit_info(i, &words, &text));
-            tile.letter = None;
-            tile
-        })
-        .collect();
+    let tiles: Vec<LegacyGridTile> = crate::legacy_library::keyed(
+        ListRules::without_double(&found)
+            .iter()
+            .map(|i| {
+                let mut tile = grid_tile_sorted(i, &a, &words, Sorting::Name);
+                tile.subline = Some(hit_info(i, &words, &text));
+                tile.letter = None;
+                tile
+            })
+            .collect(),
+    );
     serde_json::to_string(&tiles).map_err(|e| ErrorKind::Decoding(e.to_string()))
 }
 

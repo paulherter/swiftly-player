@@ -25,8 +25,7 @@ fn fixture_binary() -> Option<PathBuf> {
             .status()
             .is_ok_and(|s| s.success());
         if !built || !xtask.exists() {
-            println!("skipped: the fixture server (xtask) could not be built");
-            return None;
+            swiftly_test_support::skip!(None; "the fixture server (xtask) could not be built");
         }
     }
     Some(xtask)
@@ -50,7 +49,7 @@ fn golden(name: &str, img: &RgbaImage) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.png"));
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         println!("golden {name}: written");
@@ -119,7 +118,9 @@ fn login_and_home_of_the_real_app() {
         return;
     }
     let Some(xtask) = fixture_binary() else {
-        return;
+        swiftly_test_support::skip!(
+            "fixture_binary() returned nothing: the machine lacks what this test needs"
+        );
     };
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .expect("port")

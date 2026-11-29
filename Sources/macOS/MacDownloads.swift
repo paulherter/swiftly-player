@@ -415,6 +415,8 @@ struct DownloadsView: View {
                         }
                     }
 
+                    DownloadOrphanRows(management: management)
+
                     if !finished.isEmpty {
                         // **No heading above the downloaded items.** Everything on the downloads
                         // page is on this Mac, so a label like "On this Mac" said nothing. As on
@@ -731,7 +733,7 @@ struct MacDownloadRow: View {
         case .halted:
             parts.append(String(localized: "angehalten"))
             if entries.converted { parts.append(entries.guete.name) }
-        case .error:      parts = [entries.reason ?? String(localized: "Fehlgeschlagen")]
+        case .error:      parts = [entries.reason.map { Bundle.main.localizedString(forKey: $0, value: nil, table: nil) } ?? String(localized: "Fehlgeschlagen")]
         case .done:
             parts.append(DownloadRules.size(now.bytes))
             // The chosen level is shown where the container is otherwise shown.
@@ -790,9 +792,8 @@ struct DownloadSeriesOverviewPage: View {
     private var management: DownloadManager { model.downloads }
 
     private var episodes: [DownloadItem] {
-        management.entries
-            .filter { $0.seriesIdentifier == seriesIdentifier }
-            .sorted { ($0.season ?? 0, $0.episode ?? 0) < ($1.season ?? 0, $1.episode ?? 0) }
+        // The play order is the core rule, not a sort of our own.
+        CoreDownloadOrder.sorted(management.entries.filter { $0.seriesIdentifier == seriesIdentifier })
     }
 
     /// By season, in season order.
@@ -806,7 +807,7 @@ struct DownloadSeriesOverviewPage: View {
         return rail.map { ($0, je[$0] ?? []) }
     }
 
-    private var next: DownloadItem? { DownloadRules.nextEpisode(from: episodes) }
+    private var next: DownloadItem? { CoreDownloadOrder.next(from: episodes) }
 
     private var headerImage: URL? {
         guard let p = next ?? episodes.first else { return nil }
@@ -900,7 +901,7 @@ struct DownloadSeriesOverviewPage: View {
     }
 
     /// **The next unwatched episode**, otherwise from the start. The rule is in
-    /// `DownloadRules.nextEpisode`. Labeled as on the series page
+    /// core `downloadNextEpisode`. Labeled as on the series page
     /// ("Abspielen S2 F6").
     private var buttonRail: some View {
         HStack(spacing: 12) {
@@ -934,7 +935,7 @@ struct DownloadSeriesOverviewPage: View {
             // The equivalent of "long press" on iPhone.
             .contextMenu {
                 Button(role: .destructive) { remove([p.id]) } label: {
-                    Label("Download entfernen", systemImage: "trash")
+                    Label("Download entfernen", icon: "trash")
                 }
             }
     }
@@ -1393,7 +1394,7 @@ struct MacQualityBadge: View {
                         withAnimation(Theme.toggle) { choice = q }
                     } label: {
                         if q == choice {
-                            Label(row(q), systemImage: "checkmark")
+                            Label(row(q), icon: "checkmark")
                         } else {
                             Text(verbatim: row(q))
                         }
@@ -1468,7 +1469,7 @@ struct MacAudioBadge: View {
                     withAnimation(Theme.toggle) { choice = option.choice }
                 } label: {
                     if option.choice == choice {
-                        Label(option.label, systemImage: "checkmark")
+                        Label(option.label, icon: "checkmark")
                     } else {
                         Text(verbatim: option.label)
                     }

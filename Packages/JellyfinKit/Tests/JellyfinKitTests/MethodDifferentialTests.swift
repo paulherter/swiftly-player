@@ -318,10 +318,6 @@ struct MethodDifferentialTests {
         await record("first_episode_none", &r) { try await c.firstEpisode(seriesID: "nope").map(Self.sig) }
         await record("next_s0", &r) { try await c.nextEpisodeSeries(seriesID: "s0").map(Self.sig) }
         await record("next_s1", &r) { try await c.nextEpisodeSeries(seriesID: "s1").map(Self.sig) }
-        await record("post_mid", &r) { try await c.episodePost(itemID: "s1-2-3", seriesID: "s1").map(Self.sig) }
-        await record("post_s2e10", &r) { try await c.episodePost(itemID: "s1-2-10", seriesID: "s1").map(Self.sig) }
-        await record("post_last", &r) { try await c.episodePost(itemID: "s1-2-11", seriesID: "s1").map(Self.sig) }
-        await record("post_unknown", &r) { try await c.episodePost(itemID: "zz", seriesID: "s1").map(Self.sig) }
         await record("state_s0", &r) { try await c.stateInSeriesChecked("s0").map(Self.sig) }
         await record("state_s1", &r) { try await c.stateInSeriesChecked("s1").map(Self.sig) }
         await record("state_none", &r) { try await c.stateInSeriesChecked("nope").map(Self.sig) }

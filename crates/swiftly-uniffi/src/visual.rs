@@ -72,6 +72,13 @@ pub fn picture_tones(rgba: Vec<u8>) -> Vec<f64> {
     tone::tones_from_rgba(&rgba)
 }
 
+/// Up to five hues from the BlurHash of a picture (`ImageBlurHashes`): the page colour at the first frame, with no
+/// download; empty for a hash that is not valid.
+#[uniffi::export]
+pub fn picture_tones_from_blurhash(hash: String) -> Vec<f64> {
+    tone::tones_from_blurhash(&hash)
+}
+
 /// The 5 x 5 grid of control points for these hues.
 #[uniffi::export]
 pub fn tone_grid(tones: Vec<f64>) -> Vec<ToneGridPoint> {

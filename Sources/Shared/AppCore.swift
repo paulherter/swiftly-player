@@ -255,7 +255,7 @@ final class AppPlatform: SwiftlyCore.Platform, SwiftlyCore.LanguageNames {
 }
 
 #if os(iOS) && (DEBUG || SWIFTLY_SHADOW)
-/// **Shadow comparison of the home page (temporary, on in `Werkzeuge/to-iphone.sh` builds and Debug).**
+/// **Shadow comparison of the home page (temporary, on in Debug and `SWIFTLY_SHADOW` builds).**
 /// After each core load the old Swift `HomeLoader` runs once against the same server, its result is NOT
 /// shown, and one log line per rail says what each side has (count, ids, first titles, what only one side
 /// has). `raw` logs the server's own `Resume` / `NextUp` answers as the core's HTTP client received them.

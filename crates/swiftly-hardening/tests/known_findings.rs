@@ -36,7 +36,7 @@ fn every_pinned_finding_id_is_in_the_findings_list() {
         .values()
         .filter_map(|domain| domain.as_object())
         .flat_map(|domain| domain.values())
-        .filter_map(|id| id.as_str())
+        .filter_map(|pin| pin["id"].as_str())
         .collect();
     assert!(!ids.is_empty(), "known.json pins nothing");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/known_findings.md");

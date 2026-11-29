@@ -163,16 +163,14 @@ pub async fn emby_users_with_pictures<T: HttpTransport + 'static>(
 // ---- Plex ----------------------------------------------------------------------------------------------------------
 
 /// The plex.tv account service: the real hosts, or one fixture server for every host (`SWIFTLY_PLEX_FIXTURE=http://127.0.0.1:PORT`,
-/// live runs only).
+/// debug builds only: `swiftly_plex::fixture::fixture_base` ignores the variable in a release build).
 pub fn plex_service<T: HttpTransport + 'static>(
     identity: PlexIdentity,
     net: Arc<T>,
 ) -> PlexAccountService<T> {
-    match std::env::var("SWIFTLY_PLEX_FIXTURE") {
-        Ok(base) if !base.is_empty() => {
-            PlexAccountService::with_bases(identity, net, &base, &base, &base)
-        }
-        _ => PlexAccountService::new(identity, net),
+    match swiftly_plex::fixture::fixture_base() {
+        Some(base) => PlexAccountService::with_bases(identity, net, &base, &base, &base),
+        None => PlexAccountService::new(identity, net),
     }
 }
 
@@ -205,6 +203,8 @@ pub struct PlexState {
     token: String,
     profile: usize,
     servers: Vec<PlexServerResource>,
+    /// The plex.tv account behind the token: its id and name stand in for a profile when the Home has none.
+    account: Option<swiftly_plex::PlexAccount>,
 }
 
 /// The state shared by the steps.
@@ -257,8 +257,12 @@ pub async fn plex_sign_in<T: HttpTransport + 'static>(
         }
         let token = svc.await_token(&pin, pause, limit, sleep).await?;
         let users = svc.home_users(&token).await?;
-        if let Ok(swiftly_plex::TokenState::Valid(account)) = svc.validate(&token).await {
-            let _ = tx.send(PlexEvent::Account(account.title));
+        let account = match svc.validate(&token).await {
+            Ok(swiftly_plex::TokenState::Valid(account)) => Some(account),
+            _ => None,
+        };
+        if let Some(account) = &account {
+            let _ = tx.send(PlexEvent::Account(account.title.clone()));
         }
         let shown = if users.is_empty() {
             vec![("Plex".to_owned(), false)]
@@ -273,6 +277,7 @@ pub async fn plex_sign_in<T: HttpTransport + 'static>(
         ));
         if let Ok(mut s) = state.lock() {
             s.account_token = token;
+            s.account = account;
             s.users = users;
         }
         Ok::<_, PlexError>(shown)
@@ -353,7 +358,7 @@ pub async fn plex_finish<T: HttpTransport + 'static>(
     state: &SharedPlex,
     index: usize,
 ) -> Result<(PlexAccountSession, String), String> {
-    let (server, token, account_token, user) = {
+    let (server, token, account_token, user, account) = {
         let s = state
             .lock()
             .map_err(|_| swiftly_l10n::tr("Das hat nicht geklappt.").to_owned())?;
@@ -362,6 +367,7 @@ pub async fn plex_finish<T: HttpTransport + 'static>(
             s.token.clone(),
             s.account_token.clone(),
             s.users.get(s.profile).cloned(),
+            s.account.clone(),
         )
     };
     let server = server.ok_or(swiftly_l10n::tr("Der Server ist nicht mehr in der Liste."))?;
@@ -384,7 +390,11 @@ pub async fn plex_finish<T: HttpTransport + 'static>(
             Some(u.uuid.clone()),
             u.thumb.clone(),
         ),
-        None => ("plex".to_owned(), "Plex".to_owned(), None, None),
+        // No Home profiles: the plex.tv account itself is the user (its own id, name and picture).
+        None => match &account {
+            Some(a) => (a.id.clone(), a.title.clone(), None, a.thumb.clone()),
+            None => ("plex".to_owned(), "Plex".to_owned(), None, None),
+        },
     };
     // The profile's own token is the one the server was asked with; `from_server` keeps the account token for refreshes.
     let session = PlexAccountSession::from_server(

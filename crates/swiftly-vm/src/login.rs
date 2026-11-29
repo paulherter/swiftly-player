@@ -3,6 +3,7 @@
 //! runs) come out, [`LoginPart`] is what the view draws. The last server (`letzterServer`) and
 //! the server name cache (`serverNamenCache`) are read and written through the settings store.
 
+use crate::insecure::{choice_get, choice_put, insecure_host};
 use serde::{Deserialize, Serialize};
 use swiftly_accounts::{RevokedOutcome, Session as AccountSession, SessionEvent, SignInMethod};
 use swiftly_jellyfin::discovery::{self, FoundServer};
@@ -15,7 +16,7 @@ use swiftly_l10n::{
     error_text::{quick_connect_end_text, readable_error},
 };
 use swiftly_model::PublicSystemInfo;
-use swiftly_net::{ErrorKind, Url};
+use swiftly_net::{ErrorKind, InsecureChoice, SchemeFallback, Url, scheme_fallback};
 use swiftly_rules::natural_order::StandardCollator;
 use swiftly_settings::{KeyValueStore, Settings, keys};
 
@@ -41,6 +42,38 @@ pub enum LoginScreen {
     Credentials,
     /// Waiting for approval of a Quick Connect code.
     QuickConnect,
+    /// https did not answer, the server is not on the local network and nothing is stored: the
+    /// shell shows [`LoginPart::insecure`] and answers with [`LoginIntent::AnswerInsecure`].
+    InsecureServer,
+}
+
+/// The one question of the `InsecureServer` state, in the app language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsecurePrompt {
+    /// The host the question is about.
+    pub host: String,
+    /// The question (title).
+    pub question: String,
+    /// What it means for the password.
+    pub detail: String,
+    /// The button that says yes.
+    pub allow_label: String,
+    /// The button that says no.
+    pub decline_label: String,
+}
+
+/// The texts of the prompt (catalog keys, wording per app-texte).
+pub fn insecure_prompt_text(translator: &Translator, host: &str) -> InsecurePrompt {
+    InsecurePrompt {
+        host: host.to_owned(),
+        question: translator.t("Dieser Server ist nicht verschlüsselt. Trotzdem verbinden?"),
+        detail: translator.t_args(
+            "%@ antwortet nur über http. Dein Passwort geht dann unverschlüsselt durchs Netz.",
+            &[Arg::Str(host.to_owned())],
+        ),
+        allow_label: translator.t("Trotzdem verbinden"),
+        decline_label: translator.t("Abbrechen"),
+    }
 }
 
 /// What the view draws.
@@ -80,6 +113,8 @@ pub struct LoginPart {
     /// Seconds left of the Quick Connect code (`QuickConnectModel.secondsLeft`): 300 until the wait
     /// reports, 0 after the end.
     pub quick_seconds_left: i64,
+    /// The open question while `screen == InsecureServer`.
+    pub insecure: Option<InsecurePrompt>,
 }
 
 /// The countdown the way the Quick Connect page writes it: `m:ss` (`\(secondsLeft / 60):%02d`).
@@ -134,6 +169,8 @@ pub enum LoginIntent {
     PickServer(String),
     /// "Zuletzt verbunden" was tapped.
     UseLast,
+    /// The answer to the `InsecureServer` question: `true` = connect anyway.
+    AnswerInsecure(bool),
 }
 
 /// What the host runs for the screen.
@@ -173,6 +210,8 @@ pub struct LoginVm<S: KeyValueStore> {
     first_error: Option<ErrorKind>,
     /// The typed address carried a scheme: then the other scheme is never tried.
     explicit_scheme: bool,
+    /// The http address waiting for the answer to the `InsecureServer` question.
+    pending_http: Option<String>,
     code: Option<LoginCode>,
     discovered: Vec<FoundServer>,
     /// The order of the found servers in the app language (`localizedStandardCompare`).
@@ -196,6 +235,7 @@ impl<S: KeyValueStore> LoginVm<S> {
             tried_reverse: false,
             first_error: None,
             explicit_scheme: false,
+            pending_http: None,
             code: None,
             discovered: Vec::new(),
             collator,
@@ -216,6 +256,7 @@ impl<S: KeyValueStore> LoginVm<S> {
                 can_sign_in: false,
                 can_connect: false,
                 quick_seconds_left: QuickConnectDeadline::SECONDS as i64,
+                insecure: None,
             },
             session: AccountSession::SignedOut,
         }
@@ -409,9 +450,13 @@ impl<S: KeyValueStore> LoginVm<S> {
                 self.part.working = false;
                 self.part.screen = LoginScreen::Address;
                 self.part.server_name = None;
+                self.part.insecure = None;
+                self.pending_http = None;
                 self.checks.discard();
             }
+            LoginIntent::Connect if self.part.screen == LoginScreen::InsecureServer => {}
             LoginIntent::Connect => return self.connect(),
+            LoginIntent::AnswerInsecure(allow) => return self.answer_insecure(allow),
             LoginIntent::AddressChecked { mark, result } => {
                 return self.address_checked(&mark, result);
             }
@@ -517,6 +562,13 @@ impl<S: KeyValueStore> LoginVm<S> {
                     self.part.server_name = None;
                     self.part.error = None;
                 }
+                // Back out of the question without an answer: nothing is stored.
+                LoginScreen::InsecureServer => {
+                    self.part.screen = LoginScreen::Address;
+                    self.part.insecure = None;
+                    self.pending_http = None;
+                    self.first_error = None;
+                }
                 LoginScreen::Address => {}
             },
             LoginIntent::Discovered(list) => {
@@ -615,19 +667,37 @@ impl<S: KeyValueStore> LoginVm<S> {
             Err(e) => {
                 // The other scheme is tried once, only for an address typed without one and only
                 // when it can pay off (`raw.contains("://") == false`, `fallbackPaysOff`).
-                let alternate =
-                    (!self.explicit_scheme && !self.tried_reverse && e.fallback_pays_off())
-                        .then(|| reversed_server_url_string(&mark.address))
-                        .flatten();
+                let alternate = (!self.explicit_scheme && !self.tried_reverse)
+                    .then(|| reversed_server_url_string(&mark.address))
+                    .flatten();
                 if let Some(text) = alternate {
-                    self.tried_reverse = true;
-                    // Keep the reason of the **first** attempt (`realReason`).
-                    self.first_error = Some(e);
-                    let next = self.checks.begin(&text);
-                    return vec![LoginEffect::CheckAddress {
-                        mark: next,
-                        url: text,
-                    }];
+                    let host = insecure_host(&text).unwrap_or_default();
+                    let stored = choice_get(&self.settings.get(&keys::UNSICHERE_SERVER), &text);
+                    match scheme_fallback(&e, &host, stored) {
+                        SchemeFallback::TryHttp => {
+                            self.tried_reverse = true;
+                            // Keep the reason of the **first** attempt (`realReason`).
+                            self.first_error = Some(e);
+                            let next = self.checks.begin(&text);
+                            return vec![LoginEffect::CheckAddress {
+                                mark: next,
+                                url: text,
+                            }];
+                        }
+                        SchemeFallback::AskInsecure => {
+                            // Not one byte goes to http before the answer: no check, no credentials.
+                            self.checks.complete(mark);
+                            self.first_error = Some(e);
+                            self.part.working = false;
+                            self.part.error = None;
+                            self.part.insecure =
+                                Some(insecure_prompt_text(&self.translator, &host));
+                            self.part.screen = LoginScreen::InsecureServer;
+                            self.pending_http = Some(text);
+                            return Vec::new();
+                        }
+                        SchemeFallback::Stop => {}
+                    }
                 }
                 self.checks.complete(mark);
                 let shown = self.first_error.take().unwrap_or(e);
@@ -636,6 +706,38 @@ impl<S: KeyValueStore> LoginVm<S> {
                 Vec::new()
             }
         }
+    }
+
+    /// The answer to the `InsecureServer` question; an allow is remembered per server, on this device, a cancel never.
+    fn answer_insecure(&mut self, allow: bool) -> Vec<LoginEffect> {
+        if self.part.screen != LoginScreen::InsecureServer {
+            return Vec::new();
+        }
+        let (Some(url), first) = (self.pending_http.take(), self.first_error.take()) else {
+            self.part.screen = LoginScreen::Address;
+            self.part.insecure = None;
+            return Vec::new();
+        };
+        let choice = if allow {
+            InsecureChoice::Allow
+        } else {
+            InsecureChoice::Decline
+        };
+        let raw = choice_put(&self.settings.get(&keys::UNSICHERE_SERVER), &url, choice);
+        let _ = self.settings.set(&keys::UNSICHERE_SERVER, raw);
+        self.part.insecure = None;
+        self.part.screen = LoginScreen::Address;
+        if allow {
+            self.tried_reverse = true;
+            self.first_error = first;
+            self.part.working = true;
+            let mark = self.checks.begin(&url);
+            return vec![LoginEffect::CheckAddress { mark, url }];
+        }
+        if let Some(e) = first {
+            self.part.error = Some(self.connection_text(&e, &url));
+        }
+        Vec::new()
     }
 
     fn quick_state(&mut self, state: QuickConnectState) -> Vec<LoginEffect> {
@@ -956,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn https_failing_at_the_connection_tries_http_once() {
+    fn https_refused_on_a_public_host_asks_then_tries_http_once() {
         let mut vm = vm();
         vm.handle(LoginIntent::EditAddress("tv.example.de".into()));
         let Some(LoginEffect::CheckAddress { mark, url }) = vm.handle(LoginIntent::Connect).pop()
@@ -965,14 +1067,24 @@ mod tests {
         };
         assert_eq!(url, "https://tv.example.de");
         let down = ErrorKind::Network { code: -1004 };
-        let Some(LoginEffect::CheckAddress { mark: second, url }) = vm
-            .handle(LoginIntent::AddressChecked {
+        // A public host never gets an automatic http check: the question comes first.
+        assert!(
+            vm.handle(LoginIntent::AddressChecked {
                 mark,
                 result: Err(down.clone()),
             })
-            .pop()
+            .is_empty()
+        );
+        assert_eq!(vm.part().screen, LoginScreen::InsecureServer);
+        assert_eq!(
+            vm.part().insecure.as_ref().map(|p| p.host.as_str()),
+            Some("tv.example.de")
+        );
+        assert!(!vm.part().working && vm.part().error.is_none());
+        let Some(LoginEffect::CheckAddress { mark: second, url }) =
+            vm.handle(LoginIntent::AnswerInsecure(true)).pop()
         else {
-            panic!("no second try")
+            panic!("no http check after the allow")
         };
         assert_eq!(url, "http://tv.example.de");
         assert!(
@@ -1157,5 +1269,192 @@ mod tests {
             ("https://plex.tv/link", "ABCD", "https://plex.tv/link")
         );
         assert!(plex_link(None, "ABCD").is_none() && plex_link(Some(&page), "").is_none());
+    }
+}
+
+/// u7-8: sign-in never sends credentials over http unless the user explicitly chose http.
+/// The real login VM runs against a fake transport that records the scheme and the body of
+/// every request it is asked to make.
+#[cfg(test)]
+mod no_plain_http {
+    use super::*;
+    use swiftly_net::{CertificateReason, url_error};
+    use swiftly_settings::MemoryStore;
+
+    /// What went over the (fake) wire: scheme and body.
+    #[derive(Debug, PartialEq)]
+    struct Request {
+        scheme: String,
+        body: String,
+    }
+
+    /// Answers every address check with `check_answer(scheme)` and every sign-in with a session;
+    /// records each request.
+    type CheckAnswer = Box<dyn Fn(&str) -> Result<PublicSystemInfo, ErrorKind>>;
+
+    struct FakeTransport {
+        wire: Vec<Request>,
+        check_answer: CheckAnswer,
+    }
+
+    impl FakeTransport {
+        fn new(
+            check_answer: impl Fn(&str) -> Result<PublicSystemInfo, ErrorKind> + 'static,
+        ) -> Self {
+            Self {
+                wire: Vec::new(),
+                check_answer: Box::new(check_answer),
+            }
+        }
+
+        /// Runs the effects like a host does, feeding the answers back until nothing is left.
+        fn run(&mut self, vm: &mut LoginVm<MemoryStore>, mut effects: Vec<LoginEffect>) {
+            while let Some(effect) = effects.pop() {
+                let scheme = |u: &str| u.split("://").next().unwrap_or("").to_string();
+                match effect {
+                    LoginEffect::CheckAddress { mark, url } => {
+                        let s = scheme(&url);
+                        self.wire.push(Request {
+                            scheme: s.clone(),
+                            body: String::new(),
+                        });
+                        let result = (self.check_answer)(&s);
+                        effects.extend(vm.handle(LoginIntent::AddressChecked { mark, result }));
+                    }
+                    LoginEffect::Authenticate {
+                        url,
+                        user,
+                        password,
+                    } => {
+                        self.wire.push(Request {
+                            scheme: scheme(&url),
+                            body: format!(r#"{{"Username":"{user}","Pw":"{password}"}}"#),
+                        });
+                        let session = Session {
+                            access_token: "t".into(),
+                            user_id: "u".into(),
+                            user_name: user,
+                            server_url: url,
+                            kind: swiftly_jellyfin::ServerKind::Jellyfin,
+                        };
+                        effects.extend(vm.handle(LoginIntent::SignedIn(Ok(session))));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn ok(_: &str) -> Result<PublicSystemInfo, ErrorKind> {
+        Ok(PublicSystemInfo {
+            server_name: Some("Server".into()),
+            version: Some("10.9.0".into()),
+            id: None,
+            product_name: None,
+        })
+    }
+
+    /// Every kind of TLS failure: the five certificate reasons and every TLS code as a URL error.
+    fn tls_errors() -> Vec<ErrorKind> {
+        let mut all: Vec<ErrorKind> = [
+            CertificateReason::NotTrusted,
+            CertificateReason::Expired,
+            CertificateReason::AppliesNotYet,
+            CertificateReason::OtherAddress,
+            CertificateReason::Otherwise,
+        ]
+        .into_iter()
+        .map(ErrorKind::Certificate)
+        .collect();
+        all.extend(
+            [
+                url_error::SECURE_CONNECTION_FAILED,
+                url_error::CERTIFICATE_BAD_DATE,
+                url_error::CERTIFICATE_UNTRUSTED,
+                url_error::CERTIFICATE_UNKNOWN_ROOT,
+                url_error::CERTIFICATE_NOT_YET_VALID,
+                url_error::CLIENT_CERTIFICATE_REJECTED,
+                url_error::CLIENT_CERTIFICATE_REQUIRED,
+            ]
+            .map(|code| ErrorKind::Network { code }),
+        );
+        all
+    }
+
+    /// The user types the address, the check runs, then name and password are typed and sent.
+    fn sign_in(typed: &str, transport: &mut FakeTransport) -> (LoginVm<MemoryStore>, (bool, bool)) {
+        let mut vm = LoginVm::new(MemoryStore::new(), Locale::parse("de"));
+        vm.handle(LoginIntent::EditAddress(typed.into()));
+        let first = vm.handle(LoginIntent::Connect);
+        transport.run(&mut vm, first);
+        let after_check = (vm.part().error.is_some(), vm.part().working);
+        vm.handle(LoginIntent::EditUser("Anna".into()));
+        vm.handle(LoginIntent::EditPassword("geheim".into()));
+        let send = vm.handle(LoginIntent::SignIn);
+        transport.run(&mut vm, send);
+        (vm, after_check)
+    }
+
+    fn no_credentials_on_the_wire(transport: &FakeTransport, what: &str) {
+        for r in &transport.wire {
+            assert!(
+                !r.body.contains("geheim") && !r.body.contains("Anna"),
+                "{what}: credentials went out: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_tls_error_on_a_bare_address_never_reaches_http_or_sends_credentials() {
+        for err in tls_errors() {
+            let e = err.clone();
+            let mut t =
+                FakeTransport::new(move |s| if s == "https" { Err(e.clone()) } else { ok(s) });
+            let (vm, (has_error, working)) = sign_in("tv.example.de", &mut t);
+            let what = format!("{err:?}");
+            assert_eq!(
+                t.wire,
+                vec![Request {
+                    scheme: "https".into(),
+                    body: String::new()
+                }],
+                "{what}: only the one https check, no http try, no sign-in"
+            );
+            no_credentials_on_the_wire(&t, &what);
+            assert!(has_error && !working, "{what}: the failure is shown");
+            assert_eq!(vm.part().screen, LoginScreen::Address, "{what}");
+        }
+    }
+
+    #[test]
+    fn every_tls_error_on_an_explicit_https_address_never_reaches_http() {
+        for err in tls_errors() {
+            let e = err.clone();
+            let mut t = FakeTransport::new(move |_| Err(e.clone()));
+            sign_in("https://tv.example.de", &mut t);
+            let what = format!("{err:?}");
+            assert!(
+                t.wire.iter().all(|r| r.scheme == "https"),
+                "{what}: {:?}",
+                t.wire
+            );
+            assert_eq!(t.wire.len(), 1, "{what}");
+            no_credentials_on_the_wire(&t, &what);
+        }
+    }
+
+    #[test]
+    fn credentials_go_over_http_only_when_the_user_typed_http() {
+        // Typed http: the sign-in goes out over http, as chosen.
+        let mut t = FakeTransport::new(ok);
+        sign_in("http://tv.example.de", &mut t);
+        let last = t.wire.last().expect("a sign-in");
+        assert_eq!(last.scheme, "http");
+        assert!(last.body.contains("geheim"));
+        // Typed bare: https works, the credentials go over https.
+        let mut t = FakeTransport::new(ok);
+        sign_in("tv.example.de", &mut t);
+        assert!(t.wire.iter().all(|r| r.scheme == "https"), "{:?}", t.wire);
+        assert!(t.wire.last().unwrap().body.contains("geheim"));
     }
 }

@@ -15,6 +15,7 @@ object DebugPlay {
     @Volatile var pauseAt: Double? = null
     @Volatile var next: Boolean = false
     @Volatile var reload: String? = null
+    @Volatile var source: String? = null
 
     fun read(intent: Intent?) {
         since = intent?.getStringExtra("testSince")?.toDoubleOrNull()
@@ -22,5 +23,6 @@ object DebugPlay {
         pauseAt = intent?.getStringExtra("testPauseAt")?.toDoubleOrNull()
         next = intent?.getStringExtra("testNext") == "1"
         reload = intent?.getStringExtra("testReload")
+        source = intent?.getStringExtra("testSource")
     }
 }

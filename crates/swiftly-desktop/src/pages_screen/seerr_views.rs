@@ -859,7 +859,7 @@ pub(crate) fn title_page(
         chips.push(crate::detail_screen::mark(
             k,
             Some(("star.fill", color(color::TEXT_PRIMARY))),
-            &format!("{r:.1}"),
+            &swiftly_vm::rating_text(r, swiftly_l10n::current_locale().language()),
             color::TEXT_PRIMARY,
             600,
             Color::new(1.0, 1.0, 1.0, 0.08),
@@ -925,6 +925,7 @@ pub(crate) fn title_page(
             .enumerate()
             .map(|(n, c)| swiftly_vm::CastTile {
                 id: format!("c{n}"),
+                row_key: format!("c{n}"),
                 name: c.name.clone(),
                 role: c.role.clone(),
                 image: remote(c.image.as_deref(), swiftly_vm::ImageKind::Poster, 185, 185),
@@ -2206,6 +2207,13 @@ impl AdminUi {
     pub(crate) fn wants_text(&self) -> bool {
         let st = held(&self.st);
         st.reply.focused && st.reply_for.is_some()
+    }
+
+    /// The next moment (ms, app clock) the reply field's caret toggles, while it has the keyboard.
+    pub(crate) fn next_wake(&self, now: f64) -> Option<f64> {
+        let st = held(&self.st);
+        (st.reply.focused && st.reply_for.is_some())
+            .then(|| swiftly_ui::field::next_blink_at(now, st.reply.last_input_ms))
     }
 
     /// Takes the keyboard away from the reply field.

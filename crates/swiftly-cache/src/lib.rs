@@ -218,6 +218,9 @@ pub fn diff_ids(old: &[String], new: &[String]) -> ListDiff {
 pub enum CacheChange {
     /// Lists of the scope are out of date: refresh what is on screen.
     ListsStale(Scope),
+    /// A write of this account put a title on the watchlist or took it off: the Merkliste (and Start) are out of date
+    /// at once, no matter how recently they loaded.
+    WatchlistChanged(Scope),
     /// These items are out of date or gone.
     ItemsChanged(Scope, Vec<String>),
     /// The scope was dropped.
@@ -477,6 +480,13 @@ impl EntityCache {
     pub fn lists_changed(&self, scope: &Scope) {
         self.lists_changed_quietly(scope);
         self.notify(&CacheChange::ListsStale(scope.clone()));
+    }
+
+    /// The account's watchlist was written (Merken or not): its lists are stale, the pages that show the watchlist
+    /// reload on the spot. The lists of the library need no reload, so no `ListsStale` goes out.
+    pub fn watchlist_changed(&self, scope: &Scope) {
+        self.lists_changed_quietly(scope);
+        self.notify(&CacheChange::WatchlistChanged(scope.clone()));
     }
 
     /// Like `lists_changed`, but no screen is told: the lists are stale for the next visit and a fetch that

@@ -73,6 +73,11 @@ class RustKern(private val app: SwiftlyApplication) {
     private val barrier = Any()
     private var always = true
     private var megabit = 0L
+    /**
+     * The libraries switched off (`bibliothekenAus`, synced from the other devices), read at every call. The core's library
+     * rule drops them from home, search and the library lists; the shell never filters itself.
+     */
+    @Volatile var librariesOff: () -> List<String> = { emptyList() }
     private var serverExtractsText = false
     private var downloadsList = "[]"
     private var withoutNetwork = false
@@ -203,7 +208,8 @@ class RustKern(private val app: SwiftlyApplication) {
 
     /** The library section state of a Plex account (the same object type as the per-account one). */
     @Volatile private var plexLib: Pair<AccountRef, LegacyLibrary>? = null
-    private fun libOrNull(): LegacyLibrary? {
+    private fun libOrNull(): LegacyLibrary? = libraryRaw()?.also { it.setLibrariesOff(librariesOff()) }
+    private fun libraryRaw(): LegacyLibrary? {
         rustOrNull()?.let { return it.library }
         val account = session ?: return null
         if (!plex) return null
@@ -215,7 +221,7 @@ class RustKern(private val app: SwiftlyApplication) {
     }
     private inline fun libFut(crossinline body: suspend (LegacyLibrary) -> String, swift: () -> CompletableFuture<String>): CompletableFuture<String> {
         val l = libOrNull() ?: return swift()
-        return scope.future { try { body(l) } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
+        return scope.future { try { body(l).also { lastFailure = null } } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
     }
 
     /** The account the moved calls answer for (Plex included), `null` without a session. */
@@ -224,14 +230,20 @@ class RustKern(private val app: SwiftlyApplication) {
     /** The title/series/download object of the current account, `null` when the Swift path answers (Plex, no session). */
     fun detail(): LegacyDetail? = rustOrNull()?.detail
 
+    /**
+     * Why the last page call failed, in the core's word (`offline`, `server`, `abgelehnt`, `unlesbar`; [pageFailureWord]), `null` after an
+     * answer. A page that has nothing to show reads it for its error text: a refused token is "Anmeldung abgelehnt", not "Server ist abgetaucht".
+     */
+    @Volatile var lastFailure: String? = null
+
     private fun <T> unwrap(e: Throwable): Throwable = when (e) {
-        is CoreException.Failed -> RuntimeException(e.detail)
+        is CoreException.Failed -> { lastFailure = pageFailureWord(e.detail); RuntimeException(e.detail) }
         else -> e
     }
 
     private inline fun fut(crossinline body: suspend (Rust) -> String, swift: () -> CompletableFuture<String>): CompletableFuture<String> {
         val r = rustOrNull() ?: return swift()
-        return scope.future { try { body(r) } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
+        return scope.future { try { body(r).also { lastFailure = null } } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
     }
 
     /**
@@ -285,8 +297,9 @@ class RustKern(private val app: SwiftlyApplication) {
     // ---- Home ----------------------------------------------------------------------------------------------------
 
     fun home(disconnected: Boolean, stored: Array<String>, from: Array<String>, filmLibrary: String, seriesLibrary: String,
-             genres: Array<String>, asChips: Boolean, libraries: String): CompletableFuture<String> =
-        acct({ c, a -> c.legacyHome(a, language, disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries) },
+             genres: Array<String>, asChips: Boolean, libraries: String,
+             nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null): CompletableFuture<String> =
+        acct({ c, a -> c.legacyHome(a, language, disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff()) },
             { noCore("home") })
 
     /**
@@ -377,7 +390,7 @@ class RustKern(private val app: SwiftlyApplication) {
 
     // ---- Search --------------------------------------------------------------------------------------------------
 
-    fun search(term: String): CompletableFuture<String> = acct({ c, a -> c.legacySearch(a, language, term) }, { noCore("search") })
+    fun search(term: String): CompletableFuture<String> = acct({ c, a -> c.legacySearch(a, language, term, librariesOff()) }, { noCore("search") })
 
     // ---- Detail / series -----------------------------------------------------------------------------------------
 
@@ -503,7 +516,19 @@ class RustKern(private val app: SwiftlyApplication) {
     fun controlsChanged(opened: Boolean): String = playing()?.playback?.controlsChanged(opened) ?: noCore("controlsChanged")
     fun offeringClose(): Boolean = playing()?.playback?.offeringClose() ?: noCore("offeringClose")
     fun offeringPressed() { playing()?.playback?.offeringPressed() ?: noCore("offeringPressed") }
+    /** Someone is there: the core's chain of automatic episodes starts again. */
+    fun playbackPresent() { anyPlayback()?.playbackPresent() }
+    /** The app lost the screen (restored after process death, activity stopped): no automatic episode until `playbackPresent`. */
+    fun playbackScreenLost() { anyPlayback()?.playbackScreenLost() }
+    /** The system reports memory pressure (`onTrimMemory`): the core drops what it can rebuild; answers how many caches reacted. */
+    fun memoryWarning(level: Int): Int = core?.memoryWarning(level.toUByte())?.toInt() ?: 0
     fun nextAutomaticSet(on: Boolean) { anyPlayback()?.nextAutomaticSet(on) }
+    // The sleep timer is the core's (minutes, end of the episode, the deadline in the tick): the page only sends the choice.
+    fun sleepSet(minutes: Int?) { anyPlayback()?.sleepSet(minutes?.toUInt()) }
+    fun sleepEndOfEpisode(tempo: Float) { anyPlayback()?.sleepEndOfEpisode(tempo) }
+    fun sleepMinutes(): Int? = anyPlayback()?.sleepMinutes()?.toInt()
+    fun sleepDeadlineMs(): Long? = anyPlayback()?.sleepDeadlineMs()
+    fun sleepIsEnd(): Boolean = anyPlayback()?.sleepIsEnd() ?: false
     fun resumeTarget(position: Double, inGroup: Boolean): Double = playing()?.playback?.resumeTarget(position, inGroup) ?: noCore("resumeTarget")
     // The speed and subtitle-offset rows: the core builds them (the same builder as `PlayerVm.menu` on the other platforms).
     fun menu(tempo: Float, offsetMs: Long): PlayerMenu = playing()?.playback?.menu(tempo, offsetMs) ?: noCore("menu")
@@ -703,13 +728,23 @@ class RustKern(private val app: SwiftlyApplication) {
     fun publicUser(newServer: Boolean): CompletableFuture<String> = loginCall { it.publicUser(newServer) }
     fun onboardingConnect(address: String, headers: String): CompletableFuture<String> = loginCall { it.onboardingConnect(address, headers) }
     fun onboardingCancel() { loginObject?.onboardingCancel() }
-    fun onboardingSignIn(user: String, password: String): CompletableFuture<String> = loginCall { it.onboardingSignIn(user, password) }
-    fun embySignIn(user: String, password: String): CompletableFuture<String> = loginCall { it.embySignIn(user, password) }
+    /** Seerr signs in with this account without asking: the password goes to the vault (one slot per server and user). */
+    private fun CompletableFuture<String>.remembering(user: String, password: String): CompletableFuture<String> = thenApply { session ->
+        runCatching {
+            val server = JSONObject(session).optString("serverURL")
+            if (server.isNotEmpty() && password.isNotEmpty()) de.paulherter.swiftly.VaultSeerrPassword(app.store, server, user).remember(password)
+        }
+        session
+    }
+    fun onboardingSignIn(user: String, password: String): CompletableFuture<String> = loginCall { it.onboardingSignIn(user, password) }.remembering(user, password)
+    fun embySignIn(user: String, password: String): CompletableFuture<String> = loginCall { it.embySignIn(user, password) }.remembering(user, password)
     /** Remembers a server checked elsewhere as the one being added (the Emby check does it itself now). */
     fun onboardingRemember(address: String, emby: Boolean) { runCatching { login().onboardingRemember(address, emby) } }
     /** The address check that makes the server the connected one, then [signIn] goes there. */
     fun linkUp(address: String, headers: String): CompletableFuture<String> = loginCall { it.linkUp(address, headers) }
-    fun signIn(user: String, password: String): CompletableFuture<String> = loginCall { it.signIn(user, password) }
+    fun signIn(user: String, password: String): CompletableFuture<String> = loginCall { it.signIn(user, password) }.remembering(user, password)
+    /** The answer to the core's `InsecureServer` question; the core remembers it for that server on this device. */
+    fun insecureAnswer(address: String, allow: Boolean) { runCatching { login().insecureAnswer(address, allow) } }
     fun embyCheck(address: String, headers: String): CompletableFuture<String> = loginCall { it.embyCheck(address, headers) }
     /** Approves another device's Quick Connect code: empty is done, otherwise the sentence to show. */
     fun quickConnectShare(code: String): CompletableFuture<String> = loginCall { it.quickConnectShare(code) }
@@ -721,6 +756,36 @@ class RustKern(private val app: SwiftlyApplication) {
     fun quickConnectRest(): Long = loginObject?.quickConnectRest() ?: 0L
     fun quickConnectWaitEnd(code: String) { loginObject?.quickConnectWaitEnd(code) }
     fun quickConnectSignIn(newServer: Boolean): CompletableFuture<String> = loginCall { it.quickConnectSignIn(newServer) }
+
+    /**
+     * u7-1b: the saved accounts the core could not read, from the core alone (no rule here): the sentence naming every
+     * server, the kinds as `raw` names (`ServerKind.from`) and the row label ("Neu anmelden nötig"). Empty `kinds` when all
+     * could be read. Blocking (reads the secret store): call it off the main thread.
+     */
+    fun unreadableAccounts(): UnreadableAccounts {
+        val m = core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
+        m.reload()
+        val kinds = m.needsSignIn().map { when (it) { ServerKind.EMBY -> "emby"; ServerKind.PLEX -> "plex"; else -> "jellyfin" } }
+        fun raw(k: ServerKind) = when (k) { ServerKind.EMBY -> "emby"; ServerKind.PLEX -> "plex"; else -> "jellyfin" }
+        val hints = m.needsSignIn().mapNotNull { k -> m.signInHint(k)?.let { raw(k) to it } }
+        val addresses = hints.mapNotNull { (k, h) -> h.serverUrl.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
+        val userNames = hints.mapNotNull { (k, h) -> h.userName.takeIf { it.isNotEmpty() }?.let { k to it } }.toMap()
+        return UnreadableAccounts(m.unreadableNotice(), kinds, m.needsSignInLabel(), addresses, userNames)
+    }
+
+    /** The core's start state (u7-5 round 2): nobody can be used, but servers need a new sign-in. Blocking: off the main thread. */
+    fun startNeedsSignIn(): Boolean {
+        val m = core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
+        m.reload()
+        return m.startNeedsSignIn()
+    }
+
+    /** The server refused the last token of this kind (`emby`, `plex`, `jellyfin`): the core lists it as needing a new sign-in, also after a restart. Blocking. */
+    fun markRevoked(kind: String, serverUrl: String = "", userName: String = "") {
+        val m = core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
+        m.reload()
+        m.markRevoked(when (kind) { "emby" -> ServerKind.EMBY; "plex" -> ServerKind.PLEX; else -> ServerKind.JELLYFIN }, serverUrl, userName)
+    }
 
     // ---- Plex sign-in: the core's steps in the old JSON; one flow object, built on first use (off the main thread) ----
 
@@ -743,9 +808,20 @@ class RustKern(private val app: SwiftlyApplication) {
     fun plexServers(): CompletableFuture<String> = plexCall { it.servers() }
     fun plexPickServer(id: String): CompletableFuture<String> = plexCall { it.pickServer(id) }
     fun plexReset() { plexFlow?.reset() }
+    /** The arrow at the top: an answer still on its way (a connect, a profile switch) is dropped and saves nothing. */
+    fun plexBack() { plexFlow?.back() }
 
     fun watchers(id: String): CompletableFuture<String> =
         if (plex) CompletableFuture.completedFuture("absent") else fut({ it.detail.watchers(id) }, { noCore("watchers") })
     fun pendingSubmit(store: String): CompletableFuture<String> =
         if (plex) CompletableFuture.completedFuture("[]") else fut({ it.detail.pendingSubmit(store) }, { noCore("pendingSubmit") })
+}
+
+/** What the core says about accounts it could not read (u7-1b); `notice` is null when all could be read. */
+data class UnreadableAccounts(val notice: String?, val kinds: List<String>, val label: String, val addresses: Map<String, String> = emptyMap(),
+                              val userNames: Map<String, String> = emptyMap()) {
+    /** The address the refused account was signed in at (the sign-in form opens with it), or `null` when the core does not know it. */
+    fun addressFor(kind: String): String? = addresses[kind]
+    /** The user name of that account, from the core (the password is never kept); `null` when unknown. */
+    fun userNameFor(kind: String): String? = userNames[kind]
 }

@@ -32,14 +32,19 @@ import org.json.JSONObject
  * `ServerOnboardingPage` on the phone: the same kernel functions, no logic of their own.
  * `preset`: from "add account" on a foreign server card in the profile (`TvProfile.kt`,
  * account section).
+ *
+ * r12-r9: a finished sign-in calls `finished`, not `back`. In the "sign in again" start (`Phase.SignInKind`) `back` means
+ * "to the list of servers that need a sign-in", so a sign-in that worked sent the TV straight back to that list while the
+ * effect that starts the app was waiting for the phase it had just left (the phone's page never called back here).
  */
 @Composable
-fun TvServerOnboarding(app: SwiftlyApplication, preset: String?, kindPicked: Boolean = false, back: () -> Unit) {
+fun TvServerOnboarding(app: SwiftlyApplication, preset: String?, kindPicked: Boolean = false, back: () -> Unit, presetUser: String? = null,
+                       /** A sign-in went through; the caller decides where to go (defaults to `back`). */ finished: () -> Unit = back) {
     var address by remember { mutableStateOf(preset.orEmpty()) }
     var server by remember { mutableStateOf<Pair<String, String>?>(null) }
     var examine by remember { mutableStateOf(false) }
     var perCode by remember { mutableStateOf(true) }
-    var user by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf(presetUser.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -52,7 +57,7 @@ fun TvServerOnboarding(app: SwiftlyApplication, preset: String?, kindPicked: Boo
     })
 
     fun cancel() { app.rk.onboardingCancel(); back() }
-    fun record(session: String) { app.rk.onboardingCancel(); app.sessionRecord(session); back() }
+    fun record(session: String) { app.rk.onboardingCancel(); app.sessionRecord(session); finished() }
     fun check() {
         if (address.isBlank() || examine) return
         examine = true; error = null

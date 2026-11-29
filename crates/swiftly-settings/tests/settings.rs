@@ -209,7 +209,6 @@ fn registry_is_consistent_with_the_sync_table() {
     for n in [
         "nurUeberWLAN",
         "downloadsAn",
-        "endzeitImPlayer",
         "gesehenVonAn",
         "querformatFest",
     ] {
@@ -223,7 +222,7 @@ fn registry_is_consistent_with_the_sync_table() {
     );
     assert_eq!(
         keys::ALL.iter().filter(|k| k.scope.is_per_server()).count(),
-        5 // + startReihenfolge and seerrServer (new in Rust)
+        6 // + startReihenfolge, seerrServer and bibliothekenAus (new in Rust)
     );
 }
 
@@ -238,7 +237,9 @@ fn every_key_name_is_documented_in_the_apple_notes() {
         std::fs::read_to_string(docs.join("apple-settings.md")),
         std::fs::read_to_string(docs.join("apple-logic.md")),
     ) else {
-        return;
+        swiftly_test_support::skip!(
+            "the Apple notes (apple-settings.md, apple-logic.md) are not here; set SWIFTLY_APPLE_NOTES"
+        );
     };
     let source_only = [
         "einstellungenSyncKonto",
@@ -425,4 +426,50 @@ fn a_damaged_file_is_kept_aside_and_the_store_starts_empty() {
         .count();
     assert_eq!(kept, 3);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn end_time_in_player_travels_with_the_account() {
+    // Was device-only, so it never reached the other device when sync was on.
+    let k = keys::ALL
+        .iter()
+        .find(|k| k.name == "endzeitImPlayer")
+        .unwrap();
+    assert!(k.scope.is_synced());
+    assert!(ENTRIES.iter().any(|e| e.name == "endzeitImPlayer"));
+}
+
+#[test]
+fn double_bar_server_keys_move_to_the_single_bar_key_once() {
+    let s = mem();
+    let st = s.store();
+    st.set(
+        "bibliothekenAus||https://h:1",
+        Value::StrList(vec!["a".into()]),
+    )
+    .unwrap();
+    st.set("immerDirectPlay||https://h:1", Value::Bool(false))
+        .unwrap();
+    // A value already under the single bar wins; the double-bar copy is dropped.
+    st.set("bitratenGrenze||https://h:1", Value::Int(8))
+        .unwrap();
+    st.set("bitratenGrenze|https://h:1", Value::Int(20))
+        .unwrap();
+    // Not a per-server key: left alone.
+    st.set("tonSprache||x", Value::Str("de".into())).unwrap();
+    assert_eq!(s.migrate_double_bar_keys().unwrap(), 2);
+    assert_eq!(
+        st.get("bibliothekenAus|https://h:1"),
+        Some(Value::StrList(vec!["a".into()]))
+    );
+    assert_eq!(
+        st.get("immerDirectPlay|https://h:1"),
+        Some(Value::Bool(false))
+    );
+    assert_eq!(st.get("bitratenGrenze|https://h:1"), Some(Value::Int(20)));
+    assert!(!st.contains("bibliothekenAus||https://h:1"));
+    assert!(!st.contains("bitratenGrenze||https://h:1"));
+    assert!(st.contains("tonSprache||x"));
+    assert_eq!(s.migrate_double_bar_keys().unwrap(), 0);
+    assert!(!s.get_for_server(&keys::IMMER_DIRECT_PLAY, "|https://h:1"));
 }

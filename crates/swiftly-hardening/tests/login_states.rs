@@ -252,10 +252,21 @@ fn a8_to_a11_second_scheme_rules() {
     type_address(&mut vm, "tv.example.de");
     let (m1, u1) = check_of(vm.handle(LoginIntent::Connect));
     assert_eq!(u1, "https://tv.example.de");
-    let (m2, u2) = check_of(vm.handle(LoginIntent::AddressChecked {
-        mark: m1,
-        result: Err(refused.clone()),
-    }));
+    // u7-9: a host outside the local network is asked first; http only after the allow.
+    assert!(
+        vm.handle(LoginIntent::AddressChecked {
+            mark: m1,
+            result: Err(refused.clone()),
+        })
+        .is_empty(),
+        "A8 no http check before the answer"
+    );
+    assert_eq!(
+        p(&vm).screen,
+        LoginScreen::InsecureServer,
+        "A8 the question"
+    );
+    let (m2, u2) = check_of(vm.handle(LoginIntent::AnswerInsecure(true)));
     assert_eq!(u2, "http://tv.example.de", "A8");
     assert!(p(&vm).working, "A8 still checking");
     let second = ErrorKind::Http {
@@ -288,20 +299,20 @@ fn a8_to_a11_second_scheme_rules() {
         assert!(next.is_empty(), "A9 code {code}");
         assert!(p(&vm).error.is_some() && !p(&vm).working);
     }
-    // ... while a certificate failure does (everything else pays off).
+    // ... and so does a certificate failure: credentials never go over http after a TLS error (u7-2).
     let mut vm = self::vm();
     type_address(&mut vm, "tv.example.de");
     let (m, _) = check_of(vm.handle(LoginIntent::Connect));
     let cert = ErrorKind::Certificate(swiftly_net::CertificateReason::NotTrusted);
-    assert_eq!(
+    assert!(
         vm.handle(LoginIntent::AddressChecked {
             mark: m,
             result: Err(cert)
         })
-        .len(),
-        1,
-        "A8 certificate pays off"
+        .is_empty(),
+        "A8 certificate does not fall back (u7-2)"
     );
+    assert!(p(&vm).error.is_some() && !p(&vm).working);
 
     // A10: a typed scheme is final.
     let mut vm = self::vm();
@@ -317,16 +328,21 @@ fn a8_to_a11_second_scheme_rules() {
         "A10"
     );
     assert_eq!(p(&vm).error, Some(readable_error(&tr(), &refused)));
-    // A retry after a failure starts clean again (second attempt allowed once more).
+    // A retry after a failure starts clean again: the same question comes once more (u7-9).
     type_address(&mut vm, "tv.example.de");
     let (m, _) = check_of(vm.handle(LoginIntent::Connect));
-    assert_eq!(
+    assert!(
         vm.handle(LoginIntent::AddressChecked {
             mark: m,
             result: Err(refused)
         })
-        .len(),
-        1
+        .is_empty()
+    );
+    assert_eq!(p(&vm).screen, LoginScreen::InsecureServer);
+    assert_eq!(
+        vm.handle(LoginIntent::AnswerInsecure(true)).len(),
+        1,
+        "second attempt allowed once more"
     );
 }
 

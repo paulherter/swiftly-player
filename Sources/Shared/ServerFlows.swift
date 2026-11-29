@@ -11,21 +11,30 @@ import SwiftUI
 /// The first page of the app, before any server is known.
 struct FirstStartView: View {
     let model: AppModel
-    @State private var chosen: ServerKind?
-    /// An address Emby recognised as Jellyfin: the Jellyfin page starts with it.
-    @State private var carried: String?
+    @State private var state = FirstStartState()
 
     var body: some View {
-        switch chosen {
+        switch state.chosen {
         case nil:
-            ServerKindPicker(purpose: .firstStart) { chosen = $0 }
+            ServerKindPicker(purpose: .firstStart) { state.pick($0) }
+                // Accounts the core marked "needs sign-in" (after "Neu anmelden" on an error page): one tap to the form.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    UnreadableAccountsSection { state.reopen($0, address: UnreadableAccounts.route(for: $0).preset) }
+                        .frame(maxWidth: Theme.formWidth)
+                        .padding(.bottom, 8)
+                }
+                #if DEBUG
+                .onReceive(NotificationCenter.default.publisher(for: .proofTapFirstRow)) { _ in
+                    if let kind = UnreadableAccounts.shared.kinds.first { state.reopen(kind, address: UnreadableAccounts.route(for: kind).preset) }
+                }
+                #endif
         case .jellyfin:
-            ConnectView(model: model, back: { carried = nil; chosen = nil }, presetAddress: carried)
+            ConnectView(model: model, back: { state.back() }, presetAddress: state.address)
         case .emby:
-            EmbyFlowPage(app: model, finished: {}, back: { chosen = nil },
-                         useJellyfin: { carried = $0; chosen = .jellyfin })
+            EmbyFlowPage(app: model, address: state.address, finished: {}, back: { state.back() },
+                         useJellyfin: { state.useJellyfin(at: $0) })
         case .plex:
-            PlexFlowPage(app: model, finished: {}, back: { chosen = nil })
+            PlexFlowPage(app: model, finished: {}, back: { state.back() })
         }
     }
 }

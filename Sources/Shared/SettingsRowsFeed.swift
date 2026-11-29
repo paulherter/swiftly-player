@@ -47,7 +47,7 @@ final class SettingsRowsFeed {
             platform: platform, seerr: false, settingsSync: false, downloads: platform != .tv, server: "",
             canConvert: true, watchersPlugin: false, landscapeLockPossible: false,
             seerrConnected: false, ownHeaders: 0, subtitleLookSummary: "", storedDownloads: 0,
-            storedBytes: 0, accountNextAuto: nil)
+            storedBytes: 0, accountNextAuto: nil, libraries: [])
     }
 
     private static var platform: SwiftlyCore.SettingsPlatform {
@@ -73,13 +73,14 @@ final class SettingsRowsFeed {
         #endif
         return SwiftlyCore.SettingsFacts(
             platform: Self.platform, seerr: model.can(.seerr), settingsSync: model.can(.settingsSync),
-            downloads: Self.platform != .tv, server: model.session?.serverSuffix ?? "", canConvert: model.convertAllowed,
+            downloads: Self.platform != .tv, server: String((model.session?.serverSuffix ?? "").drop(while: { $0 == "|" })), canConvert: model.convertAllowed,
             watchersPlugin: model.watchersPluginHere, landscapeLockPossible: landscape,
             seerrConnected: model.seerr.connected,
             ownHeaders: UInt32(model.ownHeaders(for: model.session?.serverURL).count),
             subtitleLookSummary: model.subtitleLook.entryValue,
             storedDownloads: UInt32(model.downloads.entries.count), storedBytes: Int64(allocation.bytes),
-            accountNextAuto: model.nextAutomaticAccount)
+            accountNextAuto: model.nextAutomaticAccount,
+            libraries: model.views.map { SwiftlyCore.SettingsLibrary(id: $0.id, name: $0.name, kind: $0.collectionType ?? "") })
     }
 
     func apply(_ new: SwiftlyCore.SettingsFacts, _ model: AppModel) {
@@ -193,11 +194,17 @@ final class SettingsRowsFeed {
         }
     }
 
+    /// The libraries page (groups of switches) and its two writes.
+    var libraries: [SwiftlyCore.SettingsLibrarySection] { core.libraries }
+    func setLibrary(_ id: String, _ on: Bool) { try? core.setLibrary(id, on); written() }
+    func setLibraryGroup(_ kind: String, _ on: Bool) { try? core.setLibraryGroup(kind, on); written() }
+
     private func written() {
         for effect in core.takeEffects() {
             // `changed` needs nothing: settings sync notices the `UserDefaults` write itself.
             if case .deleteDownloads = effect { app?.downloads.allRemove() }
         }
+        app?.refreshLibrariesOff()
         // No `store.flush()` here: it waits on the store's write queue, and that queue's
         // `UserDefaults.set` delivers `didChangeNotification` to observers that run on the main thread
         // (`@AppStorage`), which is where this runs. Both wait for each other and the app hangs. Reads
@@ -263,9 +270,10 @@ final class SettingsRowsFeed {
     // MARK: Symbols (the view's own; the core has no icons)
 
     static let symbols: [String: String] = [
-        "immerDirectPlay": "play", "bitratenGrenze": "speedometer", "tonSprache": "speaker.wave.2",
+        "bibliotheken": "rectangle.stack",        "immerDirectPlay": "play", "bitratenGrenze": "speedometer", "tonSprache": "speaker.wave.2",
         "utSprache": "captions.bubble", "utAuto": "text.alignleft", "utAussehen": "textformat.size",
-        "naechsteAuto": "forward.end", "introAbspannAuto": "forward", "zurueckSek": "gobackward",
+        "naechsteAuto": "forward.end", "introAbspannAuto": "forward",
+        "naechsteWiederschauen": "arrow.counterclockwise", "naechsteMaxTage": "calendar", "zurueckSek": "gobackward",
         "vorSek": "goforward", "querformatFest": "rectangle.on.rectangle",
         "technikschild": "waveform.badge.magnifyingglass", "endzeitImPlayer": "clock",
         "fortschritt": "chart.bar", "merklisteAn": "bookmark", "gesehenVonAn": "eye",
@@ -284,4 +292,15 @@ extension SwiftlyCore.SettingsRow {
     /// The title as the core translated it (a verbatim `Text`: the core already localized it).
     var titleText: Text { Text(verbatim: title) }
     var underText: Text? { under.map { Text(verbatim: $0) } }
+}
+typealias LibrarySection = SwiftlyCore.SettingsLibrarySection
+
+/// The libraries rule of the core, for hosts that do not import the core themselves.
+enum CoreLibraryScope {
+    /// The off list that counts (empty when it would switch off every library).
+    static func effectiveOff(views: [Item], off: [String]) -> [String] {
+        SwiftlyCore.effectiveLibrariesOff(
+            libraries: views.map { SwiftlyCore.SettingsLibrary(id: $0.id, name: $0.name, kind: $0.collectionType ?? "") },
+            off: off)
+    }
 }

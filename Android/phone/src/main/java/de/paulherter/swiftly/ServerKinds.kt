@@ -211,9 +211,13 @@ fun FirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Unit,
     var carried by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(enabled = chosen != null) { carried = null; chosen = null }
     when (chosen?.let { ServerKind.from(it) }) {
-        null -> ServerKindPicker(PickerPurpose.FirstStart, { chosen = it.raw })
+        null -> Box(Modifier.fillMaxSize()) {
+            ServerKindPicker(PickerPurpose.FirstStart, { chosen = it.raw })
+            // Saved accounts the core could not read (u7-1b): said here too, with a row that leads to that server's sign-in.
+            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { UnreadableAccountsAtStart(app) { kind, address, _ -> carried = address; chosen = kind.raw } }
+        }
         ServerKind.Jellyfin -> ServerPage(app, back = { carried = null; chosen = null }, presetAddress = carried, connected = connected)
-        ServerKind.Emby -> EmbySignInPage(app, address = null, finished = finished, back = { chosen = null },
+        ServerKind.Emby -> EmbySignInPage(app, address = carried, finished = finished, back = { carried = null; chosen = null },
             useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
         ServerKind.Plex -> PlexSignInPage(app, finished = finished, back = { chosen = null })
     }
@@ -224,7 +228,7 @@ fun FirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Unit,
  * second account on a known server) the page goes straight to that kind's sign-in.
  */
 @Composable
-fun AddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, back: () -> Unit) {
+fun AddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, back: () -> Unit, presetUser: String? = null) {
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     var carried by rememberSaveable { mutableStateOf<String?>(null) }
     val current = kind ?: chosen?.let { ServerKind.from(it) }
@@ -234,8 +238,8 @@ fun AddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, b
     BackHandler(enabled = kind == null && chosen != null) { carried = null; chosen = null }
     when (current) {
         null -> ServerKindPicker(PickerPurpose.AddServer, { chosen = it.raw }, back)
-        ServerKind.Jellyfin -> ServerOnboardingPage(app, preset ?: carried, kindPicked = true, back = { step() })
-        ServerKind.Emby -> EmbySignInPage(app, address = preset, finished = {}, back = { step() },
+        ServerKind.Jellyfin -> ServerOnboardingPage(app, preset ?: carried, kindPicked = true, back = { step() }, presetUser = presetUser)
+        ServerKind.Emby -> EmbySignInPage(app, address = preset, finished = {}, back = { step() }, userName = presetUser,
             useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
         ServerKind.Plex -> PlexSignInPage(app, finished = {}, back = { step() })
     }

@@ -240,3 +240,52 @@ fn the_tones_of_a_drawn_picture_are_found_by_the_cores_address() {
         "tones of the drawn backdrop are missing"
     );
 }
+
+/// A big window builds more poster tiles in one run than a region of 90 pictures held: every tile of that run is
+/// protected from eviction, so the rest logged "no room in the page" and stayed grey. All of them must be placed.
+#[test]
+fn a_4k_window_of_posters_is_placed_in_full() {
+    let cx = Cx::deterministic().with_image_page(4096);
+    let decoded = Rc::new(RefCell::new(Vec::new()));
+    let backend = Noting {
+        inner: ImageLoader::new(Arc::new(Resizing), None, Device::Mac),
+        decoded,
+    };
+    let hub = ImageHub::new(Box::new(backend), &cx, 1.5, Device::Mac);
+    let screen: HubSlot = Rc::new(RefCell::new(None));
+    screen.attach(Rc::clone(&hub));
+    let images: Vec<ImageRef> = (0..120)
+        .map(|i| ImageRef {
+            address: format!(
+                "http://h/Items/m{i}/Images/Primary?tag=p{i}&maxHeight=600&quality=90"
+            ),
+            kind: ImageKind::Poster,
+            wanted_width: 150,
+            wanted_height: 225,
+        })
+        .collect();
+    let mut ready = 0;
+    for round in 0..4 {
+        screen.begin_build();
+        ready = images
+            .iter()
+            .filter(|img| {
+                matches!(
+                    hub.slot(Some(img), 150.0, 225.0, Priority::Visible),
+                    RemoteSlot::Ready { .. }
+                )
+            })
+            .count();
+        screen.finish(&mut swiftly_render::DrawList::new(100.0, 100.0, 1.0));
+        if ready == images.len() {
+            break;
+        }
+        hub.settle(1000.0 * f64::from(round + 1));
+    }
+    assert_eq!(
+        ready,
+        images.len(),
+        "every visible poster gets room ({} placed)",
+        hub.placed()
+    );
+}

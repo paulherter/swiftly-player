@@ -32,10 +32,14 @@ keys! {
     TECHNIKSCHILD: bool = false, "technikschild", Device, "Sources/Shared/PlaybackSettingsView.swift:120";
     /// Measure mode of the technical badge.
     TECHNIKSCHILD_MESSEN: bool = false, "technikschildMessen", Device, "Sources/Shared/TechBadge.swift:63";
+    /// "Next episode" lists series whose last episode was watched again (`EnableRewatching`). Synced.
+    NAECHSTE_WIEDERSCHAUEN: bool = false, "naechsteWiederschauen", Synced, "Sources/Shared/PlaybackSettingsView.swift:122";
+    /// Days a series stays in "next episode" (0 to 1000, Jellyfin Web's 365). Synced.
+    NAECHSTE_MAX_TAGE: i64 = 365, "naechsteMaxTage", Synced, "Sources/Shared/PlaybackSettingsView.swift:122";
     /// Skip intro and credits automatically. Synced.
     INTRO_ABSPANN_AUTO: bool = false, "introAbspannAuto", Synced, "Sources/Shared/PlaybackSettingsView.swift:122";
-    /// Show the end time in the player (`PlayerEndTime.key`). Not synced.
-    ENDZEIT_IM_PLAYER: bool = false, "endzeitImPlayer", Device, "Sources/Shared/PlayRequest.swift:237";
+    /// Show the end time in the player (`PlayerEndTime.key`). Synced.
+    ENDZEIT_IM_PLAYER: bool = false, "endzeitImPlayer", Synced, "Sources/Shared/PlayRequest.swift:237";
     /// Fill the frame (crop to the screen).
     BILDFUELLEND: bool = false, "bildfuellend", Device, "Sources/iOS/PlayerScreen.swift:36";
     /// Lock landscape. Default also `AppModel.swift:674`.
@@ -110,6 +114,8 @@ keys! {
     GENRE_CHIPS: bool = false, "genreChips", Synced, "Sources/Shared/AppModel.swift:714";
     /// Chosen home libraries (JSON data, `StartLibraries`); per server and synced per server (`AppModel.swift:243,716`).
     START_BIBLIOTHEKEN: Option<Vec<u8>> = (), "startBibliotheken", SyncedPerServer, "Sources/Shared/AppModel.swift:716";
+    /// Libraries switched OFF on the Darstellung page (view ids), per server and profile, synced. Stores the off ones, so a new library is on.
+    BIBLIOTHEKEN_AUS: Vec<String> = &[], "bibliothekenAus", SyncedPerServer, "Sources/Shared/AppearanceView.swift:1 (new in Rust, no Swift key)";
     /// Seerr: where it is (address and gateway headers, JSON `SeerrServerConfig`). Set up once by the admin of a server and stored with
     /// that server (`seerrServer|<server>`); every profile of the server only signs in. No session in it. Synced.
     SEERR_SERVER: Option<Vec<u8>> = (), "seerrServer", SyncedPerServer, "Sources/Shared/SeerrSettingsView.swift:1 (new in Rust, no Swift key)";
@@ -152,6 +158,8 @@ keys! {
     LETZTER_SERVER: Option<Vec<u8>> = (), "letzterServer", Device, "Sources/Shared/LoginModel.swift:21";
     /// Queued reports (data); semantics not documented.
     NACHMELDUNGEN: Option<Vec<u8>> = (), "nachmeldungen", Device, "Sources/Shared/AppModel.swift:2456";
+    /// Per server (`host[:port]`): the answer to "this server is not encrypted, connect anyway?" as JSON `{server: "allow"|"decline"}`. Device only, never synced (u7-9, new in Rust, no Swift key).
+    UNSICHERE_SERVER: String = "", "unsichereServer", Device, "Sources/Shared/LoginModel.swift:21 (new in Rust, no Swift key)";
     /// Discord indicator.
     DISCORD_ANZEIGEN: bool = false, "discordAnzeigen", Device, "Sources/Shared/AppModel.swift:719";
     /// The Discord hint was shown once.
@@ -160,8 +168,6 @@ keys! {
     BEWERTUNG_FASSUNG: Option<String> = (), "bewertungFassung", Device, "Sources/Shared/AppModel.swift:2383";
     /// Count of finished plays for the rating question.
     BEWERTUNG_FERTIG: i64 = 0, "bewertungFertig", Device, "Sources/Shared/AppModel.swift:2373";
-    /// Synced by name, but no reader exists in the Swift code (see NOTES.md).
-    RESTZEIT_ALS_ENDE: Option<bool> = (), "restzeitAlsEnde", Synced, "Packages/JellyfinKit/Sources/JellyfinKit/SettingsSync.swift:65";
     /// App version whose What's New sheet was seen (`WhatsNew.lastSeenKey`).
     WHATSNEW_LAST_SEEN: Option<String> = (), "whatsnew.lastSeen", Device, "Packages/JellyfinKit/Sources/JellyfinKit/WhatsNew.swift:81";
 
@@ -187,9 +193,9 @@ keys! {
     /// Kind of support: monthly, lifetime or tip (`SupportStatus.swift:164-165`).
     SUPPORT_PLAN: Option<String> = (), "support.plan", Device, "Packages/JellyfinKit/Sources/JellyfinKit/SupportStatus.swift:164";
     /// Supporter key (`SupporterKeyKeeper.keyStorageKey`).
-    SUPPORT_KEY: Option<String> = (), "support.key", Device, "Packages/JellyfinKit/Sources/SupportKeyKit/SupporterKeyKeeper.swift:43";
+    SUPPORT_KEY: Option<String> = (), "support.key", Device, "Packages/JellyfinKit/Sources/Direct/KeyKeeper.swift:43";
     /// When the supporter key was last checked (`SupporterKeyKeeper.checkedStorageKey`); stored type not documented.
-    SUPPORT_KEY_CHECKED: Option<String> = (), "support.keyChecked", Device, "Packages/JellyfinKit/Sources/SupportKeyKit/SupporterKeyKeeper.swift:44";
+    SUPPORT_KEY_CHECKED: Option<String> = (), "support.keyChecked", Device, "Packages/JellyfinKit/Sources/Direct/KeyKeeper.swift:44";
     /// Supporter app icon raw value.
     SUPPORT_APP_ICON: Option<String> = (), "support.appIcon", Device, "Sources/Shared/SupportModel.swift:643";
     /// The profile intro of the support preview was shown (`SupportFlow.swift:42,139`).

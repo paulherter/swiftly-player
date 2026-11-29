@@ -75,7 +75,8 @@ enum class Region(val title: String, val symbol: Glyph) {
  */
 data class Destination(val id: String, val name: String, val type: String, val role: String? = null, val origin: String? = null,
                        /** Set for a person of a Seerr cast tile: the TMDB id; the person has no library entry (`id` is `tmdb:N`). */
-                       val tmdb: Int? = null, /** The TMDB portrait of such a person. */ val image: String? = null)
+                       val tmdb: Int? = null, /** The TMDB portrait of such a person. */ val image: String? = null,
+                       /** `ServerAufnahme` after a refused sign-in: the user name the core kept; the form starts with it. */ val user: String? = null)
 
 /**
  * Mirrors `MainView` in `Sources/Shared/MainView.swift`: one stack per section.
@@ -349,7 +350,7 @@ private fun Subpage(app: SwiftlyApplication, target: Destination, open: (Destina
             LoginPage(app, app.serverName.value.orEmpty(), "", otherServer = back, moreAccount = true) { back() }
         }
         // `role` carries the kind of a known server (the plus on its card); without it the picker comes first.
-        "ServerAufnahme" -> AddServerFlow(app, target.role?.let { ServerKind.from(it) }, target.id.takeIf { it != "serveraufnahme" }, back)
+        "ServerAufnahme" -> AddServerFlow(app, target.role?.let { ServerKind.from(it) }, target.id.takeIf { it != "serveraufnahme" }, back, presetUser = target.user)
         "Genre" -> GenrePage(app, target, open, back)
         // A collection: with a section from the title menu, without from search or watchlist.
         "BoxSet" -> CollectionPage(app, target, open, back)

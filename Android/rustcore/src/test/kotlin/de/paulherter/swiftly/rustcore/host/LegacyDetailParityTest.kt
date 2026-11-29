@@ -8,13 +8,14 @@ import de.paulherter.swiftly.rustcore.legacyUserImage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
 
 /** Old against new for title, series, episodes, person, trailers: Swift `Kern` answers against `Core.legacyDetail`. */
 class LegacyDetailParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -64,6 +65,8 @@ class LegacyDetailParityTest {
         same("subtitle-adjustable", legacySubtitleFileStyleAdjustable("jellyfin").toString())
         assertEquals("", legacyUserImage("not a session", 160))
         assertEquals(false, legacySubtitleFileStyleAdjustable("plex"))
+        // The fixture is shared by every test class of the run: put m0 back as it was, or the home rows of a later class change.
+        d.watched("m0", false); d.remember("m0", false)
         assertEquals(failures.joinToString("\n"), 0, failures.size)
     }
 

@@ -452,8 +452,7 @@ impl SeerrHubVm {
             rows.push(SeerrProfileRow {
                 kind: ProfileRowKind::Requests,
                 title: t.t("Meine Anfragen"),
-                detail: (c.my_running > 0)
-                    .then(|| t.t_args("%lld laufen", &[Arg::Int(c.my_running)])),
+                detail: (c.my_running > 0).then(|| t.plural("%lld laufen", c.my_running, &[])),
                 count: c.my_running,
             });
         }
@@ -529,7 +528,7 @@ impl SeerrHubVm {
             7 => t.t("diese Woche"),
             1 => t.t("heute"),
             30 => t.t("diesen Monat"),
-            n => t.t_args("in %lld Tagen", &[Arg::Int(n)]),
+            n => t.plural("in %lld Tagen", n, &[]),
         };
         Some(t.t_args(
             "Noch frei %@: %@",

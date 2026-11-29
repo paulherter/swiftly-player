@@ -56,6 +56,7 @@ struct RootView: View {
         // through should not have to know about it. It is read where the bar is
         // created. See `EnvironmentValues.progressOnTiles`.
         .environment(\.progressOnTiles, model.progressOnTiles)
+        .insecureServerAlert(model.insecureAsk) { model.insecureAnswer($0) }
         .environment(\.watchlistShown, model.watchlistShown)
         #if os(iOS)
         // **Only after the player, and with a beat of delay.** The prompt comes

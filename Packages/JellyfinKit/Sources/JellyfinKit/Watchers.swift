@@ -10,6 +10,8 @@ public struct Watcher: Sendable, Equatable, Identifiable, Decodable {
     public let userID: String
     public let name: String
     public let imageTag: String?
+    /// The ready-made avatar address when the core delivered one (it has no tag to rebuild it from).
+    public let imageURL: URL?
     public let playCount: Int
     public let lastWatched: Date?
     /// 0...100 for a film that was started; `nil` when the plugin gives none.
@@ -25,7 +27,8 @@ public struct Watcher: Sendable, Equatable, Identifiable, Decodable {
     }
 
     public init(userID: String, name: String, imageTag: String?, playCount: Int, lastWatched: Date?,
-                progressPercent: Double?, watchedCount: Int?, totalCount: Int?) {
+                progressPercent: Double?, watchedCount: Int?, totalCount: Int?, imageURL: URL? = nil) {
+        self.imageURL = imageURL
         self.userID = userID
         self.name = name
         self.imageTag = imageTag
@@ -39,6 +42,7 @@ public struct Watcher: Sendable, Equatable, Identifiable, Decodable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         userID = try c.decode(String.self, forKey: .userID)
+        imageURL = nil
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
         imageTag = try? c.decodeIfPresent(String.self, forKey: .imageTag)
         playCount = (try? c.decode(Int.self, forKey: .playCount)) ?? 0

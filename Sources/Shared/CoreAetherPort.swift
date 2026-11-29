@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import JellyfinKit
+import SwiftUI
 import SwiftlyCore
 
 /// **Aether as the core's engine** (`PlayerEnginePort`, driven by `PlayerEngineDriver`).
@@ -98,6 +99,7 @@ final class CoreAetherPort: PlayerEnginePort {
 
     func play() { engine?.resume() }
     func pause() { engine?.pause() }
+    // lint-allow: engine-move this is the engine port itself, driven by the core's commands
     func seek(_ seconds: Double) { engine?.move(to: seconds) }
 
     func setRate(_ tempo: Float) {
@@ -140,6 +142,8 @@ final class CoreAetherPort: PlayerEnginePort {
         engine?.place(in: CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height))
     }
 
+    func subtitleLiftChanged(spring: Spring?) { engine?.subtitleLiftChanged(spring: spring) }
+
     func stop(resetDisplay: Bool) {
         engine?.stop(resetDisplay: resetDisplay)
         engine = nil
@@ -147,7 +151,7 @@ final class CoreAetherPort: PlayerEnginePort {
     }
 
     func pip(_ command: PlayerPip) {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         switch command {
         case .start: engine?.startPiP()
         case .stop: engine?.stopPiP()

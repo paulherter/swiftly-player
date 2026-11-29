@@ -42,6 +42,9 @@ struct ProfileView: View {
 
             ScrollView {
                 VStack(spacing: 0) {
+                    // u7-1b (UNBUILT): accounts the core could not read: told once, listed greyed, a tap signs in again.
+                    UnreadableAccountsSection { serverTarget = UnreadableAccounts.route(for: $0) }
+
                     AccountCard(model: model,
                                insertOn: { serverTarget = ServerRoute(preset: $0, kind: model.accounts(on: $0).first?.kind) }) {
                         // Another account on the connected server, by its kind: Jellyfin and
@@ -233,6 +236,13 @@ struct ProfileView: View {
         // `experiment-glas`), it finishes immediately: new account active, profile
         // picture in place. See `AccountSwitchTransition.complete`.
         .task { await management.load(model) }
+        #if DEBUG
+        .task {
+            guard let route = LiveRun.resignInRoute else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            serverTarget = route
+        }
+        #endif
         .onAppear {
             AccountSwitchTransition.shared.complete()
             AccountSwitchTransition.note("profil offen: angemeldet \(model.session?.userName ?? "-")")

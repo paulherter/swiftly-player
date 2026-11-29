@@ -23,7 +23,7 @@ use crate::detail::{VersionOption, fetch_plan};
 use crate::detail_more::{TrailerCandidate, file_excerpt, trailer_candidates};
 use crate::home::{Client, Source, build_source};
 use crate::host::Host;
-use crate::legacy_library::{LegacyGridTile, grid_tile_sorted};
+use crate::legacy_library::{LegacyGridTile, grid_tile_sorted, keyed, unique_keys};
 use crate::plex::Plex;
 use crate::tile::Words;
 use crate::title_text::{TitleText, resume_from};
@@ -36,6 +36,9 @@ use swiftly_rules::alphabet_index::Sorting;
 #[derive(Serialize)]
 struct PersonOut {
     id: String,
+    /// Unique within the list (see [`Self::merged`]); the shells key the cast strip on it.
+    #[serde(rename = "row_key")]
+    row_key: String,
     name: String,
     #[serde(rename = "rolle", skip_serializing_if = "Option::is_none")]
     role: Option<String>,
@@ -267,6 +270,8 @@ struct EpisodeOut {
 #[derive(Serialize)]
 struct ExtraOut {
     id: String,
+    #[serde(rename = "row_key")]
+    row_key: String,
     name: String,
     #[serde(rename = "bild", skip_serializing_if = "Option::is_none")]
     image: Option<String>,
@@ -747,6 +752,34 @@ impl<S: DetailServer> DetailOf<S> {
         grid_tile_sorted(item, &self.addresses, &self.words, Sorting::Name)
     }
 
+    /// One row per person: Jellyfin lists a person once per role, so the rows of one id are merged and their roles
+    /// joined ("Actor · Director"). The rows keep the order of their first appearance.
+    fn people_out(&self, folks: &[&Person]) -> Vec<PersonOut> {
+        let mut rows: Vec<PersonOut> = Vec::new();
+        for p in folks {
+            let row = self.person_out(p);
+            match rows.iter_mut().find(|r| r.id == row.id) {
+                Some(have) => {
+                    have.role = match (have.role.take(), row.role) {
+                        (Some(a), Some(b)) if a != b && !a.split(" · ").any(|x| x == b) => {
+                            Some(format!("{a} · {b}"))
+                        }
+                        (a, b) => a.or(b),
+                    };
+                    if have.image.is_none() {
+                        have.image = row.image;
+                    }
+                }
+                None => rows.push(row),
+            }
+        }
+        let keys = unique_keys(rows.iter().map(|r| r.id.clone()).collect());
+        for (r, k) in rows.iter_mut().zip(keys) {
+            r.row_key = k;
+        }
+        rows
+    }
+
     fn person_out(&self, p: &Person) -> PersonOut {
         let image = p.primary_image_tag.as_deref().and_then(|mark| {
             self.addresses
@@ -755,6 +788,7 @@ impl<S: DetailServer> DetailOf<S> {
         });
         PersonOut {
             id: p.id.clone(),
+            row_key: p.id.clone(),
             name: p.name.clone(),
             role: p.role.clone(),
             image,
@@ -909,12 +943,7 @@ impl<S: DetailServer> DetailOf<S> {
             progress: i.watched_share(),
             description: i.overview.clone(),
             direction: i.direction().into_iter().map(str::to_owned).collect(),
-            actors: i
-                .actors()
-                .into_iter()
-                .take(12)
-                .map(|p| self.person_out(p))
-                .collect(),
+            actors: self.people_out(&i.actors()).into_iter().take(12).collect(),
             remembered: i
                 .user_data
                 .as_ref()
@@ -1032,7 +1061,7 @@ impl<S: DetailServer> DetailOf<S> {
                 })
                 .collect(),
             selected,
-            actors: folks.into_iter().map(|p| self.person_out(p)).collect(),
+            actors: self.people_out(&folks),
             backdrop: self.backdrop(series, state, seed),
             tile_image: None,
             proof_seed: None,
@@ -1100,18 +1129,23 @@ impl<S: DetailServer> DetailOf<S> {
             None => ListRules::without_double(&raw),
         };
         json(&FieldOut {
-            similar: similar.iter().map(|i| self.tile(i)).collect(),
-            extras: addition
-                .unwrap_or_default()
-                .iter()
-                .map(|e| ExtraOut {
-                    id: e.id.clone(),
-                    name: e.name.clone(),
-                    image: ImageSelection::landscape(e, &self.addresses, 600)
-                        .map(|l| l.url.to_string()),
-                    runtime: self.text.runtime_line(e.runtime_seconds()),
-                })
-                .collect(),
+            similar: keyed(similar.iter().map(|i| self.tile(i)).collect()),
+            extras: {
+                let extras = addition.unwrap_or_default();
+                let keys = unique_keys(extras.iter().map(|e| e.id.clone()).collect());
+                extras
+                    .iter()
+                    .zip(keys)
+                    .map(|(e, row_key)| ExtraOut {
+                        id: e.id.clone(),
+                        row_key,
+                        name: e.name.clone(),
+                        image: ImageSelection::landscape(e, &self.addresses, 600)
+                            .map(|l| l.url.to_string()),
+                        runtime: self.text.runtime_line(e.runtime_seconds()),
+                    })
+                    .collect()
+            },
         })
     }
 
@@ -1233,7 +1267,7 @@ impl<S: DetailServer> DetailOf<S> {
                 .and_then(|l| l.iter().find(|p| !p.is_empty()).cloned()),
             image,
             banner,
-            title: title.iter().map(|t| self.tile(t)).collect(),
+            title: keyed(title.iter().map(|t| self.tile(t)).collect()),
             tmdb: inquiry
                 .as_ref()
                 .and_then(|i| i.provider_ids.as_ref())
@@ -1377,5 +1411,5 @@ impl<S: DetailServer> DetailOf<S> {
 
 /// `coreErrorText`: the sentence for an error.
 pub(crate) fn error_text(text: &TitleText, e: &ErrorKind) -> String {
-    swiftly_l10n::error_text::readable_error(&swiftly_l10n::Translator::new(text.locale()), e)
+    swiftly_l10n::error_text::page_error(&swiftly_l10n::Translator::new(text.locale()), e)
 }

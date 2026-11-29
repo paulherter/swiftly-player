@@ -762,5 +762,7 @@ pub fn requests_plex() -> Vec<Value> {
             out.push(Value::Object(case));
         }
     }
+    // `episode_post` has no Swift twin any more (one core rule, u1-8a); filtering after generation keeps the random stream.
+    out.retain(|c| c["op"] != "episode_post");
     out
 }

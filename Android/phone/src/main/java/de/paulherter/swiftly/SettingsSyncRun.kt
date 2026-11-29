@@ -6,6 +6,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import de.paulherter.swiftly.rustcore.SettleKind
+import de.paulherter.swiftly.rustcore.seerrSessionTimeSlot
+import de.paulherter.swiftly.rustcore.settingsSyncAccountSwitched
+import de.paulherter.swiftly.rustcore.settingsSyncProfileSlots
+import de.paulherter.swiftly.rustcore.settingsSyncSettle
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -25,11 +30,12 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         const val ACCOUNT = "einstellungenSyncKonto"
         const val REMOTE = "einstellungenSyncServer"
         val bools = listOf("utAuto", "naechsteAuto", "introAbspannAuto", "endzeitImPlayer", "titelAlsLogo", "fortschritt",
-                           "merklisteAn", "alphabetAn", "neuGetrennt", "genreChips")
-        val ints = listOf("vorSek", "zurueckSek")
+                           "merklisteAn", "alphabetAn", "neuGetrennt", "genreChips", "naechsteWiederschauen",
+                           "seerrArrivalHint", "seerrRequestsRail")
+        val ints = listOf("vorSek", "zurueckSek", "naechsteMaxTage")
         val texts = listOf("tonSprache", "utSprache")
         val lists = listOf("startReihen", "startAus", "startGenres")
-        val names = texts + bools.take(4) + ints + bools.drop(4) + lists + "startBibliotheken" + "utAussehen"
+        val names = texts + bools.take(4) + ints + bools.drop(4) + lists + "bibliothekenAus" + "startBibliotheken" + "utAussehen"
     }
 
     private val store get() = app.store
@@ -59,7 +65,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
     }
 
     /** When the Seerr connection last changed here, per server; see `SettingsSync.seerrStep`. */
-    private fun seerrTimeKey(): String = "seerrSyncZeit|" + app.seerrServer()
+    private fun seerrTimeKey(): String = seerrSessionTimeSlot(app.seerrServer(), app.seerrUserName().orEmpty())
 
     private fun seerrChanged() {
         store.remember(seerrTimeKey(), System.currentTimeMillis().toString())
@@ -91,8 +97,10 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         for (n in texts) store.rememberValue(n)?.let { out[n] = it }
         for (n in lists) store.rememberValue(n)?.takeIf { runCatching { JSONArray(it) }.isSuccess }?.let { out[n] = it }
         store.rememberValue("utAussehen")?.takeIf { runCatching { JSONObject(it) }.isSuccess }?.let { out["utAussehen"] = it }
-        store.rememberValue("startBibliotheken|" + app.settings.serverKey())
-            ?.takeIf { runCatching { JSONArray(it) }.isSuccess }?.let { out["startBibliotheken"] = it }
+        for (n in listOf("startBibliotheken", "bibliothekenAus")) {
+            store.rememberValue(n + "|" + app.settings.serverKey())
+                ?.takeIf { runCatching { JSONArray(it) }.isSuccess }?.let { out[n] = it }
+        }
         return out
     }
 
@@ -124,9 +132,32 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         }
     }
 
+    /** The chosen home libraries belong to the profile, not to the server: the core says what moves (parked per profile). */
+    fun scopeProfileSlots(account: String = app.accountId() + "|" + app.activeServer().orEmpty()) {
+        if (app.accountId().isEmpty()) return
+        // Two groups: the device-wide profile settings (empty suffix) and the server's own.
+        var moved = false
+        for (suffix in listOf("", "|" + app.settings.serverKey()).distinct()) {
+            val ownerKey = "profileSlotsOwner$suffix"
+            val plan = settingsSyncProfileSlots(suffix, store.rememberValue(ownerKey), account)
+            if (plan.moves.isEmpty() && plan.owner == null) continue
+            moved = true
+            for (m in plan.moves) {
+                val v = store.rememberValue(m.from)
+                if (v != null) { store.rememberQuietly(m.to, v); store.forget(m.from) } else store.forget(m.to)
+            }
+            plan.owner?.let { store.rememberQuietly(ownerKey, it) }
+        }
+        if (!moved) return
+        app.settings.reloadAll()
+    }
+
     private suspend fun runOnce() {
         lastRun = System.currentTimeMillis()
         val account = app.accountId() + "|" + app.activeServer().orEmpty()
+        // The change stamp belongs to the account that left: this account's first run starts without one (the core's rule).
+        if (settingsSyncAccountSwitched(store.rememberValue(ACCOUNT), account)) { store.forget(TIME); app.settings.reloadAll() }
+        scopeProfileSlots(account)
         val started = store.rememberValue(TIME)
         val other = store.rememberValue(ACCOUNT) != account
         val seerrKey = seerrTimeKey()
@@ -151,7 +182,8 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         when (o.optString("decision")) {
             "apply" -> {
                 // Changed here while the answer was on its way: that change must not be overwritten.
-                if (store.rememberValue(TIME) != started) { again = true; return }
+                val step = settingsSyncSettle(SettleKind.APPLIED, o.optDouble("stamp") / 1000.0, started?.toDoubleOrNull(), store.rememberValue(TIME)?.toDoubleOrNull())
+                if (!step.applyValues) { again = step.again; return }
                 val v = o.getJSONObject("values")
                 apply(v.keys().asSequence().associateWith { v.getString(it) })
                 store.remember(TIME, o.optDouble("stamp").toLong().toString())
@@ -159,7 +191,10 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
                 AppLog.writeOut("[Abgleich] Einstellungen vom Server übernommen")
             }
             "push" -> {
-                store.remember(TIME, o.optDouble("stamp").toLong().toString())
+                // Changed here while the push was on its way: its stamp stays, and the next run sends it.
+                val step = settingsSyncSettle(SettleKind.PUSHED, o.optDouble("stamp") / 1000.0, started?.toDoubleOrNull(), store.rememberValue(TIME)?.toDoubleOrNull())
+                step.writeTime?.let { store.remember(TIME, it.toLong().toString()) }
+                if (step.again) again = true
                 store.remember(ACCOUNT, account)
                 AppLog.writeOut("[Abgleich] Einstellungen zum Server geschrieben")
             }

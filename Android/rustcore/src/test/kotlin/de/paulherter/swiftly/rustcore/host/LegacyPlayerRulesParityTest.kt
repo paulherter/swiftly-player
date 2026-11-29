@@ -3,7 +3,6 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 
@@ -107,8 +106,8 @@ class LegacyPlayerRulesParityTest {
     @Test fun settingsLists() {
         json("pl-bitrate-levels", legacyBitrateLevels(en))
         json("pl-span", legacySpan())
-        json("pl-languages-file", legacyLanguages("", en))
-        json("pl-languages-off", legacyLanguages("Off", en))
+        assertNull("pl-languages-file", JsonParity.diffExtendedList(old("pl-languages-file"), legacyLanguages("", en)))
+        assertNull("pl-languages-off", JsonParity.diffExtendedList(old("pl-languages-off"), legacyLanguages("Off", en)))
         json("pl-buffer-levels", legacyBufferLevels(en))
     }
 }

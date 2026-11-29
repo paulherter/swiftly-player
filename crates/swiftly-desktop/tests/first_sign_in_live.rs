@@ -123,8 +123,7 @@ fn start_loads_after_the_very_first_sign_in() {
     }
     let xtask = common::manifest_dir().join("../../target/debug/xtask");
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return;
+        swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
     let tmp = swiftly_desktop::testdir::TestDir::new("swiftly-first-sign-in-logs");
     let (fx, addr) = Fixture::start(&xtask, tmp.join("fx.log"));

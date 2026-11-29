@@ -57,9 +57,11 @@ import Testing
             // Direct Play is on by default, so the bitrate row is dimmed with its note.
             Old(key: "bitratenGrenze", title: "Höchste Bitrate", under: "Nicht nötig bei Direct Play",
                 value: "Unbegrenzt", enabled: false),
+            // Offered where the engine reads the level (Apple), 04d3e6e1e + 6ad19dfde.
+            Old(key: "pufferstufe", title: "Puffer", value: "Normal"),
         ])
         expect(m, section: "Sprache", [
-            Old(key: "tonSprache", title: "Ton", value: "Wie die Datei"),
+            Old(key: "tonSprache", title: "Ton", value: "Automatisch"),
             Old(key: "utSprache", title: "Untertitel", value: "Aus"),
             Old(key: "utAuto", title: "Untertitel automatisch", under: "Wenn der Ton nicht deine Sprache ist"),
             Old(key: "utAussehen", title: "Untertitel-Stil", value: ""),
@@ -100,6 +102,7 @@ import Testing
         expect(m, section: "Qualität", [
             Old(key: "immerDirectPlay", title: "Immer Direct Play", under: "Der Server wandelt nie um"),
             Old(key: "bitratenGrenze", title: "Höchste Bitrate", value: "8 Mbit/s"),
+            Old(key: "pufferstufe", title: "Puffer", value: "Normal"),
         ])
         let rows = m.sections.sections.flatMap(\.rows)
         #expect(value(try #require(rows.first { $0.key == "zurueckSek" })) == "15 s")
@@ -157,11 +160,11 @@ import Testing
         let plain = try model(settingsFacts())
         expect(plain, section: "Filme und Serien", [
             Old(key: "fortschritt", title: "Fortschritt auf Kacheln"),
-            Old(key: "merklisteAn", title: "Merkliste", under: "Auf Film- und Serienseiten"),
+            Old(key: "merklisteAn", title: "Merkliste"),
             Old(key: "alphabetAn", title: "Alphabet in Listen"),
-            Old(key: "titelAlsLogo", title: "Titel als Logo", under: "Wenn dein Server eins hat"),
+            Old(key: "titelAlsLogo", title: "Titel als Logo"),
             // Added after the old screens: a core switch read by every platform's lists.
-            Old(key: "leereSerienAusblenden", title: "Leere Serien ausblenden", under: "Serien ohne Folgen bleiben weg"),
+            Old(key: "leereSerienAusblenden", title: "Leere Serien ausblenden"),
         ])
         var facts = settingsFacts()
         facts.watchersPlugin = true
@@ -170,10 +173,10 @@ import Testing
         #expect(keys == ["fortschritt", "merklisteAn", "gesehenVonAn", "alphabetAn", "titelAlsLogo", "leereSerienAusblenden"])
         let gesehen = withPlugin.sections.sections.flatMap(\.rows).first { $0.key == "gesehenVonAn" }
         #expect(gesehen?.title == "Gesehen von")
-        #expect(gesehen?.under == "Zeigt auf Titelseiten, wer einen Titel gesehen hat")
+        #expect(gesehen?.under == nil)
         let start = plain.sections.sections.first { $0.titleKey == "Startseite" }?.rows
-        #expect(start?.first?.title == "Neuzugänge getrennt")
-        #expect(start?.first?.under == "Als eigene Reihen")
+        #expect(start?.first?.title == "Neuzugänge trennen")
+        #expect(start?.first?.under == nil)
     }
 
     /// Old screen: choosing a subtitle language switches "automatic" on (it starts on; this is a user who turned it off).

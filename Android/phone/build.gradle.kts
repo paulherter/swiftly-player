@@ -17,6 +17,17 @@ val signingPassword: String? = if (releaseBuild && uploadKey.exists()) runCatchi
 
 android {
     namespace = "de.paulherter.swiftly"
+    testOptions {
+        // Compose UI checks on the JVM (Robolectric): they render a screen from the core's state and read the visible text.
+        unitTests.isIncludeAndroidResources = true
+        // JVM tests that load the core through JNA find the host library of the flavor under test (same as :rustcore).
+        unitTests.all {
+            val flavor = if (it.name.contains("Play")) "play" else "direct"
+            it.systemProperty("jna.library.path", rootProject.layout.projectDirectory.dir("../build/android-core/$flavor/host").asFile.absolutePath)
+            // No expectation depends on the machine: the test JVM is English (US) and UTC, a test that wants another language asks the core.
+            it.systemProperty("user.language", "en"); it.systemProperty("user.country", "US"); it.systemProperty("user.timezone", "UTC")
+        }
+    }
     signingConfigs {
         if (signingPassword != null) create("play") {
             storeFile = uploadKey
@@ -53,8 +64,8 @@ android {
         applicationId = "de.paulherter.swiftly"
         minSdk = 28
         targetSdk = 36
-        versionCode = 45
-        versionName = "1.1.0"
+        versionCode = 46
+        versionName = "1.1.1"
         // **Switch-to-Play-Store build for the current beta testers** (`-PbetaRedirect=true`, never set
         // permanently): the app shows only a notice page (`BetaRedirectPage`). Off by default.
         buildConfigField("boolean", "BETA_REDIRECT", (findProperty("betaRedirect") == "true").toString())
@@ -114,9 +125,18 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // The real `org.json` (the Android stub throws in JVM tests): `SwitchAnswerTest` reads core answers.
     testImplementation("org.json:json:20240303")
+    // The host JNA jar (not the AAR) so the JVM tests can load libjnidispatch and the core library.
+    testImplementation("net.java.dev.jna:jna:5.19.1")
+    // Compose UI checks that render a screen from the exact core state and assert the visible text (`UnreadableAccountsListTest`).
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     // Only for the device tests (`CertificatesTest`), on the emulator.
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    // The real-window tap test (`EdgeToEdgeTapTest`).
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
 }
 
 // **The subtitle typeface lives once in the repo** (`Sources/Shared/Assets/Inter-SemiBold.ttf`, the file the Apple overlay

@@ -47,8 +47,10 @@ import kotlin.reflect.KProperty
 data class StartLibraryItem(val id: String, val name: String, val collection: Boolean)
 
 /** A remembered value: Compose state, written to storage on every change. */
-private class RememberValue<T>(private val store: Store, private val key: String, beginning: T, private val write: (T) -> String) {
-    private val condition = mutableStateOf(beginning)
+private class RememberValue<T>(private val store: SettingsBacking, private val key: String, private val read: () -> T, private val write: (T) -> String) {
+    private val condition = mutableStateOf(read())
+    /** Reads the stored value again (after a profile switch the preference file holds the new profile's value). */
+    fun reload() { condition.value = read() }
     operator fun getValue(owner: Any?, characteristic: KProperty<*>): T = condition.value
     operator fun setValue(owner: Any?, characteristic: KProperty<*>, value: T) {
         condition.value = value
@@ -62,8 +64,19 @@ private class RememberValue<T>(private val store: Store, private val key: String
  * `BufferLevel`, `LanguageSelection`, `StartRailsEpisode`). Downloads, Seerr and tech badge are missing
  * until they exist on Android.
  */
-class Settings(store: Store) {
+/** What [Settings] needs from the preference file; [Store] is the real one, the JVM test brings a map. */
+interface SettingsBacking {
+    fun rememberValue(key: String): String?
+    fun remember(key: String, value: String)
+}
+
+class Settings(store: SettingsBacking) {
     private val a = store
+    /** Every cached setting registers here, so a profile switch reloads all of them with no list of keys to keep up to date. */
+    private val cached = ArrayList<RememberValue<*>>()
+    private fun <T> remembered(key: String, read: () -> T, write: (T) -> String) = RememberValue(a, key, read, write).also { cached += it }
+    /** After a profile switch (the core moved the new profile's values into the file): every cached setting reads its key again. */
+    fun reloadAll() { cached.forEach { it.reload() }; pluginState.intValue++; librariesNewRead() }
     private fun bool(k: String, guideline: Boolean) = a.rememberValue(k)?.let { it == "1" } ?: guideline
     private fun figure(k: String, guideline: Int) = a.rememberValue(k)?.toIntOrNull() ?: guideline
     private fun list(k: String) = a.rememberValue(k)?.let { raw ->
@@ -73,15 +86,15 @@ class Settings(store: Store) {
     private val asList: (List<String>) -> String = { JSONArray(it).toString() }
 
     /** Never transcode. The reason for this app, so on by default. */
-    var alwaysDirectPlay by RememberValue(a, "immerDirectPlay", bool("immerDirectPlay", true), yesNo)
+    var alwaysDirectPlay by remembered("immerDirectPlay", { bool("immerDirectPlay", true) }, yesNo)
     /** Mbit/s, 0 means unlimited. Applies only without forced Direct Play. */
-    var bitratesLimit by RememberValue(a, "bitratenGrenze", figure("bitratenGrenze", 0)) { it.toString() }
-    var landscapeFixed by RememberValue(a, "querformatFest", bool("querformatFest", true), yesNo)
-    var progress by RememberValue(a, "fortschritt", bool("fortschritt", true), yesNo)
+    var bitratesLimit by remembered("bitratenGrenze", { figure("bitratenGrenze", 0) }) { it.toString() }
+    var landscapeFixed by remembered("querformatFest", { bool("querformatFest", true) }, yesNo)
+    var progress by remembered("fortschritt", { bool("fortschritt", true) }, yesNo)
     /** Whether the watchlist appears: page, filter and the button on detail pages (mirrors `watchlistShown`). */
-    var watchlist by RememberValue(a, "merklisteAn", bool("merklisteAn", true), yesNo)
+    var watchlist by remembered("merklisteAn", { bool("merklisteAn", true) }, yesNo)
     /** "Gesehen von" on title pages; off means no requests at all. Only offered where the plugin was found. */
-    var watchersShow by RememberValue(a, "gesehenVon", bool("gesehenVon", true), yesNo)
+    var watchersShow by remembered("gesehenVonAn", { bool("gesehenVonAn", true) }, yesNo)
     private val pluginState = mutableIntStateOf(0)
     private fun pluginKey() = "gesehenVonPlugin|" + serverKey()
     /** `"1"`: this server has the Jelly Twiggy plugin, `"0"`: it has none (never asked again), `""`: not known yet. */
@@ -91,21 +104,21 @@ class Settings(store: Store) {
         a.remember(pluginKey(), if (there) "1" else "0"); pluginState.intValue++
     }
     /** The letter strip beside "By name" grids (mirrors `alphabetShown`). */
-    var alphabet by RememberValue(a, "alphabetAn", bool("alphabetAn", true), yesNo)
+    var alphabet by remembered("alphabetAn", { bool("alphabetAn", true) }, yesNo)
     /** Empty means: as the file. */
-    var audioLanguage by RememberValue(a, "tonSprache", a.rememberValue("tonSprache").orEmpty()) { it }
+    var audioLanguage by remembered("tonSprache", { a.rememberValue("tonSprache").orEmpty() }) { it }
     /** Empty means: off. */
-    var subtitleLanguage by RememberValue(a, "utSprache", a.rememberValue("utSprache").orEmpty()) { it }
+    var subtitleLanguage by remembered("utSprache", { a.rememberValue("utSprache").orEmpty() }) { it }
     /** On until the user turns it off (the core's default, `AUTOMATIC_SUBTITLES_DEFAULT`). */
-    var subtitleAutomatic by RememberValue(a, "utAuto", bool("utAuto", true), yesNo)
+    var subtitleAutomatic by remembered("utAuto", { bool("utAuto", true) }, yesNo)
     /**
      * **How text subtitles look**, as the package's JSON (`SubtitleLook`, sync key `utAussehen`): seven
      * steps and switches. Empty is the default. Every rule, table and default is in the package
      * (`KernRules.subtitleLook…`); this holds the text only. Applies from the next video.
      */
-    var subtitleLook by RememberValue(a, "utAussehen", a.rememberValue("utAussehen").orEmpty()) { it }
+    var subtitleLook by remembered("utAussehen", { a.rememberValue("utAussehen").orEmpty() }) { it }
     /** `"1"`/`"0"`, empty: never toggled, so the account applies (`nextAutomaticAccount`). */
-    private var nextAutomaticSelection by RememberValue(a, "naechsteAuto", a.rememberValue("naechsteAuto").orEmpty()) { it }
+    private var nextAutomaticSelection by remembered("naechsteAuto", { a.rememberValue("naechsteAuto").orEmpty() }) { it }
     /**
          * `EnableNextEpisodeAutoPlay` of the current account, `"1"`/`"0"`/empty. Not stored; fetched
          * fresh at each start and account switch (`SwiftlyApplication.accountPreGiftFetch`).
@@ -116,11 +129,19 @@ class Settings(store: Store) {
         get() = KernRules.nextAutomaticApplies(nextAutomaticSelection, nextAutomaticAccount)
         set(value) { nextAutomaticSelection = if (value) "1" else "0" }
     /** "Skip intro and outro automatically"; off by default (iOS: `introAbspannAuto`). The pick is in the core (`SectionLogic.automatic`). */
-    var introOutroAutomatic by RememberValue(a, "introAbspannAuto", bool("introAbspannAuto", false), yesNo)
-    var newAccessDisconnected by RememberValue(a, "neuGetrennt", bool("neuGetrennt", true), yesNo)
-    var startRails by RememberValue(a, "startReihen", list("startReihen"), asList)
-    var startOut by RememberValue(a, "startAus", list("startAus"), asList)
-    var startGenres by RememberValue(a, "startGenres", list("startGenres"), asList)
+    var introOutroAutomatic by remembered("introAbspannAuto", { bool("introAbspannAuto", false) }, yesNo)
+    var newAccessDisconnected by remembered("neuGetrennt", { bool("neuGetrennt", true) }, yesNo)
+    /** "Next episode" lists series whose last episode was watched again; on by default. Synced. */
+    var nextUpRewatching by remembered("naechsteWiederschauen", { bool("naechsteWiederschauen", false) }, yesNo)
+    /** Days a series stays in "next episode" (0 to 1000, Jellyfin Web's 365). Synced. */
+    var nextUpMaxDays by remembered("naechsteMaxTage", { figure("naechsteMaxTage", 365) }) { it.toString() }
+    var startRails by remembered("startReihen", { list("startReihen") }, asList)
+    var startOut by remembered("startAus", { list("startAus") }, asList)
+    var startGenres by remembered("startGenres", { list("startGenres") }, asList)
+    /** Libraries switched off, per server (Apple first; the Android page for it follows). */
+    var librariesOff: List<String>
+        get() { librariesState.intValue; return list("bibliothekenAus|" + serverKey()) }
+        set(value) { a.remember("bibliothekenAus|" + serverKey(), asList(value)); librariesState.intValue++ }
     /** The current account's server, lowercase and without trailing slash; the choice belongs to it. Set by the application. */
     var serverKey: () -> String = { "" }
     private val librariesState = mutableIntStateOf(0)
@@ -160,18 +181,18 @@ class Settings(store: Store) {
     fun startLibrariesJson(): String = JSONArray(startLibraries.map {
         org.json.JSONObject().put("id", it.id).put("name", it.name).put("sammlung", it.collection) }).toString()
     /** Genres as chips above the rows instead of as rows of their own; never both. */
-    var genreChips by RememberValue(a, "genreChips", bool("genreChips", false), yesNo)
+    var genreChips by remembered("genreChips", { bool("genreChips", false) }, yesNo)
     /** Title as logo on movie and series pages (`titleAsLogo`); off by default. */
-    var titleAsLogo by RememberValue(a, "titelAlsLogo", bool("titelAlsLogo", false), yesNo)
+    var titleAsLogo by remembered("titelAlsLogo", { bool("titelAlsLogo", false) }, yesNo)
     /**
      * "Leere Serien ausblenden" (`leereSerienAusblenden`, device setting, **on by default**): series without episodes stay out of
      * every list. The core applies the rule (`swiftly_model::switches`); this only stores the choice and hands it on.
      */
-    var hideEmptySeries by RememberValue(a, "leereSerienAusblenden", bool("leereSerienAusblenden", true), yesNo)
+    var hideEmptySeries by remembered("leereSerienAusblenden", { bool("leereSerienAusblenden", true) }, yesNo)
     /** Told after a core-owned switch changed: the app hands the stored values to the core (`applyStoredSettings`). */
     var coreSwitchesChanged: (() -> Unit)? = null
     /** Off by default. */
-    var downloadsAn by RememberValue(a, "downloadsAn", bool("downloadsAn", false), yesNo)
+    var downloadsAn by remembered("downloadsAn", { bool("downloadsAn", false) }, yesNo)
     /**
          * `Policy.EnableContentDownloading` of the current account, `"1"`/`"0"`/empty. Not stored;
          * fetched fresh at each start and account switch (`SwiftlyApplication.accountPreGiftFetch`).
@@ -224,10 +245,14 @@ class Settings(store: Store) {
         bool("merklisteAn")?.let { watchlist = it }
         bool("alphabetAn")?.let { alphabet = it }
         bool("neuGetrennt")?.let { newAccessDisconnected = it }
+        bool("naechsteWiederschauen")?.let { nextUpRewatching = it }
+        values["naechsteMaxTage"]?.toIntOrNull()?.let { nextUpMaxDays = it }
         bool("genreChips")?.let { genreChips = it }
+        for (n in listOf("seerrArrivalHint", "seerrRequestsRail")) bool(n)?.let { a.remember(n, if (it) "1" else "0") }
         lst("startReihen")?.let { startRails = it }
         lst("startAus")?.let { startOut = it }
         lst("startGenres")?.let { startGenres = it }
+        lst("bibliothekenAus")?.let { librariesOff = it }
         values["startBibliotheken"]?.let { raw ->
             runCatching {
                 val j = JSONArray(raw)
@@ -240,8 +265,8 @@ class Settings(store: Store) {
         }
     }
     /** "Load next episode": off by default; the next episode of a watched download is loaded and the watched one removed (`naechsteFolgeLaden`). */
-    var loadNextEpisode by RememberValue(a, "naechsteFolgeLaden", bool("naechsteFolgeLaden", false), yesNo)
-    var onlyOverWLAN by RememberValue(a, "nurUeberWLAN", bool("nurUeberWLAN", true), yesNo)
+    var loadNextEpisode by remembered("naechsteFolgeLaden", { bool("naechsteFolgeLaden", false) }, yesNo)
+    var onlyOverWLAN by remembered("nurUeberWLAN", { bool("nurUeberWLAN", true) }, yesNo)
     /**
          * Output decoded multichannel audio (AAC/FLAC 5.1, 7.1) unchanged. Off: libVLC downmixes it
          * to stereo (`--stereo-mode=1` in `PlayItem`). Off by default because some boxes (Mi Box S)
@@ -249,29 +274,29 @@ class Settings(store: Store) {
          * reveals which box does that (not measured: no such box at hand). Passthrough (AC3/DTS) is not
          * affected. Takes effect the next time the player opens.
          */
-    var multiChannelAudio by RememberValue(a, "mehrkanalTon", bool("mehrkanalTon", false), yesNo)
-    var bufferLevel by RememberValue(a, "pufferstufe", a.rememberValue("pufferstufe") ?: "normal") { it }
+    var multiChannelAudio by remembered("mehrkanalTon", { bool("mehrkanalTon", false) }, yesNo)
+    var bufferLevel by remembered("pufferstufe", { a.rememberValue("pufferstufe") ?: "normal" }) { it }
     /**
      * Sound as a bitstream to the receiver (Media3 `AudioCapabilities`): `auto` (what the output reports), `off` (PCM
      * only), `ac3` (Dolby Digital and Digital Plus), `all` (also DTS and TrueHD, whether the probe finds them or not).
      */
-    var passthrough by RememberValue(a, "durchreichen", a.rememberValue("durchreichen") ?: "auto") { it }
+    var passthrough by remembered("durchreichen", { a.rememberValue("durchreichen") ?: "auto" }) { it }
     /** Dolby Vision profile 7 (dual layer): `auto` (the device decides) or `off` (plays the HDR10 base layer). */
-    var dolbyVision7 by RememberValue(a, "dolbyVision7", a.rememberValue("dolbyVision7") ?: "auto") { it }
+    var dolbyVision7 by remembered("dolbyVision7", { a.rememberValue("dolbyVision7") ?: "auto" }) { it }
     /** Fire TV: Dolby Vision files with HDR10+ play as HDR10+ (the Dolby Vision decoder is skipped). Off by default. */
-    var dolbyAsHdr10Plus by RememberValue(a, "dolbyAlsHdr10Plus", bool("dolbyAlsHdr10Plus", false), yesNo)
-    var backSeconds by RememberValue(a, "zurueckSek", figure("zurueckSek", 10)) { it.toString() }
-    var forwardSeconds by RememberValue(a, "vorSek", figure("vorSek", 30)) { it.toString() }
+    var dolbyAsHdr10Plus by remembered("dolbyAlsHdr10Plus", { bool("dolbyAlsHdr10Plus", false) }, yesNo)
+    var backSeconds by remembered("zurueckSek", { figure("zurueckSek", 10) }) { it.toString() }
+    var forwardSeconds by remembered("vorSek", { figure("vorSek", 30) }) { it.toString() }
     /** Off until someone looks for it: it changes nothing about playback, it only shows what it does. */
-    var techBadge by RememberValue(a, "technikschild", bool("technikschild", false), yesNo)
+    var techBadge by remembered("technikschild", { bool("technikschild", false) }, yesNo)
     /** "Endzeit im Player": "Endet um HH:MM" instead of the remaining time. Off by default, shared key with iOS. */
-    var endTimeInPlayer by RememberValue(a, "endzeitImPlayer", bool("endzeitImPlayer", false), yesNo)
+    var endTimeInPlayer by remembered("endzeitImPlayer", { bool("endzeitImPlayer", false) }, yesNo)
     /**
          * The measuring mode of the tech badge: all rows, no maximum height. Not a switch: a debugging
          * tool, not for viewers (mirrors `techBadgeMeasure`, a launch argument there). Set via the
          * start extra `techBadgeMeasure` (`adb shell am start ... --ez technikschildMessen true`).
          */
-    var techBadgeMeasure by RememberValue(a, "technikschildMessen", bool("technikschildMessen", false), yesNo)
+    var techBadgeMeasure by remembered("technikschildMessen", { bool("technikschildMessen", false) }, yesNo)
 }
 
 /** Reads a choice list from the facade: `[{"wert","text"}]`. */

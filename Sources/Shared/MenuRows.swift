@@ -404,6 +404,10 @@ struct MenuRowsView: View {
                 Text(verbatim: text).font(.app(size: 13)).foregroundStyle(Theme.fontVeryQuiet)
                     .padding(.horizontal, MenuMetric.pad).padding(.top, 4).padding(.bottom, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            case let .sleepRemaining(deadlineMs):
+                SleepRemainingLabel(deadlineMs: deadlineMs)
+                    .padding(.horizontal, MenuMetric.pad).padding(.top, CGFloat(SwiftlyDesignTokens.Touch.spaceXs)).padding(.bottom, CGFloat(SwiftlyDesignTokens.Touch.spaceSm))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             case .divider:
                 MenuDivider()
             }

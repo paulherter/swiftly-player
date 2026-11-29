@@ -131,7 +131,7 @@ struct WatchlistView: View {
                 // The same text as in the library, including the server address: one
                 // cause, one diagnosis. Before, this too said "Nothing bookmarked yet",
                 // which is simply wrong with a full watchlist.
-                EmptyState.serverDived(model, retry: { Task { await state.load(model) } })
+                EmptyState.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model) } })
             } else if state.items.isEmpty, !state.loads {
                 // **The empty state says how to get in.** Otherwise it is a dead end: an
                 // empty list that does not reveal where its content would come from.

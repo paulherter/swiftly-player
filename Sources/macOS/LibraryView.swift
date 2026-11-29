@@ -394,12 +394,12 @@ struct LibraryView: View {
     private static let rowSpacing: CGFloat = 24
 
     /// Only where it means something: switched on, a grid of titles, and more than one
-    /// entry for the order on screen (letters, years or ratings).
+    /// entry for the order on screen (only the name order has an A-Z strip).
     private var shownAlphabet: AlphabetIndex? {
         guard model.alphabetShown, !showsCollections,
               let alphabet = shelf.currentAlphabet,
               // Long lists only, as the iPhone's scroll indicator.
-              (alphabet.count) >= 40 else { return nil }
+              alphabet.count >= coreAlphabetRailMinimumTitles else { return nil }
         return alphabet
     }
 

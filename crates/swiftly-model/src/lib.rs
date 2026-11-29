@@ -12,6 +12,7 @@
 mod l10n;
 mod lenient;
 mod media;
+mod next_episode;
 mod server;
 pub mod switches;
 mod time;
@@ -26,7 +27,8 @@ pub use lenient::{Lenient, NumberValue};
 pub use media::{
     ColorRange, DeliveryMethod, MediaSource, MediaStream, PlaybackInfoResponse, codec_name,
 };
+pub use next_episode::{EpisodeKey, episode_order_ids, next_episode, next_episode_id};
 pub use server::{AuthenticationResult, ItemsResponse, PublicSystemInfo, User};
-pub use time::{parse_timestamp, seconds_from_ticks, ticks_from_seconds};
+pub use time::{parse_timestamp, seconds_from_ticks, ticks_from_seconds, timestamp_days_before};
 pub use versions::{MediaVersions, VersionStart};
 pub use works::{Items, SeriesNumber};

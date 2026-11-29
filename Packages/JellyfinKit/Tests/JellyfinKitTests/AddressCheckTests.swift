@@ -51,14 +51,13 @@ import Testing
         #expect(!AddressCheck.fallbackPaysOff(to: CancellationError()))
     }
 
-    @Test func homeNetworkDoesNotWaitOutside() {
-        let homeBase = AddressCheck.session(for: URL(string: "http://192.168.1.5:8096")!)
-        let outside = AddressCheck.session(for: URL(string: "https://tv.example.de")!)
-        #expect(homeBase !== outside)
-        #expect(outside.configuration.timeoutIntervalForResource == AddressCheck.deadline)
+    /// Was `homeNetworkDoesNotWaitOutside`: the session was picked by a Swift home-network rule (u7-2b removed
+    /// it, the core classifies hosts). What stays checkable here: the one session keeps the deadline and does not wait.
+    @Test func theCheckSessionDoesNotWait() {
+        let session = AddressCheck.session
+        #expect(session.configuration.timeoutIntervalForResource == AddressCheck.deadline)
         #if canImport(Darwin)
-        #expect(homeBase.configuration.waitsForConnectivity)
-        #expect(!outside.configuration.waitsForConnectivity)
+        #expect(!session.configuration.waitsForConnectivity)
         #endif
     }
 

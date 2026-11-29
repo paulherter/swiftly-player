@@ -8,7 +8,7 @@ func tile(
     _ id: String, _ name: String, kind: String, year: Int32? = nil
 ) -> Tile {
     Tile(
-        id: id, title: name, subtitle: nil, progress: nil, image: nil, badges: [], remaining: nil,
+        id: id, rowKey: id, title: name, subtitle: nil, progress: nil, image: nil, badges: [], remaining: nil,
         facts: TileFacts(
             kind: kind, name: name, year: year, seriesId: nil, seasonId: nil, seasonNumber: nil,
             episodeNumber: nil, childCount: nil))

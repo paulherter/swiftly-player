@@ -97,6 +97,9 @@ struct Host {
     /// Bumped by everything that lets a track choice be applied again.
     audio_cmds: u32,
     sub_cmds: u32,
+    clear_cmds: u32,
+    /// A SelectSubtitle was seen in this epoch: a ClearSubtitle after it would undo the pick.
+    sub_selected: bool,
     log: Vec<String>,
 }
 
@@ -146,6 +149,8 @@ impl Host {
                     self.cancel_this_attempt = 0;
                     self.audio_cmds = 0;
                     self.sub_cmds = 0;
+                    self.sub_selected = false;
+                    self.clear_cmds = 0;
                     arm_seen = true;
                     // The old attempt's answers stay in the queue: they must be ignored later.
                     self.pending
@@ -196,7 +201,19 @@ impl Host {
                 }
                 Command::SelectAudio(_) => self.audio_cmds += 1,
                 // A hand-over is not latched as applied (72815f37): a late engine list may still select the track after it.
-                Command::SelectSubtitle(_) | Command::ClearSubtitle => self.sub_cmds += 1,
+                Command::SelectSubtitle(_) => {
+                    self.sub_cmds += 1;
+                    self.sub_selected = true;
+                }
+                // u5 (135d97152): a pick the engine does not list yet first clears the track drawn before; a late
+                // engine list may then select the wanted one. Select and clear are each counted once per epoch.
+                Command::ClearSubtitle => {
+                    assert!(
+                        !self.sub_selected,
+                        "{ctx}: ClearSubtitle after a SelectSubtitle of the same pick in one epoch"
+                    );
+                    self.clear_cmds += 1;
+                }
                 Command::SetVolume(v) => assert!(*v <= 100, "{ctx}: volume {v}"),
                 _ => {}
             }
@@ -211,6 +228,11 @@ impl Host {
             self.sub_cmds <= 1,
             "{ctx}: the same subtitle choice was applied {} times",
             self.sub_cmds
+        );
+        assert!(
+            self.clear_cmds <= 1,
+            "{ctx}: the subtitle was cleared {} times",
+            self.clear_cmds
         );
     }
 
@@ -293,6 +315,8 @@ impl Host {
         if epoch_reset {
             self.audio_cmds = 0;
             self.sub_cmds = 0;
+            self.clear_cmds = 0;
+            self.sub_selected = false;
         }
         let cmds = self.s.intent(intent.clone());
         self.absorb(&cmds, &ctx);
@@ -566,6 +590,8 @@ fn case(seed: u64) {
         cancel_this_attempt: 0,
         audio_cmds: 0,
         sub_cmds: 0,
+        clear_cmds: 0,
+        sub_selected: false,
         log: Vec::new(),
     };
     let start = [0.0, 30.0][rng.below(2) as usize];

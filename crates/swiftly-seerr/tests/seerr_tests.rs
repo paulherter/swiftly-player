@@ -745,7 +745,7 @@ mod auto {
                 status: 401,
                 body: None
             })),
-            Ok(S::Rejected(_))
+            Ok(S::Refused)
         ));
         // Resting states may start again.
         for rest in [
@@ -753,6 +753,7 @@ mod auto {
             S::Unreachable,
             S::SignedIn(acc()),
             S::Rejected("x".into()),
+            S::Refused,
         ] {
             assert_eq!(rest.transition(begin(true, false)), Ok(S::SigningIn));
         }
@@ -866,7 +867,8 @@ mod auto {
             || Some("x".into()),
             &[],
         ));
-        assert_eq!(end, S::Rejected("Name oder Passwort stimmen nicht.".into()));
+        // A refused stored password is its own state: the host forgets it and asks once by hand.
+        assert_eq!(end, S::Refused);
         let t = MockTransport::new();
         let end = block_on(auto_sign_in(
             &t,
@@ -878,5 +880,119 @@ mod auto {
             &[],
         ));
         assert_eq!(end, S::NotConfigured);
+    }
+
+    #[test]
+    fn the_session_slot_is_per_server_and_user() {
+        use swiftly_seerr::{session_slot, session_time_slot};
+        assert_ne!(
+            session_slot("https://j.test", "jane"),
+            session_slot("https://j.test", "joe")
+        );
+        assert_ne!(
+            session_slot("https://j.test", "jane"),
+            session_slot("https://k.test", "jane")
+        );
+        assert_eq!(
+            session_slot("https://j.test", " Jane "),
+            session_slot("https://j.test", "jane")
+        );
+        assert_ne!(
+            session_time_slot("https://j.test", "jane"),
+            session_time_slot("https://j.test", "joe")
+        );
+    }
+
+    #[test]
+    fn the_password_slot_is_per_server_and_user_and_holds_no_secret() {
+        use swiftly_seerr::{legacy_password_slot, password_slot};
+        assert_ne!(
+            password_slot("https://j.test", "jane"),
+            password_slot("https://j.test", "joe")
+        );
+        assert_ne!(
+            password_slot("https://a.test", "jane"),
+            password_slot("https://b.test", "jane")
+        );
+        assert_eq!(
+            password_slot("https://j.test", "Jane "),
+            password_slot("https://j.test", "jane")
+        );
+        assert_ne!(
+            password_slot("https://j.test", "jane"),
+            legacy_password_slot("https://j.test")
+        );
+    }
+
+    #[test]
+    fn the_password_leaves_no_trace_in_states_events_or_the_request_log() {
+        let secret = "s3cret-Pa55";
+        let t = MockTransport::new().route("auth/jellyfin", 401, "{}");
+        let end = block_on(auto_sign_in(
+            &t,
+            &NoCookies,
+            "https://s.test",
+            "jane",
+            None,
+            || Some(secret.into()),
+            &[],
+        ));
+        assert!(!format!("{end:?}").contains(secret));
+        let kind = swiftly_seerr::SignInKind::Jellyfin {
+            user: "jane".into(),
+            password: secret.into(),
+        };
+        assert!(!format!("{kind:?}").contains(secret));
+        // The access that gets stored and synced is the session cookie, never the password.
+        let t = MockTransport::new().route_response(
+            "auth/jellyfin",
+            HttpResponse::new(200, "{}").with_header("Set-Cookie", "connect.sid=s%3Aneu; Path=/"),
+        );
+        let end = block_on(auto_sign_in(
+            &t,
+            &NoCookies,
+            "https://s.test",
+            "jane",
+            None,
+            || Some(secret.into()),
+            &[],
+        ));
+        let S::SignedIn(access) = end else {
+            panic!("signed in")
+        };
+        assert!(!format!("{access:?}").contains(secret));
+        assert!(!format!("{:?}", swiftly_seerr::SeerrSetup::new()).contains(secret));
+    }
+}
+
+/// u7-2b: the Seerr address follows the same guess as the Jellyfin one (a public IP starts on https).
+#[test]
+fn u7_2b_a_public_ip_without_a_scheme_starts_on_https() {
+    for typed in [
+        "8.8.8.8:5055",
+        "203.0.113.5",
+        "172.32.0.1:5055",
+        "[2001:db8::1]:5055",
+        "134744072",
+    ] {
+        let got = Seerr::address(typed);
+        assert!(
+            got.as_deref().is_some_and(|a| a.starts_with("https://")),
+            "{typed} -> {got:?}"
+        );
+    }
+    for typed in [
+        "192.168.1.9:5055",
+        "10.0.0.2",
+        "[fd00::5]:5055",
+        "seerr.lan",
+        "nas:5055",
+        "localhost:5055",
+    ] {
+        let got = Seerr::address(typed);
+        assert!(
+            got.as_deref().is_some_and(|a| a.starts_with("http://")),
+            "{typed} -> {got:?}"
+        );
     }
 }

@@ -201,6 +201,7 @@ class PlexSignInModel(private val app: SwiftlyApplication, private val scope: Co
         val s = step
         if (profiles != null && profiles.size > 1 &&
             (s is PlexStep.Pin || s is PlexStep.Servers || s is PlexStep.LoadingServers)) {
+            app.rk.plexBack()
             step = PlexStep.Profiles(profiles)
         } else {
             app.rk.plexReset()
@@ -244,17 +245,21 @@ sealed interface EmbyProblem {
  * step; otherwise the server's name and version.
  */
 class EmbySignInModel(private val app: SwiftlyApplication, private val scope: CoroutineScope, address: String?,
-                      private val finished: () -> Unit, private val leave: () -> Unit) {
+                      private val finished: () -> Unit, private val leave: () -> Unit, userName: String? = null) {
     var address by mutableStateOf(address.orEmpty())
     var checking by mutableStateOf(false)
         private set
     var problem by mutableStateOf<EmbyProblem?>(null)
+    /** The core's `InsecureServer` question while it waits for the answer. */
+    var insecure by mutableStateOf<InsecureAsk?>(null)
+    private var asked: List<HeaderRow> = emptyList()
     var server by mutableStateOf<Pair<String, String>?>(null)
         private set
     /** `null` until the check answered; empty when the server shows none. */
     var users by mutableStateOf<List<EmbyUser>?>(null)
         private set
-    var user by mutableStateOf("")
+    /** Starts with the user name the core kept after a refused sign-in; the password stays empty. */
+    var user by mutableStateOf(userName.orEmpty())
     var password by mutableStateOf("")
     var signingIn by mutableStateOf(false)
         private set
@@ -281,6 +286,7 @@ class EmbySignInModel(private val app: SwiftlyApplication, private val scope: Co
                     }
                     "unreachable" -> problem = EmbyProblem.Unreachable(raw)
                     "badAddress" -> problem = EmbyProblem.Other(translated("Die Adresse konnte nicht gelesen werden."))
+                    "insecure" -> { insecure = InsecureAsk.from(o); asked = headers }
                     "notEmby" -> problem = EmbyProblem.NotEmby(o.fieldText("found"))
                     else -> problem = EmbyProblem.Other(o.fieldText("message").orEmpty())
                 }
@@ -290,6 +296,14 @@ class EmbySignInModel(private val app: SwiftlyApplication, private val scope: Co
                 problem = EmbyProblem.Other(errorString(app, e))
             } finally { checking = false }
         }
+    }
+
+    /** Allow checks the address again (now over http); cancel shows the first reason on the address step. */
+    fun insecureAnswer(allow: Boolean) {
+        val q = insecure ?: return
+        insecure = null
+        app.rk.insecureAnswer(q.address, allow)
+        if (allow) check(asked) else if (q.error.isNotEmpty()) problem = EmbyProblem.Other(q.error)
     }
 
     fun signIn() {

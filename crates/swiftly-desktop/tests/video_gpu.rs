@@ -346,19 +346,16 @@ fn lit_share(img: &RgbaImage) -> f64 {
 
 fn setup() -> Option<(GpuContext, PathBuf, PathBuf)> {
     if MpvEngine::new().is_err() {
-        eprintln!("no libmpv: skipped");
-        return None;
+        swiftly_test_support::skip!(None; "no libmpv: skipped");
     }
     let Ok(ctx) = GpuContext::headless() else {
-        eprintln!("no GPU adapter: skipped");
-        return None;
+        swiftly_test_support::skip!(None; "no GPU adapter: skipped");
     };
     let (Some(a), Some(b)) = (
         clip("edge1080.mkv", 1920, 1080),
         clip("edge4k.mkv", 3840, 2160),
     ) else {
-        eprintln!("no ffmpeg: skipped");
-        return None;
+        swiftly_test_support::skip!(None; "no ffmpeg: skipped");
     };
     Some((ctx, a, b))
 }
@@ -374,7 +371,9 @@ fn keep(name: &str, img: &RgbaImage) {
 #[test]
 fn the_gpu_layer_shows_1080p_at_full_resolution() {
     let Some((ctx, f1080, _)) = setup() else {
-        return;
+        swiftly_test_support::skip!(
+            "setup() returned nothing: the machine lacks what this test needs"
+        );
     };
     let cx = busy_cx();
     let gpu = run(&ctx, &cx, &f1080, (1920, 1080), true, 3.5);
@@ -413,7 +412,9 @@ fn the_gpu_layer_shows_1080p_at_full_resolution() {
 #[test]
 fn a_4k_source_is_scaled_once_to_the_window_and_a_small_source_stays_at_source_size() {
     let Some((ctx, f1080, f4k)) = setup() else {
-        return;
+        swiftly_test_support::skip!(
+            "setup() returned nothing: the machine lacks what this test needs"
+        );
     };
     let cx = busy_cx();
     let big = run(&ctx, &cx, &f4k, (2560, 1440), true, 4.0);
@@ -436,8 +437,7 @@ fn a_4k_source_is_scaled_once_to_the_window_and_a_small_source_stays_at_source_s
 #[test]
 fn a_10_bit_hdr_file_plays_on_the_gpu_path() {
     if MpvEngine::new().is_err() || GpuContext::headless().is_err() {
-        eprintln!("no libmpv or GPU: skipped");
-        return;
+        swiftly_test_support::skip!("no libmpv or GPU: skipped");
     }
     let ctx = GpuContext::headless().unwrap();
     let hdr = [
@@ -453,12 +453,10 @@ fn a_10_bit_hdr_file_plays_on_the_gpu_path() {
         "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
     ];
     let Some(file) = clip_with("edge1080-hdr.mkv", 1920, 1080, &hdr) else {
-        eprintln!("no ffmpeg (or no 10-bit encoder): skipped");
-        return;
+        swiftly_test_support::skip!("no ffmpeg (or no 10-bit encoder): skipped");
     };
     if !file.exists() || std::fs::metadata(&file).map_or(true, |m| m.len() < 1000) {
-        eprintln!("no 10-bit encoder: skipped");
-        return;
+        swiftly_test_support::skip!("no 10-bit encoder: skipped");
     }
     let r = run(&ctx, &busy_cx(), &file, (1920, 1080), true, 3.5);
     keep("gpu-1080p-hdr10", &r.shot);
@@ -522,7 +520,9 @@ fn the_gpu_path_can_be_switched_off() {
 #[ignore = "benchmark"]
 fn bench_live_video() {
     let Some((ctx, f1080, f4k)) = setup() else {
-        return;
+        swiftly_test_support::skip!(
+            "setup() returned nothing: the machine lacks what this test needs"
+        );
     };
     let info = ctx.adapter_info();
     eprintln!("adapter: {} ({:?})", info.name, info.backend);

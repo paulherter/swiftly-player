@@ -81,9 +81,13 @@ pub struct SeerrHub<T: HttpTransport, J: CookieJar> {
     /// The state was painted from the stash (`restore_*`): the next `ensure` reads the account live once, so a
     /// session that ended since the last start is found out and the rights are the current ones.
     from_stash: std::sync::atomic::AtomicBool,
-    /// Held while [`Self::warm_up`] runs; shared with every twin of this hub, so a screen can wait for it.
-    warm: Arc<futures_util::lock::Mutex<()>>,
+    /// Held while [`Self::warm_up`] runs; shared with every twin of this hub, so a screen can wait for it. Holds the time
+    /// the last warm-up finished, so a page that asks again moments later finds the stash fresh and reads nothing.
+    warm: Arc<futures_util::lock::Mutex<Option<std::time::Instant>>>,
 }
+
+/// How long a finished warm-up counts: a new `warm_up` inside it reads nothing (the stash holds what it would fetch).
+pub const WARM_FRESH: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
     /// The client of the connection (`None`: this account has no Seerr).
@@ -252,13 +256,17 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
 
     /// The hub over a client that another owner holds too (the UniFFI model).
     pub fn shared(client: Option<Arc<SeerrClient<T, J>>>, locale: String) -> Arc<Self> {
-        Self::sharing(client, locale, Arc::new(futures_util::lock::Mutex::new(())))
+        Self::sharing(
+            client,
+            locale,
+            Arc::new(futures_util::lock::Mutex::new(None)),
+        )
     }
 
     fn sharing(
         client: Option<Arc<SeerrClient<T, J>>>,
         locale: String,
-        warm: Arc<futures_util::lock::Mutex<()>>,
+        warm: Arc<futures_util::lock::Mutex<Option<std::time::Instant>>>,
     ) -> Arc<Self> {
         let mut vm = SeerrHubVm::new(Locale::parse(&locale));
         if client.is_none() {
@@ -352,10 +360,14 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
         if self.client().is_none() {
             return false;
         }
-        let Some(_running) = self.warm.try_lock() else {
+        let Some(mut running) = self.warm.try_lock() else {
             self.note("warm-up already running");
             return false;
         };
+        // Every return to the Start page asks for a warm-up; the stash is as fresh as the last one left it.
+        if running.is_some_and(|done| done.elapsed() < WARM_FRESH) {
+            return false;
+        }
         let began = std::time::Instant::now();
         let twin = self.stale_twin();
         if !twin.ensure().await {
@@ -387,6 +399,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             if with_admin { "done (admin)" } else { "done" },
             began,
         );
+        *running = Some(std::time::Instant::now());
         true
     }
 

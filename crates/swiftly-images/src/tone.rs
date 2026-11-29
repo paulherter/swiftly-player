@@ -65,6 +65,13 @@ pub fn tones_from_rgba(rgba: &[u8]) -> Vec<f64> {
     av::tones(rgba)
 }
 
+/// Up to five hues of a picture from its BlurHash (`ImageBlurHashes` of the server), with no download and no decode of
+/// the picture itself: the hash is decoded to a 48 x 27 pixel picture and counted like a downscaled one. Empty for a hash
+/// that is not valid. The first frame of a title page has its colour from this, long before the sharp picture is there.
+pub fn tones_from_blurhash(hash: &str) -> Vec<f64> {
+    crate::blurhash::decode(hash, 48, 27).map_or_else(Vec::new, |d| tones_from_rgba(&d.rgba))
+}
+
 /// One control point of the 5 x 5 grid of `ImageTone.network(_:)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridPoint {

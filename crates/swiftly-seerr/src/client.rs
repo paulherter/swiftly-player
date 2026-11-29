@@ -91,12 +91,15 @@ pub fn error_to_show(first: ErrorKind, second: ErrorKind) -> ErrorKind {
 /// The text of a sign-in that worked but brought no cookie (also what the cause classifier looks for).
 pub(crate) const NO_SESSION: &str = "Seerr hat keine Sitzung mitgegeben.";
 
+/// The sentence of a refused name or password (401/403); the automatic sign-in recognises a refusal by it.
+pub(crate) const WRONG_CREDENTIALS: &str = "Name oder Passwort stimmen nicht.";
+
 /// The sentences the Jellyfin-only sign-in has always shown for 401/403 and 404.
 fn legacy_text(e: ErrorKind) -> ErrorKind {
     match e {
         ErrorKind::Http {
             status: 401 | 403, ..
-        } => other("Name oder Passwort stimmen nicht."),
+        } => other(WRONG_CREDENTIALS),
         ErrorKind::Http { status: 404, .. } => other("Unter dieser Adresse antwortet kein Seerr."),
         e => e,
     }

@@ -29,6 +29,9 @@ pub const REASON_NO_ADDRESS: &str = "Keine Adresse vom Server.";
 pub const REASON_NOT_STORED: &str = "Die Datei liess sich nicht ablegen.";
 /// Failure reason when the device has too little space left to start the transfer.
 pub const REASON_NOT_ENOUGH_SPACE: &str = "Nicht genug Speicherplatz.";
+/// Seconds to wait before each new try after a temporary network failure (server away, connection broken, timeout).
+/// The list is the bound: after its last entry the title fails with the transport's reason (about eight minutes).
+pub const RETRY_DELAYS: [u32; 12] = [2, 4, 8, 15, 30, 60, 60, 60, 60, 60, 60, 60];
 
 /// What the machine knows about the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +128,13 @@ pub enum Intent {
     AllHalt,
     /// Remove everything.
     AllRemove,
+    /// The downloads folder's plain files with their sizes on disk (answer to [`Effect::ListFolder`]).
+    /// Sorts what no entry claims.
+    FolderListed(Vec<crate::orphans::FolderFile>),
+    /// The server items for ids offered in [`DownloadManagerState::orphans`]: they come back as finished downloads.
+    Reclaim(Vec<DownloadItem>),
+    /// The user chose "Unbekannte Dateien entfernen": delete the files listed as unknown.
+    RemoveUnknownFiles,
     /// Run the tick (app start, anything that may have changed what is next).
     Tick,
     /// Progress from the transfer. `now` is seconds on any consistent clock.
@@ -191,6 +201,20 @@ pub enum Intent {
         /// Opaque resume data, if the platform got some.
         resume: Option<Vec<u8>>,
     },
+    /// The server answered and refused the file (404, sign-in), or the file could not be written: trying again
+    /// would not help, the title fails at once. Everything else a transport reports as
+    /// [`Intent::TransferFailed`] without resume data counts as temporary and is tried again.
+    TransferRejected {
+        /// Which transfer.
+        parts: TaskParts,
+        /// Readable reason.
+        reason: String,
+    },
+    /// The wait of [`Effect::RetryLater`] is over.
+    RetryDue {
+        /// The round the effect carried; an older one is ignored.
+        round: u64,
+    },
     /// Resume data that arrived after [`Effect::CancelTransfer`] with `want_resume_data`.
     ResumeData {
         /// Item id.
@@ -256,6 +280,13 @@ pub enum Intent {
 pub enum Effect {
     /// Write the whole list (all accounts) in one atomic write, in order.
     Persist(Vec<DownloadItem>),
+    /// A temporary network failure stopped the queue: answer with [`Intent::RetryDue`] after `seconds`.
+    RetryLater {
+        /// How long to wait.
+        seconds: u32,
+        /// Goes back in [`Intent::RetryDue`].
+        round: u64,
+    },
     /// Ask the server for the download address of a started title, then answer with
     /// [`Intent::AddressReady`] or [`Intent::AddressFailed`].
     RequestAddress {
@@ -296,6 +327,8 @@ pub enum Effect {
         /// Item id.
         id: String,
     },
+    /// List the plain files (name and size) in the downloads folder; answer with [`Intent::FolderListed`].
+    ListFolder,
     /// Look up transfers the system kept from a previous run; answer with
     /// [`Intent::RunningTransfers`].
     FindRunningTransfers,
@@ -370,7 +403,17 @@ pub struct DownloadManagerState {
     live: HashMap<String, Live>,
     reported: HashMap<String, (i64, f64)>,
     pending_start: HashMap<String, PendingStart>,
+    /// Tries that met a temporary network failure, per title, since its last received bytes.
+    trouble: HashMap<String, usize>,
+    /// Counts the [`Effect::RetryLater`] rounds, so a late [`Intent::RetryDue`] of an older one does nothing.
+    retry_round: u64,
+    /// Set by the first failed address request: the server may be down, so the queue starts nothing until the
+    /// network changes, the host ticks, or a download is added or resumed.
+    queue_blocked: bool,
+    /// Resumable breaks in a row per title (a transfer that keeps breaking ends as an error, not a loop).
+    resume_failures: HashMap<String, u8>,
     searches_tasks: bool,
+    orphans: crate::orphans::Orphans,
     successor_searches: HashSet<String>,
     dirty: bool,
 }
@@ -406,7 +449,12 @@ impl DownloadManagerState {
             live: HashMap::new(),
             reported: HashMap::new(),
             pending_start: HashMap::new(),
+            trouble: HashMap::new(),
+            retry_round: 0,
+            queue_blocked: false,
+            resume_failures: HashMap::new(),
             searches_tasks: false,
+            orphans: crate::orphans::Orphans::default(),
             successor_searches: HashSet::new(),
             dirty: false,
         }
@@ -507,17 +555,61 @@ impl DownloadManagerState {
                 images,
                 check_space,
             } => {
+                self.queue_blocked = false;
                 self.add(items, &images, check_space, &mut fx);
             }
-            Intent::Halt(id) => self.halt(&id, &mut fx),
-            Intent::Resume(id) => self.resume(&id, &mut fx),
-            Intent::Remove(ids) => self.remove(&ids, &mut fx),
+            Intent::Halt(id) => {
+                // The title the queue waited for is paused: the others go on.
+                if self.trouble.remove(&id).is_some() {
+                    self.queue_blocked = false;
+                }
+                self.halt(&id, &mut fx);
+            }
+            Intent::Resume(id) => {
+                self.trouble.remove(&id);
+                self.queue_blocked = false;
+                self.resume(&id, &mut fx);
+            }
+            Intent::Remove(ids) => {
+                for id in &ids {
+                    if self.trouble.remove(id).is_some() {
+                        self.queue_blocked = false;
+                    }
+                }
+                self.remove(&ids, &mut fx);
+            }
             Intent::AllHalt => self.all_halt(&mut fx),
             Intent::AllRemove => {
                 let ids: Vec<String> = self.entries.iter().map(|e| e.id.clone()).collect();
                 self.remove(&ids, &mut fx);
             }
-            Intent::Tick => self.tick(&mut fx),
+            Intent::FolderListed(files) => {
+                self.orphans = match &self.account {
+                    Some(a) => {
+                        let all: Vec<DownloadItem> = self
+                            .entries
+                            .iter()
+                            .chain(self.others.iter())
+                            .cloned()
+                            .collect();
+                        crate::orphans::find_orphans(&files, &all, a)
+                    }
+                    None => crate::orphans::Orphans::default(),
+                };
+            }
+            Intent::Reclaim(items) => self.reclaim(items),
+            Intent::RemoveUnknownFiles => {
+                for name in std::mem::take(&mut self.orphans.unknown) {
+                    fx.push(Effect::DeleteFile {
+                        kind: FileKind::Media,
+                        name,
+                    });
+                }
+            }
+            Intent::Tick => {
+                self.queue_blocked = false;
+                self.tick(&mut fx);
+            }
             Intent::Progress {
                 parts,
                 loaded,
@@ -545,7 +637,9 @@ impl DownloadManagerState {
                 reason,
             } => {
                 let file = self.file_name_of(&id);
-                self.failed(&TaskParts::new(id, generation, file), reason, None, &mut fx);
+                let parts = TaskParts::new(id.clone(), generation, file);
+                // No address is most often a server that is away: the title waits and the queue stops with it.
+                self.interrupted(&parts, reason, &mut fx);
             }
             Intent::TransferFinished {
                 parts,
@@ -559,7 +653,30 @@ impl DownloadManagerState {
                 reason,
                 resume,
             } => {
-                self.failed(&parts, reason, resume, &mut fx);
+                // With resume data it is a pause (the system stopped it). Without, the request did not get
+                // through or broke off: temporary, tried again.
+                // The same when it stopped with resume data again and again (a server that is away breaks every
+                // new start at once): after three direct continuations the title waits like the others.
+                let breaks = self.resume_failures.get(&parts.id).copied().unwrap_or(0);
+                if resume.is_some() && breaks < 3 {
+                    self.failed(&parts, reason, resume, &mut fx);
+                } else {
+                    if let Some(data) = resume
+                        && self.applies(&parts)
+                    {
+                        self.resume_data.insert(parts.id.clone(), data);
+                    }
+                    self.interrupted(&parts, reason, &mut fx);
+                }
+            }
+            Intent::TransferRejected { parts, reason } => {
+                self.failed(&parts, reason, None, &mut fx);
+            }
+            Intent::RetryDue { round } => {
+                if round == self.retry_round && self.queue_blocked {
+                    self.queue_blocked = false;
+                    self.tick(&mut fx);
+                }
             }
             Intent::ResumeData {
                 id,
@@ -671,6 +788,9 @@ impl DownloadManagerState {
         fx: &mut Vec<Effect>,
     ) {
         self.client = client;
+        self.queue_blocked = false;
+        self.trouble.clear();
+        self.resume_failures.clear();
         // What is queued goes out now, still under the old account.
         if self.account.is_some() && account != self.account {
             self.dirty = false;
@@ -689,6 +809,10 @@ impl DownloadManagerState {
         self.account = account;
         self.load(stored);
         fx.push(Effect::MeasureSpace);
+        self.orphans = crate::orphans::Orphans::default();
+        if self.account.is_some() {
+            fx.push(Effect::ListFolder);
+        }
         // Set before the lookup answers: in between no other tick may start a title whose
         // transfer is about to be found again.
         if self.account.is_some() {
@@ -736,6 +860,43 @@ impl DownloadManagerState {
             if e.state == DownloadState::Loads && !self.tasks.contains(&e.id) {
                 e.state = DownloadState::Waits;
             }
+        }
+    }
+
+    /// Files that no entry claims, found on load.
+    pub fn orphans(&self) -> &crate::orphans::Orphans {
+        &self.orphans
+    }
+
+    /// Server items for offered files come back as finished downloads; any other item is ignored.
+    fn reclaim(&mut self, items: Vec<DownloadItem>) {
+        let Some(account) = self.account.clone() else {
+            return;
+        };
+        for mut item in items {
+            let Some(at) = self
+                .orphans
+                .recoverable
+                .iter()
+                .position(|r| r.id == item.id)
+            else {
+                continue;
+            };
+            if self.entries.iter().any(|e| e.id == item.id) {
+                continue;
+            }
+            let found = self.orphans.recoverable.remove(at);
+            item.account = account.clone();
+            item.container = Some(found.container);
+            item.state = DownloadState::Done;
+            item.reason = None;
+            // The server item may carry no size; the file on disk is the truth for a finished row.
+            if found.bytes > 0 {
+                item.bytes = found.bytes;
+            }
+            item.loaded = item.bytes;
+            self.entries.push(item);
+            self.dirty = true;
         }
     }
 
@@ -973,6 +1134,22 @@ impl DownloadManagerState {
         if self.searches_tasks {
             return;
         }
+        if self.queue_blocked {
+            return;
+        }
+        // No connection at all: nothing asks the server, what runs goes back to the queue.
+        if self.network.read && self.network.none {
+            let running: Vec<String> = self
+                .entries
+                .iter()
+                .filter(|p| p.state == DownloadState::Loads)
+                .map(|p| p.id.clone())
+                .collect();
+            for id in running {
+                self.put_back(&id, fx);
+            }
+            return;
+        }
         let known = self.network.read.then_some(self.network.wlan);
         match DownloadRules::network_verdict(known, self.only_over_wlan) {
             NetworkVerdict::Load => {}
@@ -1106,6 +1283,10 @@ impl DownloadManagerState {
         }
         let id = &t.id;
         let Some(i) = self.index_of(id) else { return };
+        // Bytes arrived: the server is there again, the title gets its tries back.
+        if self.live.get(id).is_some_and(|l| loaded > l.loaded) {
+            self.trouble.remove(id);
+        }
         // Not every callback is a visible change: at most once per second.
         let shown = DownloadRules::progress_show(
             loaded,
@@ -1154,11 +1335,28 @@ impl DownloadManagerState {
         real_size: Option<i64>,
         fx: &mut Vec<Effect>,
     ) {
-        if !self.applies(t) {
+        // A file that finished while the app was closed: its event carries the generation of the last run, which
+        // no longer matches. The file is whole and nothing runs for the title, so it counts, and the address
+        // request that may be out for it is dropped by advancing the generation.
+        let finished_before = worked
+            && !self.applies(t)
+            && !self.tasks.contains(&t.id)
+            && self.index_of(&t.id).is_some_and(|i| {
+                matches!(
+                    self.entries[i].state,
+                    DownloadState::Loads | DownloadState::Waits
+                ) && self.entries[i].file_name() == t.file
+            });
+        if finished_before {
+            self.new_generation(&t.id);
+            self.pending_start.remove(&t.id);
+        } else if !self.applies(t) {
             return;
         }
         let id = t.id.clone();
         self.tasks.remove(&id);
+        self.resume_failures.remove(&id);
+        self.trouble.remove(&id);
         let Some(i) = self.index_of(&id) else {
             self.live.remove(&id);
             self.reported.remove(&id);
@@ -1229,10 +1427,15 @@ impl DownloadManagerState {
         self.state_let(i);
         // A cancelled download with resume data is not an error but a pause, usually a network
         // change.
-        if has_resume {
-            self.entries[i].state = DownloadState::Halted;
+        let breaks = self.resume_failures.get(&id).copied().unwrap_or(0);
+        if has_resume && breaks < 3 {
+            // Nobody paused (a pause advances the generation, so its report would not apply): the title goes back
+            // to the queue and continues from its resume data when the network allows.
+            self.resume_failures.insert(id.clone(), breaks + 1);
+            self.entries[i].state = DownloadState::Waits;
             self.entries[i].reason = None;
         } else {
+            self.resume_failures.remove(&id);
             self.entries[i].state = DownloadState::Error;
             self.entries[i].reason = Some(reason.clone());
             fx.push(Effect::Report(Report::Failed {
@@ -1242,6 +1445,38 @@ impl DownloadManagerState {
         }
         self.secure();
         self.tick(fx);
+    }
+
+    /// A temporary network failure (server away, connection broken off, timeout, no address): the title waits,
+    /// the queue stops so the others are not failed one by one, and [`Effect::RetryLater`] asks for the next try.
+    /// Bounded by [`RETRY_DELAYS`]; received bytes give a title its tries back.
+    fn interrupted(&mut self, t: &TaskParts, reason: String, fx: &mut Vec<Effect>) {
+        if !self.applies(t) {
+            return;
+        }
+        let id = t.id.clone();
+        let tries = self.trouble.get(&id).copied().unwrap_or(0);
+        let Some(seconds) = RETRY_DELAYS.get(tries).copied() else {
+            self.trouble.remove(&id);
+            self.failed(t, reason, None, fx);
+            return;
+        };
+        self.tasks.remove(&id);
+        self.pending_start.remove(&id);
+        let Some(i) = self.index_of(&id) else { return };
+        self.trouble.insert(id.clone(), tries + 1);
+        // A second report of the same try must not count twice.
+        self.new_generation(&id);
+        self.state_let(i);
+        self.entries[i].state = DownloadState::Waits;
+        self.entries[i].reason = None;
+        self.queue_blocked = true;
+        self.retry_round += 1;
+        fx.push(Effect::RetryLater {
+            seconds,
+            round: self.retry_round,
+        });
+        self.secure();
     }
 
     // MARK: Network
@@ -1254,6 +1489,7 @@ impl DownloadManagerState {
         }
         self.network.wlan = wlan;
         self.network.none = none;
+        self.queue_blocked = false;
         fx.push(Effect::Report(Report::Network { wlan, none }));
         // The tick stops or continues, depending on what applies now.
         self.tick(fx);

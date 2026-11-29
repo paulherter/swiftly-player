@@ -53,6 +53,18 @@ fn lean_rows_keep_what_a_detail_page_seeds_from_and_drop_the_rest() {
 }
 
 #[test]
+fn next_up_asks_like_jellyfin_web_when_given_the_two_settings() {
+    let c = client(false);
+    block_on(c.next_up_with(20, true, Some("2025-11-26T00:00:00Z"))).expect("ok");
+    let u = url(&c);
+    assert!(u.contains("&EnableRewatching=true"), "{u}");
+    assert!(u.contains("&NextUpDateCutoff=2025-11-26T00:00:00Z"), "{u}");
+    assert!(u.contains("&EnableResumable=false"), "{u}");
+    block_on(c.next_up_with(20, false, Some("2025-11-26T00:00:00Z"))).expect("ok");
+    assert!(!url(&c).contains("EnableRewatching"));
+}
+
+#[test]
 fn off_keeps_the_swift_requests() {
     let c = client(false);
     block_on(c.next_up(20)).expect("ok");

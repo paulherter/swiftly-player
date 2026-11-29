@@ -17,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use swiftly_settings::KeyValueStore;
 use swiftly_vm::{
-    DownloadsIntent, DownloadsVm, SettingsEffect, StoreSync, SyncRan, stamp_change, synced_values,
+    DownloadsIntent, DownloadsVm, SettingsEffect, StoreSync, SyncRan, stamp_change_for,
+    synced_values,
 };
 
 use crate::downloads_screen::Dyn;
@@ -134,6 +135,9 @@ fn sync_loop(core: &Arc<crate::live::Core>) {
     let mut watch = Watch::default();
     let mut account_seen: Option<String> = None;
     let mut next_run = Instant::now();
+    // The account the loop last ran for, and whether a change of it still waits for its push.
+    let mut previous: Option<(swiftly_vm::AccountRef, String, String)> = None;
+    let mut pending = false;
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let Some(entry) = core.active_entry() else {
@@ -145,17 +149,32 @@ fn sync_loop(core: &Arc<crate::live::Core>) {
             continue;
         }
         if account_seen.as_deref() != Some(entry.key.as_str()) {
+            // A change made just before the switch (up to AFTER_CHANGE ago, or too fresh to be stamped) is pushed for
+            // the account it belongs to before the new one takes over (u4-6).
+            if let Some(leaving) = previous.take()
+                && account_seen.is_some()
+                && (pending || watch.changed(&*store, &leaving.1))
+            {
+                stamp_change_for(&*store, &leaving.2, now_seconds());
+                run_account(core, &store, &leaving.0, &leaving.1, &leaving.2, &mut watch);
+            }
+            pending = false;
             account_seen = Some(entry.key.clone());
             watch.rebase(&*store, &entry.suffix);
             next_run = Instant::now();
         } else if watch.changed(&*store, &entry.suffix) {
-            stamp_change(&*store, now_seconds());
+            stamp_change_for(&*store, &entry.key, now_seconds());
+            pending = true;
             next_run = Instant::now() + AFTER_CHANGE;
         }
+        previous = core
+            .account()
+            .map(|a| (a, entry.suffix.clone(), entry.key.clone()));
         if Instant::now() < next_run {
             continue;
         }
         next_run = Instant::now() + POLL;
+        pending = false;
         run_now(core, &store, &entry.suffix, &entry.key, &mut watch);
     }
 }
@@ -168,6 +187,20 @@ fn run_now(
     key: &str,
     watch: &mut Watch,
 ) {
+    if let Some(account) = core.account() {
+        run_account(core, store, &account, suffix, key, watch);
+    }
+}
+
+/// One run for `account`, which may be the one just left.
+fn run_account(
+    core: &Arc<crate::live::Core>,
+    store: &Arc<dyn KeyValueStore>,
+    account: &swiftly_vm::AccountRef,
+    suffix: &str,
+    key: &str,
+    watch: &mut Watch,
+) {
     {
         let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
         if *running {
@@ -175,11 +208,10 @@ fn run_now(
         }
         *running = true;
     }
-    if let Some(account) = core.account()
-        && let Ok(sync) = swiftly_vm::SettingsSyncCore::new(&core.net, &core.host(), &account)
-    {
+    if let Ok(sync) = swiftly_vm::SettingsSyncCore::new(&core.net, &core.host(), account) {
         let run = StoreSync::new(sync, Arc::clone(store), suffix, key);
         let handle = core.handle();
+        crate::ui_thread::assert_not_ui_thread("settings sync");
         let ran = handle.block_on(run.run(now_seconds()));
         if ran == SyncRan::Applied {
             // What the server wrote into the store is not a change of the user's.

@@ -94,11 +94,12 @@ import Testing
         try await c.load()
         #expect(c.page.shown.count == 3)
         server.stop()
-        try await c.load()
+        // A failed load throws its cause now (r12-r8: the page tells a refused token from a dead server); the page state is the same.
+        await #expect(throws: CoreError.self) { try await c.load() }
         #expect(!c.page.disrupted, "what was loaded stays")
         #expect(c.page.shown.count == 3)
         let fresh = try playlist(server)
-        try await fresh.load()
+        await #expect(throws: CoreError.self) { try await fresh.load() }
         #expect(fresh.page.disrupted && fresh.page.empty == nil)
     }
 }

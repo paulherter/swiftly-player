@@ -170,36 +170,6 @@ struct SeerrTests {
 
     // MARK: Address
 
-    @Test("Die Adresse wird aufgeräumt, egal wie sie getippt wurde")
-    func addressCleanUp() throws {
-        let expects = "https://seerr.example.de"
-        for typedInput in ["seerr.example.de", "https://seerr.example.de/",
-                        "https://seerr.example.de/api/v1", "  seerr.example.de/api/  "] {
-            let u = try #require(Seerr.address(from: typedInput), "\(typedInput)")
-            #expect(u.absoluteString == expects, "\(typedInput)")
-        }
-    }
-
-    /// Whoever types an IP does not mean `https`, since such hosts practically never have a
-    /// certificate. Same rule as for the media server.
-    @Test("Eine IP im Heimnetz bekommt http, ein Name https")
-    func homeNetworkGetsHttp() throws {
-        #expect(try #require(Seerr.address(from: "192.168.1.9:5055")).scheme == "http")
-        #expect(try #require(Seerr.address(from: "10.0.0.4")).scheme == "http")
-        #expect(try #require(Seerr.address(from: "seerr.local:5055")).scheme == "http")
-        #expect(try #require(Seerr.address(from: "seerr.example.de")).scheme == "https")
-    }
-
-    @Test("http bleibt http, wenn es dasteht")
-    func httpStays() throws {
-        let u = try #require(Seerr.address(from: "http://192.168.1.9:5055"))
-        #expect(u.absoluteString == "http://192.168.1.9:5055")
-    }
-
-    @Test("Leer ist keine Adresse")
-    func emptyIsNot() {
-        #expect(Seerr.address(from: "   ") == nil)
-    }
     // MARK: Detail
 
     private let series = Data("""
@@ -391,38 +361,6 @@ struct SeerrTests {
         let d = try #require(Seerr.detail(from: Data(#"{"overview":"x"}"#.utf8)))
         #expect(d.cast.isEmpty)
         #expect(d.similarOne.isEmpty)
-    }
-}
-
-@Suite("Seerr-Adresse")
-struct SeerrAddressTests {
-
-    @Test("Ohne Schema wird geraten — und der zweite Versuch steht daneben")
-    func secondAttempt() {
-        let a = Seerr.addresses(from: "seerr.beispiel.de")
-        #expect(a.map(\.absoluteString) == ["https://seerr.beispiel.de",
-                                            "http://seerr.beispiel.de"])
-        // An address on the home network guesses the other way round and falls back upward.
-        let b = Seerr.addresses(from: "192.168.1.9:5055")
-        #expect(b.map(\.absoluteString) == ["http://192.168.1.9:5055",
-                                            "https://192.168.1.9:5055"])
-    }
-
-    @Test("Wer das Schema selbst tippt, bekommt keinen zweiten Versuch")
-    func tapItSchemaApplies() {
-        #expect(Seerr.addresses(from: "https://seerr.beispiel.de").count == 1)
-        #expect(Seerr.addresses(from: "http://192.168.1.9:5055").count == 1)
-    }
-
-    @Test("Der Anhang faellt weg, das Schema bleibt")
-    func attachment() {
-        #expect(Seerr.addresses(from: "https://seerr.beispiel.de/api/v1")
-                    .map(\.absoluteString) == ["https://seerr.beispiel.de"])
-    }
-
-    @Test("Leere Eingabe ergibt nichts")
-    func empty() {
-        #expect(Seerr.addresses(from: "   ").isEmpty)
     }
 }
 

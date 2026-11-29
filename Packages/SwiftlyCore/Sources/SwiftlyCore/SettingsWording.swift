@@ -50,6 +50,8 @@ public enum SettingsWording {
         "alphabetAn": Entry(title: "Alphabetische Suche in Listen"),
         "titelAlsLogo": Entry(under: .none),
         "neuGetrennt": Entry(under: .none),
+        "naechsteWiederschauen": Entry(under: .none),
+        "naechsteMaxTage": Entry(under: .none),
         "genreChips": Entry(shown: ["rails": "Als Reihen", "chips": "Als Chips"]),
         "einstellungenSync": Entry(title: "Einstellungen auf allen Geräten gleich halten", under: .none),
     ]
@@ -63,10 +65,7 @@ public enum SettingsWording {
         "introAbspannAuto": Entry(title: "Intro und Abspann automatisch überspringen", under: .none),
         "technikschild": Entry(title: "Technische Daten im Player", under: .none),
         "endzeitImPlayer": Entry(under: .none),
-        "merklisteAn": Entry(under: .text("Seite, Filter und Knopf auf Film- und Serienseiten")),
         "alphabetAn": Entry(title: "Alphabetische Suche in Listen"),
-        "titelAlsLogo": Entry(under: .text("Auf Film- und Serienseiten, wenn dein Server eins hat")),
-        "neuGetrennt": Entry(under: .text("Neue Filme und neue Serien als eigene Reihen")),
         "nurUeberWLAN": Entry(under: .text("Downloads warten, bis du im WLAN bist")),
         "naechsteFolgeLaden": Entry(title: "Nächste Folge laden"),
     ]

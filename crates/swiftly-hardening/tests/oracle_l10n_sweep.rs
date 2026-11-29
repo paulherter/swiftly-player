@@ -43,23 +43,34 @@ const COUNTS: [i64; 19] = [
 ];
 
 fn catalogue() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../Sources/Shared/Localizable.xcstrings");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    serde_json::from_str(&text).expect("xcstrings json")
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |rel: &str| -> Value {
+        let path = root.join(rel);
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_json::from_str(&text).expect("xcstrings json")
+    };
+    // The direct-only texts live in their own file (the Apple apps must not compile them); the app shows both.
+    let mut app = read("Sources/Shared/Localizable.xcstrings");
+    let direct = read("crates/swiftly-l10n/direct-only.xcstrings");
+    let (into, from) = (
+        app["strings"].as_object_mut().expect("strings"),
+        direct["strings"].as_object().expect("strings"),
+    );
+    for (key, value) in from {
+        assert!(
+            into.insert(key.clone(), value.clone()).is_none(),
+            "{key:?} is in both catalogues"
+        );
+    }
+    app
 }
 
-/// Known differences between the app catalogue and the core (finding F-l10n-01, `swiftly-l10n/NOTES.md`): the app file holds
-/// a plain "%lld Filme" for de/en where the package `.stringsdict` has one/other (the core keeps the plural, "1 Film"
-/// instead of "1 Filme"; better for users; the tvOS library shows `String(localized: "\(n) Filme")` from the app catalogue,
-/// so the Apple app prints "1 Filme" today). "%lld Staffeln" is plural in both files, no difference. "Normal" in ru exists
-/// twice with two genders: the core keeps the app wording and offers the package wording through `Translator::t_package`.
-const KNOWN: [(&str, &str); 4] = [
-    ("%lld Filme", "de"),
-    ("%lld Filme", "en"),
-    ("%lld Serien", "de"),
-    ("%lld Serien", "en"),
-];
+/// Known differences between the app catalogue and the core (finding F-l10n-01): none left. "%lld Filme" and "%lld Serien"
+/// were plain in the app catalogue for de/en while the core held one/other; p5-plur1 gave the catalogue the same plural
+/// forms, so both sides agree and the sweep compares them like every other plural key. "Normal" in ru exists twice with
+/// two genders: the core keeps the app wording and offers the package wording through `Translator::t_package`.
+const KNOWN: [(&str, &str); 0] = [];
 
 /// The catalogue's text of one language: a plain value or the plural variations.
 enum Raw {

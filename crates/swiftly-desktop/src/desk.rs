@@ -1137,24 +1137,18 @@ fn glyph_box(stroke: Color, offset: f32) -> Node {
 
 fn button(icons: &swiftly_ui::icons::Icons, which: WinButton, maximized: bool) -> Node {
     let white = Color::new(1.0, 1.0, 1.0, 1.0);
-    let (name, label, key) = match which {
-        WinButton::Min => ("Minimieren", "Minimieren", "win.min"),
+    let (name, key) = match which {
+        WinButton::Min => (swiftly_l10n::tr("Minimieren"), "win.min"),
         WinButton::Max => (
             if maximized {
                 swiftly_l10n::tr("Wiederherstellen")
             } else {
-                "Maximieren"
+                swiftly_l10n::tr("Maximieren")
             },
-            "Maximieren",
             "win.max",
         ),
-        WinButton::Close => (
-            swiftly_l10n::tr("Schlie\u{df}en"),
-            swiftly_l10n::tr("Schlie\u{df}en"),
-            "win.close",
-        ),
+        WinButton::Close => (swiftly_l10n::tr("Schlie\u{df}en"), "win.close"),
     };
-    let _ = label;
     let glyph = match which {
         WinButton::Min => icons.node("minus", 14.0, true, white),
         WinButton::Close => icons.node("x", 14.0, true, white),

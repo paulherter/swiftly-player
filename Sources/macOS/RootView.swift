@@ -42,6 +42,7 @@ struct RootView: View {
             }
         }
         .background(WindowLine())
+        .insecureServerAlert(model.insecureAsk) { model.insecureAnswer($0) }
         // The system focus ring and our focus surfaces show only after Tab / arrows.
         .keyboardFocusMark(keyboardFocus.state)
         .onAppear { keyboardFocus.start() }

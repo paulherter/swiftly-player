@@ -51,13 +51,14 @@ import de.paulherter.swiftly.shared.translated
  */
 @Composable
 fun TvEmbySignInPage(app: SwiftlyApplication, address: String?, finished: () -> Unit, back: () -> Unit,
-                     useJellyfin: ((String) -> Unit)? = null) {
+                     useJellyfin: ((String) -> Unit)? = null, userName: String? = null) {
     val scope = rememberCoroutineScope()
-    val model = remember { EmbySignInModel(app, scope, address, finished, back) }
+    val model = remember { EmbySignInModel(app, scope, address, finished, back, userName) }
     val headers = rememberHeaderRow()
 
     LaunchedEffect(Unit) { if (address != null) model.check(headers) }
     DisposableEffect(Unit) { onDispose { model.dispose() } }
+    model.insecure?.let { TvInsecureDialog(it) { allow -> model.insecureAnswer(allow) } }
     BackHandler { model.goBack() }
 
     Box(Modifier.fillMaxSize().background(Theme.reason), contentAlignment = Alignment.Center) {

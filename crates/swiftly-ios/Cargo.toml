@@ -42,3 +42,6 @@ todo = "deny"
 unimplemented = "deny"
 await_holding_refcell_ref = "deny"
 await_holding_lock = "deny"
+
+[dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }

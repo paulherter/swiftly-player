@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use swiftly_hardening::oracle::assert_equal;
+use swiftly_hardening::oracle::assert_equal_variant;
 
 fn prefs(v: &Value) -> BTreeMap<String, String> {
     v.as_object()
@@ -218,10 +218,10 @@ mod sync_crate {
 
 #[test]
 fn settings_sync_settings_crate() {
-    assert_equal("settings_sync", settings_crate::run);
+    assert_equal_variant("settings_sync", "settings-crate", settings_crate::run);
 }
 
 #[test]
 fn settings_sync_sync_crate() {
-    assert_equal("settings_sync", sync_crate::run);
+    assert_equal_variant("settings_sync", "sync-crate", sync_crate::run);
 }

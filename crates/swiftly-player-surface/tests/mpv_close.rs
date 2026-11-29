@@ -52,23 +52,25 @@ fn pump(
 fn guarded(name: &str, body: impl FnOnce() + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     let name_owned = name.to_owned();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         body();
         let _ = tx.send(());
     });
-    assert!(
-        rx.recv_timeout(Duration::from_secs(20)).is_ok(),
-        "HANG in scenario {name_owned}"
-    );
+    if rx.recv_timeout(Duration::from_secs(20)).is_err() {
+        // A body that panicked (a failed assert, a skip under SWIFTLY_REQUIRE=1) dropped the sender: show its own message, not a hang.
+        if handle.is_finished() {
+            if let Err(panic) = handle.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        panic!("HANG in scenario {name_owned}");
+    }
 }
 
 fn engine() -> Option<Arc<MpvEngine>> {
     match MpvEngine::new() {
         Ok(e) => Some(Arc::new(e)),
-        Err(m) => {
-            eprintln!("skipped: {m}");
-            None
-        }
+        Err(m) => swiftly_test_support::skip!(None; format!("{m}")),
     }
 }
 
@@ -93,7 +95,11 @@ fn play_to_the_end(e: &MpvEngine, buf: &mut FrameBuffer) {
 #[test]
 fn close_after_the_clip_ended() {
     guarded("ended", || {
-        let Some(e) = engine() else { return };
+        let Some(e) = engine() else {
+            swiftly_test_support::skip!(
+                "engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
         let mut buf = FrameBuffer::default();
         load(&e);
         play_to_the_end(&e, &mut buf);
@@ -106,7 +112,11 @@ fn close_after_the_clip_ended() {
 #[test]
 fn close_after_the_clip_ended_without_stop() {
     guarded("ended-no-stop", || {
-        let Some(e) = engine() else { return };
+        let Some(e) = engine() else {
+            swiftly_test_support::skip!(
+                "engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
         let mut buf = FrameBuffer::default();
         load(&e);
         play_to_the_end(&e, &mut buf);
@@ -117,7 +127,11 @@ fn close_after_the_clip_ended_without_stop() {
 #[test]
 fn close_during_playback() {
     guarded("playing", || {
-        let Some(e) = engine() else { return };
+        let Some(e) = engine() else {
+            swiftly_test_support::skip!(
+                "engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
         let mut buf = FrameBuffer::default();
         load(&e);
         pump(&e, &mut buf, Duration::from_secs(10), |evs| {
@@ -132,7 +146,11 @@ fn close_during_playback() {
 #[test]
 fn close_during_pause() {
     guarded("paused", || {
-        let Some(e) = engine() else { return };
+        let Some(e) = engine() else {
+            swiftly_test_support::skip!(
+                "engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
         let mut buf = FrameBuffer::default();
         load(&e);
         pump(&e, &mut buf, Duration::from_secs(10), |evs| {
@@ -148,7 +166,11 @@ fn close_during_pause() {
 #[test]
 fn close_during_seek() {
     guarded("seeking", || {
-        let Some(e) = engine() else { return };
+        let Some(e) = engine() else {
+            swiftly_test_support::skip!(
+                "engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
         let mut buf = FrameBuffer::default();
         load(&e);
         pump(&e, &mut buf, Duration::from_secs(10), |evs| {
@@ -164,7 +186,11 @@ fn close_during_seek() {
 #[test]
 fn close_without_ever_polling() {
     guarded("unpolled", || {
-        let Some(e) = engine() else { return };
+        let Some(e) = engine() else {
+            swiftly_test_support::skip!(
+                "engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
         load(&e);
         std::thread::sleep(Duration::from_millis(400));
         drop(e);
@@ -175,7 +201,11 @@ fn close_without_ever_polling() {
 fn open_and_close_many_times() {
     guarded("repeat", || {
         for _ in 0..5 {
-            let Some(e) = engine() else { return };
+            let Some(e) = engine() else {
+                swiftly_test_support::skip!(
+                    "engine() returned nothing: the machine lacks what this test needs"
+                );
+            };
             let mut buf = FrameBuffer::default();
             load(&e);
             pump(&e, &mut buf, Duration::from_millis(500), |_| false);

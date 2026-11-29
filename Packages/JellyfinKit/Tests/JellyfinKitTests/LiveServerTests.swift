@@ -4,11 +4,11 @@ import Testing
 
 /// Tests against a real server. They run only when SWIFTLY_LIVE_SERVER is
 /// set, so the normal test suite stays offline.
-@Suite("Live-Server", .enabled(if: ProcessInfo.processInfo.environment["SWIFTLY_LIVE_SERVER"] != nil))
+@Suite("Live-Server", .enabled(if: ProcessInfo.processInfo.environment["SWIFTLY_LIVE_SERVER"] != nil || swiftlyRequire))
 struct LiveServerTests {
 
     private var serverURL: URL {
-        URL(string: ProcessInfo.processInfo.environment["SWIFTLY_LIVE_SERVER"]!)!
+        URL(string: ProcessInfo.processInfo.environment["SWIFTLY_LIVE_SERVER"] ?? "http://swiftly-live-server-not-set.invalid")!
     }
 
     private func makeClient() -> JellyfinClient {
@@ -29,24 +29,5 @@ struct LiveServerTests {
         await #expect(throws: JellyfinError.self) {
             _ = try await makeClient().userViews()
         }
-    }
-}
-
-@Suite("URL-Normalisierung")
-struct URLNormalizationTests {
-    @Test("Ergänzt https und entfernt Schrägstriche", arguments: [
-        ("jellyfin.example.com",            "https://jellyfin.example.com"),
-        ("https://jellyfin.example.com/",   "https://jellyfin.example.com"),
-        ("http://192.168.1.5:8096",     "http://192.168.1.5:8096"),
-        ("  jellyfin.example.com  ",        "https://jellyfin.example.com"),
-    ])
-    func normalize(input: String, expected: String) {
-        #expect(AppModelURLNormalizer.normalize(input)?.absoluteString == expected)
-    }
-
-    @Test("Weist Unsinn zurück")
-    func rejectsGarbage() {
-        #expect(AppModelURLNormalizer.normalize("") == nil)
-        #expect(AppModelURLNormalizer.normalize("   ") == nil)
     }
 }

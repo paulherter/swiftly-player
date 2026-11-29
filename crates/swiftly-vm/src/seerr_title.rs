@@ -106,7 +106,7 @@ pub fn when_text_at(t: &Translator, iso: &str, now: f64) -> String {
     }
     match days {
         1 => t.t("gestern"),
-        2..=6 => t.t_args("vor %lld Tagen", &[Arg::Int(days)]),
+        2..=6 => t.plural("vor %lld Tagen", days, &[]),
         _ => {
             let day = short_date(t, iso);
             let this_year = date_utc(now);
@@ -273,7 +273,7 @@ pub fn quota_line(t: &Translator, art: &str, part: &QuotaPart) -> Option<(String
         7 => t.t("diese Woche"),
         1 => t.t("heute"),
         30 => t.t("diesen Monat"),
-        n => t.t_args("in %lld Tagen", &[Arg::Int(n)]),
+        n => t.plural("in %lld Tagen", n, &[]),
     };
     if left == 0 {
         return Some((t.t_args("Nichts mehr frei %@", &[Arg::Str(period)]), true));
@@ -1387,7 +1387,7 @@ fn sheet_primary(c: &Loaded, library: &BTreeSet<i64>, today: &str, t: &Translato
         let n = s.selected.iter().next().copied().unwrap_or(0);
         t.t_args("Staffel %lld anfragen", &[Arg::Int(n)])
     } else if count > 1 {
-        t.t_args("%lld Staffeln anfragen", &[Arg::Int(count)])
+        t.plural("%lld Staffeln anfragen", count, &[])
     } else {
         t.t("Anfragen")
     };

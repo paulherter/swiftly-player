@@ -62,6 +62,9 @@ struct ProfileView: View {
 
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // u7-1b (UNBUILT): accounts the core could not read: told once, listed greyed, a tap signs in again.
+            UnreadableAccountsSection { navigator.openIt(.serverAdd(UnreadableAccounts.route(for: $0)), in: section) }
+                .padding(.bottom, 12)
             AccountCard(model: model,
                        insertOn: { server in
                            // By the known kind of that server: its sign-in without the picker.
@@ -757,7 +760,7 @@ private struct AccountCard: View {
         Button {
             if active { insert() } else if let server { insertOn(server) }
         } label: {
-            HStack(spacing: 16) {
+            HStack(spacing: CGFloat(SwiftlyDesignTokens.Desktop.spaceLg)) {
                 Image(icon: "plus", size: 20)
                     .font(.app(size: 20))
                     .foregroundStyle(Theme.font)

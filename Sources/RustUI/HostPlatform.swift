@@ -39,6 +39,9 @@ enum HostPlatform {
     }()
 
     private static let httpCall: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int, Int32, UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>? = { _, method, url, headers, body, bodyLen, timeoutMs, outLen in
+        #if DEBUG
+        dispatchPrecondition(condition: .notOnQueue(.main))  // blocks on a semaphore: never on the main thread
+        #endif
         guard let method, let url, let u = URL(string: String(cString: url)) else { return nil }
         var request = URLRequest(url: u)
         request.httpMethod = String(cString: method)

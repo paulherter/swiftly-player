@@ -1,0 +1,49 @@
+# Count strings that had no plural forms when the guard was added (p5-plur1). May only shrink: fix a string, then delete its line.
+# Reasons: abbreviations/units and labels (S%lld F%lld, Staffel %lld) need no plural; two-number strings need a hand-made form; the rest is to be fixed.
+%1$lld Std. %2$lld Min.
+%lld
+%lld Anfrage
+%lld Anfragen
+%lld Kanäle
+%lld Mbit/s
+%lld Min.
+%lld Problem
+%lld Probleme
+%lld Prozent gesehen
+%lld Std. %lld Min.
+%lld anfragen
+%lld entfernen
+%lld offen
+%lld s
+%lld von %lld
+%lld von %lld Folgen
+%lld · sortiert nach
+%lld. %@
++%lld s
+Der Server hat mit %lld geantwortet.
+F%lld
+Folge %lld
+Kapitel %lld
+Läuft ab in %lld:%@
+Noch %lld Min.
+Noch %lld von %lld %@ frei %@
+Nur noch %lld frei
+S%lld F%lld
+S%lld · F%lld
+S%lld • F%lld
+Seerr meldet einen Fehler (%lld).
+Staffel %lld
+Staffel %lld anfragen
+Staffel %lld · Folge %lld
+Staffel %lld, Folge %lld
+Teil %lld
+Warte auf Freigabe · noch %1$lld:%2$@
+Warte auf Freigabe · noch %lld:%@
+Warte auf Plex · noch %lld:%@
+in %lld s
+noch %lld Min.
+noch %lld Std.
+noch %lld Std. %lld Min.
+vor %lld Min.
+vor %lld Std.
+−%lld s

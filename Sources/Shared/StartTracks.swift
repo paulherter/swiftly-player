@@ -23,7 +23,15 @@ enum StartTracks {
 
     /// **The language of the device** as the system lists it first (`de-DE`), not the language of the app: a
     /// French iPhone has an English app and wants French audio. The core's start rule takes it after the settings.
-    static var deviceLanguage: String? { Locale.preferredLanguages.first }
+    static var deviceLanguage: String? { systemLanguages.first }
+
+    /// The system-wide language list. `Locale.preferredLanguages` answers the per-app language when the user set one
+    /// (Settings > Swiftly > Language writes `AppleLanguages` into the app's own domain); the global domain keeps the
+    /// device's list. Measured on the Mac: `-AppleLanguages '(en)'` gives `["en"]` there and `["de-DE"]` here.
+    private static var systemLanguages: [String] {
+        let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
+        return (global?["AppleLanguages"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? Locale.preferredLanguages
+    }
 
     /// - Parameters:
     ///   - audioFallback: the audio track the engine already plays; it stands in when no rule names

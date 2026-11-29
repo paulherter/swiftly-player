@@ -50,14 +50,15 @@ import de.paulherter.swiftly.shared.translated
  */
 @Composable
 fun EmbySignInPage(app: SwiftlyApplication, address: String?, finished: () -> Unit, back: () -> Unit,
-                   useJellyfin: ((String) -> Unit)? = null) {
+                   useJellyfin: ((String) -> Unit)? = null, userName: String? = null) {
     val scope = rememberCoroutineScope()
-    val model = remember { EmbySignInModel(app, scope, address, finished, back) }
+    val model = remember { EmbySignInModel(app, scope, address, finished, back, userName) }
     val headers = rememberHeaderRow()
 
     LaunchedEffect(Unit) { if (address != null) model.check(headers) }
     DisposableEffect(Unit) { onDispose { model.dispose() } }
     BackHandler(enabled = model.server != null) { model.goBack() }
+    model.insecure?.let { InsecureDialog(it) { allow -> model.insecureAnswer(allow) } }
 
     Column(Modifier.fillMaxSize().background(Theme.reason)) {
         SubpageHeader(translated("Mit Emby anmelden"), { model.goBack() })

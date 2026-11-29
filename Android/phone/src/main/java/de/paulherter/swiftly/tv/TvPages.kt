@@ -254,11 +254,17 @@ fun TvEmpty(headerLine: String, text: String, symbol: Glyph? = null, button: Pai
  */
 @Composable
 fun TvDisruption(app: SwiftlyApplication, address: String? = null, buttonModifier: Modifier = Modifier, top: androidx.compose.ui.unit.Dp = 80.dp,
-                retrying: Boolean = false, retry: (() -> Unit)? = null) {
-    TvEmpty(translated("Server ist abgetaucht"),
-           translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", address ?: app.serverAddress()),
-           symbol = Glyph.ServerRoute,
-           button = retry?.let { translated("Erneut versuchen") to it }, buttonModifier = buttonModifier, top = top, loads = retrying)
+                retrying: Boolean = false, cause: String? = null, retry: (() -> Unit)? = null) {
+    // The cause comes from the page's own state (`cause`, e.g. `homeFailure`) or the core (`RustKern.lastFailure`); a Seerr page (own `address`) keeps the plain wording.
+    val failure = if (address == null) de.paulherter.swiftly.pageFailureCause(cause, app.rk.lastFailure) else null
+    val (heading, sentence) = de.paulherter.swiftly.homeTrouble(address ?: app.serverAddress(), failure)
+    val why = de.paulherter.swiftly.PageFailure.of(failure)
+    if (why == de.paulherter.swiftly.PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(failure) { app.revokedFromPage() }
+    TvEmpty(heading, sentence,
+           symbol = if (why.offersSignIn) why.glyph else Glyph.ServerRoute,
+           button = if (why.offersSignIn) translated("Neu anmelden") to { app.signInAgainFromPage() } else retry?.let { translated("Erneut versuchen") to it },
+           quietButton = if (why.offersSignIn) retry?.let { translated("Erneut versuchen") to it } else null,
+           buttonModifier = buttonModifier, top = top, loads = retrying)
 }
 
 /**
@@ -377,12 +383,12 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
                 }
             }
         }, more = {
-            if (state.playlistsSelected) items(state.playlistList.size, key = { "liste" + state.playlistList[it].id }) { i ->
+            if (state.playlistsSelected) items(state.playlistList.size, key = { "liste" + state.playlistList[it].rowKey }) { i ->
                 val s = state.playlistList[i]
                 TvPlaylistTile(s, if (i == 0) Modifier.focusRequester(focus) else Modifier) {
                     open(playlistTarget(s.id, s.name, art))
                 }
-            } else if (collections) items(state.collectionList.size, key = { "sammlung" + state.collectionList[it].id }) { i ->
+            } else if (collections) items(state.collectionList.size, key = { "sammlung" + state.collectionList[it].rowKey }) { i ->
                 val s = state.collectionList[i]
                 TvCollectionTile(app, s, art, if (i == 0) Modifier.focusRequester(focus) else Modifier) {
                     open(collectionTarget(s.id, s.name, art))

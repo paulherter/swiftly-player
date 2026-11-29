@@ -236,11 +236,11 @@ fun QuickConnectLogin(app: SwiftlyApplication, newServer: Boolean, back: () -> U
  * works.
  */
 @Composable
-fun ServerOnboardingPage(app: SwiftlyApplication, preset: String?, kindPicked: Boolean = false, back: () -> Unit) {
+fun ServerOnboardingPage(app: SwiftlyApplication, preset: String?, kindPicked: Boolean = false, back: () -> Unit, presetUser: String? = null) {
     var address by remember { mutableStateOf(preset.orEmpty()) }
     var server by remember { mutableStateOf<Pair<String, String>?>(null) }
     var examine by remember { mutableStateOf(false) }
-    var user by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf(presetUser.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }

@@ -97,8 +97,7 @@ fn start_refetches_after_the_grace_period_when_it_comes_back() {
     }
     let xtask = common::manifest_dir().join("../../target/debug/xtask");
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return;
+        swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
     let tmp = swiftly_desktop::testdir::TestDir::new("swiftly-start-refresh-logs");
     let (fx, addr) = Fixture::start(&xtask, "fx-r", tmp.join("r.log"));
@@ -168,8 +167,7 @@ fn start_loads_again_when_its_settings_change_while_it_runs() {
     }
     let xtask = common::manifest_dir().join("../../target/debug/xtask");
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return;
+        swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
     let tmp = swiftly_desktop::testdir::TestDir::new("swiftly-start-settings-logs");
     let (fx, addr) = Fixture::start(&xtask, "fx-s", tmp.join("s.log"));

@@ -267,3 +267,43 @@ fn a_panic_in_the_search_task_ends_in_a_failed_state_not_in_searching_forever() 
     assert_eq!(vm.load(), Load::Failed(FailKind::Server));
     assert!(vm.results().groups.is_empty());
 }
+
+#[test]
+fn libraries_that_are_off_are_not_searched() {
+    let net = Script::new(|r| {
+        let path = r.url.path();
+        if path.ends_with("/UserViews") {
+            return Some(list(
+                &[
+                    serde_json::json!({"Id": "f1", "Name": "Filme", "CollectionType": "movies"}),
+                    serde_json::json!({"Id": "f2", "Name": "Filme 4K", "CollectionType": "movies"}),
+                ],
+                2,
+            ));
+        }
+        if !path.ends_with("/Items") {
+            return Some("{}".into());
+        }
+        let hit = if r.url.query().unwrap_or("").contains("parentId=f1") {
+            "m1"
+        } else {
+            "m2"
+        };
+        Some(list(
+            &[serde_json::json!({"Id": hit, "Name": "Dark", "Type": "Movie"})],
+            1,
+        ))
+    });
+    let vm = vm(&net, &Arc::new(MemoryKeyValue::new()), &open_gate());
+    vm.set_libraries_off(vec!["f2".into()]);
+    query(&vm, "dark");
+    wait_for("done", || vm.status().status == SearchStatus::Done);
+    let searches: Vec<_> = net
+        .urls()
+        .into_iter()
+        .filter(|u| u.contains("searchTerm=dark"))
+        .collect();
+    assert_eq!(searches.len(), 1, "{searches:?}");
+    assert!(searches[0].contains("parentId=f1"), "{}", searches[0]);
+    assert!(net.urls().iter().all(|u| !u.contains("parentId=f2")));
+}

@@ -115,6 +115,7 @@ fn fetch(version: &str) -> UpdateEvent {
             req.set_header(&n, &v);
         }
         req.timeout = Some(std::time::Duration::from_secs(logic::CHECK_TIMEOUT_SECS));
+        crate::ui_thread::assert_not_ui_thread("update check");
         let answer = rt.block_on(transport.send(req)).ok()?;
         Some(outcome(
             answer.status,

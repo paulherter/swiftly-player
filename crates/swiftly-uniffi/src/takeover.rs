@@ -111,12 +111,14 @@ pub struct TakeoverState {
 /// The takeover model of one signed-in user on this device.
 #[derive(uniffi::Object)]
 pub struct TakeoverModel {
+    locale: Locale,
     vm: Mutex<SharedVm>,
 }
 
 impl TakeoverModel {
     pub(crate) fn build(locale: &str, own_device_id: &str, own_user_id: &str) -> Arc<Self> {
         Arc::new(Self {
+            locale: Locale::parse(locale),
             vm: Mutex::new(SharedVm::new(
                 Locale::parse(locale),
                 None,
@@ -173,6 +175,13 @@ impl TakeoverModel {
     /// Polling stopped (sign-out, view gone); the card goes.
     pub fn finished(&self) {
         self.vm().takeover_event(TakeoverEvent::Finished);
+    }
+
+    /// The signed-in account changed: the card starts over for `user_id` on `device_id` (hidden until a
+    /// session of that user is polled).
+    pub fn rebind(&self, device_id: String, user_id: String) {
+        let mut g = self.vm();
+        *g = SharedVm::new(self.locale.clone(), None, &device_id, &user_id);
     }
 
     /// What the card draws now.
@@ -265,6 +274,7 @@ struct FlowInner {
     own_device_id: String,
     own_user_id: String,
     known: Vec<RemoteSession>,
+    gate: Arc<Mutex<swiftly_playback::takeover::ReportGate>>,
 }
 
 /// The polling and hand-over flow as one explicit state machine; the host runs the network and the
@@ -282,6 +292,9 @@ impl HandoffFlowModel {
                 own_device_id: own_device_id.into(),
                 own_user_id: own_user_id.into(),
                 known: vec![],
+                gate: swiftly_playback::takeover::shared_gate(&format!(
+                    "{own_user_id}|{own_device_id}"
+                )),
             }),
         })
     }
@@ -340,12 +353,26 @@ impl HandoffFlowModel {
             HandoffEvent::StopFailed { text } => FlowEvent::StopFailed(text),
             HandoffEvent::Position { ticks } => FlowEvent::Position(ticks),
         };
+        let answered_at = match &ev {
+            FlowEvent::Answered { now, .. } => Some(*now),
+            _ => None,
+        };
         let state = std::mem::replace(&mut g.flow, Flow::Stopped);
         let (next, effects) = reduce_flow(state, ev, &g.own_device_id, &g.own_user_id);
         g.flow = next;
         let mut out = Vec::with_capacity(effects.len());
         for e in effects {
             out.push(match e {
+                FlowEffect::ReportCapabilities
+                    if !answered_at.is_some_and(|now| {
+                        g.gate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .due(true, now)
+                    }) =>
+                {
+                    continue;
+                }
                 FlowEffect::Ask => HandoffEffect::Ask,
                 FlowEffect::ReportCapabilities => HandoffEffect::ReportCapabilities,
                 FlowEffect::Offer(list) => {
@@ -379,6 +406,22 @@ impl HandoffFlowModel {
             });
         }
         Ok(out)
+    }
+
+    /// The signed-in account changed: the flow now judges sessions for `user_id` on `device_id`. What was
+    /// offered for the old account is dropped (returned as an empty `Offer`), a running hand-over is
+    /// abandoned, and a started flow keeps polling (`quiet`). The one place where the owner changes.
+    pub fn rebind(&self, device_id: String, user_id: String) -> Vec<HandoffEffect> {
+        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.own_device_id = device_id;
+        g.own_user_id = user_id;
+        g.known.clear();
+        if !matches!(g.flow, Flow::Stopped) {
+            g.flow = Flow::Quiet { last_reason: None };
+        }
+        vec![HandoffEffect::Offer {
+            session_ids: vec![],
+        }]
     }
 
     /// A short name of the state, for the log and tests.
@@ -415,6 +458,9 @@ pub fn takeover_start_point(
 ) -> f64 {
     takeover::start_point(session, saved_before, saved_afterwards)
 }
+
+#[cfg(test)]
+mod s_cap1_check;
 
 #[cfg(test)]
 mod tests {
@@ -521,6 +567,60 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[test]
+    fn after_an_account_switch_the_flow_offers_for_the_new_user_only() {
+        let m = HandoffFlowModel::build("own", "u1");
+        m.step(HandoffEvent::Start).unwrap();
+        let tick = || HandoffEvent::Tick {
+            player_runs: false,
+            signed_in: true,
+        };
+        let offers = |m: &HandoffFlowModel, user: &str| -> Vec<HandoffEffect> {
+            assert_eq!(m.step(tick()).unwrap(), vec![HandoffEffect::Ask]);
+            m.step(HandoffEvent::Answered {
+                sessions_json: sessions(user, "other", "2023-11-14T22:13:00Z"),
+                now: 1_700_000_000.0,
+            })
+            .unwrap()
+        };
+        let one = HandoffEffect::Offer {
+            session_ids: vec!["s1".into()],
+        };
+        assert!(offers(&m, "u1").contains(&one));
+        // Switch to the second account: the sessions of u2 are offered, those of u1 are not.
+        m.rebind("own".into(), "u2".into());
+        assert_eq!(m.phase(), "quiet");
+        assert!(!offers(&m, "u1").contains(&one));
+        assert!(offers(&m, "u2").contains(&one));
+        // The offers of the old account are gone at the switch.
+        m.rebind("own".into(), "u1".into());
+        assert!(matches!(
+            m.step(HandoffEvent::Adopt {
+                session_id: "s1".into()
+            })
+            .unwrap()
+            .as_slice(),
+            []
+        ));
+    }
+
+    #[test]
+    fn after_an_account_switch_the_card_model_offers_for_the_new_user_only() {
+        let m = TakeoverModel::build("de", "own", "u1");
+        let now = 1_700_000_000.0;
+        m.polled(sessions("u1", "other", "2023-11-14T22:13:00Z"), now)
+            .unwrap();
+        assert!(matches!(m.state().card, TakeoverCard::Badge { .. }));
+        m.rebind("own".into(), "u2".into());
+        assert_eq!(m.state().card, TakeoverCard::Hidden);
+        m.polled(sessions("u1", "other", "2023-11-14T22:13:00Z"), now)
+            .unwrap();
+        assert_eq!(m.state().card, TakeoverCard::Hidden);
+        m.polled(sessions("u2", "other", "2023-11-14T22:13:00Z"), now)
+            .unwrap();
+        assert!(matches!(m.state().card, TakeoverCard::Badge { .. }));
     }
 
     #[test]

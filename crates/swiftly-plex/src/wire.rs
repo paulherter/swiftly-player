@@ -301,6 +301,9 @@ pub struct PlexMetadata {
     pub chapters: Vec<PlexChapter>,
     /// `imdb://tt0133093`, `tmdb://603`, `tvdb://78804` (the `Guid` ids).
     pub guids: Vec<String>,
+    /// The title's own Plex guid, `plex://movie/5d776b59ad5437001f79c6f8`. The last path part is
+    /// the key the Watchlist (discover provider) knows the title by.
+    pub plex_guid: Option<String>,
 }
 
 impl PlexMetadata {
@@ -377,6 +380,7 @@ impl PlexMetadata {
             markers: loose::list(v, "Marker", PlexMarker::parse).unwrap_or_default(),
             chapters: loose::list(v, "Chapter", PlexChapter::parse).unwrap_or_default(),
             guids: loose::list(v, "Guid", |g| loose::string(g, "id")).unwrap_or_default(),
+            plex_guid: loose::string(v, "guid"),
         })
     }
 }
@@ -434,6 +438,7 @@ impl PlexMetadata {
             markers: vec![],
             chapters: vec![],
             guids: vec![],
+            plex_guid: None,
         }
     }
 }

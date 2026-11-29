@@ -7,8 +7,7 @@ mod common;
 fn the_desktop_version_is_the_marketing_version() {
     let project = common::manifest_dir().join("../../project.yml");
     let Ok(text) = std::fs::read_to_string(&project) else {
-        println!("skipped: no project.yml here");
-        return;
+        swiftly_test_support::skip!("no project.yml here");
     };
     let marketing = text
         .lines()
@@ -28,8 +27,7 @@ fn the_desktop_version_is_the_marketing_version() {
 fn the_settings_row_names_the_apple_build_number() {
     let project = common::manifest_dir().join("../../project.yml");
     let Ok(text) = std::fs::read_to_string(&project) else {
-        println!("skipped: no project.yml here");
-        return;
+        swiftly_test_support::skip!("no project.yml here");
     };
     let value_of = |key: &str| {
         text.lines()

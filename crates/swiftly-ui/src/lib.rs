@@ -14,6 +14,7 @@ pub mod a11y;
 mod anim;
 pub mod components;
 pub mod cx;
+pub mod drive;
 pub mod env;
 pub mod feel;
 pub mod field;
@@ -25,6 +26,7 @@ pub mod icons;
 pub mod interact;
 pub mod nav;
 pub mod popover;
+pub mod probe;
 pub mod reorder;
 pub mod scrollbar;
 pub mod shortcuts;
@@ -38,6 +40,7 @@ pub use cx::{
     Cx, GpuVideo, ImageId, ImageSlot, ImageStore, SharedFrame, TextSystem, VIDEO_MAX, VideoFrame,
     VideoHandoff,
 };
+pub use drive::{DrawDrive, Driven, Fade};
 pub use env::{Env, Idiom, InputMode, Insets, SizeClass, classes};
 pub use focus::{
     BackOutcome, Dir, Focus, FocusId, FocusMap, NavKey, Outcome, ScopeKind, ScopeSpec,

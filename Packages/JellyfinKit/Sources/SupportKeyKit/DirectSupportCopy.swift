@@ -51,7 +51,7 @@ extension SupportCopy {
     public static let directOnly: [SupportCopy] = [
         keyThankYouGifts, supportOnWebsite, opensWebsite, haveKey, keyTitle, keyExplanation,
         keyInvalid, keyExpired, keyIncomplete, keyTest, keyOtherApp, activate, keyAccepted, lostKey, next,
-    ]
+    ] + appleKeyHandout
 }
 
 extension SupportCopy {

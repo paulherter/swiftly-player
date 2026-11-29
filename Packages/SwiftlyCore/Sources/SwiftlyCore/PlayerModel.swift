@@ -32,12 +32,19 @@ public final class PlayerModel {
     /// This model replaces one whose stream was paused when a reload (`PlayerCalls.reloadPaused`) built it: the title
     /// pauses once it is loaded. Call before the engine's load finishes.
     public func startPaused() { vm.startPaused() }
+    /// The chain of automatic episodes: how many ran, carried to the next model on a switch.
+    public func autoplayRun() -> UInt8 { vm.autoplayRun() }
+    public func setAutoplayRun(_ run: UInt8) { vm.setAutoplayRun(run: run) }
+    /// Someone is there again / the app lost the screen.
+    public func present() { vm.present() }
+    public func screenLost() { vm.screenLost() }
     /// The host got no plan for a `startEpisode` / `reloadForSubtitle` effect: the old title comes back (playing or
     /// paused at its position, or still over) with one hint, and nothing asks again by itself.
     public func switchFailed() { vm.switchFailed() }
     public func send(_ intent: PlayerIntent) { vm.send(intent: intent) }
+    public func setAutoplayRun(run: UInt8) { vm.setAutoplayRun(run: run) }
     /// The speed and subtitle-offset rows of the player menu (one model for every platform).
-    public func menu(decimalSeparator: String) -> PlayerMenu { vm.menu(decimalSeparator: decimalSeparator) }
+    public func menu(language: String) -> PlayerMenu { vm.menu(language: language) }
     /// Every menu of the player in one read (options, speed, sleep, picture, quality, group, tracks, subtitle look,
     /// timing, episodes, handoff): the core builds all levels, texts are catalogue keys. Views read it through
     /// `PlayerMenusModel`.

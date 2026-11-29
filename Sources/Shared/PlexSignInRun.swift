@@ -26,6 +26,9 @@ final class PlexRun {
 
     func stop() { polling?.cancel(); polling = nil }
 
+    /// Back (a step or out of the page): the core drops a connect or profile switch that is still on its way.
+    func back() { flow.back() }
+
     // MARK: Browser sign-in
 
     func start() async {

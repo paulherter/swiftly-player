@@ -105,8 +105,7 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
         PathBuf::from,
     );
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return;
+        swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
     let (mut fx, addr) = Fixture::start(&xtask, "fx-film-dl");
     let core = Arc::new(Core::open().expect("core"));
@@ -235,8 +234,7 @@ fn the_film_page_downloads_the_title_and_it_plays_offline_with_its_subtitle() {
     fx.stop();
     if !cfg!(feature = "mpv") {
         // Without the video engine the player only shows placeholder tracks, so the rows and the cue are not measurable.
-        println!("skipped offline playback: this build has no video engine (feature mpv)");
-        return;
+        swiftly_test_support::skip!("this build has no video engine (feature mpv)");
     }
     suite.downloads().expect("Downloads page").press("row:g1");
     assert!(

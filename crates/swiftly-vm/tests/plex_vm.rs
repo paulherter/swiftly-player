@@ -44,6 +44,14 @@ fn server() -> Arc<Script> {
                 .to_string(),
             );
         }
+        if r.url.path() == "/library/metadata/10" {
+            return Some(
+                serde_json::json!({"MediaContainer": {"Metadata": [
+                    {"ratingKey": "10", "type": "movie", "title": "Dark Plex",
+                     "guid": "plex://movie/5d776b59ad5437001f79c6f8"}]}})
+                .to_string(),
+            );
+        }
         Some("{}".into())
     })
 }
@@ -72,7 +80,7 @@ fn plex_search_groups_movies_and_series_only() {
 }
 
 #[test]
-fn plex_toggles_scrobble_and_rate() {
+fn plex_toggles_scrobble_and_the_plex_watchlist() {
     let net = server();
     let vm = LibraryVm::new(
         net.clone(),
@@ -96,9 +104,31 @@ fn plex_toggles_scrobble_and_rate() {
         on: true,
     });
     wait_for("calls", || {
-        net.count("/:/scrobble") == 1 && net.count("/:/rate") == 1
+        net.count("/:/scrobble") == 1 && net.count("/actions/addToWatchlist") == 1
     });
-    assert!(net.urls().iter().any(|u| u.contains("rating=10")));
+    // Merken never writes a rating.
+    assert_eq!(net.count("/:/rate"), 0);
+    let add = net
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.url.path() == "/actions/addToWatchlist")
+        .cloned()
+        .expect("the add call");
+    assert_eq!(add.method, swiftly_net::Method::Put);
+    assert_eq!(add.url.host_str(), Some("discover.provider.plex.tv"));
+    assert_eq!(add.url.query(), Some("ratingKey=5d776b59ad5437001f79c6f8"));
+    // This client has no account block, so plex.tv gets the token it has (the account token is
+    // covered in swiftly-plex tests/watchlist.rs).
+    assert_eq!(add.header("X-Plex-Token"), Some("TOKEN"));
+    // Un-Merken goes through the same path and removes it.
+    vm.send(LibraryIntent::SetWatchlist {
+        id: "10".into(),
+        on: false,
+    });
+    wait_for("remove", || net.count("/actions/removeFromWatchlist") == 1);
+    assert_eq!(net.count("/:/rate"), 0);
 }
 
 // ---- a Plex account from the AccountRef: library paging and the detail page ----

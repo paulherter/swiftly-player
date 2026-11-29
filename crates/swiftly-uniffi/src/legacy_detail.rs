@@ -336,3 +336,32 @@ pub fn legacy_episode_card_swiped_away(x: f64, y: f64, momentum_x: f64, momentum
 pub fn legacy_episode_card_fade_from(image_since: f64) -> f64 {
     swiftly_rules::episodes_card::fade_off(image_since)
 }
+
+/// One listed episode for [`next_episode_after`] (the shell passes what its server client decoded).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeOrderEntry {
+    /// The episode id.
+    pub id: String,
+    /// `ParentIndexNumber`, if the server named one.
+    pub season: Option<i64>,
+    /// `IndexNumber`, if the server named one.
+    pub number: Option<i64>,
+}
+
+/// The one "next episode" rule (`swiftly_model::next_episode_id`): the id after `current` in the series' episode list
+/// as the server listed it, or "" when none follows. Apple's shell asks this instead of ordering episodes itself.
+#[uniffi::export]
+#[must_use]
+pub fn next_episode_after(listed: Vec<EpisodeOrderEntry>, current: String) -> String {
+    let keys: Vec<swiftly_model::EpisodeKey> = listed
+        .into_iter()
+        .map(|e| swiftly_model::EpisodeKey {
+            id: e.id,
+            season: e.season,
+            number: e.number,
+        })
+        .collect();
+    swiftly_model::next_episode_id(&keys, &current)
+        .unwrap_or_default()
+        .to_owned()
+}

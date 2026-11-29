@@ -437,7 +437,7 @@ struct RowsStyle: ButtonStyle {
         }
 
         /// **Disabled means muted**, the same rule as `ThemedButtonStyle` next to it. It was
-        /// missing here: rows such as "Immer Direct Play" in Playback and the bitrate row
+        /// missing here: rows such as Immer Direct Play in Playback and the bitrate row
         /// are disabled but looked like any other row. Whoever navigates to them gets no
         /// focus and no explanation, which made the section's initial focus jump into
         /// nothing.
@@ -1935,5 +1935,40 @@ extension View {
                 .padding(.horizontal, -Theme.edgePage)
                 .padding(.bottom, -Theme.edgePage)
             }
+    }
+}
+
+// MARK: - Page entry (a title page opening)
+
+/// **How a title page enters.** Pushing a page is instant (see `MainView.stack`); what fades in is decided here, per page.
+///
+/// - Opened from the root of Home: the hero above already shows backdrop, title, details and description of the focused
+///   title, and the page draws them at the same place (same layers, measured equal). They stay put; only what is new
+///   below the header fades in.
+/// - Opened from anywhere else (Movies, Series, Search, a rail on a page): the whole page fades in.
+/// - Going back never fades: the page underneath was there all along.
+@MainActor enum PageEntry {
+    /// Set by the stack's path binding the moment a page is pushed on Home's root; read once by the page being created.
+    static var fromHomeRoot = false
+}
+
+extension View {
+    /// The header and the page tint fade in with the rest when the page does not continue a hero on Home.
+    func entersWhole(_ whole: Bool, revealed: Bool) -> some View {
+        opacity(whole && !revealed ? 0 : 1)
+    }
+
+    /// What is new on the page: always fades in, softly, in one piece (one entrance for the container, no stagger).
+    func entersAfterHeader(revealed: Bool) -> some View {
+        opacity(revealed ? 1 : 0)
+    }
+
+    /// Starts the fade when the page has appeared, in a transaction of its own: the push itself runs with animations off.
+    func revealsOnAppear(_ revealed: Binding<Bool>) -> some View {
+        onAppear {
+            DispatchQueue.main.async {
+                withAnimation(Theme.reveal) { revealed.wrappedValue = true }
+            }
+        }
     }
 }

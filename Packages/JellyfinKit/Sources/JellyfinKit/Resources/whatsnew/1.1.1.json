@@ -1,0 +1,20 @@
+{
+  "version": "1.1.1",
+  "variant": "standard",
+  "title": { "en": "Fixes and smaller things", "de": "Korrekturen und Kleinigkeiten" },
+  "items": [
+    { "symbol": "play.rectangle",
+      "title": { "en": "Autoplay asks \"Still watching?\"", "de": "Autoplay fragt „Schaust du noch?“" },
+      "detail": { "en": "After three episodes in a row.", "de": "Nach drei Folgen hintereinander." } },
+    { "symbol": "plus.circle",
+      "title": { "en": "Pinned libraries show posters", "de": "Angeheftete Bibliotheken mit Postern" },
+      "detail": { "en": "No more empty tiles on Start.", "de": "Keine leeren Kacheln mehr auf Start." } },
+    { "symbol": "arrow.uturn.backward",
+      "title": { "en": "Sign in again in one step", "de": "Neu anmelden in einem Schritt" },
+      "detail": { "en": "Your address is already filled in.", "de": "Die Adresse ist schon eingetragen." } },
+    { "symbol": "line.3.horizontal.decrease",
+      "title": { "en": "Downloads survive a bad connection", "de": "Downloads überstehen schlechtes Netz" },
+      "detail": { "en": "They wait and carry on.", "de": "Sie warten und laufen weiter." } }
+  ],
+  "primary": { "label": "continue", "action": "dismiss" }
+}

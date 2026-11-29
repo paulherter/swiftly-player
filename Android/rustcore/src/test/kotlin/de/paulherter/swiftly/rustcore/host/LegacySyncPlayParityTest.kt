@@ -13,7 +13,6 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.net.URL
@@ -28,6 +27,8 @@ import javax.crypto.spec.SecretKeySpec
  * `SWIFTLY_GOLDEN_DIR`.
  */
 class LegacySyncPlayParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 

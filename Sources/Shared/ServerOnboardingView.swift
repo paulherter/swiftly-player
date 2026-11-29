@@ -98,6 +98,8 @@ struct ServerOnboardingView: View {
         .toolbar(.hidden, for: .navigationBar)
         .background(SwipeBack())
         #endif
+        // The core asks before plain http to a server outside the local network (u7-2b).
+        .insecureServerAlert(model.onboardingInsecureAsk) { model.onboardingInsecureAnswer($0) }
         .onAppear {
             model.serverOnboardingCancel()
             if let preset {

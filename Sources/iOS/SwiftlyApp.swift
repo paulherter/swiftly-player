@@ -1,8 +1,11 @@
 import SwiftUI
+import SwiftlyCore
 
 @main
 struct SwiftlyApp: App {
     @UIApplicationDelegateAdaptor(SwiftlyAppDelegate.self) private var delegate
+
+    init() { TestPublicHosts.apply(); CorruptBundleHook.apply() }
 
     var body: some Scene {
         WindowGroup {

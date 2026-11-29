@@ -632,7 +632,11 @@ private struct SubtitleSearchPanel: View {
 struct SettingLayer: View {
     let surface: VLCPlayerView?
     let mass: PlayerMetric
-    @Binding var sleepMinutes: Int?
+    /// The core's timer; a row only sends the choice.
+    let sleepMinutes: Int?
+    /// The core's deadline (a point in time); the label under the choices only displays it.
+    var sleepDeadlineMs: Int64? = nil
+    let onSleep: (Int?) -> Void
     /// Only when playing from the server; a downloaded file has no choice.
     let quality: QualitySelection?
     /// Only in a group: who is in it, and the way out.
@@ -689,13 +693,14 @@ struct SettingLayer: View {
                     }
                 }
                 SelectionColumn(title: "Schlafzeit", mass: mass) {
+                    SleepRemainingLabel(deadlineMs: sleepDeadlineMs)
                     LayersRow(text: String(localized: "Aus"), selected: sleepMinutes == nil, mass: mass) {
-                        sleepMinutes = nil
+                        onSleep(nil)
                     }
                     ForEach(SleepTimes.values, id: \.self) { minutes in
                         LayersRow(text: String(localized: "\(minutes) Min."),
                                   selected: sleepMinutes == minutes, mass: mass) {
-                            sleepMinutes = minutes
+                            onSleep(minutes)
                         }
                     }
                 }

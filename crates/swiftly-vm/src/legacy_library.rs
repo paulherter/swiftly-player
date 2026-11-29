@@ -27,6 +27,10 @@ use crate::tile::Words;
 #[derive(Debug, Serialize, PartialEq)]
 pub struct LegacyGridTile {
     pub id: String,
+    /// The list key of this tile: unique within the list it was handed out in (see [`keyed`]). The shells key their lazy
+    /// lists on it, never on `id`, which repeats where a list legitimately holds one title twice.
+    #[serde(rename = "row_key")]
+    pub row_key: String,
     #[serde(rename = "titel")]
     pub title: String,
     #[serde(rename = "typ")]
@@ -80,6 +84,7 @@ pub fn grid_tile_sorted(
     };
     LegacyGridTile {
         id: item.id.clone(),
+        row_key: item.id.clone(),
         title: if episode {
             item.series_name
                 .clone()
@@ -101,6 +106,40 @@ pub fn grid_tile_sorted(
     }
 }
 
+/// Makes `keys` unique within one list: the first use of a key stays as it is, the n-th repeat becomes `key#n`.
+/// The order of a list is stable, so a row keeps its key from one answer to the next.
+#[must_use]
+pub fn unique_keys(keys: Vec<String>) -> Vec<String> {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(keys.len());
+    for key in keys {
+        let n = seen.entry(key.clone()).or_insert(0);
+        *n += 1;
+        let mut candidate = if *n == 1 {
+            key.clone()
+        } else {
+            format!("{key}#{n}")
+        };
+        // A real id that already looks like `x#2` must not collide with a generated key.
+        while *n > 1 && out.contains(&candidate) {
+            *n += 1;
+            candidate = format!("{key}#{n}");
+        }
+        out.push(candidate);
+    }
+    out
+}
+
+/// Gives every tile of one list its own `row_key`. EVERY list of tiles handed to a shell passes through here.
+#[must_use]
+pub fn keyed(mut tiles: Vec<LegacyGridTile>) -> Vec<LegacyGridTile> {
+    let keys = unique_keys(tiles.iter().map(|t| t.id.clone()).collect());
+    for (tile, key) in tiles.iter_mut().zip(keys) {
+        tile.row_key = key;
+    }
+    tiles
+}
+
 /// The arguments of the paged calls.
 #[derive(Debug, Clone, Default)]
 pub struct LegacyPageArgs {
@@ -115,10 +154,12 @@ pub struct LegacyPageArgs {
 
 fn grid(items: &[Item], total: i64, addresses: &ImageAddress, words: &Words) -> LegacyGridPage {
     LegacyGridPage {
-        title: items
-            .iter()
-            .map(|i| legacy_grid_tile(i, addresses, words))
-            .collect(),
+        title: keyed(
+            items
+                .iter()
+                .map(|i| legacy_grid_tile(i, addresses, words))
+                .collect(),
+        ),
         total,
     }
 }
@@ -250,12 +291,12 @@ pub async fn legacy_library_json<T: HttpTransport + 'static>(
                 .title_genre(&name)
                 .await
                 .ok_or(ErrorKind::Network { code: -1005 })?;
-            to_json(
-                &items
+            to_json(&keyed(
+                items
                     .iter()
                     .map(|i| legacy_grid_tile(i, &a, &words))
                     .collect::<Vec<_>>(),
-            )
+            ))
         }
         LegacyLibraryCall::Genres => to_json(&c.genres().await?),
     }
@@ -313,4 +354,27 @@ pub fn legacy_saved_genres_json(locale: swiftly_l10n::Locale) -> String {
         })
         .collect();
     serde_json::Value::Array(rows).to_string()
+}
+
+/// The cause of a failed Compose page call as one of the words of `LegacyHome::failure` (`offline`, `server`,
+/// `abgelehnt`, `unlesbar`), put in front of the error text so it survives the trip over the FFI as one string:
+/// `"abgelehnt: <ErrorKind>"`. A refused token (401/403, Plex `NotAuthenticated`) is not "the server went dark".
+#[must_use]
+pub fn legacy_failure_message(error: &ErrorKind) -> String {
+    use crate::load_state::{FailKind, LoadFailure};
+    let word = match LoadFailure::from_error(error) {
+        LoadFailure::Offline => "offline",
+        LoadFailure::Failed(FailKind::Server) => "server",
+        LoadFailure::Failed(FailKind::Denied) => "abgelehnt",
+        LoadFailure::Failed(FailKind::Unreadable) => "unlesbar",
+    };
+    format!("{word}: {error:?}")
+}
+
+/// The word [`legacy_failure_message`] put in front of `message`; `None` for any other text.
+#[must_use]
+pub fn legacy_failure_word(message: &str) -> Option<&'static str> {
+    ["offline", "server", "abgelehnt", "unlesbar"]
+        .into_iter()
+        .find(|w| message.strip_prefix(w).is_some_and(|r| r.starts_with(": ")))
 }

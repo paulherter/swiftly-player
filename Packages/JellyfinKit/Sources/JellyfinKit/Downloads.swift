@@ -609,6 +609,7 @@ public enum DownloadRules {
     /// not yet watched, by season and episode; if all are watched, the first, like
     /// "from the start". Running and waiting ones do not count: they cannot be
     /// played yet.
+    @available(*, deprecated, message: "use the core order (CoreDownloadOrder / legacyDownload* in SwiftlyCore); kept for Tools/Oracle and the old Swift Linux app")
     public static func nextEpisode(from entries: [DownloadItem]) -> DownloadItem? {
         let done = entries.filter { $0.state == .done }.sorted {
             ($0.season ?? 0, $0.episode ?? 0, $0.id) < ($1.season ?? 0, $1.episode ?? 0, $1.id)
@@ -631,6 +632,7 @@ public enum DownloadRules {
     /// regular episode. **A gap is skipped**: if episode 4 is missing, 5 is the next
     /// downloaded; offline there is no other, and "none" would end the evening.
     /// Without an episode number nothing can be ordered; then there is none.
+    @available(*, deprecated, message: "use the core order (CoreDownloadOrder / legacyDownload* in SwiftlyCore); kept for Tools/Oracle and the old Swift Linux app")
     public static func episodePost(_ id: String, from entries: [DownloadItem]) -> DownloadItem? {
         guard let now = entries.first(where: { $0.id == id }), now.art == .episode,
               let series = now.seriesIdentifier, let number = now.episode else { return nil }
@@ -663,6 +665,7 @@ public enum DownloadRules {
     /// **The episode after this one in the series**, from the server's list: by season
     /// and number, specials (season 0) before everything, so a regular episode never
     /// leads to one. `nil` after the last episode.
+    @available(*, deprecated, message: "use the core order (CoreDownloadOrder / legacyDownload* in SwiftlyCore); kept for Tools/Oracle and the old Swift Linux app")
     public static func followingEpisode(after item: DownloadItem, in episodes: [Item]) -> Item? {
         guard let number = item.episode else { return nil }
         let here = (item.season ?? 0, number)
@@ -729,6 +732,7 @@ public enum DownloadRules {
     /// the request fails (home server unreachable), the downloaded one applies. If
     /// the server answers "none", that stands; it knows better than the list on the
     /// device.
+    @available(*, deprecated, message: "use the core order (CoreDownloadOrder / legacyDownload* in SwiftlyCore); kept for Tools/Oracle and the old Swift Linux app")
     public static func episodePost(_ item: Item, from entries: [DownloadItem], withoutNetwork: Bool,
                                  server: @Sendable () async throws -> Item?) async -> Item? {
         let loaded = episodePost(item.id, from: entries)?.asItem

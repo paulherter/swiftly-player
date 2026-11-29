@@ -108,13 +108,13 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
                         SetupEntry.NOT_SET_UP -> {}
                     }
                     if (info.entry != SetupEntry.NOT_SET_UP) {
-                        if (info.methods.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            info.methods.forEachIndexed { n, m ->
+                        if (host.methodsOf(info).size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            host.methodsOf(info).forEachIndexed { n, m ->
                                 TvButton(m.title, height = 52.dp, active = host.method == m.method,
                                          modifier = if (n == 0) firstOnce() else Modifier) { host.method = m.method }
                             }
                         }
-                        val chosen = info.methods.firstOrNull { it.method == host.method } ?: info.methods.firstOrNull()
+                        val chosen = host.methodsOf(info).firstOrNull { it.method == host.method } ?: host.methodsOf(info).firstOrNull()
                         if (chosen != null) {
                             val toPassword: (() -> Unit)? = if (chosen.needsPassword) ({ toField(passwordFocus) }) else null
                             if (chosen.method == SignInMethod.LOCAL) TvField(email, { email = it }, chosen.userLabel ?: translated("E-Mail"),
@@ -129,11 +129,11 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
                         if (info.entry == SetupEntry.ASK_ADDRESS) TvAdvanced(headers)
                     }
                 }
-                val ready = info.entry != SetupEntry.NOT_SET_UP && info.methods.isNotEmpty() && (info.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && password.isNotBlank()
+                val ready = info.entry != SetupEntry.NOT_SET_UP && host.methodsOf(info).isNotEmpty() && (info.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && password.isNotBlank()
                 // No disabled button: it appears as soon as everything is there.
                 when {
                     info.busy != null -> Text(info.busy.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 18.dp))
-                    ready -> TvButton(info.methods.firstOrNull { it.method == host.method }?.title ?: translated("Verbinden"), modifier = Modifier.padding(top = 18.dp)) { signIn() }
+                    ready -> TvButton(host.methodsOf(info).firstOrNull { it.method == host.method }?.title ?: translated("Verbinden"), modifier = Modifier.padding(top = 18.dp)) { signIn() }
                 }
                 info.error?.let {
                     Text(it, style = TvTheme.small, color = Theme.warning, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))

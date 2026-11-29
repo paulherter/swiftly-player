@@ -406,7 +406,7 @@ struct DownloadRow: View {
             parts.append(String(localized: "angehalten"))
             if entries.converted { parts.append(entries.guete.name) }
         case .error:
-            parts = [entries.reason ?? String(localized: "Fehlgeschlagen")]
+            parts = [entries.reason.map { Bundle.main.localizedString(forKey: $0, value: nil, table: nil) } ?? String(localized: "Fehlgeschlagen")]
         case .done:
             parts.append(DownloadRules.size(now.bytes))
             // **The chosen quality stands where the container otherwise stands** -
@@ -532,6 +532,8 @@ struct DownloadsView: View {
                             // See the brand rules, "The row with image".
                         }
                     }
+
+                    DownloadOrphanRows(management: management)
 
                     if !finished.isEmpty {
                         // **No heading above the downloaded items.** It used to say "On device" - on
@@ -852,11 +854,8 @@ struct DownloadSeriesView: View {
     }
 
     private var episodes: [DownloadItem] {
-        model.downloads.entries
-            .filter { $0.seriesIdentifier == route.seriesIdentifier }
-            // Episodes without a season number at the end: they form their own group and
-            // would otherwise sort between season 0 and 1.
-            .sorted { ($0.season ?? .max, $0.episode ?? .max) < ($1.season ?? .max, $1.episode ?? .max) }
+        // The play order is the core rule, not a sort of our own.
+        CoreDownloadOrder.sorted(model.downloads.entries.filter { $0.seriesIdentifier == route.seriesIdentifier })
     }
 
     /// By season, in the order of the seasons.
@@ -870,7 +869,7 @@ struct DownloadSeriesView: View {
         return rail.map { ($0, je[$0] ?? []) }
     }
 
-    private var next: DownloadItem? { DownloadRules.nextEpisode(from: episodes) }
+    private var next: DownloadItem? { CoreDownloadOrder.next(from: episodes) }
 
     /// **First the series' large header image** - it loads with the first download
     /// at screen resolution. Before, this showed the episode's landscape image (220
@@ -1038,7 +1037,7 @@ struct DownloadSeriesView: View {
     }
 
     /// **The next unwatched episode**, otherwise from the start - the rule is in
-    /// `DownloadRules.nextEpisode`. Labeled as on the series page ("Play S2 the one-main-button rule").
+    /// core `downloadNextEpisode`. Labeled as on the series page ("Play S2 the one-main-button rule").
     private var primaryButton: some View {
         Button {
             if let next { playItem(next) }

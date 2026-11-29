@@ -29,8 +29,13 @@ pub type Resolver = Arc<
         + Sync,
 >;
 
+/// The lookup of a title's subtitle files never reached the server (or got no usable answer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookupFailed;
+
 /// The subtitle files of a finished title (id, media source, whether the file is a server-built copy): the server's
-/// numbering, the full address, the file ending and what the file is (language, title, flags). Empty when the server cannot be asked.
+/// numbering, the full address, the file ending and what the file is (language, title, flags). `Err` when the server
+/// could not be asked (no answer), `Ok` with an empty list when it answered that the title has none.
 pub type SubtitleLister = Arc<
     dyn Fn(
             String,
@@ -39,12 +44,15 @@ pub type SubtitleLister = Arc<
         ) -> std::pin::Pin<
             Box<
                 dyn std::future::Future<
-                        Output = Vec<(
-                            i64,
-                            String,
-                            String,
-                            swiftly_vm::subtitle_sidecar::SubtitleMeta,
-                        )>,
+                        Output = Result<
+                            Vec<(
+                                i64,
+                                String,
+                                String,
+                                swiftly_vm::subtitle_sidecar::SubtitleMeta,
+                            )>,
+                            LookupFailed,
+                        >,
                     > + Send,
             >,
         > + Send
@@ -73,7 +81,11 @@ struct Inner {
     http: reqwest::Client,
     resolver: Resolver,
     subtitles: Option<SubtitleLister>,
-    vm: OnceLock<DownloadsVm<Dyn>>,
+    /// The view model this engine serves; taken away by [`Inner::close`] (it holds `Files`, which holds `Inner`).
+    vm: Mutex<Option<DownloadsVm<Dyn>>>,
+    /// Set once the engine is retired (account switch, a newer engine for the same account): it writes nothing
+    /// any more, neither files nor `liste.json`.
+    closed: AtomicBool,
     tasks: Mutex<HashMap<String, Arc<Ctl>>>,
 }
 
@@ -131,15 +143,49 @@ fn free_bytes_windows(dir: &Path) -> Option<i64> {
 }
 
 impl Inner {
+    fn vm(&self) -> Option<DownloadsVm<Dyn>> {
+        self.vm
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn emit(&self, event: TransferEvent) {
-        if let Some(vm) = self.vm.get() {
+        if !matches!(event, TransferEvent::Progress { .. }) {
+            trace(|| format!("transfer event {event:?}"));
+        }
+        if let Some(vm) = self.vm() {
             let _ = vm.send(DownloadsIntent::Transfer(event));
         }
     }
 
     fn engine(&self, intent: Intent) {
-        if let Some(vm) = self.vm.get() {
+        if let Some(vm) = self.vm() {
             let _ = vm.send(DownloadsIntent::Engine(Box::new(intent)));
+        }
+    }
+
+    /// Retires the engine: its transfers stop at once and keep their `.part` files for the next engine, it writes no
+    /// list, and the view model it served lets go of it (no reference cycle is left). The view model itself shows
+    /// "paused" meanwhile, without that being stored anywhere.
+    fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        trace(|| "engine closed".to_owned());
+        for ctl in self.lock_tasks().drain().map(|(_, c)| c) {
+            *ctl.resume_generation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(0);
+            ctl.stop.store(true, Ordering::SeqCst);
+        }
+        let vm = self
+            .vm
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(vm) = vm {
+            let _ = vm.send(DownloadsIntent::PauseAll);
         }
     }
 
@@ -170,9 +216,16 @@ impl Inner {
             item.streamed(),
         );
         self.rt.spawn(async move {
-            let files = lister(id.clone(), source, converted).await;
+            let files = match lister(id.clone(), source, converted).await {
+                Ok(files) => files,
+                Err(LookupFailed) => {
+                    // The server was not asked: the flag stays, the next catch-up asks again.
+                    me.engine(Intent::SubtitlesFetched { id, ok: false });
+                    return;
+                }
+            };
             if files.is_empty() {
-                // Nothing to fetch (or the server could not be asked: then the catch-up asks again).
+                // The server answered: this title has none.
                 me.engine(Intent::SubtitlesFetched { id, ok: true });
                 return;
             }
@@ -209,6 +262,15 @@ impl Inner {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A permanent end: the server refused the file or it could not be written. No new try.
+    fn rejected(&self, parts: &TaskParts, reason: impl Into<String>) {
+        self.emit(TransferEvent::Rejected {
+            parts: parts.clone(),
+            reason: reason.into(),
+        });
+    }
+
+    /// A request that did not get through or broke off: the machine waits and tries again.
     fn failed(&self, parts: &TaskParts, reason: impl Into<String>) {
         self.emit(TransferEvent::Failed {
             parts: parts.clone(),
@@ -217,10 +279,45 @@ impl Inner {
         });
     }
 
+    /// A stopped transfer: with resume data asked for the `.part` stays and its length is reported, else it goes.
+    fn stopped(&self, parts: &TaskParts, ctl: &Ctl, part: &Path, loaded: i64) {
+        let generation = *ctl
+            .resume_generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match generation {
+            Some(generation) => self.emit(TransferEvent::ResumeData {
+                id: parts.id.clone(),
+                generation,
+                data: loaded.to_string().into_bytes(),
+            }),
+            // A retired engine never deletes: the file belongs to the engine that took over.
+            None if !self.closed.load(Ordering::SeqCst) => {
+                let _ = std::fs::remove_file(part);
+            }
+            None => {}
+        }
+    }
+
     /// One transfer: a `.part` file that grows, moved into place when complete.
     async fn transfer(self: Arc<Self>, parts: TaskParts, address: String, ctl: Arc<Ctl>) {
         let _ = std::fs::create_dir_all(&self.dir);
         let (part, done) = (self.part_path(&parts.file), self.dir.join(&parts.file));
+        // One writer per file: an older transfer of this `.part` (stopped a moment ago, or of an engine that was
+        // replaced) lets go first, and only then is the real length measured.
+        let _writer = loop {
+            if let Some(guard) = PartWriter::try_take(&part) {
+                break guard;
+            }
+            if ctl.stop.load(Ordering::SeqCst) {
+                return self.stopped(&parts, &ctl, &part, 0);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        if ctl.stop.load(Ordering::SeqCst) || self.closed.load(Ordering::SeqCst) {
+            let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+            return self.stopped(&parts, &ctl, &part, i64::try_from(have).unwrap_or(0));
+        }
         let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
         let mut retried = false;
         let mut resp = loop {
@@ -241,13 +338,16 @@ impl Inner {
                     (have, retried) = (0, true);
                 }
                 code => {
-                    return self.failed(
-                        &parts,
-                        swiftly_l10n::t_args(
-                            "Der Server hat mit %lld geantwortet.",
-                            &[i64::from(code).into()],
-                        ),
+                    let said = swiftly_l10n::t_args(
+                        "Der Server hat mit %lld geantwortet.",
+                        &[i64::from(code).into()],
                     );
+                    // A server that is starting or behind a proxy that lost it answers 5xx (also 408, 429): temporary.
+                    return if matches!(code, 408 | 429 | 500..=599) {
+                        self.failed(&parts, said)
+                    } else {
+                        self.rejected(&parts, said)
+                    };
                 }
             }
         };
@@ -264,7 +364,7 @@ impl Inner {
             std::fs::File::create(&part)
         };
         let Ok(mut file) = file else {
-            return self.failed(
+            return self.rejected(
                 &parts,
                 swiftly_l10n::tr("Die Datei liess sich nicht ablegen."),
             );
@@ -274,21 +374,7 @@ impl Inner {
         loop {
             if ctl.stop.load(Ordering::SeqCst) {
                 drop(file);
-                match *ctl
-                    .resume_generation
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                {
-                    Some(generation) => self.emit(TransferEvent::ResumeData {
-                        id: parts.id.clone(),
-                        generation,
-                        data: loaded.to_string().into_bytes(),
-                    }),
-                    None => {
-                        let _ = std::fs::remove_file(&part);
-                    }
-                }
-                return;
+                return self.stopped(&parts, &ctl, &part, loaded);
             }
             match tokio::time::timeout(Duration::from_millis(250), resp.chunk()).await {
                 Err(_) => {
@@ -300,7 +386,7 @@ impl Inner {
                 Ok(Ok(Some(chunk))) => {
                     quiet_since = Instant::now();
                     if std::io::Write::write_all(&mut file, &chunk).is_err() {
-                        return self.failed(
+                        return self.rejected(
                             &parts,
                             swiftly_l10n::tr("Die Datei liess sich nicht ablegen."),
                         );
@@ -350,6 +436,9 @@ impl Inner {
     }
 
     fn persist(&self, items: Vec<DownloadItem>) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let existing = read_list(&self.dir);
         let all = merge_for_write(existing, &self.account, items);
         if let Ok(bytes) = encode_list(&all) {
@@ -360,6 +449,10 @@ impl Inner {
 
 impl DownloadTransport for Files {
     fn start(&self, parts: &TaskParts, address: &str, _resume: Option<&[u8]>) {
+        trace(|| format!("start {} generation {}", parts.id, parts.generation));
+        if self.0.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let ctl = Arc::new(Ctl::default());
         if let Some(old) = self
             .0
@@ -379,6 +472,7 @@ impl DownloadTransport for Files {
         new_generation: i64,
         want_resume_data: bool,
     ) {
+        trace(|| format!("cancel {id} new generation {new_generation} resume {want_resume_data}"));
         if let Some(ctl) = self.0.lock_tasks().remove(id) {
             if want_resume_data {
                 *ctl.resume_generation
@@ -399,6 +493,12 @@ impl DownloadTransport for Files {
 impl DownloadServices for Files {
     fn run(&self, effect: &Effect) {
         let me = &self.0;
+        trace(|| {
+            format!(
+                "effect {}",
+                format!("{effect:?}").chars().take(48).collect::<String>()
+            )
+        });
         match effect {
             Effect::Persist(items) => me.persist(items.clone()),
             Effect::RequestAddress {
@@ -408,19 +508,30 @@ impl DownloadServices for Files {
                 quality,
                 audio_index,
             } => {
-                let intent = match (me.resolver)(id, source.as_deref(), *quality, *audio_index) {
-                    Ok(address) => Intent::AddressReady {
-                        id: id.clone(),
-                        generation: *generation,
-                        address,
-                    },
-                    Err(reason) => Intent::AddressFailed {
-                        id: id.clone(),
-                        generation: *generation,
-                        reason,
-                    },
-                };
-                me.engine(intent);
+                // The lookup may wait for the server (Plex: up to 30 s) and this runs on the caller of `send`, which is the
+                // UI thread for a click: it goes to a worker and the answer comes back as an intent.
+                let (me, id, source) = (Arc::clone(me), id.clone(), source.clone());
+                let (generation, quality, audio_index) = (*generation, *quality, *audio_index);
+                self.0.rt.spawn_blocking(move || {
+                    let answer = (me.resolver)(&id, source.as_deref(), quality, audio_index);
+                    trace(|| {
+                        let said = answer.as_ref().map(|_| "ready").map_err(String::as_str);
+                        format!("address {id} generation {generation}: {said:?}")
+                    });
+                    let intent = match answer {
+                        Ok(address) => Intent::AddressReady {
+                            id,
+                            generation,
+                            address,
+                        },
+                        Err(reason) => Intent::AddressFailed {
+                            id,
+                            generation,
+                            reason,
+                        },
+                    };
+                    me.engine(intent);
+                });
             }
             Effect::FindRunningTransfers => me.engine(Intent::RunningTransfers(Vec::new())),
             Effect::DeleteFile { kind, name } => {
@@ -436,6 +547,25 @@ impl DownloadServices for Files {
                 }
             }
             Effect::FetchImage { name, url } => me.fetch_image(name.clone(), url.clone()),
+            Effect::ListFolder => {
+                let files = std::fs::read_dir(&me.dir)
+                    .map(|rd| {
+                        rd.filter_map(Result::ok)
+                            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                            .filter_map(|e| {
+                                let bytes = e
+                                    .metadata()
+                                    .map_or(0, |m| i64::try_from(m.len()).unwrap_or(i64::MAX));
+                                Some(swiftly_downloads::FolderFile::new(
+                                    e.file_name().into_string().ok()?,
+                                    bytes,
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                me.engine(Intent::FolderListed(files));
+            }
             Effect::MeasureSpace => me.engine(Intent::SpaceChanged(free_bytes(&me.dir))),
             Effect::Report(Report::Log(line)) => eprintln!("downloads: {line}"),
             Effect::FetchSubtitles { item } => me.fetch_subtitles(item),
@@ -463,6 +593,7 @@ pub fn build_with(
     resolver: Resolver,
     subtitles: Option<SubtitleLister>,
 ) -> DownloadsVm<Dyn> {
+    trace(|| format!("engine built for {account}"));
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .build()
@@ -474,9 +605,16 @@ pub fn build_with(
         http,
         resolver,
         subtitles,
-        vm: OnceLock::new(),
+        vm: Mutex::new(None),
+        closed: AtomicBool::new(false),
         tasks: Mutex::new(HashMap::new()),
     });
+    // Exactly one engine per account and folder: an older one is retired before this one reads the list.
+    all_engines().push(Arc::downgrade(&inner));
+    if let Some(old) = live_engines().insert((dir.clone(), account.to_owned()), Arc::clone(&inner))
+    {
+        old.close();
+    }
     let files = Files(inner);
     let machine = DownloadManagerState::new(
         1,
@@ -493,7 +631,7 @@ pub fn build_with(
         machine,
         true,
     );
-    let _ = files.0.vm.set(vm.clone());
+    *files.0.vm.lock().unwrap_or_else(PoisonError::into_inner) = Some(vm.clone());
     let stored = read_list(&dir);
     for intent in [
         Intent::SignIn {
@@ -553,12 +691,86 @@ pub fn resolver_for(core: &Core, account: &AccountRef) -> Resolver {
                             .await,
                     );
                 });
-                rx.recv_timeout(Duration::from_secs(30))
-                    .map_err(|_| NO_ADDRESS.to_owned())?
-                    .map_err(|_| NO_ADDRESS.to_owned())
+                crate::ui_thread::blocking_recv(
+                    "plex download address",
+                    &rx,
+                    Duration::from_secs(30),
+                )
+                .map_err(|_| NO_ADDRESS.to_owned())?
+                .map_err(|_| NO_ADDRESS.to_owned())
             }
         },
     )
+}
+
+/// The engines that are running, keyed by (folder, account).
+type LiveEngines = HashMap<(PathBuf, String), Arc<Inner>>;
+
+/// The engines that are running, one per (folder, account).
+fn live_engines() -> std::sync::MutexGuard<'static, LiveEngines> {
+    static LIVE: OnceLock<Mutex<LiveEngines>> = OnceLock::new();
+    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Debug registry: every engine ever built, weakly, so a check can count the ones that are still open per
+/// (folder, account) without relying on the map that `build_with` itself keeps.
+fn all_engines() -> std::sync::MutexGuard<'static, Vec<std::sync::Weak<Inner>>> {
+    static ALL: OnceLock<Mutex<Vec<std::sync::Weak<Inner>>>> = OnceLock::new();
+    ALL.get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many engines for (`dir`, `account`) are alive and not retired. Must be 1 while the account is in use and 0
+/// after [`shutdown`].
+#[doc(hidden)]
+pub fn open_engine_count(dir: &Path, account: &str) -> usize {
+    let mut all = all_engines();
+    all.retain(|w| w.strong_count() > 0);
+    all.iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .filter(|e| e.dir == dir && e.account == account && !e.closed.load(Ordering::SeqCst))
+        .count()
+}
+
+/// Retires the engine of `account` in `dir` (no-op if none runs).
+pub fn shutdown(dir: &Path, account: &str) {
+    close_engine(dir, account);
+}
+
+/// Retires the engine of `account`, if one runs (see [`Inner::close`]).
+fn close_engine(dir: &Path, account: &str) {
+    let old = live_engines().remove(&(dir.to_path_buf(), account.to_owned()));
+    if let Some(old) = old {
+        old.close();
+    }
+}
+
+fn held_parts() -> &'static Mutex<std::collections::HashSet<PathBuf>> {
+    static HELD: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    HELD.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// The right to write one `.part` file: held for the whole transfer, gone when the transfer ends or is dropped.
+struct PartWriter(PathBuf);
+
+impl PartWriter {
+    fn try_take(path: &Path) -> Option<Self> {
+        let mut held = held_parts().lock().unwrap_or_else(PoisonError::into_inner);
+        held.insert(path.to_path_buf())
+            .then(|| Self(path.to_path_buf()))
+    }
+}
+
+impl Drop for PartWriter {
+    fn drop(&mut self) {
+        held_parts()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
 }
 
 type Slot = Mutex<Option<(String, DownloadsVm<Dyn>)>>;
@@ -590,6 +802,21 @@ fn start_watch() {
     });
 }
 
+/// Retires the shared engine when its account is signed out (`only` = that account's key) or when every account is
+/// (`None`): the transfers stop and nothing of it writes again, instead of running on with a revoked session.
+pub fn retire_shared(only: Option<&str>) {
+    let mut slot = SHARED
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((key, _)) = slot.as_ref()
+        && only.is_none_or(|k| k == key)
+        && let Some((key, _)) = slot.take()
+    {
+        close_engine(&downloads_dir(), &key);
+    }
+}
+
 /// The one downloads view model of the running app (rebuilt when the account changes).
 pub fn shared(core: &Core, account: &AccountRef) -> DownloadsVm<Dyn> {
     start_watch();
@@ -603,6 +830,10 @@ pub fn shared(core: &Core, account: &AccountRef) -> DownloadsVm<Dyn> {
     {
         catch_up_covers(core, account, vm);
         return vm.clone();
+    }
+    // A switch of account retires the engine of the one before: its transfers stop and nothing of it writes again.
+    if let Some((old, _)) = slot.take() {
+        close_engine(&downloads_dir(), &old);
     }
     let resolver = resolver_for(core, account);
     let vm = build_with(
@@ -699,6 +930,15 @@ fn catch_up_covers(core: &Core, account: &AccountRef, vm: &DownloadsVm<Dyn>) {
     });
 }
 
+/// `SWIFTLY_DL_TRACE=1`: one stderr line per event the engine hands to the download machine (address answers, ends of
+/// transfers, retries), with a clock, so a proof run shows the real order during an outage.
+fn trace(line: impl FnOnce() -> String) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("SWIFTLY_DL_TRACE").is_some()) {
+        eprintln!("dl-trace {:.3} {}", now(), line());
+    }
+}
+
 /// The sentence for a failed transfer, in the app's words (the library's own text is English: "error decoding response
 /// body"): the same mapping every other call goes through.
 fn transfer_reason(e: reqwest::Error) -> String {
@@ -707,7 +947,7 @@ fn transfer_reason(e: reqwest::Error) -> String {
 
 /// The stored download list. A damaged `liste.json` is moved aside to `liste.json.broken-<time>` (and logged once)
 /// before the list counts as empty, so the next write cannot replace the only copy of the user's downloads.
-fn read_list(dir: &Path) -> Vec<DownloadItem> {
+pub(crate) fn read_list(dir: &Path) -> Vec<DownloadItem> {
     let path = dir.join("liste.json");
     let loaded = load_list(std::fs::read(&path).ok().as_deref());
     if let Some((len, why)) = &loaded.broken {
@@ -765,12 +1005,14 @@ struct ServerSeasons {
 
 impl SeasonSource for ServerSeasons {
     fn seasons(&self, series: &str) -> Option<Vec<swiftly_model::Item>> {
+        crate::ui_thread::assert_not_ui_thread("season source seasons");
         match &*self.client {
             ServerClient::Jellyfin(c) => self.rt.block_on(c.seasons(series)).ok(),
             ServerClient::Plex(c) => self.rt.block_on(MediaServer::seasons(&**c, series)).ok(),
         }
     }
     fn episodes(&self, series: &str, season: &str) -> Option<Vec<swiftly_model::Item>> {
+        crate::ui_thread::assert_not_ui_thread("season source episodes");
         match &*self.client {
             ServerClient::Jellyfin(c) => self.rt.block_on(c.episodes(series, Some(season))).ok(),
             ServerClient::Plex(c) => self
@@ -780,6 +1022,7 @@ impl SeasonSource for ServerSeasons {
         }
     }
     fn series(&self, series: &str) -> Option<swiftly_model::Item> {
+        crate::ui_thread::assert_not_ui_thread("season source series");
         self.rt
             .block_on(crate::live_server::item(&self.client, series))
             .ok()
@@ -990,6 +1233,49 @@ pub fn film_request(
         streams: vec![swiftly_downloads::item::audio_streams(src)],
         anchor,
     }
+}
+
+/// The server items for finished files the list lost (`DownloadsVm::orphans().offers`): `offers` are item ids. The items come
+/// off-thread and are sent once; ids the server does not know are left out.
+pub fn reclaim_read(
+    core: &Core,
+    account: &AccountRef,
+    offers: Vec<String>,
+) -> Option<std::sync::mpsc::Receiver<Vec<DownloadItem>>> {
+    let client = Arc::new(core.server_for(account).ok()?);
+    let key = account.key();
+    let (tx, rx) = std::sync::mpsc::channel();
+    core.handle().spawn(async move {
+        let mut out = Vec::new();
+        for id in offers {
+            let Ok(item) = crate::live_server::item(&client, &id).await else {
+                continue;
+            };
+            let src = swiftly_downloads::item::first_source(&item);
+            let episode = item.type_.as_deref() == Some("Episode");
+            let mut d = DownloadItem::new(
+                item.id.clone(),
+                &key,
+                if episode { Art::Episode } else { Art::Film },
+                item.name.clone(),
+                src.and_then(|s| s.size).unwrap_or(0),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |t| t.as_secs_f64()),
+            );
+            if episode {
+                d.series = item.series_name.clone();
+                d.series_identifier = item.series_id.clone();
+                d.season = item.parent_index_number;
+                d.episode = item.index_number;
+            }
+            d.runtime_ticks = item.run_time_ticks;
+            d.source = src.and_then(|s| s.id.clone());
+            out.push(d);
+        }
+        let _ = tx.send(out);
+    });
+    Some(rx)
 }
 
 /// The width the series' header image is asked for: what the series page of Downloads needs at 2x
@@ -1277,6 +1563,34 @@ mod tests {
         .unwrap();
     }
 
+    /// u2-15: starting a download is a click on the UI thread; the address lookup (Plex waits for the server) must not
+    /// run there. The fake resolver is slow and refuses the UI thread the way the real Plex lookup does.
+    #[test]
+    fn starting_a_download_never_blocks_the_ui_thread() {
+        crate::ui_thread::mark_ui_thread();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = crate::testdir::TestDir::path_only("swiftly-dl-ui-thread");
+        let url = serve(vec![1u8; 1000], false);
+        let resolver: Resolver = Arc::new(move |_, _, _, _| {
+            crate::ui_thread::assert_not_ui_thread("slow fake resolver");
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(url.clone())
+        });
+        let vm = build(dir.clone(), "acc", rt.handle().clone(), resolver);
+        let t = std::time::Instant::now();
+        add(&vm, "m1", 1000);
+        let took = t.elapsed();
+        assert!(
+            took < Duration::from_millis(50),
+            "Start blocked the UI thread for {took:?}"
+        );
+        wait(&vm, "done", |v| state(v) == Some(RowState::Done));
+    }
+
     fn state(vm: &DownloadsVm<Dyn>) -> Option<RowState> {
         vm.list()
             .rows
@@ -1367,7 +1681,7 @@ mod tests {
         let lister: SubtitleLister = Arc::new(move |_, _, _| {
             let url = cue_url.clone();
             Box::pin(async move {
-                vec![(
+                Ok(vec![(
                     3,
                     url,
                     "srt".to_owned(),
@@ -1377,7 +1691,7 @@ mod tests {
                         codec: Some("subrip".into()),
                         ..Default::default()
                     },
-                )]
+                )])
             })
         });
         let vm = build_with(

@@ -21,6 +21,7 @@
 //! fill-images              fill the rest of the image page, as a long session of posters and icons does
 //! shot PATH                write the frame the swapchain presents next
 //! mark TAG                 print a timestamped line to stderr
+//! window-state TAG         print the window's fullscreen / maximised state and inner size to stderr
 //! labels [TEXT]            print the accessible nodes (name, role and frame in window points) whose name contains TEXT (all without)
 //! quit
 //! ```
@@ -72,6 +73,8 @@ pub enum Step {
     Shot(String),
     /// Print a timestamped line.
     Mark(String),
+    /// Print the window state under a tag.
+    WindowState(String),
     /// Print the accessible nodes with their frames.
     Labels(String),
     /// Show a message in the strip at the bottom of the content (the shell's toast).
@@ -167,6 +170,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "fill-images" => Step::FillImages,
             "shot" if !rest.is_empty() => Step::Shot(rest.to_owned()),
             "mark" if !rest.is_empty() => Step::Mark(rest.to_owned()),
+            "window-state" if !rest.is_empty() => Step::WindowState(rest.to_owned()),
             "labels" => Step::Labels(rest.to_owned()),
             "toast" if !rest.is_empty() => Step::Toast(rest.to_owned()),
             "quit" => Step::Quit,

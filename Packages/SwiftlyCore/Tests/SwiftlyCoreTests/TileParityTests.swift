@@ -27,7 +27,7 @@ import Testing
         let server = try await FixtureServer.start()
         defer { server.stop() }
         let old = try recorded()
-        let model = HomeModel(vm: try makeCore().homeVm(account: account(server), locale: "en"))
+        let model = HomeModel(vm: try makeCore().homeVm(account: account(server), locale: DetailParityTests.language))
         await model.loadSettled()
         var compared = 0
         for rail in model.rails.rails {

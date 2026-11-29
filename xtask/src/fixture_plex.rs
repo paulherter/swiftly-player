@@ -105,11 +105,17 @@ fn movie_row(k: usize) -> String {
         ""
     };
     format!(
-        r#"{{"ratingKey":"{k}","type":"movie","title":"{}","year":{},"duration":5400000,"thumb":"/library/metadata/{k}/thumb/1","art":"/library/metadata/{k}/art/1","addedAt":{}{offset}}}"#,
+        r#"{{"ratingKey":"{k}","guid":"{}","type":"movie","title":"{}","year":{},"duration":5400000,"thumb":"/library/metadata/{k}/thumb/1","art":"/library/metadata/{k}/art/1","addedAt":{}{offset}}}"#,
+        guid_of(k),
         NAMES[n],
         2018 + n,
         1700000000 + n * 1000
     )
+}
+
+/// The Plex guid of bench movie `k` (what plex.tv's watchlist knows it by; the last part is the watchlist key).
+fn guid_of(k: usize) -> String {
+    format!("plex://movie/5d776b59ad5437001f79c6{k:02x}")
 }
 
 fn show_row() -> String {
@@ -131,8 +137,9 @@ fn episode_row(n: usize) -> String {
     )
 }
 
-/// The full movie from the Plex tests (one Metadata object with media, streams, people, markers), under another key.
-fn movie_full(k: usize) -> String {
+/// The full movie from the Plex tests (one Metadata object with media, streams, people, markers), under another key
+/// and with the title and year of the list row (`movie_row`), so a list and its detail page agree.
+fn movie_full_row(k: usize) -> String {
     let n = k - 10;
     let obj = include_str!("../../crates/swiftly-plex/tests/fixtures/movie.json");
     let inner = obj
@@ -144,7 +151,11 @@ fn movie_full(k: usize) -> String {
         .trim_end_matches(']')
         .to_owned();
     let inner = inner
-        .replacen(r#""ratingKey":"1""#, &format!(r#""ratingKey":"{k}""#), 1)
+        .replacen(
+            r#""ratingKey":"1""#,
+            &format!(r#""ratingKey":"{k}","guid":"{}""#, guid_of(k)),
+            1,
+        )
         .replace("/library/metadata/1/", &format!("/library/metadata/{k}/"))
         .replacen(
             r#""title":"Testfilm""#,
@@ -155,8 +166,9 @@ fn movie_full(k: usize) -> String {
             r#""titleSort":"Testfilm""#,
             &format!(r#""titleSort":"{}""#, NAMES[n]),
             1,
-        );
-    meta(&[inner])
+        )
+        .replacen(r#""year":"2020""#, &format!(r#""year":{}"#, 2018 + n), 1);
+    inner
 }
 
 fn show_full() -> String {
@@ -180,7 +192,7 @@ fn search() -> String {
 }
 
 /// A Plex answer for `path`, or `None` for a path this fixture does not know (the caller answers 404).
-pub fn answer(path: &str) -> Option<String> {
+pub fn answer(path: &str, query: &str) -> Option<String> {
     let key = |p: &str| {
         path.strip_prefix(p)
             .and_then(|r| r.split('/').next())
@@ -193,9 +205,8 @@ pub fn answer(path: &str) -> Option<String> {
         "/library/sections" => container(
             r#""size":2,"Directory":[{"key":"1","type":"movie","title":"Filme","uuid":"u1"},{"key":"2","type":"show","title":"Serien","uuid":"u2"}]"#,
         ),
-        "/library/sections/1/all" | "/library/sections/1/recentlyAdded" => {
-            meta(&(10..13).map(movie_row).collect::<Vec<_>>())
-        }
+        "/library/sections/1/all" => meta(&filtered_movies(query)),
+        "/library/sections/1/recentlyAdded" => meta(&(10..13).map(movie_row).collect::<Vec<_>>()),
         "/library/sections/2/all" | "/library/sections/2/recentlyAdded" => meta(&[show_row()]),
         "/library/sections/1/genre" | "/library/sections/2/genre" => {
             container(r#""size":1,"Directory":[{"key":"5","title":"Drama"}]"#)
@@ -216,16 +227,167 @@ pub fn answer(path: &str) -> Option<String> {
         }
         p if p.ends_with("/similar") || p.ends_with("/extras") => container(r#""size":0"#),
         p if p.starts_with("/library/metadata/") && p.matches('/').count() == 3 => {
-            let k = key("/library/metadata/")?;
-            match k.parse::<usize>().ok()? {
-                n @ 10..=12 => movie_full(n),
-                n @ 31..=33 => meta(&[episode_row(n - 30)]),
-                21 => meta(&[season_row()]),
-                _ => return None,
+            // One key, or a comma-separated batch in the order asked (python-plexapi base.py / playlist.py).
+            let keys = key("/library/metadata/")?;
+            let rows: Vec<String> = keys
+                .split(',')
+                .filter_map(|k| match k.parse::<usize>().ok()? {
+                    n @ 10..=12 => Some(movie_full_row(n)),
+                    n @ 31..=33 => Some(episode_row(n - 30)),
+                    21 => Some(season_row()),
+                    _ => None,
+                })
+                .collect();
+            if rows.is_empty() {
+                return None;
             }
+            meta(&rows)
         }
         _ => return None,
     })
+}
+
+/// A query value, percent-decoded.
+fn decoded(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => match u8::from_str_radix(&v[i + 1..i + 3], 16) {
+                Ok(x) => {
+                    out.push(x);
+                    i += 3;
+                }
+                Err(_) => {
+                    out.push(b'%');
+                    i += 1;
+                }
+            },
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|p| {
+        p.split_once('=')
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| decoded(v))
+    })
+}
+
+/// The film library with the filters the Merkliste lookups send: `guid=a,b` and `id=k1,k2` pick titles, `unwatched=1`
+/// and `inProgress=1` filter them (film 11 is the one in progress). Without any of them: all three films.
+fn filtered_movies(query: &str) -> Vec<String> {
+    let guids = param(query, "guid");
+    let ids = param(query, "id");
+    (10..13)
+        .filter(|k| {
+            guids
+                .as_deref()
+                .is_none_or(|l| l.split(',').any(|g| g == guid_of(*k)))
+                && ids
+                    .as_deref()
+                    .is_none_or(|l| l.split(',').any(|i| i == k.to_string()))
+                && (param(query, "inProgress").as_deref() != Some("1") || *k == 11)
+                && (param(query, "unwatched").as_deref() != Some("1") || *k != 11)
+        })
+        .map(movie_row)
+        .collect()
+}
+
+// ---- plex.tv watchlist (discover and metadata provider hosts) -----------------------------------------------------
+
+/// The account watchlist: guids, newest first (`None` = not touched yet, the seed), and whether plex.tv is "down".
+static WATCHLIST: std::sync::Mutex<(Option<Vec<String>>, bool)> =
+    std::sync::Mutex::new((None, false));
+
+/// What the account has on its watchlist at the start: film 12, a title this server does not have, film 11.
+fn seed() -> Vec<String> {
+    vec![
+        guid_of(12),
+        "plex://movie/5d776b59ad5437001f79c6ff".to_owned(),
+        guid_of(11),
+    ]
+}
+
+fn watch_row(guid: &str) -> String {
+    let key = guid.rsplit('/').next().unwrap_or_default();
+    let title = (10..13)
+        .find(|k| guid_of(*k) == guid)
+        .map_or("Nur bei Plex", |k| NAMES[k - 10]);
+    format!(
+        r#"{{"ratingKey":"{key}","guid":"{guid}","type":"movie","title":"{title}","year":2019}}"#
+    )
+}
+
+/// The plex.tv watchlist routes of the discover/metadata provider (`SWIFTLY_PLEX_FIXTURE` points both hosts here), in the
+/// shapes `crates/swiftly-plex/tests/watchlist.rs` and python-plexapi (myplex.py:924-1017) use:
+/// `GET /library/sections/watchlist/all`, `PUT /actions/addToWatchlist|removeFromWatchlist?ratingKey=<key>` (empty 200),
+/// `GET /library/metadata/<key>/userState`. Test switches: `POST /__plextv/down` (every route above answers 503),
+/// `/__plextv/up`, `/__plextv/reset` (seed list, up).
+pub(crate) fn watchlist(method: &str, path: &str, query: &str) -> Option<Reply> {
+    let mut state = WATCHLIST.lock().ok()?;
+    match path {
+        "/__plextv/down" => {
+            state.1 = true;
+            return Some(Reply(200, "text/plain", b"plex.tv down".to_vec()));
+        }
+        "/__plextv/up" => {
+            state.1 = false;
+            return Some(Reply(200, "text/plain", b"plex.tv up".to_vec()));
+        }
+        "/__plextv/reset" => {
+            *state = (None, false);
+            return Some(Reply(200, "text/plain", b"reset".to_vec()));
+        }
+        _ => {}
+    }
+    let is_state = path.starts_with("/library/metadata/") && path.ends_with("/userState");
+    if !(path == "/library/sections/watchlist/all"
+        || path.starts_with("/actions/") && path.ends_with("Watchlist")
+        || is_state)
+    {
+        return None;
+    }
+    if state.1 {
+        return Some(Reply(503, "text/plain", b"plex.tv is down".to_vec()));
+    }
+    let list = state.0.get_or_insert_with(seed);
+    let json = |s: String| Some(Reply(200, "application/json", s.into_bytes()));
+    match (method, path) {
+        ("GET", "/library/sections/watchlist/all") => {
+            let rows: Vec<String> = list.iter().map(|g| watch_row(g)).collect();
+            json(meta(&rows))
+        }
+        ("PUT" | "POST", "/actions/addToWatchlist" | "/actions/removeFromWatchlist") => {
+            let guid = format!("plex://movie/{}", param(query, "ratingKey")?);
+            list.retain(|g| *g != guid);
+            if path.ends_with("addToWatchlist") {
+                list.insert(0, guid);
+            }
+            Some(Reply(200, "application/json", Vec::new()))
+        }
+        ("GET", p) if is_state => {
+            let key = p.split('/').nth(3).unwrap_or_default();
+            let on = list.iter().any(|g| g.ends_with(&format!("/{key}")));
+            json(container(if on {
+                r#""UserState":[{"watchlistedAt":1700000000}]"#
+            } else {
+                r#""UserState":[{}]"#
+            }))
+        }
+        _ => Some(Reply(405, "text/plain", b"not a watchlist route".to_vec())),
+    }
 }
 
 // ---- plex.tv (live sign-in runs) ---------------------------------------------------------------------------------
@@ -287,6 +449,106 @@ pub(crate) fn account(method: &str, path: &str) -> Option<Reply> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_watchlist_adds_removes_lists_and_can_go_down() {
+        let _ = super::watchlist("POST", "/__plextv/reset", "");
+        let body = |r: crate::fixture_server::Reply| String::from_utf8(r.2).unwrap();
+        let list =
+            |g: &str| body(super::watchlist("GET", "/library/sections/watchlist/all", g).unwrap());
+        let seed = list("");
+        assert!(
+            seed.contains("Plex Drei")
+                && seed.contains("Nur bei Plex")
+                && seed.contains("Plex Zwei"),
+            "{seed}"
+        );
+        let k = super::guid_of(10);
+        let key = k.rsplit('/').next().unwrap().to_owned();
+        let state = |key: &str| {
+            body(
+                super::watchlist("GET", &format!("/library/metadata/{key}/userState"), "").unwrap(),
+            )
+        };
+        assert!(state(&key).contains("{}"), "{}", state(&key));
+        let add = super::watchlist(
+            "PUT",
+            "/actions/addToWatchlist",
+            &format!("ratingKey={key}"),
+        )
+        .unwrap();
+        assert_eq!(add.0, 200);
+        assert!(state(&key).contains("watchlistedAt"));
+        assert!(list("").starts_with(&format!("{{\"MediaContainer\":{{\"size\":4,\"totalSize\":4,\"offset\":0,\"Metadata\":[{{\"ratingKey\":\"{key}\"")));
+        super::watchlist(
+            "PUT",
+            "/actions/removeFromWatchlist",
+            &format!("ratingKey={key}"),
+        )
+        .unwrap();
+        assert!(state(&key).contains("{}"));
+        super::watchlist("POST", "/__plextv/down", "").unwrap();
+        for (m, p) in [
+            ("GET", "/library/sections/watchlist/all"),
+            ("PUT", "/actions/addToWatchlist"),
+        ] {
+            assert_eq!(super::watchlist(m, p, "ratingKey=x").unwrap().0, 503, "{p}");
+        }
+        assert!(super::watchlist("GET", "/library/sections/1/all", "").is_none());
+        super::watchlist("POST", "/__plextv/reset", "").unwrap();
+        assert_eq!(
+            super::watchlist("GET", "/library/sections/watchlist/all", "")
+                .unwrap()
+                .0,
+            200
+        );
+    }
+
+    #[test]
+    fn the_film_library_answers_the_merkliste_lookups() {
+        let g = super::guid_of(11).replace(':', "%3A").replace('/', "%2F");
+        let guid_ask = format!(
+            "guid={g}%2C{}",
+            super::guid_of(12).replace(':', "%3A").replace('/', "%2F")
+        );
+        let n = |q: &str| super::filtered_movies(q).len();
+        assert_eq!(n(""), 3);
+        assert_eq!(n(&guid_ask), 2);
+        assert_eq!(n("id=10%2C12"), 2);
+        assert_eq!(n("inProgress=1"), 1);
+        assert_eq!(n("unwatched=1"), 2);
+        assert_eq!(n(&format!("{guid_ask}&inProgress=1")), 1);
+    }
+
+    #[test]
+    fn a_batch_of_keys_answers_like_a_real_server_and_the_detail_year_is_the_list_year() {
+        // A real PMS answers `/library/metadata/12,10,11` (python-plexapi base.py/playlist.py join keys with commas).
+        let batch =
+            super::answer("/library/metadata/12,10,11", "").expect("a batch of keys is answered");
+        assert_eq!(batch.matches(r#""ratingKey":""#).count(), 3, "{batch}");
+        let pos = |t: &str| batch.find(t).unwrap_or(usize::MAX);
+        assert!(
+            pos("Plex Drei") < pos("Plex Eins") && pos("Plex Eins") < pos("Plex Zwei"),
+            "requested order: {batch}"
+        );
+        // Eins 2018, Zwei 2019, Drei 2020: the detail row says what the list row says.
+        for (k, year) in [(10, 2018), (11, 2019), (12, 2020)] {
+            let one = super::answer(&format!("/library/metadata/{k}"), "").unwrap();
+            assert!(
+                one.contains(&format!(r#""year":{year}"#))
+                    || one.contains(&format!(r#""year":"{year}""#)),
+                "{k}: {one}"
+            );
+            assert!(
+                !one.contains(r#""year":"2020""#) || year == 2020,
+                "{k}: {one}"
+            );
+        }
+        assert!(
+            super::answer("/library/metadata/99,98", "").is_none(),
+            "no known key: 404"
+        );
+    }
+
     #[test]
     fn the_sign_in_servers_point_at_the_fixture_itself() {
         let list = super::resources("http://127.0.0.1:4242");

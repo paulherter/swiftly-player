@@ -127,6 +127,8 @@ struct Tee {
     engine: Arc<MpvEngine>,
     buf: Mutex<FrameBuffer>,
     seen: Mutex<(Vec<i64>, bool)>,
+    /// Frames handed to the screen (a starved renderer hands over fewer in the same wall time).
+    frames: std::sync::atomic::AtomicU64,
 }
 
 impl LiveEngine for Tee {
@@ -151,6 +153,8 @@ impl LiveEngine for Tee {
     fn frame(&self, max_w: u32, max_h: u32, sink: &mut dyn FnMut(u32, u32, &[u8])) {
         let mut buf = self.buf.lock().unwrap();
         if self.engine.acquire_frame(max_w, max_h, &mut buf) == FrameStatus::New {
+            self.frames
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             sink(buf.width, buf.height, &buf.rgba);
         }
     }
@@ -224,10 +228,12 @@ fn play(cx: &Cx, file: &Path, external: Option<&Path>, secs: f64) -> Played {
         downloaded: false,
     };
     let engine = Arc::new(MpvEngine::new().expect("libmpv"));
+    let engine_clock = Arc::clone(&engine);
     let tee = Arc::new(Tee {
         engine: Arc::clone(&engine),
         buf: Mutex::new(FrameBuffer::default()),
         seen: Mutex::new((Vec::new(), false)),
+        frames: std::sync::atomic::AtomicU64::new(0),
     });
     let mut screen = PlayerScreen::live(
         env,
@@ -242,13 +248,28 @@ fn play(cx: &Cx, file: &Path, external: Option<&Path>, secs: f64) -> Played {
     );
     let (mut tracks, mut picked) = (0, false);
     let t0 = Instant::now();
-    while t0.elapsed().as_secs_f64() < secs {
+    let mut frames_at_pick = 0;
+    // `secs` is the least wall time; the picture is judged only once the media clock has passed 1.0 s and 5 frames came
+    // after the track was picked (a starved renderer needs longer, not a fixed window). The hang guard is the only bound.
+    let ready = |picked: bool, frames_at_pick: u64| {
+        picked
+            && engine_clock.clock_now().is_some_and(|c| c >= 1.0)
+            && tee.frames.load(std::sync::atomic::Ordering::Relaxed) >= frames_at_pick + 5
+    };
+    while t0.elapsed().as_secs_f64() < secs || !ready(picked, frames_at_pick) {
+        assert!(
+            t0.elapsed().as_secs_f64() < 150.0,
+            "hang guard: no picture within 150 s (picked {picked}, clock {:?}, frames {})",
+            engine_clock.clock_now(),
+            tee.frames.load(std::sync::atomic::Ordering::Relaxed)
+        );
         let now_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let _ = screen.frame(now_ms);
         let ids = tee.seen.lock().unwrap().0.clone();
         tracks = ids.len();
         if !ids.is_empty() && !picked {
             picked = true;
+            frames_at_pick = tee.frames.load(std::sync::atomic::Ordering::Relaxed);
             // The server's stream index: 2 is the embedded track, 5 the external file.
             screen.send_intent(
                 PlayerIntent::SelectSubtitle(if external.is_some() { 5 } else { 2 }),
@@ -287,12 +308,10 @@ fn keep(name: &str, img: &RgbaImage) {
 #[test]
 fn a_real_h264_file_shows_a_picture_and_its_subtitles() {
     if MpvEngine::new().is_err() {
-        eprintln!("no libmpv: skipped");
-        return;
+        swiftly_test_support::skip!("no libmpv: skipped");
     }
     let Some((mkv, srt)) = clip("a") else {
-        eprintln!("no ffmpeg: skipped");
-        return;
+        swiftly_test_support::skip!("no ffmpeg: skipped");
     };
     let cx = busy_cx();
     // Five plays in a row on the same page: every one must show its picture.

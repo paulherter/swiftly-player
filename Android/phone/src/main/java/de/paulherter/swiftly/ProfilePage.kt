@@ -63,6 +63,8 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
         // **Looks at the top, by state** (`LookProfileEntry`), as on iPhone: the current look for who
         // has one to choose, the teaser for everyone else, and the supporter's status below.
         // The account card first, the looks below it (iPhone 1.1: the account is the subject of the page).
+        // u7-1b: accounts the core could not read: the sentence once, a greyed row per server, a tap signs in again.
+        UnreadableAccountsRows(app, open)
         AccountCards(app, server, open)
         if (!app.isTv && (lookEntry != "none" || app.support.isSupporter)) {
             Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = Theme.cardGap),
@@ -312,6 +314,9 @@ fun PlaybackSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: (Desti
 @Composable
 fun PresentationPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -> Unit) {
     val e = app.settings
+    fun sheet(title: String, entries: List<Choice>, selected: String, select: (String) -> Unit) {
+        app.sheet.value = SheetRequest(title, entries, selected, select = select)
+    }
     SettingPage(translated("Darstellung"), back) {
         // Order of `PresentationView` (narrow): Startseite, Bibliotheken, Genres, Filme und Serien, Looks.
         SettingGroup(translated("Startseite")) {
@@ -349,8 +354,22 @@ fun PresentationPage(app: SwiftlyApplication, open: (Destination) -> Unit, back:
                 }
             }
             SeparatorLine()
-            ChoiceRow(Glyph.Shared, translated("Neuzugänge getrennt"), translated("Als eigene Reihen"),
-                      e.newAccessDisconnected) { e.newAccessDisconnected = it }
+            // New arrivals and "next episode": wording, picker and labels from the core rows (`StartRowsFromCore`).
+            val core = remember(e.newAccessDisconnected, e.nextUpRewatching, e.nextUpMaxDays) { StartRowsFromCore.of(app) }
+            core?.separate?.let { row ->
+                SeparatorLine()
+                ChoiceRow(Glyph.Shared, row.title, row.under, core.on(row)) { e.newAccessDisconnected = it }
+            }
+            core?.rewatch?.let { row ->
+                SeparatorLine()
+                ChoiceRow(Glyph.Rewind, row.title, row.under, core.on(row)) { e.nextUpRewatching = it }
+            }
+            core?.picker(core.maxDays)?.let { p ->
+                SeparatorLine()
+                ValueRow(Glyph.FastForward, p.title, value = p.value) {
+                    sheet(p.title, p.entries, p.selected) { e.nextUpMaxDays = it.toInt() }
+                }
+            }
         }
         Footer(translated("Zum Umsortieren an den Griffen rechts ziehen."))
 

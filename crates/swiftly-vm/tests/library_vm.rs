@@ -404,6 +404,33 @@ fn a_failed_toggle_changes_nothing_and_says_why() {
 }
 
 #[test]
+fn a_refused_merken_keeps_the_core_favourite_state_and_says_why() {
+    let net = Script::new(|r| {
+        if r.url.path().contains("UserFavoriteItems") {
+            return None;
+        }
+        if !r.url.path().ends_with("/Items") {
+            return Some("{}".into());
+        }
+        let mut m = movie(0);
+        m["UserData"] = serde_json::json!({"Played": false, "IsFavorite": true});
+        Some(list(&[m, movie(1)], 2))
+    });
+    let vm = vm(&net, &Arc::new(MemoryKeyValue::new()), spec(None, None));
+    vm.send(LibraryIntent::Load);
+    wait_for("ready", || ready(&vm));
+    assert!(vm.favourite("m0"), "the server says it is a favourite");
+    assert!(!vm.favourite("m1"));
+    vm.send(LibraryIntent::SetWatchlist {
+        id: "m1".into(),
+        on: true,
+    });
+    wait_for("error", || vm.status().toggle_error.is_some());
+    assert!(!vm.favourite("m1"), "refused: the menu still offers Merken");
+    assert!(vm.favourite("m0"));
+}
+
+#[test]
 fn all_across_libraries_shows_each_work_once() {
     // Two libraries share the work "Titel 2" (same Tmdb id, different item ids).
     let net = Script::new(|r| {

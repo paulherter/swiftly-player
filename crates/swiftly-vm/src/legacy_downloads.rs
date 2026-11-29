@@ -108,7 +108,7 @@ pub fn download_may_load(wlan: bool, only_over_wlan: bool) -> bool {
 }
 
 pub fn download_error_text(status: i64, locale: Locale) -> String {
-    swiftly_l10n::error_text::readable_error(
+    swiftly_l10n::error_text::page_error(
         &Translator::new(locale),
         &ErrorKind::Http {
             status: u16::try_from(status).unwrap_or(0),
@@ -180,6 +180,47 @@ pub fn download_next_episode(list: &str, locale: Locale) -> String {
         return "{}".into();
     };
     json!({"id": p.id, "knopftext": TitleText::new(locale).series_button(Some(&p.as_item()), false)}).to_string()
+}
+
+/// The ids of the downloads in play order by the core episode rule, as a JSON array.
+pub fn download_episode_order(list: &str) -> String {
+    let all = items(list);
+    let ids: Vec<&str> = DownloadRules::episode_order(&all)
+        .iter()
+        .map(|e| e.id.as_str())
+        .collect();
+    json!(ids).to_string()
+}
+
+/// The id of the downloaded episode after `id` (core rule `DownloadRules::episode_post`), or "" when none follows.
+pub fn download_episode_post(id: &str, list: &str) -> String {
+    let all = items(list);
+    DownloadRules::episode_post(id, &all)
+        .map(|e| e.id.clone())
+        .unwrap_or_default()
+}
+
+/// The id of the episode after the download `item` (a one-entry list) among the server's `listed`
+/// `(id, season, number)` episodes (core rule `DownloadRules::following_episode`), or "" after the last one.
+pub fn download_following_episode(
+    item: &str,
+    listed: &[(String, Option<i64>, Option<i64>)],
+) -> String {
+    let Some(current) = items(item).into_iter().next() else {
+        return String::new();
+    };
+    let episodes: Vec<swiftly_model::Item> = listed
+        .iter()
+        .map(|(id, season, number)| swiftly_model::Item {
+            id: id.clone(),
+            parent_index_number: *season,
+            index_number: *number,
+            ..swiftly_model::Item::default()
+        })
+        .collect();
+    DownloadRules::following_episode(&current, &episodes)
+        .map(|e| e.id.clone())
+        .unwrap_or_default()
 }
 
 pub fn download_button_show(rights: &str, function_on: bool) -> bool {

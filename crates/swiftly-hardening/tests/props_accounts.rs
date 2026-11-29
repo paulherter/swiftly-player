@@ -79,6 +79,9 @@ impl MBundle {
 struct Model {
     bundles: [Option<MBundle>; 3],
     kind: ServerKind,
+    /// A kind whose last account a revoked answer signed out stays listed as "Neu anmelden nötig" (u7-5b): the
+    /// store keeps a marker for it and the pointer, until an account of that kind is added again.
+    revoked: [bool; 3],
 }
 
 impl Model {
@@ -96,6 +99,11 @@ impl Model {
 
     fn is_empty(&self) -> bool {
         self.first_kind().is_none()
+    }
+
+    /// The stored pointer stays while a kind waits for a new sign-in.
+    fn keeps_pointer(&self) -> bool {
+        !self.is_empty() || self.revoked.iter().any(|r| *r)
     }
 
     fn add(&mut self, acc: Account) -> (bool, bool) {
@@ -125,6 +133,7 @@ impl Model {
             }
         }
         self.kind = kind;
+        self.revoked[slot(kind)] = false;
         (was_switch, new_server)
     }
 
@@ -299,7 +308,7 @@ fn check_store(step: usize, tail: &str, store: &MemorySecretStore, m: &Model, al
     }
     assert_eq!(
         store.get(POINTER_KEY).is_some(),
-        !m.is_empty(),
+        m.keeps_pointer(),
         "step {step}: pointer; tail: {tail}"
     );
     let back = load_bundles(store);
@@ -322,6 +331,7 @@ fn case(seed: u64) {
     let mut model = Model {
         bundles: [None, None, None],
         kind: ServerKind::Jellyfin,
+        revoked: [false; 3],
     };
     let mut all = ServerBundles::default();
     let store = MemorySecretStore::new();
@@ -422,6 +432,9 @@ fn case(seed: u64) {
                         "step {step}: dropped name; tail: {tail}"
                     );
                     model.remove(kind, &key);
+                    if model.bundles[slot(kind)].is_none() {
+                        model.revoked[slot(kind)] = true;
+                    }
                     let now = model.bundles[slot(model.kind)]
                         .as_ref()
                         .map(|b| &b.accounts[b.find(&b.active).unwrap()]);
@@ -560,7 +573,8 @@ fn case(seed: u64) {
     }
     assert!(all.is_empty(), "drain left accounts");
     save_bundles(&store, &all);
-    for name in ["konten", "konten.emby", "konten.plex", POINTER_KEY] {
+    // The accounts are gone; only the "Neu anmelden nötig" markers and the pointer stay.
+    for name in ["konten", "konten.emby", "konten.plex"] {
         assert!(
             store.get(name).is_none(),
             "drain left `{name}` in the store"

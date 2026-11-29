@@ -5,7 +5,6 @@ import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNull
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
@@ -16,6 +15,8 @@ import javax.crypto.spec.SecretKeySpec
  * `SWIFTLY_FIXTURE_URL` (cargo xtask fixture-server --port 8099) and `SWIFTLY_GOLDEN_DIR`; skipped without them.
  */
 class LegacyHomeParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -34,9 +35,9 @@ class LegacyHomeParityTest {
         val core = Core(AndroidPlatform("Golden", null) {}, AndroidSecretStore(Mem, GcmSealer { SecretKeySpec(ByteArray(32), "AES") }),
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val account = AccountRef(url!!, "u1", "fixture-token", ServerKind.JELLYFIN, "golden-device")
-        val new = core.legacyHome(account, "en", disconnected, stored, hidden, film, series, genres, chips, libs)
+        val new = core.legacyHome(account, "en", disconnected, stored, hidden, film, series, genres, chips, libs, false, null, listOf())
         File("/tmp/andscr-new-$name.json").writeText(new)
-        assertNull(name, JsonParity.diff(File(golden!!, "$name.json").readText(), new))
+        assertNull(name, JsonParity.diffHomeEpisodeTilesShowTheSeriesPoster(File(golden!!, "$name.json").readText(), new, "s1"))
     }
 
     @Test fun homeDefault() = check("home-default")

@@ -27,4 +27,6 @@ pub use geometry::{CORNER_REACH, Color, Corners, Fill, LinearGradient, Rect};
 pub use image::RgbaImage;
 pub use software::{SoftwareRenderer, Sources, VideoBase};
 pub use video_layer::VideoFit;
-pub use wgpu_renderer::{GpuContext, RenderError, WgpuRenderer, gpu_video_requested, vulkan_first};
+pub use wgpu_renderer::{
+    GpuContext, RenderError, WgpuRenderer, gpu_video_requested, upload_totals, vulkan_first,
+};

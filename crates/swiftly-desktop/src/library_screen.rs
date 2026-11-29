@@ -14,7 +14,7 @@ use std::sync::Arc;
 use swiftly_design::tokens::touch;
 use swiftly_design::tokens_generated::color;
 use swiftly_design::tokens_generated::desktop as dsk;
-use swiftly_layout::{Align, Alignment, Axis};
+use swiftly_layout::{Align, Alignment, Axis, Size};
 use swiftly_library::library_filter::Sorting;
 use swiftly_library::{
     FilterChoice, LibraryFilter, MemoryKeyValue, RememberGenre, SheetLine, ShelfSource, SortingExt,
@@ -37,8 +37,8 @@ thread_local! {
 
 /// Width of the letter strip (`AlphabetRail.width`).
 const RAIL_WIDTH: f32 = 22.0;
-/// Strips only appear for long lists (`LibraryView.shownAlphabet`).
-const RAIL_MIN_TITLES: usize = 40;
+/// How far left of the drawn strip a pointer still hits it (the strip itself stays the iOS size).
+const RAIL_HIT_SLOP: f32 = 8.0;
 
 /// The sort orders in the menu (`Sorting.allCases`) and their labels.
 pub const SORTINGS: [(Sorting, &str); 4] = [
@@ -142,7 +142,8 @@ struct Parts {
     grid: Arc<GridPart>,
     bar: Bar,
     open: Open,
-    favourites: Vec<String>,
+    /// What this screen toggled itself, per title (`true`: on the Merkliste); until a fresh grid arrives.
+    favourites: Vec<(String, bool)>,
     /// The kind the Merkliste shows.
     kind: RememberGenre,
     mcx: TCx,
@@ -181,6 +182,37 @@ fn label<T: PartialEq + Copy>(all: &[(T, &'static str)], v: T) -> &'static str {
     all.iter()
         .find(|(x, _)| *x == v)
         .map_or("", |(_, l)| swiftly_l10n::tr(l))
+}
+
+/// `HintStrip`: a capsule 34 high on `raised` with a 1 px `margin` border, read out as a status line.
+fn notice_strip(cx: &Cx, text: &str) -> Node {
+    crate::detail_screen::txt(
+        cx,
+        text,
+        swiftly_design::TextStyle {
+            size: 15.0,
+            weight: 400,
+            tracking: 0.0,
+            uppercase: false,
+        },
+        color::TEXT_PRIMARY,
+        Some(1),
+    )
+    .padding(ins(0.0, 14.0, 0.0, 14.0))
+    .frame(None, Some(34.0), Alignment::CENTER)
+    .background(
+        Node::rect(color(color::SURFACE_RAISED), 17.0).paint(swiftly_ui::Paint::Stroke {
+            color: color(color::SURFACE_FOCUS),
+            width: 1.0,
+            radius: 17.0,
+        }),
+        Alignment::CENTER,
+    )
+    .a11y_label(swiftly_ui::a11y::Role::Status, text)
+    .key("notice")
+    .on_tap(Action::from("notice"))
+    .appear_from(0.97, 0.0)
+    .exit_to(0.97, 0.0)
 }
 
 fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
@@ -293,43 +325,44 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
         Alignment::TOP_LEADING,
     );
     col.push(controls);
+    // A failed Merken or a failed refresh of this list: the old list stays, a strip under the pills says why
+    // (`HintStrip` of the title page; the screen withdraws it after 3 s through `dismiss_toggle_error`).
+    if let Some(text) = &p.status.toggle_error {
+        col.push(notice_strip(cx, text).padding(ins(0.0, m.edge, 8.0, m.edge)));
+    }
     // tv: the grid starts `capsuleRailPadding` (48) under the 56 high chip row.
     let grid_pad = ins(if tv { 48.0 } else { 22.0 }, m.edge, 0.0, m.edge);
     match (p.status.status, p.grid.tiles.is_empty()) {
         _ if cards => {
             // Collections and playlists in the same grid with the same tile; the count line stands where the year does.
-            let rows: Vec<Node> = p
-                .cards
-                .chunks(g.columns)
-                .enumerate()
-                .map(|(r, chunk)| {
-                    let cells = chunk
-                        .iter()
-                        .enumerate()
-                        .map(|(c, t)| {
-                            let key = format!("c:{}", r * g.columns + c);
-                            let mosaic = p.mosaics.get(&t.id).map(Vec::as_slice);
-                            browse::grid_tile_with(cx, &ctx.icons, &m, &ctx.art, t, &g, &key, mosaic)
-                        })
-                        .collect();
-                    Node::hstack(Align::Start, Some(g.gap), cells)
-                })
-                .collect();
-            col.push(Node::vstack(Align::Start, Some(m.row_gap), rows).padding(grid_pad).reveal_as("lib.grid"));
+            let (cx2, icons2, art2, m2, g2) = (cx.clone(), ctx.icons.clone(), ctx.art.clone(), m, g);
+            let (cards, mosaics) = (Arc::new(p.cards.clone()), Arc::clone(&p.mosaics));
+            let row = Size::new(
+                g.columns as f32 * g.w + (g.columns - 1) as f32 * g.gap,
+                g.h + 8.0 + browse::text_height(cx, &m),
+            );
+            let rows = browse::lazy_rows(m.form != Form::Tv, cards.len(), g.columns, g.gap, m.row_gap, row, move |i| {
+                let t = &cards[i];
+                let mosaic = mosaics.get(&t.id).map(Vec::as_slice);
+                browse::grid_tile_with(&cx2, &icons2, &m2, &art2, t, &g2, &format!("c:{i}"), mosaic)
+            });
+            col.push(rows.padding(grid_pad).reveal_as("lib.grid"));
         }
         (LibraryStatus::Loading, _) => col.push(browse::grid_placeholder(&m, &g, 2).padding(grid_pad).reveal_as("lib.loading")),
-        (LibraryStatus::Offline, true) => col.push(empty_state(
-            cx,
-            &ctx.icons,
-            "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
-            &swiftly_l10n::t_args(
+        (LibraryStatus::Offline, true) => {
+            let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
                 "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                &[crate::desk::card().server_name().to_owned().into()],
-            ),
-            swiftly_l10n::tr("Erneut versuchen"),
-        )
-        .padding(ins(80.0, 0.0, 0.0, 0.0))),
+            ));
+            col.push(empty_state(
+                cx,
+                &ctx.icons,
+                "hard-drive-x",
+                &title,
+                &text,
+                swiftly_l10n::tr("Erneut versuchen"),
+            )
+            .padding(ins(80.0, 0.0, 0.0, 0.0)))
+        }
         // The Merkliste page itself: its filter is the page, so "pick another filter" would make no sense here.
         (_, true) if watch => col.push(
             empty_state(
@@ -364,20 +397,62 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
             );
         }
         _ => {
-            let tiles = &p.grid.tiles;
-            let rows: Vec<Node> = tiles
-                .chunks(g.columns)
-                .enumerate()
-                .map(|(r, chunk)| {
-                    let cells = chunk
+            // Rows are built when they come near the window: a tile asks for its picture when it is built, so a grid
+            // that builds every loaded tile asks for hundreds of pictures and the page holds only a screenful.
+            let (cx2, icons2, art2, grid2, m2, g2) = (
+                cx.clone(),
+                ctx.icons.clone(),
+                ctx.art.clone(),
+                Arc::clone(&p.grid),
+                m,
+                g,
+            );
+            let row_count = p.grid.tiles.len().div_ceil(g.columns);
+            let row = Size::new(
+                g.columns as f32 * g.w + (g.columns - 1) as f32 * g.gap,
+                g.h + 8.0 + browse::text_height(cx, &m),
+            );
+            let rows = Node::lazy_stack(
+                Axis::Vertical,
+                m.row_gap,
+                row_count,
+                row,
+                0.0,
+                0.0,
+                move |r| {
+                    let cells = grid2
+                        .tiles
                         .iter()
                         .enumerate()
-                        .map(|(c, t)| browse::grid_tile(cx, &ctx.icons, &m, &ctx.art, t, &g, &format!("t:{}", r * g.columns + c)))
+                        .skip(r * g2.columns)
+                        .take(g2.columns)
+                        .map(|(i, t)| {
+                            browse::grid_tile(&cx2, &icons2, &m2, &art2, t, &g2, &format!("t:{i}"))
+                        })
                         .collect();
-                    Node::hstack(Align::Start, Some(g.gap), cells)
-                })
-                .collect();
-            col.push(Node::vstack(Align::Start, Some(m.row_gap), rows).padding(grid_pad));
+                    Node::hstack(Align::Start, Some(g2.gap), cells)
+                },
+            );
+            // The TV grid keeps its focus headroom per row, so its rows stay as they are.
+            if m.form == Form::Tv {
+                let eager: Vec<Node> = p
+                    .grid
+                    .tiles
+                    .chunks(g.columns)
+                    .enumerate()
+                    .map(|(r, chunk)| {
+                        let cells = chunk
+                            .iter()
+                            .enumerate()
+                            .map(|(c, t)| browse::grid_tile(cx, &ctx.icons, &m, &ctx.art, t, &g, &format!("t:{}", r * g.columns + c)))
+                            .collect();
+                        Node::hstack(Align::Start, Some(g.gap), cells)
+                    })
+                    .collect();
+                col.push(Node::vstack(Align::Start, Some(m.row_gap), eager).padding(grid_pad));
+            } else {
+                col.push(rows.padding(grid_pad));
+            }
             if p.status.load_more_failed {
                 col.push(
                     crate::home::text(cx, swiftly_l10n::tr("Erneut versuchen"), swiftly_design::TextStyle { size: 15.0, weight: 500, tracking: 0.0, uppercase: false }, crate::look_glow::accent(), Some(1), swiftly_text::Align::Center)
@@ -564,7 +639,7 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx) -> Node {
         Open::Menu(id) => {
             let tile = p.grid.tiles.iter().find(|t| &t.id == id);
             let mut mcx = p.mcx.clone();
-            mcx.favourite = p.favourites.contains(id);
+            mcx.favourite = is_remembered(&p.favourites, tile, id);
             Some(browse::sheet(
                 cx,
                 &ctx.icons,
@@ -681,7 +756,7 @@ pub struct LibraryScreen {
     filter_seen: u64,
     tab: usize,
     open: Open,
-    favourites: Vec<String>,
+    favourites: Vec<(String, bool)>,
     load: LoadSpec,
     opened: Vec<String>,
     index: Option<(u64, Sorting, Rc<AlphabetIndex>)>,
@@ -689,12 +764,16 @@ pub struct LibraryScreen {
     touched: Option<String>,
     held: Option<(String, f64)>,
     pending: Option<String>,
+    /// The largest scroll offset seen while a jump waited for the picture to catch up with the loaded pages.
+    jump_max: Option<f64>,
     top_key: Option<String>,
     /// What the scroll position belongs to (choice, sorting, filter); a change scrolls to the top.
     ident: String,
     returned: bool,
     first_frame: Option<f64>,
     now: f64,
+    /// Since when `toggle_error` has been on screen (the strip withdraws after 3 s).
+    notice_since: Option<f64>,
     refreshes: u32,
     /// Quiet retries while the server does not answer, and the wait for the libraries of the account.
     recovery: Recovery,
@@ -825,18 +904,20 @@ impl LibraryScreen {
             filter_seen: 0,
             tab,
             open: Open::None,
-            favourites: Vec::new(),
             load: LoadSpec::demo(""),
             opened: Vec::new(),
+            favourites: Vec::new(),
             index: None,
             touched: None,
             held: None,
             pending: None,
+            jump_max: None,
             top_key: None,
             ident: String::new(),
             returned: false,
             first_frame: None,
             now: 0.0,
+            notice_since: None,
             refreshes: 0,
             recovery: Recovery::default(),
             auto_retries: 0,
@@ -893,6 +974,7 @@ impl LibraryScreen {
             ));
         let card = |i: usize, name: &str, line: &str| Tile {
             id: format!("card-{i}"),
+            row_key: format!("card-{i}"),
             title: name.into(),
             subtitle: Some(line.into()),
             progress: None,
@@ -1031,6 +1113,7 @@ impl LibraryScreen {
     /// Asks for the first title under a strip entry; scrolls there (animated) once loaded, loading pages on the way.
     pub fn jump_to(&mut self, key: &str) {
         self.pending = Some(key.to_owned());
+        self.jump_max = None;
         self.try_jump();
     }
     /// Forgets nothing: stores the scroll offset for the next visit (`onDisappear`).
@@ -1074,8 +1157,8 @@ impl LibraryScreen {
         let (_, top, height) = rail_box(&env, &m)?;
         let (_, _, index) = self.index.as_ref()?;
         if self.vm.list().is_some_and(|l| l.cards)
-            || index.count < RAIL_MIN_TITLES
-            || !index.is_useful()
+            || !index.is_shown()
+            || !crate::live::alphabet_shown()
             || height < 28.0
         {
             return None;
@@ -1102,6 +1185,10 @@ impl LibraryScreen {
     }
 
     /// Scrolls to the title a pending strip jump asks for, or loads the next page and waits (`jumpTarget`).
+    ///
+    /// The jump stays pending until the scroll view can reach the row: the content of the last picture may still be
+    /// shorter than the pages loaded since (a clamped scroll would land on the wrong rows and never be repeated). A
+    /// target the content really cannot reach (the last rows) is held at the end once the content stopped growing.
     fn try_jump(&mut self) {
         let Some(key) = self.pending.clone() else {
             return;
@@ -1112,15 +1199,26 @@ impl LibraryScreen {
         let loaded = self.vm.grid().tiles.len();
         if let Some(i) = self.vm.jump_target(&key, &index).filter(|i| *i < loaded) {
             let (m, g, row_h, grid_top) = self.geometry();
-            let y = f64::from(grid_top + (i / g.columns) as f32 * row_h - (m.top - 8.0));
-            let now = self.now;
-            self.ui
-                .scroll_first_to(Axis::Vertical, y.max(0.0), true, now);
-            self.pending = None;
+            // The row's top just under the header (iOS: the tile's top at the top of the scroll view).
+            let y = f64::from(grid_top + (i / g.columns) as f32 * row_h - m.top).max(0.0);
+            let max = self.ui.scroll_of("lib-scroll").map(|(_, max, _)| max);
+            let reachable = max.is_some_and(|mx| y <= mx + 0.5);
+            let settled = max.is_some() && max == self.jump_max;
+            if reachable || settled {
+                let now = self.now;
+                self.ui.scroll_first_to(Axis::Vertical, y, true, now);
+                self.pending = None;
+                self.jump_max = None;
+            } else {
+                // The picture has to catch up with the loaded pages first; look again with the next frame.
+                self.jump_max = max;
+            }
         } else if self.vm.status().more_available && !self.vm.status().loading_more {
+            self.jump_max = None;
             self.vm.send(LibraryIntent::LoadMore);
         } else if !self.vm.status().more_available {
             self.pending = None;
+            self.jump_max = None;
         }
     }
 
@@ -1254,9 +1352,12 @@ impl LibraryScreen {
                     if let Some(t) = grid
                         .tiles
                         .iter()
-                        .find(|t| a == Action::from(format!("menu:{}", t.id).as_str()))
+                        .find(|t| a == Action::from(format!("menu:{}", t.row_key).as_str()))
                     {
-                        let mcx = tile_menu::rail_cx(false, self.favourites.contains(&t.id));
+                        let mcx = tile_menu::rail_cx(
+                            false,
+                            is_remembered(&self.favourites, Some(t), &t.id),
+                        );
                         let entries = tile_menu::entries(Form::Desktop, &mcx, Some(t));
                         if !entries.is_empty() {
                             self.open = Open::Menu(t.id.clone());
@@ -1276,7 +1377,7 @@ impl LibraryScreen {
                     if let Some(t) = grid
                         .tiles
                         .iter()
-                        .find(|t| a == Action::from(format!("menu:{}", t.id).as_str()))
+                        .find(|t| a == Action::from(format!("menu:{}", t.row_key).as_str()))
                     {
                         self.open = Open::Menu(t.id.clone());
                     }
@@ -1385,6 +1486,11 @@ impl LibraryScreen {
             self.open = Open::None;
             return;
         }
+        if is("notice") {
+            self.notice_since = None;
+            self.vm.dismiss_toggle_error();
+            return;
+        }
         let desktop = Form::of(self.ui.env().idiom) == Form::Desktop;
         if desktop && (is("lib.filter") || is("lib.sort") || is("lib.kind") || is("lib.title")) {
             let (open, which) = if is("lib.filter") {
@@ -1464,7 +1570,8 @@ impl LibraryScreen {
         }
         if let Open::Menu(id) = self.open.clone() {
             let tile = self.vm.grid().tiles.iter().find(|t| t.id == id).cloned();
-            let mcx = tile_menu::rail_cx(false, self.favourites.contains(&id));
+            let mcx =
+                tile_menu::rail_cx(false, is_remembered(&self.favourites, tile.as_ref(), &id));
             self.vm.set_menu_context(mcx.host.clone());
             for (i, e) in tile_menu::entries(Form::of(self.ui.env().idiom), &mcx, tile.as_ref())
                 .into_iter()
@@ -1495,12 +1602,9 @@ impl LibraryScreen {
                         crate::desk::note_list_change();
                     }
                     Entry::Remember => {
-                        let on = !self.favourites.contains(&id);
-                        if on {
-                            self.favourites.push(id.clone());
-                        } else {
-                            self.favourites.retain(|f| f != &id);
-                        }
+                        let on = !is_remembered(&self.favourites, tile.as_ref(), &id);
+                        self.favourites.retain(|(f, _)| f != &id);
+                        self.favourites.push((id.clone(), on));
                         self.vm
                             .send(LibraryIntent::SetWatchlist { id: id.clone(), on });
                         crate::desk::note_list_change();
@@ -1548,7 +1652,7 @@ impl LibraryScreen {
             }
         }
         for t in self.vm.grid().tiles.iter().chain(self.vm.cards().iter()) {
-            if is(&format!("tile:{}", t.id)) {
+            if is(&format!("tile:{}", t.row_key)) {
                 self.opened.push(t.id.clone());
             }
         }
@@ -1562,8 +1666,9 @@ impl LibraryScreen {
         let (Some((rx, _, _)), Some(r)) = (rail_box(&env, &m), self.rail_part()) else {
             return false;
         };
-        let inside = x >= rx
-            && x <= rx + RAIL_WIDTH
+        // The strip is drawn 22 wide; the hit target reaches from a little left of it to the window edge.
+        let inside = x >= rx - RAIL_HIT_SLOP
+            && x <= env.size.w
             && y >= r.top
             && y <= r.top + r.height
             && self.open == Open::None;
@@ -1643,7 +1748,7 @@ impl LibraryScreen {
             return false;
         }
         let tile = self.vm.grid().tiles.iter().find(|t| t.id == id).cloned();
-        let mcx = tile_menu::rail_cx(false, self.favourites.contains(&id));
+        let mcx = tile_menu::rail_cx(false, is_remembered(&self.favourites, tile.as_ref(), &id));
         let entries = tile_menu::entries(Form::of(self.ui.env().idiom), &mcx, tile.as_ref());
         let Some(i) = entries.iter().position(|e| e == entry) else {
             return false;
@@ -1767,6 +1872,25 @@ impl LibraryScreen {
         self.now = now;
         self.hub.frame(now);
         self.recover(now);
+        if self.vm.status().toggle_error.is_some() {
+            let since = *self.notice_since.get_or_insert(now);
+            if now - since >= 3000.0 {
+                self.notice_since = None;
+                self.vm.dismiss_toggle_error();
+            }
+        } else {
+            self.notice_since = None;
+        }
+        if !self.favourites.is_empty() {
+            // A toggle this screen made is settled once the tile carries the same heart: from then on the tile speaks.
+            let grid = self.vm.grid();
+            self.favourites.retain(|(id, on)| {
+                grid.tiles
+                    .iter()
+                    .find(|t| &t.id == id)
+                    .is_some_and(|t| t.badges.contains(&swiftly_vm::Badge::Favorite) != *on)
+            });
+        }
         if let Some(rx) = &self.mosaic_rx {
             let mut all = (*self.mosaics).clone();
             let before = all.len();
@@ -1806,7 +1930,10 @@ impl LibraryScreen {
 
     /// Another frame is wanted.
     pub fn wants_frame(&self) -> bool {
-        self.hub.busy() || self.ui.needs_frame()
+        self.hub.busy()
+            || self.ui.needs_frame()
+            || self.pending.is_some()
+            || self.notice_since.is_some()
     }
     /// The services the renderers read.
     pub fn cx(&self) -> &Cx {
@@ -2162,4 +2289,13 @@ mod tests {
         assert_eq!(heads, ["Erscheinungsjahr", "Sprache"]);
         assert_eq!(s.filter.title, "Filtern");
     }
+}
+
+/// Whether the tile menu offers "Nicht mehr merken": what this screen just toggled, else the heart the core put on the
+/// tile (the Merkliste carries it on every title; a library list on the titles it knows).
+fn is_remembered(over: &[(String, bool)], tile: Option<&swiftly_vm::Tile>, id: &str) -> bool {
+    over.iter().rev().find(|(i, _)| i == id).map_or_else(
+        || tile.is_some_and(|t| t.badges.contains(&swiftly_vm::Badge::Favorite)),
+        |(_, on)| *on,
+    )
 }

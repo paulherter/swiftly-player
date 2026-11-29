@@ -98,7 +98,7 @@ struct WhatsNewErrorTextParityTests {
 
     /// The language the old `translated(...)` resolves for this process.
     private static var oldLanguage: String {
-        Bundle.main.preferredLocalizations.first.map { String($0.prefix(2)) } ?? "en"
+        DetailParityTests.language
     }
 
     private static let codes: [Int] = [

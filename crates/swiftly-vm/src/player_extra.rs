@@ -86,6 +86,9 @@ pub const ORIGINAL_QUALITY_HINT: &str = "Läuft in Originalqualität. Der Server
 /// Hint when the plan of the next episode could not be fetched; the old title is back (catalog key of the old apps).
 pub const SWITCH_FAILED_HINT: &str = "Nächste Folge konnte nicht geladen werden.";
 
+/// The line when the chain of automatic episodes stopped: nobody pressed anything for a few episodes.
+pub const STILL_WATCHING_HINT: &str = "Schaust du noch?";
+
 /// Hint when the plan of the same title (quality or subtitle choice) could not be fetched; the old stream is back.
 pub const RELOAD_FAILED_HINT: &str = "Die Folge konnte nicht geladen werden.";
 

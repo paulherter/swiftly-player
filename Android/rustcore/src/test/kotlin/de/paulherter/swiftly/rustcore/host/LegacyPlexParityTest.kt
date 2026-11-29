@@ -5,7 +5,6 @@ import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
@@ -15,6 +14,8 @@ import javax.crypto.spec.SecretKeySpec
  * Plex side of `cargo xtask fixture-server`. Every difference is listed, not only the first.
  */
 class LegacyPlexParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -31,25 +32,25 @@ class LegacyPlexParityTest {
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val a = AccountRef(url!!, "pu1", "plex-token", ServerKind.PLEX, "golden-device")
         val failures = ArrayList<String>()
-        suspend fun same(name: String, call: suspend () -> String) {
+        suspend fun same(name: String, yieldsTo: String? = null, call: suspend () -> String) {
             val new = runCatching { call() }.getOrElse { "ERROR: ${it.message}" }
             File("/tmp/andscr-new-$name.json").writeText(new)
             val old = File(golden!!, "$name.json").readText()
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) {
-                if (new.trimStart().startsWith("{") || new.trimStart().startsWith("[")) JsonParity.diff(old, new) else "new is not JSON: ${new.take(120)}"
+                if (new.trimStart().startsWith("{") || new.trimStart().startsWith("[")) (if (yieldsTo != null) JsonParity.diffContinueYieldsToNextUp(old, new, yieldsTo) else JsonParity.diff(old, new)) else "new is not JSON: ${new.take(120)}"
             } else if (old == new) null else "text old '${old.take(80)}' new '${new.take(80)}'"
             if (diff != null) failures += "$name: $diff"
         }
-        same("plex-home-default") { core.legacyHome(a, "en", false, listOf(), listOf(), "", "", listOf(), false, "") }
-        same("plex-home-genres") { core.legacyHome(a, "en", false, listOf(), listOf(), "", "", listOf("Drama"), false,
-            """[{"id":"1","name":"Filme","sammlung":false},{"id":"2","name":"Serien","sammlung":false}]""") }
+        same("plex-home-default", yieldsTo = "31") { core.legacyHome(a, "en", false, listOf(), listOf(), "", "", listOf(), false, "", false, null, listOf()) }
+        same("plex-home-genres", yieldsTo = "31") { core.legacyHome(a, "en", false, listOf(), listOf(), "", "", listOf("Drama"), false,
+            """[{"id":"1","name":"Filme","sammlung":false},{"id":"2","name":"Serien","sammlung":false}]""", false, null, listOf()) }
         same("plex-library-movies") { core.legacyLibraryPage(a, "en", "1", "movies", "name", "alle", 0, 50) }
         same("plex-library-shows") { core.legacyLibraryPage(a, "en", "2", "tvshows", "name", "alle", 0, 50) }
         same("plex-library-unwatched") { core.legacyLibraryPage(a, "en", "1", "movies", "erscheinung", "ungesehen", 0, 50) }
         same("plex-genres") { core.legacyGenres(a, "en") }
         same("plex-genre-drama") { core.legacyGenre(a, "en", "Drama") }
         same("plex-watchlist") { core.legacyWatchlist(a, "en", "", "neueste", 0, 20) }
-        same("plex-search") { core.legacySearch(a, "en", "Plex") }
+        same("plex-search") { core.legacySearch(a, "en", "Plex", listOf()) }
         assertEquals(failures.joinToString("\n"), 0, failures.size)
     }
 
@@ -60,12 +61,12 @@ class LegacyPlexParityTest {
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val d = core.legacyPlexDetail(AccountRef(url!!, "pu1", "plex-token", ServerKind.PLEX, "golden-device"), "en")
         val failures = ArrayList<String>()
-        suspend fun same(name: String, call: suspend () -> String) {
+        suspend fun same(name: String, yieldsTo: String? = null, call: suspend () -> String) {
             val new = runCatching { call() }.getOrElse { "ERROR: ${it.message}" }
             File("/tmp/andscr-new-$name.json").writeText(new)
             val old = File(golden!!, "$name.json").readText()
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) {
-                if (new.trimStart().startsWith("{") || new.trimStart().startsWith("[")) JsonParity.diff(old, new) else "new is not JSON: ${new.take(120)}"
+                if (new.trimStart().startsWith("{") || new.trimStart().startsWith("[")) (if (yieldsTo != null) JsonParity.diffContinueYieldsToNextUp(old, new, yieldsTo) else JsonParity.diff(old, new)) else "new is not JSON: ${new.take(120)}"
             } else if (old == new) null else "text old '${old.take(80)}' new '${new.take(80)}'"
             if (diff != null) failures += "$name: $diff"
         }

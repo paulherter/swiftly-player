@@ -5,12 +5,16 @@ import android.content.SharedPreferences
 import de.paulherter.swiftly.rustcore.KeyValueStore
 import de.paulherter.swiftly.rustcore.LanguageNames
 import de.paulherter.swiftly.rustcore.Platform
+import de.paulherter.swiftly.rustcore.SecretException
 import de.paulherter.swiftly.rustcore.SecretStore
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/** The vault could not give a secret out; the secret may well exist. */
+class SecretUnreadable(cause: Throwable) : Exception(cause.message ?: cause.javaClass.simpleName, cause)
 
 /** Plain string storage under the host stores: `SharedPreferences` on a device, a map in tests. */
 interface StringPrefs {
@@ -40,12 +44,19 @@ class GcmSealer(private val key: () -> SecretKey) {
         return java.util.Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(clear.toByteArray(Charsets.UTF_8)))
     }
 
-    fun open(sealed: String): String? = runCatching {
+    /**
+     * The clear text. Any failure (Keystore error, locked key, wrong key, damaged text) is thrown as
+     * [SecretUnreadable], never answered as "no value": an unreadable secret must not look like an empty store
+     * (the core would then treat the accounts as gone and delete them on the next save).
+     */
+    fun open(sealed: String): String = try {
         val all = java.util.Base64.getDecoder().decode(sealed)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all, 0, 12))
         String(cipher.doFinal(all, 12, all.size - 12), Charsets.UTF_8)
-    }.getOrNull()
+    } catch (e: Exception) {
+        throw SecretUnreadable(e)
+    }
 
     companion object {
         /** The Keystore key of the old app (alias unchanged, so existing installs keep their sign-in). */
@@ -79,22 +90,45 @@ class GcmSealer(private val key: () -> SecretKey) {
 class AndroidSecretStore(private val prefs: StringPrefs, private val sealer: GcmSealer) : SecretStore {
     private val clear = HashMap<String, String?>()
 
+    /** Names whose sealed value is stored but could not be opened (Keystore error, key gone): never cached as absent. */
+    private val unreadable = HashSet<String>()
+
     override fun get(name: String): String? = synchronized(clear) {
         if (name == "sitzung") prefs.get("sitzung")?.let { plain -> set(name, plain); prefs.remove("sitzung"); return plain }
         if (clear.containsKey(name)) return clear[name]
-        val value = prefs.get("$name.tresor")?.let { sealer.open(it) }
+        // A Keystore error is its own error (not cached, asked again next time), never `null`. The name is
+        // remembered so a later write or remove keeps the sealed copy (u7-1).
+        val value = try {
+            prefs.get("$name.tresor")?.let { sealer.open(it) }
+        } catch (e: SecretUnreadable) {
+            unreadable += name
+            throw SecretException.Unreadable(e.message ?: "unreadable")
+        }
         clear[name] = value
         value
     }
 
     override fun set(name: String, value: String) = synchronized(clear) {
+        keepUnreadable(name)
+        // Seal first: a Keystore error throws before anything changed, so memory and disk keep the same old value.
+        val sealed = try {
+            sealer.seal(value)
+        } catch (e: Exception) {
+            throw SecretException.Unwritable(e.message ?: e.javaClass.simpleName)
+        }
+        prefs.put("$name.tresor", sealed)
         clear[name] = value
-        prefs.put("$name.tresor", sealer.seal(value))
     }
 
     override fun remove(name: String) = synchronized(clear) {
+        keepUnreadable(name)
         clear[name] = null
         prefs.remove("$name.tresor")
+    }
+
+    /** A sealed value this process could not open is kept as `<name>.tresor.defekt` before anything replaces it. */
+    private fun keepUnreadable(name: String) {
+        if (unreadable.remove(name)) prefs.get("$name.tresor")?.let { prefs.put("$name.tresor.defekt", it) }
     }
 
     companion object {

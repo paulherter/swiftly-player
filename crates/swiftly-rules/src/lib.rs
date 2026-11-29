@@ -28,6 +28,7 @@ pub mod playback_levels;
 pub mod playback_selection;
 pub mod playback_tick;
 pub mod search_keys;
+pub mod subtitle_lift;
 pub mod time_assumption;
 pub mod title_marks;
 pub mod whole_number;

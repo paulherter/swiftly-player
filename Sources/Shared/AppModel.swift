@@ -1,12 +1,17 @@
 import Foundation
 import OSLog
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import enum SwiftlyCore.PendingProgress
 import enum SwiftlyCore.HomeRowOrder
 import func SwiftlyCore.automaticSubtitlesDefault
+import func SwiftlyCore.settingsSyncProfileSlots
 import struct SwiftlyCore.HomeLibraryChoice
 import class SwiftlyCore.PlayReporter
 import struct SwiftlyCore.AccountRef
+import struct SwiftlyCore.EpisodeOrderEntry
+import func SwiftlyCore.nextEpisodeAfter
+import func SwiftlyCore.settingsSyncProfileSlots
 import struct SwiftlyCore.PlayReportPlan
 import enum SwiftlyCore.PlayReportOutcome
 import SwiftUI
@@ -40,9 +45,19 @@ final class AppModel {
 
     var phase: Phase = .disconnected
     var errorMessage: String?
+    /// The core's `InsecureServer` question while it waits for the answer.
+    var insecureAsk: InsecureAsk?
+    @ObservationIgnored private var insecureRetry: (raw: String, headers: [OwnHeader])?
+    /// The same question while a server is being ADDED (`serverCheck`); its own value, so the page that
+    /// is on top shows it.
+    var onboardingInsecureAsk: InsecureAsk?
+    @ObservationIgnored private var onboardingInsecureWaiter: CheckedContinuation<Bool, Never>?
     /// Image addresses of the public users, from the core's last list (`publicUser()`).
     @ObservationIgnored var userImages: [String: URL] = [:]
     var views: [Item] = []
+    /// Where the account's library list stands: the libraries page shows a spinner, the list or an error from it.
+    var viewsLoad: ViewsLoad = .loading
+    enum ViewsLoad: Equatable { case loading, ready, failed }
     /// For the header in the profile menu.
     var serverName: String?
 
@@ -107,6 +122,10 @@ final class AppModel {
     /// switch to the next episode counts a title while the player keeps running, and
     /// a question over the picture would be the worst thing.
     var playerOpen = false
+    /// The core's chain of automatic episodes (`PlayerVm.autoplayRun`), handed from the model of one episode to the next
+    /// while `autoplayCarry` is set (a switch is under way).
+    var autoplayRun: UInt8 = 0
+    var autoplayCarry = false
 
     /// "Recently added" split into movies and series.
     ///
@@ -171,6 +190,39 @@ final class AppModel {
     @ObservationIgnored let rustScreens = RustScreens()
     #endif
     var startGenres: [String] { didSet { remember(startGenres, "startGenres") } }
+    /// The libraries that are switched off (`bibliothekenAus`, per server; the core writes it, settings sync fills it).
+    var librariesOff: [String] = []
+
+    func refreshLibrariesOff() {
+        let list = UserDefaults.standard.stringArray(forKey: "bibliothekenAus" + serverKey) ?? []
+        if list != librariesOff { librariesOff = list }
+    }
+
+    private static func eligible(_ view: Item) -> Bool {
+        ["movies", "tvshows", "mixed"].contains(view.collectionType?.lowercased() ?? "")
+    }
+
+    /// The off list that counts. The rule (an off list that covers every library reads as "all on") lives in the
+    /// core (`LibraryScope::effective_off`); this only hands over the account's libraries.
+    var effectiveLibrariesOff: [String] {
+        guard !librariesOff.isEmpty else { return [] }
+        return CoreLibraryScope.effectiveOff(views: views, off: librariesOff)
+    }
+
+    func libraryIsOn(_ id: String) -> Bool { !effectiveLibrariesOff.contains(id) }
+
+    /// A tab whose libraries are all off is not shown; a mixed library counts for both.
+    var hiddenRegions: Set<Region> {
+        var hidden: Set<Region> = []
+        let on = views.filter { Self.eligible($0) && libraryIsOn($0.id) }
+        guard !views.isEmpty, !on.isEmpty else { return hidden }
+        func has(_ art: String) -> Bool { on.contains { $0.collectionType?.lowercased() == art || $0.collectionType?.lowercased() == "mixed" } }
+        let known = views.contains { $0.collectionType?.lowercased() == "movies" || $0.collectionType?.lowercased() == "mixed" }
+        let knownShows = views.contains { $0.collectionType?.lowercased() == "tvshows" || $0.collectionType?.lowercased() == "mixed" }
+        if known, !has("movies") { hidden.insert(.movies) }
+        if knownShows, !has("tvshows") { hidden.insert(.seriesList) }
+        return hidden
+    }
     /// **Libraries and collections as home page rows of their own**, in the chosen
     /// order. The choice belongs to the server (`serverKey`), since the IDs
     /// are its own, and it stays even if a library disappears there or is not
@@ -291,15 +343,39 @@ final class AppModel {
 
     /// Direct Play and bitrate limit of the current server. If it has none of its
     /// own yet, the previous device-wide choice applies.
+    /// The chosen home libraries and the libraries switched off belong to the signed-in profile, not to the server: the
+    /// core says which values move (parked per profile, `settingsSyncProfileSlots`). Not a change of the user's.
+    func scopeProfileSlots() {
+        guard let session else { return }
+        let store = UserDefaults.standard
+        // Two groups: the device-wide profile settings (empty suffix) and the server's own.
+        for suffix in (serverKey.isEmpty ? [""] : ["", serverKey]) {
+            let ownerKey = "profileSlotsOwner" + suffix
+            let plan = settingsSyncProfileSlots(suffix: suffix, storedOwner: store.string(forKey: ownerKey),
+                                                account: session.accountKey)
+            for move in plan.moves {
+                if let value = store.object(forKey: move.from) {
+                    store.set(value, forKey: move.to)
+                    store.removeObject(forKey: move.from)
+                } else {
+                    store.removeObject(forKey: move.to)
+                }
+            }
+            if let owner = plan.owner { store.set(owner, forKey: ownerKey) }
+        }
+    }
+
     private func playbackLoad() {
         let store = UserDefaults.standard
         let k = serverKey
+        scopeProfileSlots()
         alwaysDirectPlay = store.object(forKey: "immerDirectPlay" + k) as? Bool
             ?? store.object(forKey: "immerDirectPlay") as? Bool ?? true
         bitratesLimit = store.object(forKey: "bitratenGrenze" + k) as? Int
             ?? store.integer(forKey: "bitratenGrenze")
         startLibraries = StartLibraries.read(store.data(forKey: "startBibliotheken" + k))
         startOrder = store.stringArray(forKey: "startReihenfolge" + k) ?? []
+        refreshLibrariesOff()
     }
 
     private func remember(_ value: Any, _ name: String) {
@@ -318,7 +394,7 @@ final class AppModel {
     /// Search, "Continue Watching" and "Recently Added" go to the server without
     /// `ParentId` and so always saw everything; only browsing was halved.
     func libraries(art: String) -> [Item] {
-        views.filter { $0.collectionType == art }
+        views.filter { $0.collectionType == art && libraryIsOn($0.id) }
     }
 
     /// **The library a start-page row asks.** With several libraries of one type and no
@@ -363,7 +439,7 @@ final class AppModel {
     /// loaded, only what `views` alone provides is shown.
     func sectionOffering(art: String) -> SectionOffering {
         let applies = offeringFor == offeringKey
-        return SectionOffering.compose(art: art, views: views,
+        return SectionOffering.compose(art: art, views: views.filter { libraryIsOn($0.id) },
                                       shares: applies ? libraryShares : [:],
                                       directory: applies ? collectionDirectory : nil,
                                       playlists: applies ? playlistDirectory : nil)
@@ -553,6 +629,14 @@ final class AppModel {
                     }
                 }
             }
+            // The same for a Jellyfin or Emby token that runs out in the middle of a session (r12-r8).
+            if let jellyfin = client as? JellyfinClient, client !== oldValue {
+                Task { [weak self] in
+                    await jellyfin.onUnauthorized {
+                        Task { @MainActor in await self?.tokenRejected(jellyfin) }
+                    }
+                }
+            }
             // Settings follow the account (`SettingsSyncRun`); runs aside, never in the way.
             settingsSync.bind(client: client, session: session)
         }
@@ -572,7 +656,7 @@ final class AppModel {
 
     /// Keeps the settings equal across devices through the account's display preferences.
     let settingsSync = SettingsSyncRun()
-    private(set) var session: Session? { didSet { if session?.serverURL != oldValue?.serverURL { playbackLoad() } } }
+    private(set) var session: Session? { didSet { if session?.serverURL != oldValue?.serverURL || session?.accountKey != oldValue?.accountKey { playbackLoad() } } }
 
     /// All accounts on this server, in the order of the strip above the profile
     /// page. Empty while nobody is signed in.
@@ -647,7 +731,7 @@ final class AppModel {
                 return session.plex?.accountToken
             }
             seerr.isAdmin = { [weak self] in await self?.isMediaServerAdmin() ?? true }
-            seerr.serverSwitched(session?.serverIdentity)
+            seerr.serverSwitched(session?.serverIdentity, user: session?.userName)
             profileImagePrefetch()
         }
     }
@@ -827,6 +911,9 @@ final class AppModel {
         // own headers, and the first posters right after.
         Self.ownHeadersLoad()
         #if DEBUG
+        // `-SwiftlyLiveRevoked <emby|jellyfin|plex> <address>` (u7-5 proof): the core keeps that kind as refused, with its
+        // address, so the profile shows the "sign in again" row (the proof keychain, never the user's accounts).
+        AccountsHost.shared.debugMarkRevoked(arguments: ProcessInfo.processInfo.arguments)
         // `-SwiftlyLiveMemory` (a real device with real accounts): the fixture account lives in memory only and is
         // never written to the Keychain, and the stored accounts are not read.
         if LiveRun.inMemory, let live = LiveRun.session() {
@@ -837,6 +924,9 @@ final class AppModel {
             restoreSession(from: only)
             AppLog.writeOut("[Livelauf] Fixture-Sitzung nur im Speicher an \(live.serverURL.absoluteString)")
             liveSeerr()
+            if ProcessInfo.processInfo.arguments.contains("-SwiftlyPasswordProof") {
+                Task { [self] in await PasswordProof.run(self) }
+            }
             return
         }
         setTestSession()
@@ -1044,7 +1134,8 @@ final class AppModel {
         //
         // The own headers go down for both candidate addresses first (the HTTP client reads this table)
         // and are taken back from the one that did not answer.
-        let candidates = [url] + (raw.contains("://") ? [] : AppModelURLNormalizer.reversed(url).map { [$0] } ?? [])
+        // Which addresses those are is the core's answer too (`TypedAddress`), never a guess made here.
+        let candidates = TypedAddress.candidates(raw)
         let before = candidates.map { OwnHeaders.registered(for: $0) }
         let new = OwnHeaders.cleaned(headers)
         if !new.isEmpty { for c in candidates { OwnHeaders.setDown(new, for: c) } }
@@ -1071,8 +1162,29 @@ final class AppModel {
         } catch {
             restore()
             guard checkState.applies(mark) else { return }
+            if let ask = error as? InsecureAsk {
+                insecureAsk = ask
+                insecureRetry = (raw, headers)
+                phase = .disconnected
+                return
+            }
             errorMessage = readable(error)
             phase = .disconnected
+        }
+    }
+
+    /// The answer to the `InsecureServer` question: allow checks the address again (now over http), decline goes
+    /// back to the address step with the first reason.
+    func insecureAnswer(_ allow: Bool) {
+        guard let ask = insecureAsk else { return }
+        insecureAsk = nil
+        let retry = insecureRetry
+        insecureRetry = nil
+        AccountsHost.shared.insecureAnswer(address: ask.adresse, allow: allow)
+        if allow, let retry {
+            connectStart(retry.raw, headers: retry.headers)
+        } else {
+            errorMessage = ask.fehler.isEmpty ? nil : ask.fehler
         }
     }
 
@@ -1224,46 +1336,72 @@ final class AppModel {
     /// with the reason in `errorMessage`.
     func serverCheck(_ raw: String, headers: [OwnHeader] = []) async -> (name: String, version: String)? {
         errorMessage = nil
-        guard let url = Self.normalizeServerURL(raw) else {
+        // **The core probes** (`AccountsHost.onboardingConnect`), exactly like `connect(to:)`: it picks the
+        // scheme, tries the other one only where that is allowed, and asks (`InsecureServer`) before anything
+        // goes over plain http to a server outside the local network. Nothing is probed from here (u7-2b).
+        let candidates = TypedAddress.candidates(raw)
+        guard let url = candidates.first else {
             errorMessage = String(localized: "Die Adresse konnte nicht gelesen werden.")
             return nil
         }
-        var candidates = [url]
-        if !raw.contains("://"), let different = AppModelURLNormalizer.reversed(url) {
-            candidates.append(different)
-        }
+        // The own headers go down for both candidate addresses first (the HTTP client reads this table)
+        // and are taken back from the one that did not answer.
+        let before = candidates.map { OwnHeaders.registered(for: $0) }
         let new = OwnHeaders.cleaned(headers)
-        var lastOne: (any Error)?
-        for address in candidates {
-            guard let c = Self.makeServer(baseURL: address) else { continue }
-            let before = OwnHeaders.registered(for: address)
-            if !new.isEmpty { OwnHeaders.setDown(new, for: address) }
-            let info: PublicSystemInfo
-            do { info = try await c.checkReachability() } catch {
-                lastOne = error
-                if !new.isEmpty { OwnHeaders.setDown(before, for: address) }
-                // No name, no answer within the deadline: `http` fails just the same, only
-                // twice as late.
-                if !AddressCheck.fallbackPaysOff(to: error) { break }
-                continue
-            }
+        if !new.isEmpty { for c in candidates { OwnHeaders.setDown(new, for: c) } }
+        func restore(except winner: URL? = nil) {
+            guard !new.isEmpty else { return }
+            for (c, old) in zip(candidates, before) where c != winner { OwnHeaders.setDown(old, for: c) }
+        }
+        var asked = false
+        while true {
             do {
-                if !new.isEmpty { ownHeadersSafe(new, for: address) }
+                let found = try await AccountsHost.shared.onboardingConnect(raw)
+                let answered = URL(string: found.adresse) ?? url
+                guard let c = Self.makeServer(baseURL: answered) else {
+                    restore()
+                    errorMessage = String(localized: "Unter dieser Adresse antwortet kein Jellyfin.")
+                    return nil
+                }
+                restore(except: answered)
+                // Store only now: for an address where nothing answers, nothing is left in the keychain.
+                if !new.isEmpty { ownHeadersSafe(new, for: answered) }
                 onboarding = c
-                let name = info.serverName ?? address.host() ?? String(localized: "Server")
+                let name = found.name.isEmpty ? (answered.host() ?? String(localized: "Server")) : found.name
                 onboardingName = name
-                return (name, info.version ?? "?")
+                return (name, found.version.isEmpty ? "?" : found.version)
+            } catch let ask as InsecureAsk {
+                // One question per check: after "connect anyway" the core has the answer and tries http.
+                guard !asked, await onboardingInsecureAsked(ask) else {
+                    restore()
+                    errorMessage = ask.fehler.isEmpty ? nil : ask.fehler
+                    return nil
+                }
+                asked = true
+            } catch {
+                restore()
+                errorMessage = readable(error)
+                return nil
             }
         }
-        // A sign-in page in front is not a missing Jellyfin; the accompanying
-        // sentence says what to do.
-        if let j = lastOne as? JellyfinError, case let .transport(text) = j,
-           text == OwnHeaders.loginPageText {
-            errorMessage = text
-            return nil
+    }
+
+    /// Shows the core's `InsecureServer` question on the add-server page and waits for the answer.
+    private func onboardingInsecureAsked(_ ask: InsecureAsk) async -> Bool {
+        onboardingInsecureWaiter?.resume(returning: false)
+        return await withCheckedContinuation { waiter in
+            onboardingInsecureWaiter = waiter
+            onboardingInsecureAsk = ask
         }
-        errorMessage = String(localized: "Unter dieser Adresse antwortet kein Jellyfin.")
-        return nil
+    }
+
+    /// The answer on the add-server page; the core remembers "connect anyway" for that server on this device.
+    func onboardingInsecureAnswer(_ allow: Bool) {
+        guard let ask = onboardingInsecureAsk else { return }
+        onboardingInsecureAsk = nil
+        AccountsHost.shared.insecureAnswer(address: ask.adresse, allow: allow)
+        onboardingInsecureWaiter?.resume(returning: allow)
+        onboardingInsecureWaiter = nil
     }
 
     /// Signs in on the held server and adds it to the bundle. The app switches
@@ -1483,6 +1621,7 @@ final class AppModel {
         func applies() -> Bool { account == accountSwitch && self.client === client }
         isWorking = true
         defer { isWorking = false }
+        if views.isEmpty { viewsLoad = .loading }
         // On the side and without an error message: if nothing comes, it stays as it
         // was.
         // The server page's row on Profile is complete in its first frame: the administrator answer is asked now.
@@ -1504,8 +1643,10 @@ final class AppModel {
             let new = try await client.userViews()
             guard applies() else { return }
             views = new
+            viewsLoad = .ready
         } catch {
             guard applies() else { return }
+            if views.isEmpty { viewsLoad = .failed }
             errorMessage = readable(error)
         }
     }
@@ -1590,7 +1731,13 @@ final class AppModel {
     /// and Windows reach it.
     func title(genre: String, limit: Int = 24) async -> [Item]? {
         guard let client else { return nil }
-        return await client.title(genre: genre, limit: limit)
+        // The checked call, so a failure keeps its cause for the error page (r12-r8): the plain one swallowed it.
+        do {
+            return try await client.titleWithNumberChecked(genre: genre, limit: limit, startIndex: 0).items
+        } catch {
+            lastTrouble = Trouble(error: error)
+            return nil
+        }
     }
 
     /// One page of a genre **with the server's total count**, for the count badge
@@ -1598,7 +1745,12 @@ final class AppModel {
     func titleWithNumber(genre: String, limit: Int = AppModel.pagesSize,
                       startIndex: Int = 0) async -> (items: [Item], total: Int)? {
         guard let client else { return nil }
-        return await client.titleWithNumber(genre: genre, limit: limit, startIndex: startIndex)
+        do {
+            return try await client.titleWithNumberChecked(genre: genre, limit: limit, startIndex: startIndex)
+        } catch {
+            lastTrouble = Trouble(error: error)
+            return nil
+        }
     }
 
     /// One page of the filmography with the server's total count.
@@ -1946,6 +2098,7 @@ final class AppModel {
 
     /// A watcher's profile picture; `nil` without a picture (the row then shows the initial).
     func watcherImageURL(_ watcher: Watcher) -> URL? {
+        if let ready = watcher.imageURL { return ready }
         guard watcher.imageTag != nil else { return nil }
         return images?.user(watcher.userID, mark: watcher.imageTag, border: 160)
     }
@@ -2041,14 +2194,20 @@ final class AppModel {
             if run.contains(item.id) { return run.next(after: item.id) }
             shuffleRun = nil
         }
-        // **Without a server, the next downloaded episode**; with a server as
-        // before. The rule lives in the package (`DownloadRules.episodePost`).
+        // **Without a server, the next downloaded episode** (the core rule, `CoreDownloadOrder.post`); with a
+        // server as before, and the downloaded one if the server cannot be reached.
         let client = self.client
-        return await DownloadRules.episodePost(item, from: downloads.entries,
-                                              withoutNetwork: downloads.noNetwork) {
+        let loaded = CoreDownloadOrder.post(after: item.id, in: downloads.entries)?.asItem
+        if downloads.noNetwork { return loaded }
+        do {
             guard let client, let series = item.seriesId else { return nil }
-            return try await client.episodePost(itemID: item.id, seriesID: series)
-        }
+            // One rule for every shell and server: the core orders by season and number (`next_episode_after`).
+            let all = try await client.episodes(seriesID: series, seasonID: nil)
+            let next = nextEpisodeAfter(
+                listed: all.map { EpisodeOrderEntry(id: $0.id, season: $0.parentIndexNumber.map(Int64.init), number: $0.indexNumber.map(Int64.init)) },
+                current: item.id)
+            return all.first { $0.id == next }
+        } catch { return loaded }
     }
 
     /// One page from a library.
@@ -2102,6 +2261,7 @@ final class AppModel {
                                                  includeItemTypes: source.types)
             return (answer.items, answer.totalRecordCount)
         } catch {
+            lastTrouble = Trouble(error: error)
             // Not into `errorMessage`: only the sign-in and server pages show that (and
             // it stayed there minutes later). The library page shows its own disturbance.
             Self.log.error("Bibliotheksabruf fehlgeschlagen: \(error.localizedDescription, privacy: .public)")
@@ -2165,6 +2325,10 @@ final class AppModel {
     /// `art` here is the page's type filter: `nil` means movies **and** series.
     /// Without the enumeration, seasons, episodes and collections would come along
     /// too, anything that ever had a bookmark.
+    /// Why the last page call that answered `nil` failed (r12-r8): the Merkliste and the genre page read it for their error page.
+    /// Set where the error is caught, read right after the `nil`.
+    private(set) var lastTrouble = Trouble.unreachable
+
     func remembered(art: String? = nil,
                   sorting: Sorting = .latest,
                   since startIndex: Int = 0,
@@ -2185,6 +2349,7 @@ final class AppModel {
         } catch {
             // Not into `errorMessage`: only the sign-in and server pages show that (and
             // it stayed there minutes later). The library page shows its own disturbance.
+            lastTrouble = Trouble(error: error)
             Self.log.error("Bibliotheksabruf fehlgeschlagen: \(error.localizedDescription, privacy: .public)")
             return nil
         }
@@ -2249,9 +2414,8 @@ final class AppModel {
         //
         // The user notices nothing: no second button, no choice.
         if let file = downloads.file(for: itemID), !downloads.playFailed.contains(itemID) {
-            let p = downloads.entries(for: itemID)
-            return .fromSlab(file, container: p?.container, mediaSourceID: p?.source,
-                                 videoCodec: p?.videoCodec)
+            // The core's one offline spec (`legacy_offline_spec`): the plan of the stored file, the same for every shell.
+            return CoreDownloadOrder.offlineSpec(for: downloads.entries(for: itemID), file: file, in: downloads.entries)?.plan
         }
         guard let client else { return nil }
         // Jellyfin and Emby: the core's plan (one request, the same version choice, address and error words).
@@ -2732,6 +2896,10 @@ final class AppModel {
         // switches to the next instead of falling back to the server sign-in; whoever
         // wants to leave the server entirely signs out each account individually. One
         // button, one meaning.
+        // The stored account password for Seerr goes with the account.
+        if let server = session?.serverIdentity, let user = session?.userName {
+            KeychainSeerrPassword(server: server, user: user).forget()
+        }
         if let account = key {
             HomeModel.storeDelete(account)
             AccountsHost.shared.removeAndSignOff(key: account)
@@ -2754,7 +2922,7 @@ final class AppModel {
         Shelf.wipe()
         #endif
         client = nil
-        views = []
+        views = []; viewsLoad = .loading
         errorMessage = nil
         phase = .disconnected
     }
@@ -2861,6 +3029,41 @@ final class AppModel {
         }
     }
 
+    /// "Neu anmelden" on the error page of a refused token (r12-r8): signs the account out without asking the server again
+    /// (it may still accept the token while plex.tv refuses it) and marks the kind as needing a new sign-in with the address it
+    /// had, so the sign-in opens filled in (u7-5).
+    func signInAgainFromPage() {
+        guard let session else { return }
+        let kind = session.kind
+        let address = session.serverURL.absoluteString
+        let name = session.userName
+        signOut()
+        if self.session == nil {
+            AccountsHost.shared.markRevoked(kind: kind, address: address, userName: name)
+        }
+        #if DEBUG
+        // Proof hook (r12-r8): `-SwiftlyLiveTapRowMs 3000` taps the first "needs sign-in" row of the first page after that long
+        // (the closure a real tap runs), for platforms where a scripted tap is not possible (tvOS).
+        let args = ProcessInfo.processInfo.arguments
+        if let at = args.firstIndex(of: "-SwiftlyLiveTapRowMs"), at + 1 < args.count, let ms = Int(args[at + 1]) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(ms))
+                NotificationCenter.default.post(name: .proofTapFirstRow, object: nil)
+            }
+        }
+        #endif
+    }
+
+    /// A Jellyfin or Emby server answered `401` in the middle of the session: the same single check as for Plex.
+    private func tokenRejected(_ jellyfin: JellyfinClient) async {
+        guard client === jellyfin else { return }
+        if await jellyfin.sessionAppliesStill() {
+            await jellyfin.unauthorizedHandled()
+            return
+        }
+        signOutRevoked(of: jellyfin)
+    }
+
     /// A Plex server answered `401` in the middle of the session. Ask once whether the
     /// token is really gone (a single title can say `401` too); if so, sign in again
     /// instead of showing empty pages.
@@ -2875,7 +3078,7 @@ final class AppModel {
 
     /// Lives in JellyfinKit so it is testable without a simulator.
     static func normalizeServerURL(_ raw: String) -> URL? {
-        AppModelURLNormalizer.normalize(raw)
+        TypedAddress.first(raw)
     }
 }
 
@@ -2920,3 +3123,22 @@ extension StartRail {
         }
     }
 }
+
+extension Trouble {
+    /// From the error a client call threw (the Swift clients: Watchlist, genre).
+    init(error: any Error) {
+        switch FailureTopic(error) {
+        case .network: self = .unreachable
+        case .auth: self = .denied
+        case .server: self = .server
+        case .decode: self = .unreadable
+        }
+    }
+}
+
+#if DEBUG
+extension Notification.Name {
+    /// Proof hook: the first page taps its first "needs sign-in" row (see `AppModel.signInAgainFromPage`).
+    static let proofTapFirstRow = Notification.Name("swiftly.proof.tapFirstRow")
+}
+#endif

@@ -349,6 +349,8 @@ pub struct Node {
     pub appear_offset: Option<(f32, f32)>,
     /// Translation a node animates to when it is removed (`.move(edge:)` removal).
     pub exit_offset: Option<(f32, f32)>,
+    /// Placed at draw time by a page stack (`nav::NavDrive`).
+    pub(crate) drive: Option<Rc<dyn crate::drive::DrawDrive>>,
     /// Set on a frame wrapper whose width or height follows its target with this motion (`.frame(width: open ? 96 : 0)`
     /// inside `withAnimation`): the layout is redone every frame while it moves.
     pub frame_motion: Option<Motion>,
@@ -387,6 +389,7 @@ impl Node {
             offset: (0.0, 0.0),
             appear_offset: None,
             exit_offset: None,
+            drive: None,
             frame_motion: None,
             frame_appear: None,
             a11y: None,
@@ -788,6 +791,14 @@ impl Node {
     #[must_use]
     pub fn appear_offset(mut self, dx: f32, dy: f32) -> Node {
         self.appear_offset = Some((dx, dy));
+        self
+    }
+
+    /// The node is placed by `drive` at draw time: its shift and opacity follow it every frame, without the view being
+    /// built again (`nav::stack_view_driven`, `Fade`).
+    #[must_use]
+    pub fn driven_by(mut self, drive: Rc<dyn crate::drive::DrawDrive>) -> Node {
+        self.drive = Some(drive);
         self
     }
 

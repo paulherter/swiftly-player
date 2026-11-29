@@ -13,7 +13,7 @@ FFMPEG_VER="6.0.1"
 FFMPEG_SHA256="9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623"
 API=28                                    # minSdk of :phone
 DECODERS=(ac3 eac3 truehd mlp dca flac opus vorbis aac mp3 alac)
-source "$here/android-environment.sh" >/dev/null 2>&1 || true
+[ -n "${ANDROID_NDK_HOME:-}" ] || source "$here/android-environment.sh" >/dev/null 2>&1 || true
 NDK="${ANDROID_NDK_HOME:?ANDROID_NDK_HOME missing}"
 case "$(uname -s)" in Darwin) HOST=darwin-x86_64;; *) HOST=linux-x86_64;; esac
 TC="$NDK/toolchains/llvm/prebuilt/$HOST/bin"
@@ -51,7 +51,9 @@ for abi in "${abis[@]}"; do
   )
   dst="$out/jniLibs/$abi"; mkdir -p "$dst"; rm -f "$dst"/*.so
   for l in avutil swresample avcodec; do cp "$src/install/lib/lib$l.so" "$dst/"; done
-  linkflags=(-Wl,-z,max-page-size=16384 -Wl,--no-undefined); [ $abi = arm64-v8a ] && linkflags+=(-Wl,-Bsymbolic)
+  # -static-libstdc++: the app ships no libc++_shared.so (the Swift core that carried it is gone), and a JNI library that needs it
+  # fails to load ("Failed to load [ffmpegJNI]"): E-AC-3, AC-3 and DTS then had no decoder where the device lacks its own.
+  linkflags=(-static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,--no-undefined); [ $abi = arm64-v8a ] && linkflags+=(-Wl,-Bsymbolic)
   "$TC/$triple-clang++" -shared -fPIC -std=c++11 -O2 -I"$src/install/include" "$ext/jni/ffmpeg_jni.cc" -o "$dst/libffmpegJNI.so" \
     "$dst/libswresample.so" "$dst/libavcodec.so" "$dst/libavutil.so" -landroid -llog "${linkflags[@]}"
   "$TC/llvm-strip" --strip-unneeded "$dst"/*.so

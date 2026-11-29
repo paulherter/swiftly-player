@@ -185,7 +185,8 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         }
         let remote = SettingsSync::remote(&prefs);
         let remote_changed = remote.changed.unwrap_or(0.0);
-        let decision = SettingsSync::decide(&remote, local_changed, other_account);
+        let decision =
+            SettingsSync::decide_with_history(&remote, local_changed, remote_seen, other_account);
         let done = |settings| SyncRound {
             settings,
             remote_changed,
@@ -247,6 +248,8 @@ pub mod keys {
     pub const ACCOUNT: &str = "einstellungenSyncKonto";
     /// The server's change time at the last run (milliseconds).
     pub const REMOTE: &str = "einstellungenSyncServer";
+    /// The account key of the account the waiting (not yet synced) change was made on.
+    pub const SET_BY: &str = "einstellungenSyncVorKonto";
 }
 
 /// What a store run did (for the log and the tests).
@@ -281,6 +284,53 @@ pub fn stamp_change(store: &dyn KeyValueStore, now_seconds: f64) {
     let _ = store.set(keys::TIME, swiftly_settings::Value::Double(stamp * 1000.0));
 }
 
+/// [`stamp_change`] for a change made while `account_key` was signed in: the change waits for that account's sync and is
+/// never written into another account's server copy (u4-13).
+pub fn stamp_change_for(store: &dyn KeyValueStore, account_key: &str, now_seconds: f64) {
+    let _ = store.set(
+        keys::SET_BY,
+        swiftly_settings::Value::Str(account_key.to_owned()),
+    );
+    stamp_change(store, now_seconds);
+}
+
+/// Where the change stamp of the waiting change of `owner` is parked while another account is signed in.
+fn parked_time_key(owner: &str) -> String {
+    format!("{}Parked|{owner}", keys::TIME)
+}
+
+/// Gives a change that waits to sync back to the account it was made on (u4-13), like `scope_seerr` does for the Seerr
+/// session. A foreign waiting change has its stamp parked and, before the profile slots are scoped, its values assigned
+/// to its account, so `scope_profile_slots` parks them too. This account's own parked stamp comes back. Call before
+/// `scope_profile_slots`.
+fn scope_waiting_change(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+    if let Some(by) = store
+        .get_string(keys::SET_BY)
+        .filter(|b| !b.is_empty() && b != account_key)
+    {
+        let mut groups = vec![""];
+        if !suffix.is_empty() {
+            groups.push(suffix);
+        }
+        for group in groups {
+            let owner_key = slots_owner_key(group);
+            if store.get_string(&owner_key).is_none() {
+                let _ = store.set(&owner_key, swiftly_settings::Value::Str(by.clone()));
+            }
+        }
+        move_value(store, keys::TIME, &parked_time_key(&by));
+        let _ = store.remove(keys::SET_BY);
+    }
+    let parked = parked_time_key(account_key);
+    if store.get(keys::TIME).is_none() && store.get(&parked).is_some() {
+        move_value(store, &parked, keys::TIME);
+        let _ = store.set(
+            keys::SET_BY,
+            swiftly_settings::Value::Str(account_key.to_owned()),
+        );
+    }
+}
+
 /// The store key of a server's Seerr session (`seerr|<server>`; the suffix is the account's per-server suffix).
 pub fn seerr_key(suffix: &str) -> String {
     format!("seerr{suffix}")
@@ -289,6 +339,110 @@ pub fn seerr_key(suffix: &str) -> String {
 /// The store key of the time (ms since 1970) the server's Seerr session last changed on this device.
 fn seerr_time_key(suffix: &str) -> String {
     format!("seerrSyncTime{suffix}")
+}
+
+/// The profile that owns the session in the server's slot (`account_key`); absent until the first start after the update.
+fn seerr_owner_key(suffix: &str) -> String {
+    format!("seerrOwner{suffix}")
+}
+
+/// Where a profile's session waits while another profile of the same server is signed in (`session`, `time`).
+fn seerr_parked_keys(suffix: &str, owner: &str) -> (String, String) {
+    (
+        format!("seerrParked{suffix}|{owner}"),
+        format!("seerrParkedTime{suffix}|{owner}"),
+    )
+}
+
+/// Makes the server's Seerr slot the slot of the profile `account_key`. A Seerr session belongs to the profile that signed
+/// in to it, never to the server's other profiles: when another profile owned the slot, its session (and change time) is
+/// parked under its own key and this profile's parked one (if any) is loaded; so no run, push or read ever sees the
+/// other profile's cookie. A slot without an owner (a value from before profiles were told apart) goes to the profile
+/// signed in at the first start after the update. Idempotent; call it before every read or write of the slot.
+pub fn scope_seerr(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+    let owner_key = seerr_owner_key(suffix);
+    let owner = store.get_string(&owner_key);
+    if owner.as_deref() == Some(account_key) {
+        return;
+    }
+    let (slot, time) = (seerr_key(suffix), seerr_time_key(suffix));
+    if let Some(previous) = owner {
+        let (p_slot, p_time) = seerr_parked_keys(suffix, &previous);
+        move_value(store, &slot, &p_slot);
+        move_value(store, &time, &p_time);
+        let (n_slot, n_time) = seerr_parked_keys(suffix, account_key);
+        move_value(store, &n_slot, &slot);
+        move_value(store, &n_time, &time);
+    }
+    let _ = store.set(
+        &owner_key,
+        swiftly_settings::Value::Str(account_key.to_owned()),
+    );
+}
+
+/// Owner key of the profile slots: one per server (`profileSlotsOwner|<server>`) for the per-server settings and one
+/// for the whole device (`profileSlotsOwner`) for the device-wide ones. An empty `suffix` means the device-wide group.
+fn slots_owner_key(suffix: &str) -> String {
+    format!("profileSlotsOwner{suffix}")
+}
+
+/// What it takes to make `account_key` the owner of the profile slots of one group: `suffix` empty = the device-wide
+/// profile settings (taste: languages, subtitle style, next-up, rating display ...), else the per-server ones of that
+/// server. Returns `(from, to)` moves (a `from` without a value clears `to`) and the owner to write (`None` = already the
+/// owner). A slot without an owner (a value from before profiles were told apart) goes to the first profile that asks.
+/// Device-owned entries (`Owner::Device`) are in no group: they keep one owner key, the device.
+pub fn profile_slot_plan(
+    suffix: &str,
+    owner: Option<&str>,
+    account_key: &str,
+) -> (Vec<(String, String)>, Option<String>) {
+    if owner == Some(account_key) {
+        return (Vec::new(), None);
+    }
+    let mut moves = Vec::new();
+    if let Some(previous) = owner.filter(|o| !o.is_empty()) {
+        for name in swiftly_settings::sync::profile_names(!suffix.is_empty()) {
+            let slot = format!("{name}{suffix}");
+            moves.push((slot.clone(), format!("{name}Parked{suffix}|{previous}")));
+            moves.push((format!("{name}Parked{suffix}|{account_key}"), slot));
+        }
+    }
+    (moves, Some(account_key.to_owned()))
+}
+
+/// Makes the profile-owned settings the ones of the profile `account_key`, the way `scope_seerr` does for the Seerr
+/// session: the previous profile's values are parked under its own key and this profile's parked ones are loaded. Both
+/// groups (device-wide and, with a non-empty `suffix`, the server's). Idempotent; call it before every read or write of
+/// these keys (the sync run does).
+pub fn scope_profile_slots(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+    let mut groups = vec![""];
+    if !suffix.is_empty() {
+        groups.push(suffix);
+    }
+    for group in groups {
+        let owner_key = slots_owner_key(group);
+        let owner = store.get_string(&owner_key);
+        let (moves, next) = profile_slot_plan(group, owner.as_deref(), account_key);
+        for (from, to) in moves {
+            move_value(store, &from, &to);
+        }
+        if let Some(next) = next {
+            let _ = store.set(&owner_key, swiftly_settings::Value::Str(next));
+        }
+    }
+}
+
+/// Moves a value to another key (removing `to` when `from` holds nothing).
+fn move_value(store: &dyn KeyValueStore, from: &str, to: &str) {
+    match store.get(from) {
+        Some(v) => {
+            let _ = store.set(to, v);
+            let _ = store.remove(from);
+        }
+        None => {
+            let _ = store.remove(to);
+        }
+    }
 }
 
 /// The Seerr session this device keeps for a server, if any.
@@ -361,8 +515,19 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
         if store.get_bool(keys::ON) == Some(false) {
             return Ran::Off;
         }
-        let started = millis(store, keys::TIME);
         let other = store.get_string(keys::ACCOUNT).as_deref() != Some(self.account_key.as_str());
+        // The stamp belongs to the account that left: this account starts without a change of its own.
+        if account_switched(
+            store.get_string(keys::ACCOUNT).as_deref(),
+            &self.account_key,
+        ) {
+            let _ = store.remove(keys::TIME);
+        }
+        scope_waiting_change(store, &self.suffix, &self.account_key);
+        let started = millis(store, keys::TIME);
+        scope_seerr(store, &self.suffix, &self.account_key);
+        scope_profile_slots(store, &self.suffix, &self.account_key);
+        let local_before = synced_values(store, &self.suffix);
         // The Seerr session of this server travels with the settings: taken over from the server's other devices,
         // written when this one connected last.
         let seerr_before = stored_seerr(store, &self.suffix);
@@ -404,21 +569,18 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                 swiftly_settings::Value::Double(round.remote_changed * 1000.0),
             );
         }
-        let remember = |changed: f64| {
-            let _ = store.set(
-                keys::TIME,
-                swiftly_settings::Value::Double(changed * 1000.0),
-            );
-            let _ = store.set(
-                keys::ACCOUNT,
-                swiftly_settings::Value::Str(self.account_key.clone()),
-            );
-        };
         match round.settings {
             SyncOutcome::Unreachable => Ran::Unreachable,
             SyncOutcome::Apply { values, changed } => {
-                // Changed here while the answer was on its way: that change must not be overwritten.
-                if millis(store, keys::TIME) != started {
+                let current = millis(store, keys::TIME);
+                // Edited here while the answer was on its way by a shell that does not stamp at the edit: stamp it
+                // now, so the run after this one sends it instead of the server's older value coming back.
+                if current == started && synced_values(store, &self.suffix) != local_before {
+                    stamp_change(store, now);
+                    return Ran::Nothing;
+                }
+                let step = settle(Settled::Applied { changed }, started, current);
+                if !step.apply_values {
                     return Ran::Nothing;
                 }
                 let typed: BTreeMap<String, swiftly_settings::sync::SyncValue> = values
@@ -434,11 +596,16 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                     })
                     .collect();
                 let _ = swiftly_settings::sync::apply_to_store(store, &self.suffix, &typed);
-                remember(changed);
+                self.remember(&step);
                 Ran::Applied
             }
             SyncOutcome::Pushed { changed } => {
-                remember(changed);
+                let step = settle(
+                    Settled::Pushed { changed },
+                    started,
+                    millis(store, keys::TIME),
+                );
+                self.remember(&step);
                 let _ = store.set(
                     keys::REMOTE,
                     swiftly_settings::Value::Double(changed * 1000.0),
@@ -446,13 +613,94 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                 Ran::Pushed
             }
             SyncOutcome::Nothing => {
-                let _ = store.set(
-                    keys::ACCOUNT,
-                    swiftly_settings::Value::Str(self.account_key.clone()),
-                );
+                let step = settle(Settled::Nothing, started, millis(store, keys::TIME));
+                self.remember(&step);
                 Ran::Nothing
             }
         }
+    }
+
+    /// Carries out what [`settle`] decided.
+    fn remember(&self, step: &Settle) {
+        let store = &*self.store;
+        if let Some(ms) = step.write_time {
+            let _ = store.set(keys::TIME, swiftly_settings::Value::Double(ms));
+        }
+        if step.write_account {
+            let _ = store.set(
+                keys::ACCOUNT,
+                swiftly_settings::Value::Str(self.account_key.clone()),
+            );
+        }
+    }
+}
+
+/// Whether the device last synced with another account (so its change stamp belongs to that one and must be dropped
+/// before this account's first run). A device that never synced (`stored` is `None`) keeps its stamp.
+pub fn account_switched(stored: Option<&str>, account: &str) -> bool {
+    stored.is_some_and(|s| !s.is_empty() && s != account)
+}
+
+/// How a settings run ended, for [`settle`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Settled {
+    /// The server's values were (to be) taken; `changed` is the server's change time in seconds.
+    Applied {
+        /// The server's change time (seconds).
+        changed: f64,
+    },
+    /// The device's values went to the server with this change time (seconds).
+    Pushed {
+        /// The change time written (seconds).
+        changed: f64,
+    },
+    /// Both sides agree, or there was nothing to write.
+    Nothing,
+}
+
+/// What the device's sync bookkeeping does after a run. The store runner and the Apple and Android shells all use
+/// it; no shell keeps a copy of these rules.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Settle {
+    /// The synced values may be written into the store (applied runs only).
+    pub apply_values: bool,
+    /// The new change time of the device's values, in milliseconds.
+    pub write_time: Option<f64>,
+    /// Remember the account of this run.
+    pub write_account: bool,
+    /// Something changed while the answer was on its way: run once more.
+    pub again: bool,
+}
+
+/// The bookkeeping after a run. `started` is the change time before the run, `current` the one now: a user change that
+/// stamped in between must survive (a push answer never sets the stamp back over it, an apply never overwrites it).
+pub fn settle(outcome: Settled, started: Option<f64>, current: Option<f64>) -> Settle {
+    let edited = current != started;
+    match outcome {
+        Settled::Applied { changed } => {
+            if edited {
+                return Settle {
+                    again: true,
+                    ..Settle::default()
+                };
+            }
+            Settle {
+                apply_values: true,
+                write_time: Some(changed * 1000.0),
+                write_account: true,
+                ..Settle::default()
+            }
+        }
+        Settled::Pushed { changed } => Settle {
+            write_time: (!edited).then_some(changed * 1000.0),
+            write_account: true,
+            again: edited,
+            ..Settle::default()
+        },
+        Settled::Nothing => Settle {
+            write_account: true,
+            ..Settle::default()
+        },
     }
 }
 
@@ -462,6 +710,17 @@ mod tests {
     use std::sync::Mutex;
     use swiftly_net::HttpResponse;
     use swiftly_settings::{MemoryStore, Value as Stored};
+
+    #[test]
+    fn a_push_answer_never_sets_back_a_stamp_made_during_the_push() {
+        let step = settle(Settled::Pushed { changed: 1.0 }, Some(1000.0), Some(1500.0));
+        assert_eq!(step.write_time, None);
+        assert!(step.again && step.write_account);
+        let step = settle(Settled::Pushed { changed: 1.0 }, Some(1000.0), Some(1000.0));
+        assert_eq!(step.write_time, Some(1000.0));
+        assert!(!settle(Settled::Applied { changed: 2.0 }, Some(1.0), Some(2.0)).apply_values);
+        assert!(account_switched(Some("a"), "b") && !account_switched(None, "b"));
+    }
 
     /// A server that keeps one display-preferences document, like Jellyfin does.
     struct Server(Mutex<Vec<u8>>);

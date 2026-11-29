@@ -100,6 +100,8 @@ final class PlexSignInModel {
         var otherAccount: () -> Void = {}
         /// The arrow at the top: leave the page, stop polling.
         var cancel: () -> Void = {}
+        /// A step back inside the flow: the core drops a connect or profile switch still on its way.
+        var back: () -> Void = {}
     }
 
     var step: Step
@@ -145,7 +147,7 @@ final class PlexSignInModel {
 
     /// The arrow at the top: one step back within the flow, or out of it.
     func goBack() {
-        if let earlier = stepBack { step = earlier } else { actions.cancel() }
+        if let earlier = stepBack { actions.back(); step = earlier } else { actions.cancel() }
     }
 }
 
@@ -184,12 +186,16 @@ final class EmbySignInModel {
         var cancel: () -> Void = {}
         /// Jellyfin found where Emby was expected: switch to the Jellyfin page with the same address.
         var useJellyfin: ((String) -> Void)?
+        /// The answer to the `InsecureServer` question (`true` = connect anyway).
+        var insecureAnswer: (_ allow: Bool) -> Void = { _ in }
     }
 
     var step: Step = .address
     var address = ""
     var checking = false
     var problem: EmbySignInProblem?
+    /// The core's `InsecureServer` question while it waits for the answer.
+    var insecure: InsecureAsk?
     /// `nil` while being fetched, empty when the server shows none.
     var users: [EmbyUserChoice]?
     var signingIn = false

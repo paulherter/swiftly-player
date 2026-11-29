@@ -8,6 +8,9 @@ use std::path::Path;
 
 /// Path of the app catalogue below the repository root.
 pub const APP_XCSTRINGS: &str = "Sources/Shared/Localizable.xcstrings";
+/// The texts of the direct distribution (the supporter key, the website link). Their own file, so the Apple apps
+/// never compile them (App Store guideline 3.1.1); `direct-only.txt` lists their keys. Merged into the app table.
+pub const DIRECT_XCSTRINGS: &str = "crates/swiftly-l10n/direct-only.xcstrings";
 /// Path of the Info.plist catalogue.
 pub const INFO_XCSTRINGS: &str = "Sources/Shared/InfoPlist.xcstrings";
 /// Directory holding the package `.lproj` folders.
@@ -403,6 +406,14 @@ pub fn load(root: &Path) -> Result<Parsed, String> {
         info: parse_xcstrings(&read(root, INFO_XCSTRINGS)?)?,
         ..Parsed::default()
     };
+    // The direct-only texts count as app texts (same origin, same counts); a key in both files is a mistake.
+    for (key, langs) in parse_xcstrings(&read(root, DIRECT_XCSTRINGS)?)? {
+        if parsed.app.insert(key.clone(), langs).is_some() {
+            return Err(format!(
+                "{DIRECT_XCSTRINGS}: {key:?} is also in {APP_XCSTRINGS}"
+            ));
+        }
+    }
     for lang in PACKAGE_LANGS {
         let dir = format!("{PACKAGE_RESOURCES}/{lang}.lproj");
         let strings = parse_strings(&read(root, &format!("{dir}/Localizable.strings"))?)?;
@@ -472,7 +483,7 @@ pub fn direct_only(parsed: &Parsed, file: &str) -> Result<BTreeSet<String>, Stri
             .any(|t| words.iter().any(|w| t.contains(w.as_str())));
         if hit && !keys.contains(key) {
             problems.push(format!(
-                "talks about the supporter key or the website but is not listed: {key:?}"
+                "contains a word of the [words] section but is not listed: {key:?}"
             ));
         }
     }

@@ -1,4 +1,5 @@
 import GameController
+import AVFoundation
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
@@ -109,8 +110,6 @@ struct PlayerScreen: View {
     @State private var seekTask: Task<Void, Never>?
     /// When the last step arrived. It only decides between collecting and seeking immediately; the growing step size is gone, see `jump`.
     @State private var lastStep = Date.distantPast
-    @State private var sleepMinutes: Int?
-    @State private var sleepTask: Task<Void, Never>?
     /// Whether a finger is currently dragging across the surface.
     ///
     /// A swipe **also** fires step commands, the same ones the ring sends on press. Without this distinction every swipe seeked twice: once by distance, once by step.
@@ -130,6 +129,8 @@ struct PlayerScreen: View {
     @State private var focusPostPull: Task<Void, Never>?
     @State private var probing = false
     @State private var clickRing = ClickRing()
+    /// The "2×" label while the middle of the ring is held (idle layer). The hold itself lives in `switchgear`, because the ring's callbacks linger.
+    @State private var holdShows = false
     /// This swipe fetched the controls and does nothing else.
     ///
     /// **The swipe that opens the menu does not seek.** Before, it did both: `swipeStart` shows the controls, so `controlsPresent` became true in the same step and the same finger's motion already moved the timeline. The user only wanted to see where they were and ended up elsewhere.
@@ -257,6 +258,7 @@ struct PlayerScreen: View {
                 .focused($focus, equals: .idle)
                 // **Up leads upward.** After opening, focus is still here, not on the bar; a press up landed on the bar first, and only the second reached the buttons.
                 .onMoveCommand { bearing in
+                    area?.corePresent()
                     // **Up or down shows the row** (Folgen, Untertitel, Einstellungen): first focus is the pill, or the captions without one.
                     if bearing == .up || bearing == .down {
                         // The target is noted and applied when the controls appear; see `onChange(of: controlsPresent)`.
@@ -268,9 +270,19 @@ struct PlayerScreen: View {
                         wakeControls()
                     }
                 }
+                // **The press itself, as UIKit delivers it** (select down / up on the focused idle layer): the 2x hold starts half a second after the press. The first-generation remote's edge is a scrub (`holdBegins`), not this.
+                .onLongPressGesture(minimumDuration: 60, perform: {}, onPressingChanged: { pressing in
+                    if pressing, clickRing.edge == nil { holdMiddleBegins() } else if !pressing { holdMiddleEnds() }
+                })
                 // **A click while the overlay shows means the overlay**, even if focus never reached it. Measured complaint: the card was up, OK opened the controls instead of the next episode, and a second trip up to the pill was needed. Back is the only way to decline it.
                 .onTapGesture {
+                    area?.corePresent()
                     guard clickRing.edge == nil || edgeConfirms else { return }
+                    // The click tvOS delivers with the release of a 2x hold is not a click: it would pause or open the controls.
+                    guard !switchgear.holdSwallowsClick else {
+                        AppLog.writeOut("[Player] Halten: Klick beim Loslassen verschluckt")
+                        return
+                    }
                     if cardPresent {
                         AppLog.writeOut("[Angebot] Klick auf der Ruheebene geht ans Angebot")
                         offerClick()
@@ -447,6 +459,11 @@ struct PlayerScreen: View {
             }
         }
         .animation(Theme.reveal, value: hint)
+        // The small label at the top while the hold runs: information only, no focus, no input.
+        .overlay(alignment: .top) {
+            if holdShows { HoldPill().padding(.top, Theme.edgeTop).allowsHitTesting(false).accessibilityHidden(true).transition(.opacity) }
+        }
+        .animation(Theme.reveal, value: holdShows)
         // **Spoken, not just shown.** Messages such as "Intro skipped" and "No subtitles" appeared and vanished without VoiceOver noticing: the message is not focusable, so nobody navigates to it.
         .onChange(of: hint) { _, new in
             guard let new else { return }
@@ -533,6 +550,14 @@ struct PlayerScreen: View {
                 }
             }
         }
+        // **The 2x hold ends with whatever takes the picture away from the thumb**: controls, a menu or the offer card (the idle layer
+        // is no longer the click target), a pause, another title, leaving the app.
+        .onChange(of: idlePresent && focus == .idle, initial: true) { _, ready in
+            switchgear.holdAllowed = ready
+            if !ready { holdStop() }
+        }
+        .onChange(of: running) { _, now in if !now { holdStop() } }
+        .onChange(of: item.id) { _, _ in holdStop() }
         // **Reclaim focus after pausing.**
         //
         // No click, no direction, nothing. This is not a play/pause bug but lost focus: without a focused element tvOS accepts no input at all, and the player stands as a still frame. Focus does not arrive by itself; it has to be placed.
@@ -590,7 +615,10 @@ struct PlayerScreen: View {
         //
         // Only `.background`, not `.inactive`: that also occurs when the system briefly overlays something, and pausing then would be intrusive.
         // Coming back does **not** resume by itself. Whoever returns presses play; that is a decision, not a side effect.
+        // The core starts the next episode by itself only while the chain allows it (`CorePlaybackBackend.prefs`): it is told again
+        // whenever the chain changes (a press resets it, the app losing the screen breaks it).
         .onChange(of: phase) { _, new in
+            if new != .active { holdStop(); area?.coreScreenLost() }
             // **In a group, leaving means leaving.** Pausing alone would let the others keep playing while this player stands, out of step on return. The badge and the strip lead back in.
             if new == .background, inGroup { leave(); return }
             guard new == .background, let area, area.isPlaying else { return }
@@ -602,9 +630,9 @@ struct PlayerScreen: View {
             runsSet(false)
             showItem()
         }
-        .onChange(of: sleepMinutes) { _, new in sleepTimeSet(new) }
         .onAppear {
             model.playerOpen = true
+            Self.claimAudio()
             model.remoteCommand = execute
             if gemeinsam.belongsGroup(item.id) {
                 switchgear.gemeinsam = true
@@ -614,17 +642,18 @@ struct PlayerScreen: View {
             }
             // **Before the first frame, not after.** The server already knows the frame rate, so the TV can switch while the stream is being set up rather than afterwards. Whatever the server does not say, the tick fills in later from VLC's tracks.
             FrameTick.adapt(loud: plan.source.flatMap(FileDetails.videoTrack))
-            clickRing.observe(begins: holdBegins, ends: holdEnds)
+            clickRing.observe(begins: holdBegins, ends: holdEnds,
+                              middleBegins: holdMiddleBegins, middleEnds: holdMiddleEnds)
         }
         .onDisappear {
             HandoffStage.shared.playerDistance(item.id)
             clickRing.resolve()
+            holdStop()
             BackWatch.disarm()
             sampleTask?.cancel()
             focusPostPull?.cancel()
             // The output goes back to the UI, which is drawn for 60 Hz.
             FrameTick.resolve()
-            sleepTask?.cancel()
             seekTask?.cancel()
             model.remoteCommand = nil
             // Closing means leaving.
@@ -731,7 +760,7 @@ struct PlayerScreen: View {
     private var metaText: String? {
         if item.type == "Episode" {
             if let season = item.parentIndexNumber, let episode = item.indexNumber {
-                return String(localized: "S\(season) · F\(episode) · \(item.name)")
+                return "\(String(localized: "S\(season) · F\(episode)")) · \(item.name)" // the catalog line the core and the phone use, plus the episode name
             }
             return item.contextLine
         }
@@ -952,19 +981,6 @@ struct PlayerScreen: View {
         host.inputs = { menuInputs() }
         host.perform = { performMenu($0) }
         host.quality = { limit in qualitySelection?.select(limit.map(Int.init)) }
-        host.sleep = { sleepMinutes = $0.map(Int.init) }
-        host.sleepEndOfEpisode = {
-            let left = max(1, (duration - position) / Double(max(tempo, 0.1)))
-            sleepMinutes = nil
-            sleepTask?.cancel()
-            sleepTask = Task {
-                try? await Task.sleep(for: .seconds(left))
-                guard !Task.isCancelled else { return }
-                area?.pause()
-                runsSet(false)
-                showItem()
-            }
-        }
         host.fill = { on in
             UserDefaults.standard.set(on, forKey: "bildfuellend")
             area?.fillFrame(on)
@@ -979,7 +995,7 @@ struct PlayerScreen: View {
                             members: gemeinsam.participants.map { PlayerMenuGroupMember(name: $0, me: false, status: .watching) })
         } : nil
         let seasons = seasonPicker.seasons.map { SeasonRow(id: $0.id, name: $0.name, number: $0.indexNumber.map(Int64.init)) }
-        return PlayerMenusInputs(decimalSeparator: Locale.current.decimalSeparator ?? ".",
+        return PlayerMenusInputs(language: AppCore.language,
                                  techBadge: UserDefaults.standard.bool(forKey: "technikschild"), group: group,
                                  look: model.subtitleLook.info, seasons: seasons, shownSeason: seasonPicker.selected?.id,
                                  handoff: .devices(devices: []), airplay: false)
@@ -1037,6 +1053,7 @@ struct PlayerScreen: View {
                     .focused($focus, equals: .offering)
                     // Without controls a direction key fetches them, otherwise focus would be trapped in the pill. A "Next episode" card is thereby cancelled (`OfferingLayer.controls`), a skip button stays. With the controls open, focus moves as usual.
                     .onMoveCommand { _ in
+                        area?.corePresent()
                         guard !controlsPresent else { return }
                         AppLog.writeOut("[Angebot] Richtung holt die Steuerung")
                         wakeControls()
@@ -1209,6 +1226,7 @@ struct PlayerScreen: View {
 
     /// Menu / Back. Called by `onExitCommand`, and by `BackWatch` when that stays silent.
     private func back() {
+        area?.corePresent()
         // **An open menu answers first**: one level back, then closed (the focus returns to the button that opened it).
         // The season list lies over the Folgen box, so it answers first; a stale scrub marker must not take the press instead.
         if seasonMenu.isOpen {
@@ -1274,6 +1292,7 @@ struct PlayerScreen: View {
 
     /// **The remote's Play/Pause key.** It arrives twice: here and via the playback center (`fromHub`). This path wins; the other is discarded if it falls close to it.
     private func playbackKey() {
+        area?.corePresent()
         switchgear.lastKey = Date()
         haltOrNext("Wiedergabetaste")
     }
@@ -1532,6 +1551,50 @@ struct PlayerScreen: View {
         case .bar:  jump(bearing < 0 ? -Double(model.backSeconds) : Double(model.forwardSeconds))
         default:    break
         }
+    }
+
+    // MARK: - Hold for 2x
+
+    /// **Holding the middle of the ring on the idle layer runs the film at 2x**, as holding the picture does on iPhone: the same `holdBoost` in the engine, the chosen speed untouched, nothing if it is already 2x or more. The edges of the ring keep scrubbing (`holdBegins`).
+    ///
+    /// Reads and writes `switchgear`, not `@State`: the ring's callbacks were registered once and linger.
+    private func holdMiddleBegins() {
+        guard switchgear.holdTask == nil, !switchgear.holdOn else { return }
+        switchgear.holdTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            holdStart()
+        }
+    }
+
+    private func holdMiddleEnds() {
+        switchgear.holdTask?.cancel()
+        switchgear.holdTask = nil
+        holdStop()
+    }
+
+    private func holdStart() {
+        guard !switchgear.holdOn else { return }
+        guard switchgear.holdAllowed, switchgear.running, area?.isPlaying == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt (Ruheebene \(switchgear.holdAllowed) spielt \(switchgear.running))")
+            return
+        }
+        guard area?.holdBoost(true) == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, Engine")
+            return
+        }
+        switchgear.holdOn = true
+        holdShows = true
+    }
+
+    private func holdStop() {
+        switchgear.holdTask?.cancel()
+        switchgear.holdTask = nil
+        guard switchgear.holdOn else { return }
+        switchgear.holdOn = false
+        switchgear.holdEnded = Date()
+        holdShows = false
+        area?.holdBoost(false)
     }
 
     // MARK: - Swiping
@@ -1821,6 +1884,7 @@ struct PlayerScreen: View {
         //
         // It shows a position *in this* title; the next episode starts at zero and knows nothing of it. If it stayed, the timeline in the new title kept showing the old time and the button at its spot: the display stood still while the picture played. It used to be cleared only by click, Menu, pause or when the controls hid (`markDiscard`), and hiding rests while paused: whoever paused, swiped, opened the episode list and chose the next episode carried the marker over.
         markDiscard()
+        Self.claimAudio()
         model.doneWatch(position: position, duration: duration)
         let alt = (item: item, plan: plan, spot: position)
         // Already fetched in the last minutes (``EpisodePreparation``)? Then the switch does not wait for the server again.
@@ -2020,6 +2084,7 @@ struct PlayerScreen: View {
 
     /// Commands from the Jellyfin dashboard, and later from the iPhone when playback is handed over.
     private func execute(_ command: RemoteCommand) {
+        area?.corePresent()
         guard let area else { return }
         if inGroup {
             switch command {
@@ -2055,18 +2120,6 @@ struct PlayerScreen: View {
         }
     }
 
-    /// Pauses after this many minutes and leaves the player open so you know where you were.
-    private func sleepTimeSet(_ minutes: Int?) {
-        sleepTask?.cancel()
-        guard let minutes else { return }
-        sleepTask = Task {
-            try? await Task.sleep(for: .seconds(minutes * 60))
-            guard !Task.isCancelled else { return }
-            area?.pause()
-            runsSet(false)
-            showItem()
-        }
-    }
 
     /// Carries the current state into the bridge to the group and gives it the tick; see ``Gemeinsamspieler`` for why an object and not a closure.
     private func bridgeCatchUp() {
@@ -2284,6 +2337,17 @@ struct PlayerScreen: View {
             }
         }
     }
+
+    /// **Takes the audio exclusively** (`.playback` without `.mixWithOthers`): playing a title interrupts whatever another app (a streaming app's trailer, say) still plays, and the system does not hand the sound back to it in the middle of an episode. Set at open and again for every episode, because the previous switch may have left the session in another state. Only the category is set here; VLC activates the session itself before it plays.
+    private static func claimAudio() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [])
+            AppLog.writeOut("[Ton] Sitzung exklusiv (\(session.category.rawValue), mischen=\(session.categoryOptions.contains(.mixWithOthers)))")
+        } catch {
+            AppLog.writeOut("[Ton] Sitzung nicht setzbar: \(error.localizedDescription)")
+        }
+    }
 }
 
 // MARK: - Timeline
@@ -2440,7 +2504,7 @@ struct TimeBar: View {
     }
 
     /// **Remaining time or end**, as on iPhone: "-12:34" or "Ends at 22:41", same place, same type.
-    /// The choice is the shared setting "Endzeit im Player" (off by default), not a remote gesture.
+    /// The choice is the shared setting Endzeit im Player (off by default), not a remote gesture.
     @AppStorage(PlayerEndTime.key) private var asEnd = PlayerEndTime.standard
 
     private var remainingTime: some View {
@@ -2604,6 +2668,14 @@ final class Switchgear {
     var running = true
     /// The player belongs to a group (watching together); see `PlayerScreen.inGroup`.
     var gemeinsam = false
+    /// The idle layer is the click target (no controls, menu or offer card): only then a held middle press starts the 2x hold.
+    var holdAllowed = false
+    /// The 2x hold runs; `holdEnded` when it stopped last, `holdTask` the wait before it starts.
+    var holdOn = false
+    var holdEnded = Date.distantPast
+    var holdTask: Task<Void, Never>?
+    /// **The click that comes with the release of a hold is not a click.** It arrives before or after the ring's release, so a running hold and the half second after it both swallow it.
+    var holdSwallowsClick: Bool { holdOn || Date().timeIntervalSince(holdEnded) < 0.5 }
 }
 
 /// The remote's swipe surface.
@@ -2708,8 +2780,12 @@ final class ClickRing {
     private var begins: ((Int) -> Void)?
     /// Called on release with the edge of a first-generation remote's press (``edge``).
     private var ends: ((Int?) -> Void)?
+    /// The middle of the ring pressed and released (hold for 2x); the edges above are unaffected.
+    private var middleBegins: (() -> Void)?
+    private var middleEnds: (() -> Void)?
     private var observer: NSObjectProtocol?
     private var held = false
+    private var middleHeld = false
     /// **The edge of the last press on a first-generation Siri Remote**: -1 left, 1 right, `nil` in the middle or on any other remote.
     ///
     /// Its surface is one button, so the click also arrives as the middle button on the focused view. The press reaches GameController first, so the view's tap handler can read here that it was an edge and stay out of the way.
@@ -2717,9 +2793,12 @@ final class ClickRing {
     /// Counts presses, so forgetting an edge late does not forget a newer press.
     private var presses = 0
 
-    func observe(begins: @escaping (Int) -> Void, ends: @escaping (Int?) -> Void) {
+    func observe(begins: @escaping (Int) -> Void, ends: @escaping (Int?) -> Void,
+                 middleBegins: (() -> Void)? = nil, middleEnds: (() -> Void)? = nil) {
         self.begins = begins
         self.ends = ends
+        self.middleBegins = middleBegins
+        self.middleEnds = middleEnds
         allSetUp()
         observer = NotificationCenter.default.addObserver(
             forName: .GCControllerDidConnect, object: nil, queue: .main
@@ -2738,6 +2817,9 @@ final class ClickRing {
         }
         begins = nil
         ends = nil
+        middleBegins = nil
+        middleEnds = nil
+        middleHeld = false
         edge = nil
     }
 
@@ -2765,13 +2847,21 @@ final class ClickRing {
             presses += 1
             let bearing = abs(x) > 0.5 ? (x < 0 ? -1 : 1) : nil
             edge = firstGeneration ? bearing : nil
-            guard let bearing else { return }
+            guard let bearing else {
+                middleHeld = true
+                middleBegins?()
+                return
+            }
             held = true
             begins?(bearing)
         } else {
             if held {
                 held = false
                 ends?(edge)
+            }
+            if middleHeld {
+                middleHeld = false
+                middleEnds?()
             }
             // **Forgotten after the tap has had its turn.** Kept longer, a later middle press from another remote (iPhone, the TV's own) would be taken for this edge and swallowed.
             let press = presses

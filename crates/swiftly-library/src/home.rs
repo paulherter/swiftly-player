@@ -17,8 +17,14 @@ pub trait HomePageSource: Send + Sync {
     /// Started titles (`resumeItems`, throws).
     fn resume_items(&self, limit: i64)
     -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send;
-    /// Next unwatched episodes (`nextUp`, throws).
-    fn next_up(&self, limit: i64) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send;
+    /// Next unwatched episodes (`nextUp`, throws) with the user's rewatching and max-days
+    /// choice. Required on purpose: a default that dropped the options let wrappers lose them
+    /// silently (#70). A server kind without them (Plex "on deck") ignores them explicitly.
+    fn next_up_with(
+        &self,
+        limit: i64,
+        options: &NextUpOptions,
+    ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send;
     /// Recently added titles of a library (`library` `None`: all), mixed movies and episodes.
     fn last_added(
         &self,
@@ -51,6 +57,43 @@ pub trait HomePageSource: Send + Sync {
         _show_item: i64,
     ) -> impl Future<Output = Option<Vec<Item>>> + Send {
         async { None }
+    }
+    /// [`resume_items`](Self::resume_items) inside one library. Default: the unfiltered request (a server kind
+    /// that cannot narrow it); the scope wrapper only calls this while some library is switched off.
+    fn resume_items_in(
+        &self,
+        _library: &str,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send {
+        self.resume_items(limit)
+    }
+    /// [`next_up_with`](Self::next_up_with) inside one library. Default: the unfiltered request.
+    fn next_up_in(
+        &self,
+        _library: &str,
+        limit: i64,
+        options: &NextUpOptions,
+    ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send {
+        self.next_up_with(limit, options)
+    }
+    /// [`title`](Self::title) inside one library. Default: the unfiltered request.
+    fn title_in(
+        &self,
+        genre: &str,
+        _library: &str,
+        limit: i64,
+    ) -> impl Future<Output = Option<Vec<Item>>> + Send {
+        self.title(genre, limit)
+    }
+    /// New additions of one kind (`Movie`, `Episode`) inside one library. Default: the unfiltered request.
+    fn new_arrivals_in(
+        &self,
+        genre: &str,
+        _library: &str,
+        fetch: i64,
+        show_item: i64,
+    ) -> impl Future<Output = Option<Vec<Item>>> + Send {
+        self.new_arrivals(genre, fetch, show_item)
     }
     /// Whether `new_arrivals` merges all libraries of a kind by time. Default: no.
     fn merges_libraries(&self) -> bool {
@@ -103,6 +146,16 @@ pub struct Home {
     pub failure: Option<swiftly_net::ErrorTopic>,
 }
 
+/// How "next episode" is asked: Jellyfin Web's two settings (`enableRewatchingInNextUp`,
+/// `maxDaysForNextUp`). The default asks the old way, without either.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NextUpOptions {
+    /// Include series whose last episode was watched again (`EnableRewatching`).
+    pub rewatching: bool,
+    /// Series not watched since then drop out (`NextUpDateCutoff`, an ISO timestamp).
+    pub cutoff: Option<String>,
+}
+
 /// `HomeLoader.LoadRequest` (:100-130).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadRequest {
@@ -116,6 +169,8 @@ pub struct LoadRequest {
     pub genres: Option<Vec<String>>,
     /// What was last in "continue watching".
     pub until_from_continue_watching: Vec<Item>,
+    /// How "next episode" is asked.
+    pub next_up: NextUpOptions,
 }
 
 impl LoadRequest {
@@ -128,6 +183,7 @@ impl LoadRequest {
             series_library: None,
             genres: None,
             until_from_continue_watching: Vec::new(),
+            next_up: NextUpOptions::default(),
         }
     }
     /// Sets the movie library, dropping the pseudo values.
@@ -181,6 +237,21 @@ impl HomeLoader {
             .collect()
     }
 
+    /// [`genre_rails`](Self::genre_rails) for a library scope (plain with `All`).
+    pub async fn genre_rails_scoped(
+        source: &impl HomePageSource,
+        names: &[String],
+        scope: &crate::library_scope::LibraryScope,
+    ) -> Vec<GenreRail> {
+        match scope {
+            crate::library_scope::LibraryScope::All => Self::genre_rails(source, names).await,
+            crate::library_scope::LibraryScope::Only { .. } => {
+                let scoped = crate::library_scope::Scoped::new(source, scope);
+                Self::genre_rails(&scoped, names).await
+            }
+        }
+    }
+
     /// The chosen libraries as rows, all at once, in the chosen order; a failed or empty one
     /// drops out silently (:165-182).
     pub async fn library_rails(
@@ -221,9 +292,9 @@ impl HomeLoader {
             }
             return fetched.map(|f| {
                 f.into_iter()
-                    .filter(|i| {
-                        !matches!(i.type_.as_deref(), Some("Episode" | "Series" | "Season"))
-                    })
+                    // Only movies belong in the movie row: no collection, video, episode or series
+                    // that a mixed fallback brings along.
+                    .filter(|i| i.type_.as_deref() == Some("Movie"))
                     .collect()
             });
         }
@@ -350,13 +421,29 @@ impl HomeLoader {
         mixed.or(only_genre)
     }
 
+    /// [`load`](Self::load) for a library scope: with `All` exactly the plain load (the same requests), with `Only`
+    /// the library-bound rows ask every library that is on, see [`crate::library_scope`].
+    pub async fn load_scoped(
+        source: &impl HomePageSource,
+        wish: &LoadRequest,
+        scope: &crate::library_scope::LibraryScope,
+    ) -> Home {
+        match scope {
+            crate::library_scope::LibraryScope::All => Self::load(source, wish).await,
+            crate::library_scope::LibraryScope::Only { .. } => {
+                let scoped = crate::library_scope::Scoped::new(source, scope);
+                Self::load(&scoped, wish).await
+            }
+        }
+    }
+
     /// Loads the home page (`load(from:_:)`, :297-330). The five first fetches run side by
     /// side; the genre rows are fetched afterwards from `wish.genres`.
     pub async fn load(source: &impl HomePageSource, wish: &LoadRequest) -> Home {
         let disconnected = wish.disconnected;
         let (begun, next, shared, movies, series_list) = join5(
             async { source.resume_items(20).await },
-            async { source.next_up(20).await },
+            async { source.next_up_with(20, &wish.next_up).await },
             async {
                 if disconnected {
                     None
@@ -398,6 +485,20 @@ impl HomeLoader {
                 .cloned()
                 .collect::<Vec<_>>()
         });
+        // One card per series across both rows: a series can come back as an old watched episode
+        // with leftover progress in Continue and its newest one in Next Up.
+        let (begun, next_filtered) = match (begun, next_filtered) {
+            (Some(b), Some(n)) => {
+                let (b, n) = ListRules::one_card_per_series(&b, &n);
+                (Some(b), Some(n))
+            }
+            (None, Some(n)) => {
+                let (_, n) = ListRules::one_card_per_series(&wish.until_from_continue_watching, &n);
+                (None, Some(n))
+            }
+            (Some(b), None) => (Some(ListRules::one_card_per_series(&b, &[]).0), None),
+            (None, None) => (None, None),
+        };
 
         let rails = Self::genre_rails(source, wish.genres.as_deref().unwrap_or(&[])).await;
 
@@ -459,7 +560,11 @@ pub(crate) mod testing {
         async fn resume_items(&self, _limit: i64) -> Result<Vec<Item>, ErrorKind> {
             self.proceed.clone().ok_or(ErrorKind::Cancelled)
         }
-        async fn next_up(&self, _limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        async fn next_up_with(
+            &self,
+            _limit: i64,
+            _options: &NextUpOptions,
+        ) -> Result<Vec<Item>, ErrorKind> {
             self.next.clone().ok_or(ErrorKind::Cancelled)
         }
         async fn last_added(&self, library: Option<&str>, _f: i64, _s: i64) -> Option<Vec<Item>> {
@@ -546,6 +651,70 @@ mod tests {
             Some(vec!["b"])
         );
     }
+    fn ep(id: &str, series: &str, season: i64, n: i64, played: bool, ticks: i64) -> Item {
+        Item {
+            series_id: Some(series.into()),
+            parent_index_number: Some(season),
+            index_number: Some(n),
+            user_data: Some(swiftly_model::UserItemData {
+                played: Some(played),
+                playback_position_ticks: Some(ticks),
+                ..Default::default()
+            }),
+            ..Item::new(id, id, Some("Episode"))
+        }
+    }
+
+    // S2E1..E4 watched, E5 new; E1 still carries leftover progress. Whatever the rewatching setting
+    // asks the server, the home page shows the series once, as E5.
+    #[test]
+    fn one_card_per_series_the_new_episode_wins_over_a_watched_one_with_progress() {
+        let e1_left_over = ep("e1", "dex", 2, 1, true, 5_000_000);
+        let e5 = ep("e5", "dex", 2, 5, false, 0);
+        let q = Source {
+            proceed: Some(vec![e1_left_over, film("m")]),
+            next: Some(vec![e5]),
+            ..Source::base()
+        };
+        for rewatching in [false, true] {
+            let mut wish = LoadRequest::new(false);
+            wish.next_up.rewatching = rewatching;
+            let h = run(&q, &wish);
+            assert_eq!(
+                ids(&h.continue_watching),
+                Some(vec!["m"]),
+                "rewatching {rewatching}"
+            );
+            assert_eq!(
+                ids(&h.next_episode),
+                Some(vec!["e5"]),
+                "rewatching {rewatching}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_series_with_an_episode_in_progress_shows_only_that_one() {
+        let q = Source {
+            proceed: Some(vec![ep("e5", "dex", 2, 5, false, 9_000_000)]),
+            next: Some(vec![ep("e6", "dex", 2, 6, false, 0), film("m")]),
+            ..Source::base()
+        };
+        let h = run(&q, &LoadRequest::new(false));
+        assert_eq!(ids(&h.continue_watching), Some(vec!["e5"]));
+        assert_eq!(ids(&h.next_episode), Some(vec!["m"]));
+    }
+
+    #[test]
+    fn a_watched_resume_episode_without_a_next_one_stays() {
+        let q = Source {
+            proceed: Some(vec![ep("e1", "dex", 2, 1, true, 5_000_000)]),
+            ..Source::base()
+        };
+        let h = run(&q, &LoadRequest::new(false));
+        assert_eq!(ids(&h.continue_watching), Some(vec!["e1"]));
+    }
+
     #[test]
     fn next_against_previous_state() {
         let q = Source {
@@ -564,8 +733,8 @@ mod tests {
         let q = Source {
             new: map(&[
                 ("", vec![t("x")]),
-                ("filme", vec![t("f")]),
-                ("serien", vec![t("s")]),
+                ("filme", vec![film("f")]),
+                ("serien", vec![episode("s")]),
             ]),
             ..Source::base()
         };
@@ -583,12 +752,30 @@ mod tests {
         assert!(g.new_movies.is_none() && g.new_series.is_none());
     }
     #[test]
+    fn movie_row_takes_only_movies() {
+        let mixed = vec![
+            film("f1"),
+            Item::new("box", "Box", Some("BoxSet")),
+            episode("e1"),
+            Item::new("ser", "Serie", Some("Series")),
+            Item::new("vid", "Video", Some("Video")),
+            t("unknown"),
+            film("f2"),
+        ];
+        let q = Source {
+            new: map(&[("filme", mixed)]),
+            ..Source::base()
+        };
+        let s = run(&q, &LoadRequest::new(true).film_library(Some("filme")));
+        assert_eq!(ids(&s.new_movies), Some(vec!["f1", "f2"]));
+    }
+    #[test]
     fn disconnected_without_id_first_library_of_the_kind() {
         let q = Source {
             new: map(&[
                 ("", vec![t("film")]),
-                ("filme", vec![t("f")]),
-                ("serien", vec![t("s")]),
+                ("filme", vec![film("f")]),
+                ("serien", vec![episode("s")]),
                 ("mix", vec![t("m")]),
             ]),
             review: Some(vec![

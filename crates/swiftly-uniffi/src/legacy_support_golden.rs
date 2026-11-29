@@ -62,7 +62,7 @@ impl Check {
 #[test]
 fn support_whats_new_and_handoff_match_swift() {
     let Ok(dir) = std::env::var("SWIFTLY_GOLDEN_DIR") else {
-        return;
+        swiftly_test_support::skip!("SWIFTLY_GOLDEN_DIR is not set (the Swift-side goldens)");
     };
     let mut c = Check {
         dir,

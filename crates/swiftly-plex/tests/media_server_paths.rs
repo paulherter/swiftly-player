@@ -318,6 +318,64 @@ fn ids_are_fetched_in_one_request_per_hundred() {
     assert!(seen[0].ends_with(&wanted[..100].join(",")));
 }
 
+/// A server that refuses the comma batch (404) is asked key by key; the first request is always the batch, and a key the
+/// server no longer has is left out (oracle `requests_plex` case 1246: Swift stops after the refused batch).
+#[test]
+fn a_refused_id_batch_is_asked_again_key_by_key_after_the_comma_request() {
+    let (c, stub) = tweaked(|r| {
+        let ids = r.url.path().strip_prefix("/library/metadata/")?;
+        if ids.contains(',') || ids == "3" {
+            return Some((404, String::new()));
+        }
+        Some((200, list(&[row(ids, "movie", "T", "")], None)))
+    });
+    let wanted: Vec<String> = (0..5).map(|i| i.to_string()).collect();
+    let page = block_on(MediaServer::items(
+        &c,
+        &ItemsQuery {
+            ids: wanted,
+            ..ItemsQuery::default()
+        },
+    ))
+    .expect("page");
+    assert_eq!(ids(&page.items), ["0", "1", "2", "4"]);
+    let seen = paths(&stub);
+    assert_eq!(
+        seen[0], "/library/metadata/0,1,2,3,4",
+        "the first request is the batch"
+    );
+    assert_eq!(seen.len(), 6, "the batch, then one request per key");
+}
+
+/// A server that refuses every request under /library/metadata must not cost one request per id: after the refused batch
+/// the first 3 single requests are all 404, then the page stops and leaves those titles out.
+#[test]
+fn a_server_refusing_every_key_costs_only_three_single_requests() {
+    let (c, stub) = tweaked(|r| {
+        r.url
+            .path()
+            .strip_prefix("/library/metadata/")
+            .map(|_| (404, String::new()))
+    });
+    let wanted: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+    let page = block_on(MediaServer::items(
+        &c,
+        &ItemsQuery {
+            ids: wanted,
+            ..ItemsQuery::default()
+        },
+    ))
+    .expect("page");
+    assert!(page.items.is_empty());
+    let seen = paths(&stub);
+    assert_eq!(
+        seen.len(),
+        4,
+        "the batch, then 3 single requests, then stop: {}",
+        seen.len()
+    );
+}
+
 #[test]
 fn library_page_turns_jellyfin_words_into_plex_filters() {
     let (c, stub) = healthy();
@@ -326,7 +384,7 @@ fn library_page_turns_jellyfin_words_into_plex_filters() {
         recursive: true,
         sort_by: "ProductionYear,SortName".into(),
         sort_order: "Descending".into(),
-        filters: vec!["IsResumable".into(), "IsFavorite".into()],
+        filters: vec!["IsResumable".into()],
         is_watched: Some(false),
         person_ids: vec!["a".into(), "b".into()],
         start_index: 20,
@@ -344,7 +402,6 @@ fn library_page_turns_jellyfin_words_into_plex_filters() {
         .expect("asked");
     assert!(query_has(&r, "sort", "year:desc,titleSort:desc"));
     assert!(query_has(&r, "inProgress", "1"));
-    assert!(query_has(&r, "userRating>>", "9"));
     assert!(query_has(&r, "unwatched", "1"));
     assert!(query_has(&r, "actor", "a,b"));
     assert!(query_has(&r, "type", "1"));
@@ -641,7 +698,7 @@ fn shelves_come_from_their_plex_routes() {
     let (c, stub) = healthy();
     let resume = block_on(HomePageSource::resume_items(&c, 12)).expect("resume");
     assert_eq!(ids(&resume), ["5"]);
-    let deck = block_on(HomePageSource::next_up(&c, 7)).expect("deck");
+    let deck = block_on(HomePageSource::next_up_with(&c, 7, &Default::default())).expect("deck");
     assert_eq!(ids(&deck), ["6"]);
     let r = stub.requests();
     assert_eq!(
@@ -666,7 +723,7 @@ fn shelf_failures_are_error_kinds_or_none() {
         500
     ));
     assert_eq!(
-        block_on(HomePageSource::next_up(&c, 5)).unwrap_err(),
+        block_on(HomePageSource::next_up_with(&c, 5, &Default::default())).unwrap_err(),
         ErrorKind::NotAuthenticated
     );
     assert!(block_on(HomePageSource::libraries(&c)).is_none());
@@ -1025,38 +1082,6 @@ fn title_filter_gathers_the_chosen_libraries() {
 }
 
 #[test]
-fn the_watchlist_is_the_favourite_rating() {
-    let (c, stub) = healthy();
-    let page = block_on(MediaServer::remembered_items(
-        &c,
-        &["Movie".into()],
-        "DateCreated",
-        "Descending",
-        0,
-        20,
-    ))
-    .expect("page");
-    assert_eq!(ids(&page.items), ["10", "11"]);
-    assert!(
-        stub.requests()
-            .iter()
-            .any(|r| query_has(r, "userRating>>", "9") && query_has(r, "sort", "addedAt:desc"))
-    );
-    let (down, _) = tweaked(|r| r.url.path().ends_with("/all").then(|| (500, String::new())));
-    assert!(
-        block_on(MediaServer::remembered_items(
-            &down,
-            &[],
-            "SortName",
-            "Ascending",
-            0,
-            5
-        ))
-        .is_err()
-    );
-}
-
-#[test]
 fn natural_order_lists_fetch_the_page_by_id() {
     let (c, stub) = healthy();
     let collator = swiftly_rules::natural_order::NaturalCollator::new("en").expect("collator");
@@ -1276,26 +1301,6 @@ fn watched_marks_are_put_requests() {
     assert_eq!(off.method, Method::Put);
     assert!(query_has(&off, "key", "7"));
     assert_eq!(header(&on, "X-Plex-Token").as_deref(), Some("TOK"));
-}
-
-#[test]
-fn favourites_are_ratings_of_ten_or_removed() {
-    let (c, stub) = healthy();
-    block_on(MediaServer::set_watchlist(&c, "7", true)).expect("on");
-    block_on(MediaServer::set_watchlist(&c, "7", false)).expect("off");
-    let rates: Vec<HttpRequest> = stub
-        .requests()
-        .into_iter()
-        .filter(|r| r.url.path() == "/:/rate")
-        .collect();
-    assert_eq!(rates.len(), 2);
-    assert!(query_has(&rates[0], "rating", "10"));
-    assert!(query_has(&rates[1], "rating", "-1"));
-    assert!(
-        rates
-            .iter()
-            .all(|r| r.method == Method::Put && query_has(r, "key", "7"))
-    );
 }
 
 #[test]

@@ -83,7 +83,7 @@ struct PersonView: View {
                         }
                         .transition(.opacity)
                     }
-                    TitleRail(title: "Auf deinem Server", entries: title.map { Item(rust: $0) }, model: model,
+                    TitleRail(title: "Auf deinem Server", entries: title, model: model,
                               looks: Dictionary(title.map { ($0.id, RustTileLook($0)) }, uniquingKeysWith: { a, _ in a }),
                               more: { id in Task { try? await core?.titleVisible(id) } })
                     requestRail

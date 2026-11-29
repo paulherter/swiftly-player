@@ -218,7 +218,7 @@ struct HomeView: View {
                             let entryRecord = model.startLibraries.first { $0.id == r.id }?.item
                                 ?? Item(id: r.id, name: r.name)
                             navigator.openIt(.collection(entryRecord, art: nil), in: section)
-                        }) { postern(r.items) }
+                        }) { postern(r.items, rail: "library:\(r.id)") }
                         .railEntrance(i + 1, present: showItem)
                     }
                 }

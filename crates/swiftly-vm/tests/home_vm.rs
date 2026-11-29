@@ -88,7 +88,7 @@ fn cold_load_fills_the_rails_with_display_ready_tiles() {
     assert_eq!(movie.remaining.as_deref(), Some("2019 · noch 54 Min."));
     assert_eq!(episode.remaining.as_deref(), Some("S1 · F3 · noch 34 Min."));
     // What continue watching has is not repeated in next up.
-    assert_eq!(rails.rails[1].ids, ["e2"]);
+    assert_eq!(rails.rails[1].ids, ["e3"]);
     // The shared new-additions row, with marks.
     let recent = &rails.rails[2];
     assert_eq!(recent.kind, RailKind::NewArrivals);
@@ -794,4 +794,87 @@ fn the_hint_follows_the_language() {
     vm.send(remove("r1"));
     until(vm, "hint", |vm| vm.notice().message.is_some());
     assert_eq!(vm.notice().message.as_deref(), Some("Couldn't remove it."));
+}
+
+/// The very first "next episode" request of a freshly built model carries the stored options: the
+/// host hands them over with the model, so no earlier request can go out without them.
+#[test]
+fn the_first_next_up_request_carries_the_stored_settings() {
+    let net = Net::new(true);
+    let prefs = swiftly_vm::HomePrefs {
+        next_up_skip_rewatched: true,
+        next_up_max_days: Some(7),
+        ..swiftly_vm::HomePrefs::default()
+    };
+    let rig = common::rig_with(
+        net.clone(),
+        Arc::new(MemoryStore::new()),
+        "de",
+        Some("TOKEN-A"),
+        prefs,
+    );
+    rig.vm.send(HomeIntent::Load);
+    until(&rig.vm, "ready", common::ready);
+    let seen = net.seen.lock().unwrap();
+    let next_up: Vec<String> = seen
+        .iter()
+        .map(|r| r.url.to_string())
+        .filter(|u| u.contains("/Shows/NextUp"))
+        .collect();
+    assert!(!next_up.is_empty(), "no next-up request");
+    for url in &next_up {
+        assert!(url.contains("NextUpDateCutoff="), "cutoff missing: {url}");
+        assert!(
+            !url.contains("EnableRewatching"),
+            "rewatching sent although switched off: {url}"
+        );
+    }
+}
+
+/// ub-thumbs2 = ub-thumbs1 (#66): two user libraries named like genres ("Action", "Animation"), pinned to Home, whose
+/// items carry `ImageTags.Primary`. The core hands every tile of every rail its poster address, so a placeholder on
+/// the page can only come from a shell that did not pass the row's tiles on (`Werkzeuge/lint-rail-looks.py` guards that).
+#[test]
+fn pinned_libraries_named_like_genres_give_every_tile_its_poster() {
+    use swiftly_library::start_libraries::StartLibrary;
+    let rig = common::rig(
+        Net::new(true),
+        Arc::new(MemoryStore::new()),
+        "de",
+        Some("TOKEN-A"),
+    );
+    let vm = &rig.vm;
+    vm.set_start_libraries(vec![
+        StartLibrary::new("lib-1", "Action", false),
+        StartLibrary::new("lib-2", "Animation", false),
+    ]);
+    vm.send(HomeIntent::Load);
+    until(vm, "ready", common::ready);
+    let rails = vm.rails();
+    let libraries: Vec<_> = rails.rails.iter().filter(|r| r.is_library()).collect();
+    assert_eq!(libraries.len(), 2, "both pinned libraries are rails");
+    for rail in &rails.rails {
+        assert!(!rail.tiles.is_empty(), "{} has tiles", rail.id);
+        for tile in &rail.tiles {
+            assert!(
+                tile.image.is_some(),
+                "{}: tile {} has no image",
+                rail.id,
+                tile.id
+            );
+        }
+    }
+    for rail in libraries {
+        for tile in &rail.tiles {
+            let address = &tile.image.as_ref().expect("image").address;
+            assert!(
+                address.contains(&format!("/Items/{}/Images/Primary", tile.id)),
+                "{address}"
+            );
+            assert!(
+                address.contains("tag=p"),
+                "the tag of the DTO is in the address: {address}"
+            );
+        }
+    }
 }

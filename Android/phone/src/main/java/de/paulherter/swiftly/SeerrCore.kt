@@ -267,10 +267,13 @@ private fun SeerrSheetContent(screen: SeerrTitleScreen, first: SeerrSheetInfo, c
             sheet.quality?.let { q -> ChoiceLine(q.label, q.value, q.options.map { it.id to it.name }, q.selected) { id -> sheet = screen.chooseQuality(id.toLong()) } }
             sheet.folder?.let { f -> ChoiceLine(f.label, f.value, f.options.map { it.id to it.name }, f.selected) { id -> sheet = screen.chooseFolder(id) } }
         }
-        // **The quota line's space is reserved** (`QuotaLine`): the line fades in inside it, so the button below never moves.
-        Text(sheet.quotaLine ?: " ", style = Theme.small, color = if (sheet.quotaWarning) Theme.error else Theme.fontQuiet,
-             modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 10.dp)
-                 .graphicsLayer { alpha = if (sheet.quotaLine == null) 0f else 1f })
+        // The line's space is there only while it can still fill in (reading, or showing a line): it fades in inside it, so the
+        // button below never moves. Without a limit nothing ever comes into it, and an empty reserve was a dead gap above the action.
+        if (sheet.quotaLoading || sheet.quotaLine != null) {
+            Text(sheet.quotaLine ?: " ", style = Theme.small, color = if (sheet.quotaWarning) Theme.error else Theme.fontQuiet,
+                 modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 10.dp)
+                     .graphicsLayer { alpha = if (sheet.quotaLine == null) 0f else 1f })
+        }
         sheet.error?.let { Text(it, style = Theme.small, color = Theme.error, modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 8.dp)) }
         PrimaryButton(if (sending) translated("Wird angefragt…") else sheet.primary.text, released = sheet.primary.enabled && !sending,
                       modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)) {

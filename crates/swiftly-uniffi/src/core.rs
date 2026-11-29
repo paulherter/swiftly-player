@@ -257,6 +257,23 @@ impl Core {
     /// session can be controlled and other devices offer "continue here" (`reportCapabilities` of the old core).
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn report_capabilities(&self, account: AccountRef) -> Result<(), CoreError> {
+        // One owner for every caller of the report (connect, poll answer, takeover list): a second one
+        // right behind the first is a duplicate.
+        let gate = swiftly_playback::takeover::shared_gate(&format!(
+            "{}|{}",
+            account.user_id, account.device_id
+        ));
+        let due = gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .connect(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64()),
+            );
+        if !due {
+            return Ok(());
+        }
         let client = swiftly_vm::account_client(
             &Arc::new(self.transport.clone()),
             &self.host("en")?,
@@ -494,7 +511,7 @@ impl Core {
 
     /// Whether the host's secret store has a secret under `name` (the value never crosses).
     pub fn has_secret(&self, name: String) -> bool {
-        self.secrets.get(name).is_some()
+        matches!(self.secrets.get(name), Ok(Some(_)))
     }
 
     pub fn hello_vm(&self) -> Arc<HelloVm> {
@@ -752,8 +769,14 @@ impl Core {
         genres: Vec<String>,
         as_chips: bool,
         libraries: String,
+        next_up_skip_rewatched: bool,
+        next_up_max_days: Option<i64>,
+        libraries_off: Vec<String>,
     ) -> Result<String, CoreError> {
         let args = swiftly_vm::LegacyHomeArgs {
+            libraries_off,
+            next_up_skip_rewatched,
+            next_up_max_days,
             disconnected,
             stored,
             from: hidden,
@@ -933,12 +956,18 @@ impl Core {
         account: AccountRef,
         locale: String,
         term: String,
+        libraries_off: Vec<String>,
     ) -> Result<String, CoreError> {
         let transport = Arc::new(self.transport.clone());
-        Ok(
-            swiftly_vm::legacy_search_json(&transport, &self.host(&locale)?, &account, &term)
-                .await?,
+        swiftly_vm::legacy_search_json(
+            &transport,
+            &self.host(&locale)?,
+            &account,
+            &term,
+            &libraries_off,
         )
+        .await
+        .map_err(|e| CoreError::page(&e))
     }
 
     /// Title, series and person pages of an account as the old `Kern` answered them. Make a new one after an
@@ -1343,10 +1372,9 @@ impl Core {
         args: &swiftly_vm::LegacyPageArgs,
     ) -> Result<String, CoreError> {
         let transport = Arc::new(self.transport.clone());
-        Ok(
-            swiftly_vm::legacy_library_json(&transport, &self.host(locale)?, &account, call, args)
-                .await?,
-        )
+        swiftly_vm::legacy_library_json(&transport, &self.host(locale)?, &account, call, args)
+            .await
+            .map_err(|e| CoreError::page(&e))
     }
 
     fn host(&self, locale: &str) -> Result<Host, CoreError> {
@@ -1435,10 +1463,12 @@ mod stale_tests {
     }
     struct Empty;
     impl SecretStore for Empty {
-        fn get(&self, _name: String) -> Option<String> {
-            None
+        fn get(&self, _name: String) -> Result<Option<String>, crate::stores::SecretError> {
+            Ok(None)
         }
-        fn set(&self, _name: String, _value: String) {}
+        fn set(&self, _name: String, _value: String) -> Result<(), crate::stores::SecretError> {
+            Ok(())
+        }
         fn remove(&self, _name: String) {}
     }
     impl KeyValueStore for Empty {

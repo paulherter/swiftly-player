@@ -34,9 +34,29 @@ public func timeText(_ seconds: Double) -> String {
     return h > 0 ? translated("\(h) Std. \(m) Min.") : translated("\(m) Min.")
 }
 
-/// “7,8” instead of “7.8”: Jellyfin delivers a dot, German writes a comma.
+/// One decimal in the writing of the app's language: "7,8" in German, "7.8" in English.
+///
+/// The Apple apps do not use this: they call the Rust core (`SwiftlyCore.ratingText`), the one rule behind every
+/// rating. This is the same rule for the Linux app only, which does not link the core; the languages that write a
+/// dot are the same list as `decimal_separator` in `crates/swiftly-vm/src/downloads_vm.rs`, and the tests pin both
+/// to the same table. The language is the one the app's texts are in (not the region of the device).
 public func comma(_ value: Double) -> String {
-    String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+    comma(value, language: appLanguage)
+}
+
+/// The language the app's texts are in: the bundle's on Apple platforms, the catalog's picked one elsewhere.
+private var appLanguage: String {
+    #if canImport(Darwin)
+    Bundle.main.preferredLocalizations.first ?? "de"
+    #else
+    packageCatalog.language
+    #endif
+}
+
+func comma(_ value: Double, language: String) -> String {
+    let dotted = ["en", "ja", "zh", "ko", "th", "he", "hi", "ms", "id"].contains { language == $0 || language.hasPrefix($0 + "-") || language.hasPrefix($0 + "_") }
+    let text = String(format: "%.1f", value)
+    return dotted ? text : text.replacingOccurrences(of: ".", with: ",")
 }
 
 extension Item {

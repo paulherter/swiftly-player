@@ -115,6 +115,39 @@ pub trait SeerrCookieJar: Send + Sync {
 pub trait SeerrPasswordSource: Send + Sync {
     /// The stored password of the signed-in Jellyfin account, if the host has one.
     fn password(&self) -> Option<String>;
+    /// Keeps the password at Jellyfin sign-in (secure store only; never settings, sync or logs).
+    fn remember(&self, password: String);
+    /// Deletes it: sign-out, account removal, or Seerr refused it.
+    fn forget(&self);
+}
+
+/// The secure-store slot of one account's password (`swiftly_seerr::password_slot`): the same name on every host.
+#[uniffi::export]
+#[must_use]
+pub fn seerr_password_slot(server: String, user: String) -> String {
+    swiftly_seerr::password_slot(&server, &user)
+}
+
+/// The secure-store slot of one account's Seerr session (`swiftly_seerr::session_slot`): per server and user, never shared
+/// between the profiles of a server. The same name on every host.
+#[uniffi::export]
+#[must_use]
+pub fn seerr_session_slot(server: String, user: String) -> String {
+    swiftly_seerr::session_slot(&server, &user)
+}
+
+/// The settings key of the time that account's Seerr session last changed here (`swiftly_seerr::session_time_slot`).
+#[uniffi::export]
+#[must_use]
+pub fn seerr_session_time_slot(server: String, user: String) -> String {
+    swiftly_seerr::session_time_slot(&server, &user)
+}
+
+/// The slot an earlier version used (one per server); hosts delete it when they find it.
+#[uniffi::export]
+#[must_use]
+pub fn seerr_legacy_password_slot(server: String) -> String {
+    swiftly_seerr::legacy_password_slot(&server)
 }
 
 /// Where the automatic Seerr sign-in ended (one state, one UI each).
@@ -139,7 +172,7 @@ impl From<swiftly_seerr::AutoSignIn> for SeerrAutoState {
             A::SignedIn(a) => Self::SignedIn {
                 connection: a.into(),
             },
-            A::NoPassword => Self::NoPassword,
+            A::NoPassword | A::Refused => Self::NoPassword,
             A::Rejected(message) => Self::Rejected { message },
             A::Unreachable | A::Checking(_) | A::SigningIn => Self::Unreachable,
             A::NotConfigured | A::Idle => Self::NotConfigured,
@@ -238,7 +271,7 @@ impl SeerrModel {
     ) -> SeerrAutoState {
         let jar = JarAdapter(jar);
         let stored = stored.map(|c| SeerrAccess::new(&c.address, &c.cookie, &c.headers));
-        swiftly_seerr::auto_sign_in(
+        let end = swiftly_seerr::auto_sign_in(
             &transport,
             &jar,
             typed,
@@ -247,8 +280,12 @@ impl SeerrModel {
             || secret.password(),
             headers,
         )
-        .await
-        .into()
+        .await;
+        // Seerr refused the stored password: it is of no use, the host asks once by hand again.
+        if end == swiftly_seerr::AutoSignIn::Refused {
+            secret.forget();
+        }
+        end.into()
     }
 
     /// Signs in with the Jellyfin user (`auth/jellyfin`), trying the typed address with the

@@ -15,7 +15,18 @@ fn golden(name: &str, img: &RgbaImage) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.png"));
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    // These goldens are recorded on macOS (see the header above). Recording them on another OS puts that OS's pixels in and the
+    // macOS leg of the CI goes red.
+    let foreign_bless = swiftly_test_support::bless()
+        && !cfg!(target_os = "macos")
+        && std::env::var_os("GOLDEN_BLESS_FOREIGN_OS").is_none();
+    assert!(
+        !foreign_bless,
+        "refusing to bless {} on this OS: these goldens are recorded on macOS; bless them on a Mac, \
+         or set GOLDEN_BLESS_FOREIGN_OS=1 to bless here knowingly",
+        path.display()
+    );
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         println!("golden {name}: written");

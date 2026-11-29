@@ -29,7 +29,10 @@ pub mod status;
 pub mod titles;
 pub mod types;
 
-pub use auto::{AutoEvent, AutoRefused, AutoSignIn, auto_sign_in};
+pub use auto::{
+    AutoEvent, AutoRefused, AutoSignIn, auto_sign_in, legacy_password_slot, password_slot,
+    session_slot, session_time_slot,
+};
 pub use client::{
     BodyStash, CookieJar, KeepPostRedirects, NoCookies, SeerrClient, SeerrLog, SeerrSessionState,
     error_to_show, is_replaying, replaying,

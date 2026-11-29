@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.ServerKind
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -24,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import de.paulherter.swiftly.rustcore.SeerrPasswordSource
+import de.paulherter.swiftly.rustcore.seerrPasswordSlot
 import de.paulherter.swiftly.shared.InputField
 import de.paulherter.swiftly.shared.PrimaryButton
 import de.paulherter.swiftly.shared.Theme
@@ -63,6 +66,18 @@ fun BlockTitle(title: String, count: Int, modifier: Modifier = Modifier) {
 }
 
 /**
+ * The Jellyfin account's password for the automatic Seerr sign-in, in the same Keystore-sealed vault as the session
+ * (`Store.vaultRead/vaultWrite`). One slot per server and user (`seerrPasswordSlot`, the core's name); written at the
+ * password sign-in, read only when a Seerr sign-in is needed, deleted at sign-out and when Seerr refuses it.
+ */
+class VaultSeerrPassword(private val store: Store, server: String, user: String) : SeerrPasswordSource {
+    private val slot = seerrPasswordSlot(server.lowercase().trimEnd('/'), user)
+    override fun password(): String? = store.vaultRead(slot)
+    override fun remember(password: String) = store.vaultWrite(slot, password)
+    override fun forget() = store.vaultWrite(slot, null)
+}
+
+/**
  * The host side of the core's `SeerrSetupScreen`, shared by the phone page and the TV page (`TvSeerrPage`): it opens the
  * screen, hands a connection the core returns to the vault and keeps the address config (`seerrServer|<server>`). What
  * is asked, which ways in exist, what is busy and which sentence a failure gets stay the core's; the two pages only draw it.
@@ -71,6 +86,8 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
     var screen by mutableStateOf<SeerrSetupScreen?>(null)
     var info by mutableStateOf<SeerrSetupInfo?>(null)
     var method by mutableStateOf<SignInMethod?>(null)
+    /** The ways in as rows; "Mit Plex" only where the host has a plex.tv token, as on Apple (`SeerrSetupFlow.methods`). */
+    fun methodsOf(i: SeerrSetupInfo) = i.methods.filter { it.method != SignInMethod.PLEX || app.plexAccountToken() != null }
     val connected: Boolean get() = info?.phase == SetupPhase.CONNECTED
     private var signing: kotlinx.coroutines.Job? = null
     private val configKey: String get() = "seerrServer|" + app.seerrServer()
@@ -89,14 +106,27 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
         }
     }
 
+    /**
+     * Is the signed-in media server account an administrator? Only an admin types the Seerr address (the core's
+     * `NotSetUp` rule). As on Apple (`isMediaServerAdmin`): Plex, no answer or no policy count as yes, so nobody is left
+     * with no way in.
+     */
+    private suspend fun mediaServerAdmin(): Boolean {
+        val account = app.rk.account() ?: return true
+        if (account.serverKind != ServerKind.JELLYFIN) return true
+        return try { app.rk.core().isAdministrator(account) } catch (e: CancellationException) { throw e } catch (_: Exception) { true }
+    }
+
     /** Opens the screen with the stored session; the core checks it and either connects or shows the form. */
     suspend fun open() {
         val s = withContext(Dispatchers.IO) { app.rk.core().seerrSetup(Texts.language, null) }
         screen = s
         val stored = app.seerrStored()?.let { SeerrScreens.connectionOf(it) }
-        withContext(Dispatchers.IO) { try { s.start(true, app.store.rememberValue(configKey), stored, null, null, null) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+        // As on Apple: the media server account's name, the password kept on this device (secret store, read only when a
+        // sign-in is needed) and the plex.tv token of a Plex account go in; the core signs in by itself where Seerr allows it.
+        withContext(Dispatchers.IO) { try { s.start(mediaServerAdmin(), app.store.rememberValue(configKey), stored, app.seerrUserName(), app.seerrPasswordSource(), app.plexAccountToken()) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         settle(s)
-        method = method ?: s.info().methods.firstOrNull()?.method
+        method = method ?: methodsOf(s.info()).firstOrNull()?.method
     }
 
     /** One sign-in at a time; the core shows its busy line while it works. `done` runs afterwards (clear the password). */
@@ -111,8 +141,8 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
                 try {
                     when (method) {
                         SignInMethod.LOCAL -> s.signInLocal(typed, own, email, password)
-                        SignInMethod.PLEX -> s.signInPlex(typed, own, "")
-                        else -> s.signInJellyfin(typed, own, user, password)
+                        SignInMethod.PLEX -> s.signInPlex(typed, own, app.plexAccountToken().orEmpty())
+                        else -> { s.signInJellyfin(typed, own, user, password); app.seerrPasswordRemember(user, password) }
                     }
                 } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
@@ -126,8 +156,8 @@ class SeerrSetupHost(private val app: SwiftlyApplication, private val run: kotli
     /** Forgets the connection (core, vault, platform cookies) and shows the form again. */
     fun disconnect(done: () -> Unit) {
         val s = screen ?: return
-        s.disconnect(); app.seerrDisconnect(); done()
-        run.launch { withContext(Dispatchers.IO) { runCatching { s.start(true, app.store.rememberValue(configKey), null, null, null, null) } }; settle(s) }
+        s.disconnect(); app.seerrDisconnect(); app.seerrPasswordSource()?.forget(); done()
+        run.launch { withContext(Dispatchers.IO) { runCatching { s.start(mediaServerAdmin(), app.store.rememberValue(configKey), null, null, null, app.plexAccountToken()) } }; settle(s) }
     }
 }
 
@@ -186,14 +216,14 @@ fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
                         SetupEntry.NOT_SET_UP -> {}
                     }
                     if (i.entry != SetupEntry.NOT_SET_UP) {
-                        if (i.methods.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            i.methods.forEach { m ->
+                        if (host.methodsOf(i).size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            host.methodsOf(i).forEach { m ->
                                 Text(m.title, style = Theme.small, color = if (method == m.method) Theme.reason else Theme.font,
                                      modifier = Modifier.clip(CircleShape).background(if (method == m.method) Theme.font else Theme.area)
                                          .tapOn { host.method = m.method }.padding(horizontal = 12.dp, vertical = 7.dp))
                             }
                         }
-                        val chosen = i.methods.firstOrNull { it.method == method } ?: i.methods.firstOrNull()
+                        val chosen = host.methodsOf(i).firstOrNull { it.method == method } ?: host.methodsOf(i).firstOrNull()
                         if (chosen != null) {
                             if (chosen.method == SignInMethod.LOCAL) InputField(email, { email = it }, Glyph.Person, chosen.userLabel ?: translated("E-Mail"))
                             else if (chosen.method == SignInMethod.JELLYFIN) InputField(user, { user = it }, Glyph.Person, chosen.userLabel ?: translated("Name"))
@@ -202,11 +232,11 @@ fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
                     }
                 }
                 i.error?.let { Text(it, style = Theme.small, color = Theme.error, modifier = Modifier.padding(top = 14.dp)) }
-                val ready = i.entry != SetupEntry.NOT_SET_UP && i.methods.isNotEmpty() && (i.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && password.isNotBlank()
+                val ready = i.entry != SetupEntry.NOT_SET_UP && host.methodsOf(i).isNotEmpty() && (i.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && password.isNotBlank()
                 // No disabled button: it appears as soon as everything is there.
                 when {
                     i.busy != null -> Text(i.busy.orEmpty(), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 20.dp))
-                    ready -> PrimaryButton(i.methods.firstOrNull { it.method == method }?.title ?: translated("Verbinden"), modifier = Modifier.padding(top = 20.dp)) { signIn() }
+                    ready -> PrimaryButton(host.methodsOf(i).firstOrNull { it.method == method }?.title ?: translated("Verbinden"), modifier = Modifier.padding(top = 20.dp)) { signIn() }
                 }
             }
         }

@@ -493,7 +493,7 @@ fn answer_of(
         StartAnswer::NoSource => PlayPlanAnswer::NoSource,
         StartAnswer::VersionsFailed => PlayPlanAnswer::VersionsFailed,
         StartAnswer::Failed(kind) => PlayPlanAnswer::Failed {
-            message: swiftly_l10n::error_text::readable_error(
+            message: swiftly_l10n::error_text::page_error(
                 &swiftly_l10n::Translator::new(locale),
                 &kind,
             ),
@@ -602,7 +602,7 @@ pub(crate) async fn play_plan_only(
         Ok(Some(plan)) => plan_ready(&plan),
         Ok(None) => PlanOnly::NoSource,
         Err(kind) => PlanOnly::Failed {
-            message: swiftly_l10n::error_text::readable_error(
+            message: swiftly_l10n::error_text::page_error(
                 &swiftly_l10n::Translator::new(host.locale.clone()),
                 &kind,
             ),

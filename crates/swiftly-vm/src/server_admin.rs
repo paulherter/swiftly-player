@@ -252,6 +252,10 @@ pub struct ServerAdminPage {
     pub counts: Vec<ServerNumber>,
     /// 4K, HD, SD; empty when neither the plugin nor the filters answered.
     pub resolutions: Vec<ServerNumber>,
+    /// The resolution counts are still being read (the plugin's first count of a big library takes
+    /// long on a cold server); the rest of the page is already there. Draw a placeholder in that
+    /// place.
+    pub resolutions_loading: bool,
     /// "Aufgaben".
     pub tasks_title: String,
     /// The running tasks (the group is hidden when empty).
@@ -347,7 +351,17 @@ pub enum ServerAdminIntent {
 struct Once {
     system: ServerSystem,
     counts: ServerCounts,
-    resolutions: Option<ResolutionCounts>,
+    resolutions: Resolutions,
+}
+
+/// The resolution counts of the page: read after the page is shown, because the plugin's first
+/// count of a cold server can take many seconds and nothing else waits for it.
+#[derive(Clone, Copy)]
+enum Resolutions {
+    /// Asked, no answer yet.
+    Loading,
+    /// Answered (`None`: neither the plugin nor the filters could say).
+    Known(Option<ResolutionCounts>),
 }
 
 #[derive(Clone, Default)]
@@ -387,6 +401,8 @@ struct Live {
     tick: Tick,
     notice: Option<String>,
     ask: Ask,
+    /// An admin action (scan, restart, stop) is on its way; a second tap meanwhile is dropped.
+    acting: bool,
     part: Arc<ServerAdminPart>,
 }
 
@@ -452,6 +468,7 @@ impl<T: HttpTransport + 'static> ServerAdminVm<T> {
                     tick: Tick::default(),
                     notice: None,
                     ask: Ask::Nothing,
+                    acting: false,
                     part: Arc::new(part),
                 }),
             }),
@@ -623,8 +640,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     );
                 }
                 Err(e) => {
-                    live.phase =
-                        Phase::Failed(swiftly_l10n::error_text::readable_error(&self.t, &e));
+                    live.phase = Phase::Failed(swiftly_l10n::error_text::page_error(&self.t, &e));
                 }
             }
             self.publish(&mut live);
@@ -632,30 +648,52 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 return;
             }
         }
-        while self.current(generation) {
-            self.sleeper.sleep(TICK_SECONDS).await;
-            if !self.current(generation) {
-                break;
+        let ticks = async {
+            while self.current(generation) {
+                self.sleeper.sleep(TICK_SECONDS).await;
+                if !self.current(generation) {
+                    break;
+                }
+                let prev = self.live().tick.clone();
+                let tick = self.read_tick(prev).await;
+                let mut live = self.live();
+                if live.generation != generation || !live.visible {
+                    break;
+                }
+                live.tick = tick;
+                self.publish(&mut live);
             }
-            let prev = self.live().tick.clone();
-            let tick = self.read_tick(prev).await;
-            let mut live = self.live();
-            if live.generation != generation || !live.visible {
-                break;
-            }
-            live.tick = tick;
-            self.publish(&mut live);
+        };
+        join(self.load_resolutions(generation), ticks).await;
+    }
+
+    /// The page is shown; now the resolution counts, which may take long. A refresh of the page
+    /// (new generation) drops a late answer.
+    async fn load_resolutions(&self, generation: u64) {
+        if !matches!(
+            self.live().once.as_ref().map(|o| o.resolutions),
+            Some(Resolutions::Loading)
+        ) {
+            return;
         }
+        let answer = self.resolutions().await;
+        let mut live = self.live();
+        if live.generation != generation {
+            return;
+        }
+        if let Some(once) = live.once.as_mut() {
+            once.resolutions = Resolutions::Known(answer);
+        }
+        self.publish(&mut live);
     }
 
     async fn load_once(&self) -> Result<Once, ErrorKind> {
         let c = &self.client;
-        let (system, counts, resolutions) =
-            join3(c.server_system(), c.item_counts(), self.resolutions()).await;
+        let (system, counts) = join(c.server_system(), c.item_counts()).await;
         Ok(Once {
             system: system?,
             counts: counts?,
-            resolutions,
+            resolutions: Resolutions::Loading,
         })
     }
 
@@ -697,9 +735,10 @@ impl<T: HttpTransport + 'static> Inner<T> {
     fn act(me: &Arc<Self>, act: Act) {
         {
             let mut live = me.live();
-            if !matches!(live.phase, Phase::Ready) {
+            if !matches!(live.phase, Phase::Ready) || live.acting {
                 return;
             }
+            live.acting = true;
             live.notice = None;
         }
         let inner = Arc::clone(me);
@@ -726,14 +765,16 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 };
                 let notice = match result {
                     Ok(()) => done.map(|key| inner.t.t(key)),
-                    Err(e) => Some(swiftly_l10n::error_text::readable_error(&inner.t, &e)),
+                    Err(e) => Some(swiftly_l10n::error_text::page_error(&inner.t, &e)),
                 };
                 let mut live = inner.live();
+                live.acting = false;
                 live.notice = notice;
                 inner.publish(&mut live);
             }),
             move || {
                 let mut live = lost.live();
+                live.acting = false;
                 live.notice = Some(lost.t.t("Der Server antwortet nicht."));
                 lost.publish(&mut live);
             },
@@ -789,13 +830,14 @@ impl<T: HttpTransport + 'static> Inner<T> {
             self.number(&t.t("Serien"), once.counts.series),
             self.number(&t.t("Folgen"), once.counts.episodes),
         ];
-        let resolutions = once.resolutions.map_or_else(Vec::new, |r| {
-            vec![
+        let resolutions = match once.resolutions {
+            Resolutions::Known(Some(r)) => vec![
                 self.number("4K", r.uhd),
                 self.number("HD", r.hd),
                 self.number("SD", r.sd),
-            ]
-        });
+            ],
+            _ => Vec::new(),
+        };
         let tasks = live
             .tick
             .tasks
@@ -840,6 +882,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             },
             counts,
             resolutions,
+            resolutions_loading: matches!(once.resolutions, Resolutions::Loading),
             tasks_title: t.t("Aufgaben"),
             tasks,
             streams_title: t.t("Wiedergaben"),
@@ -1241,7 +1284,7 @@ impl<T: HttpTransport + 'static> LogsInner<T> {
         let title = self.t.t("Protokoll");
         match answer {
             Err(e) => {
-                let hint = swiftly_l10n::error_text::readable_error(&self.t, &e);
+                let hint = swiftly_l10n::error_text::page_error(&self.t, &e);
                 self.put(&mut live, title, ServerLogsState::Failed { hint });
             }
             Ok(files) if files.is_empty() => {
@@ -1299,7 +1342,7 @@ impl<T: HttpTransport + 'static> LogsInner<T> {
                 text,
             },
             Err(e) => ServerLogsState::Failed {
-                hint: swiftly_l10n::error_text::readable_error(&self.t, &e),
+                hint: swiftly_l10n::error_text::page_error(&self.t, &e),
             },
         };
         self.put(&mut live, name, state);

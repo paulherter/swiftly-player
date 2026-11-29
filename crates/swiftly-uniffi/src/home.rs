@@ -47,6 +47,10 @@ pub struct HomePrefs {
     pub disconnected: bool,
     pub genre_chips: bool,
     pub start_genres: Vec<String>,
+    #[uniffi(default = true)]
+    pub next_up_skip_rewatched: bool,
+    #[uniffi(default = None)]
+    pub next_up_max_days: Option<i64>,
 }
 
 #[uniffi::remote(Enum)]
@@ -74,6 +78,7 @@ pub enum Badge {
 #[uniffi::remote(Record)]
 pub struct Tile {
     pub id: String,
+    pub row_key: String,
     pub title: String,
     pub subtitle: Option<String>,
     pub progress: Option<f32>,
@@ -330,6 +335,11 @@ impl HomeVm {
                 .map(|c| swiftly_library::StartLibrary::new(&c.id, &c.name, c.collection))
                 .collect(),
         );
+    }
+
+    /// The libraries that are switched off (`bibliothekenAus`, per server); empty: every request is as before.
+    pub fn set_libraries_off(&self, off: Vec<String>) {
+        self.vm.set_libraries_off(off);
     }
 
     /// The stored combined row order (`startReihenfolge`: fixed raw values and `library:<id>`); the rails part

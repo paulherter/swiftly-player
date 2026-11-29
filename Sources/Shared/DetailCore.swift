@@ -137,33 +137,9 @@ enum DetailWarm {
     }
 }
 
-/// Why a page could not be shown, for its own error copy: the server cannot be reached or answered with an
-/// error (the shipping wording), refused the sign-in, or sent something unreadable.
-enum Trouble: Equatable {
-    case unreachable, server, denied, unreadable
-
-    init(_ failure: SwiftlyCore.LoadFailure) {
-        switch failure {
-        case .offline: self = .unreachable
-        case .failed(.server): self = .server
-        case .failed(.denied): self = .denied
-        case .failed(.unreadable): self = .unreadable
-        }
-    }
-
-    /// From a screen's load state: a failure keeps its kind, anything else (offline, or unknown) is "unreachable".
-    init(_ state: SwiftlyCore.LoadState) {
-        if case .failed(let kind) = state {
-            switch kind {
-            case .server: self = .server
-            case .denied: self = .denied
-            case .unreadable: self = .unreadable
-            }
-        } else {
-            self = .unreachable
-        }
-    }
-
+// `Trouble` (why a page could not be shown, and what its error page offers) lives in the SwiftlyCore package
+// (`Trouble.swift`) so a test can pin the state-to-icon-and-buttons mapping; the wording stays here.
+extension Trouble {
     /// The heading and sentence of the whole-page error for this kind; `server` is the address or "Der Server".
     func copy(server: String) -> (title: LocalizedStringKey, text: LocalizedStringKey) {
         // Unreachable and server error keep the shipping wording; refused sign-in and unreadable answers get
@@ -209,7 +185,7 @@ extension SwiftlyCore.Tile {
         if item.userData?.isFavorite == true { badges.append(.favorite) }
         if let count = item.userData?.unplayedItemCount, count > 0 { badges.append(.unplayed(count: UInt32(count))) }
         self.init(
-            id: item.id, title: item.name, subtitle: nil,
+            id: item.id, rowKey: item.id, title: item.name, subtitle: nil,
             progress: item.userData?.playedPercentage.map { Float($0 / 100) }, image: nil, badges: badges,
             remaining: nil,
             facts: TileFacts(
@@ -249,15 +225,23 @@ extension Person {
 }
 
 extension Watcher {
+    /// Jellyfin writes `LastPlayedDate` with seven fraction digits (`2026-09-03T14:10:09.2201736Z`), which a plain
+    /// `ISO8601DateFormatter` rejects; the plain one stays for texts without a fraction.
+    nonisolated(unsafe) private static let isoFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
     nonisolated(unsafe) private static let iso = ISO8601DateFormatter()
 
     /// A "Gesehen von" avatar as the core counted it.
     init(core tile: SwiftlyCore.WatcherTile) {
-        let date = tile.lastWatched.flatMap { Self.iso.date(from: $0) }
+        let date = tile.lastWatched.flatMap { Self.isoFraction.date(from: $0) ?? Self.iso.date(from: $0) }
         self.init(
             userID: tile.userId, name: tile.name, imageTag: nil, playCount: Int(tile.playCount), lastWatched: date,
             progressPercent: tile.ring < 1 && tile.ring > 0 ? tile.ring * 100 : nil,
-            watchedCount: tile.watchedCount.map(Int.init), totalCount: tile.totalCount.map(Int.init))
+            watchedCount: tile.watchedCount.map(Int.init), totalCount: tile.totalCount.map(Int.init),
+            imageURL: tile.image.flatMap { URL(string: $0.address) })
     }
 }
 

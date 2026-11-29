@@ -11,7 +11,7 @@
 
 use std::sync::OnceLock;
 
-use swiftly_library::home::HomePageSource;
+use swiftly_library::home::{HomePageSource, NextUpOptions};
 use swiftly_model::Item;
 use swiftly_net::{ErrorKind, url_error};
 
@@ -62,11 +62,15 @@ impl<S: HomePageSource> HomePageSource for FailFast<'_, S> {
         self.note(&answer);
         answer
     }
-    async fn next_up(&self, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+    async fn next_up_with(
+        &self,
+        limit: i64,
+        options: &NextUpOptions,
+    ) -> Result<Vec<Item>, ErrorKind> {
         if let Some(refused) = self.refused() {
             return Err(refused);
         }
-        let answer = self.source.next_up(limit).await;
+        let answer = self.source.next_up_with(limit, options).await;
         self.note(&answer);
         answer
     }
@@ -86,6 +90,47 @@ impl<S: HomePageSource> HomePageSource for FailFast<'_, S> {
             return None;
         }
         self.source.title(genre, limit).await
+    }
+    async fn resume_items_in(&self, library: &str, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        if let Some(refused) = self.refused() {
+            return Err(refused);
+        }
+        let answer = self.source.resume_items_in(library, limit).await;
+        self.note(&answer);
+        answer
+    }
+    async fn next_up_in(
+        &self,
+        library: &str,
+        limit: i64,
+        options: &NextUpOptions,
+    ) -> Result<Vec<Item>, ErrorKind> {
+        if let Some(refused) = self.refused() {
+            return Err(refused);
+        }
+        let answer = self.source.next_up_in(library, limit, options).await;
+        self.note(&answer);
+        answer
+    }
+    async fn title_in(&self, genre: &str, library: &str, limit: i64) -> Option<Vec<Item>> {
+        if self.unreachable.get().is_some() {
+            return None;
+        }
+        self.source.title_in(genre, library, limit).await
+    }
+    async fn new_arrivals_in(
+        &self,
+        genre: &str,
+        library: &str,
+        fetch: i64,
+        show_item: i64,
+    ) -> Option<Vec<Item>> {
+        if self.unreachable.get().is_some() {
+            return None;
+        }
+        self.source
+            .new_arrivals_in(genre, library, fetch, show_item)
+            .await
     }
     async fn libraries(&self) -> Option<Vec<Item>> {
         if self.unreachable.get().is_some() {
@@ -158,7 +203,11 @@ mod tests {
             self.hit();
             self.resume.clone()
         }
-        async fn next_up(&self, _limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        async fn next_up_with(
+            &self,
+            _limit: i64,
+            _options: &NextUpOptions,
+        ) -> Result<Vec<Item>, ErrorKind> {
             self.hit();
             Ok(Vec::new())
         }
@@ -201,7 +250,10 @@ mod tests {
         assert!(source.is_down());
         assert_eq!(inner.reached(), 1);
         // Every later call of the run is answered at once, with the same failure, without reaching the source.
-        assert_eq!(block_on(source.next_up(20)), Err(REFUSED));
+        assert_eq!(
+            block_on(source.next_up_with(20, &NextUpOptions::default())),
+            Err(REFUSED)
+        );
         assert_eq!(block_on(source.last_added(None, 200, 24)), None);
         assert_eq!(block_on(source.title("Drama", 24)), None);
         assert_eq!(block_on(source.libraries()), None);
@@ -225,7 +277,10 @@ mod tests {
             let source = FailFast::new(&inner);
             assert!(block_on(source.resume_items(20)).is_err());
             assert!(!source.is_down());
-            assert_eq!(block_on(source.next_up(20)), Ok(Vec::new()));
+            assert_eq!(
+                block_on(source.next_up_with(20, &NextUpOptions::default())),
+                Ok(Vec::new())
+            );
             assert_eq!(block_on(source.libraries()), Some(Vec::new()));
             assert_eq!(inner.reached(), 3);
         }

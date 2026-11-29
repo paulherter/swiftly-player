@@ -159,7 +159,7 @@ struct FilmView: View {
                     let ready = bottom?.ready == true
                     // The description is in the header, as on Apple TV; showing it here would duplicate it.
                     if bottom?.cast.isEmpty == false || ready {
-                        CastRail(model: model, folks: (bottom?.cast ?? []).map(Person.init(core:)),
+                        CastRail(model: model, folks: bottom?.cast ?? [],
                                  origin: film.name)
                     } else if bottom?.castPending == true {
                         RowSlot(title: "Besetzung", size: 84, labelHeight: 44)
@@ -172,7 +172,7 @@ struct FilmView: View {
                     }
                     if ready {
                         // Extras and similar titles. Order as on iOS.
-                        TitleRail(title: "Extras", entries: (bottom?.extras ?? []).map(Item.init(rust:)), model: model,
+                        TitleRail(title: "Extras", entries: bottom?.extras ?? [], model: model,
                                   play: true, looks: looks)
                         // Above "similar titles": the collection is the closer relation. Only for titles
                         // that belong to one.
@@ -181,7 +181,7 @@ struct FilmView: View {
                                            art: LibraryGenre.art(toType: film.type))
                         }
                         TitleRail(title: "Ähnliches",
-                                  entries: (bottom?.similar ?? []).map(Item.init(rust:)),
+                                  entries: bottom?.similar ?? [],
                                   model: model, looks: looks)
                         if let source = current.mediaSources?.first {
                             FileRow(source: source)
@@ -281,7 +281,8 @@ struct TitleRail: View {
     @Environment(Navigator.self) private var navigator
     @Environment(\.section) private var section
     let title: LocalizedStringKey
-    let entries: [Item]
+    /// The core's typed rows, keyed on `rowKey`: the same title can come twice in one list.
+    let entries: [SwiftlyCore.Tile]
     let model: AppModel
     /// Extras are meant to be played: a click starts them instead of opening a page,
     /// as on iPhone and Apple TV.
@@ -299,7 +300,8 @@ struct TitleRail: View {
             VStack(alignment: .leading, spacing: 12) {
                 RailTitle(text: title)
                 PagingRail(margin: 0) {
-                    ForEach(entries, id: \.id) { entryRecord in
+                    ForEach(entries, id: \.rowKey) { tile in
+                        let entryRecord = Item(rust: tile)
                         let look = looks?[entryRecord.id]
                         Button {
                             if play { controls.launch(entryRecord, since: 0) }
@@ -371,6 +373,7 @@ struct DetailHero: View {
     @Environment(\.pageOnTop) private var pageOnTop
     @State private var loadPanelOpen = false
     @State private var message: String?
+    @State private var notifyTimer: Task<Void, Never>?
     /// Film and series both show the description under the buttons (the series page had none).
     var showsOverview: Bool = true
     /// The movie page's data owner (`DetailCore`): when set, label, chips, toggles, menu and what a press on
@@ -643,7 +646,7 @@ struct DetailHero: View {
         // the matching row starts (the same `SeerrTitleMenu.start`).
         .task {
             let args = ProcessInfo.processInfo.arguments
-            // `-SwiftlyProofLockDelete on|off`: the same write as a tap on "Löschen vom Server sperren" (core row, core store).
+            // `-SwiftlyProofLockDelete on|off`: the same write as a tap on Löschen vom Server sperren (core row, core store).
             if let at = args.firstIndex(of: "-SwiftlyProofLockDelete"), at + 1 < args.count {
                 let feed = SettingsRowsFeed.shared
                 // The row exists once the server's Seerr capability is known (it arrives after the page opened): wait for it.
@@ -870,10 +873,15 @@ struct DetailHero: View {
         }
     }
 
+    /// The core sets `message` and `toggleError` to the same text on a refused Merken/Gesehen, so this runs twice per refusal:
+    /// the second call is ignored while the text is up, and a new text replaces the old timer instead of being cut by it.
     private func notify(_ text: String) {
+        guard message != text else { return }
         message = text
-        Task {
+        notifyTimer?.cancel()
+        notifyTimer = Task {
             try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
             withAnimation(Theme.leap) { message = nil }
         }
     }
@@ -910,7 +918,8 @@ struct CastRail: View {
     @Environment(Navigator.self) private var navigator
     @Environment(\.section) private var section
     let model: AppModel
-    let folks: [Person]
+    /// The core's typed cast rows, keyed on `rowKey`: one person can come twice.
+    let folks: [SwiftlyCore.CastTile]
     /// Where you came from; shown on the person page above the role.
     var origin: String? = nil
 
@@ -919,7 +928,8 @@ struct CastRail: View {
             VStack(alignment: .leading, spacing: 12) {
                 RailTitle(text: "Besetzung")
                 PagingRail(margin: 0, widthJePiece: 84 + 22, imageHeight: 84) {
-                    ForEach(folks, id: \.id) { person in
+                    ForEach(folks, id: \.rowKey) { cast in
+                        let person = Person(core: cast)
                         // A header is now a link: tapping the cast used to lead nowhere.
                         Button {
                             navigator.openIt(.person(person, origin: origin), in: section)
@@ -1187,6 +1197,11 @@ struct DetailOverview: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if long { withAnimation(Theme.leap) { open.toggle() } } }
                 .accessibilityAddTraits(long ? .isButton : [])
+                #if DEBUG
+                .onReceive(NotificationCenter.default.publisher(for: LiveRun.expandOverview)) { _ in
+                    if long { withAnimation(Theme.leap) { open.toggle() } }   // the same action the tap runs
+                }
+                #endif
             }
             if !directors.isEmpty {
                 HStack(spacing: 8) {

@@ -47,12 +47,12 @@ pub fn languages(from: &str, locale: Locale) -> String {
     .to_string()
 }
 
-/// The audio language picker of the Android settings: "Like the file", "Original", then every language
+/// The audio language picker of the Android settings: "Automatisch", "Original", then every language
 /// (the same entries as the settings page of the other hosts, from `audio_language_selection`).
 pub fn audio_languages(locale: Locale) -> String {
     let t = Translator::new(locale);
     Value::Array(
-        audio_language_selection(&t.t("Wie die Datei"), &t.t("Originalsprache"))
+        audio_language_selection(&t.t("Automatisch"), &t.t("Originalsprache"))
             .into_iter()
             .map(|l| json!({"wert": l.value, "text": l.name}))
             .collect(),

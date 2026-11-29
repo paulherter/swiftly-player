@@ -261,7 +261,8 @@ impl Seerr {
             return None;
         }
         if !text.to_lowercase().starts_with("http") {
-            let scheme = if is_home_network(&text) {
+            // The one rule of the Jellyfin address (u7-2b): a public IP starts on https.
+            let scheme = if swiftly_jellyfin::is_home_network(&text) {
                 "http://"
             } else {
                 "https://"
@@ -296,44 +297,4 @@ impl Seerr {
         };
         vec![first, second]
     }
-}
-
-/// `AppModelURLNormalizer.isHomeNetwork` (ServerURL.swift:69): IP literals, `.local`, `.lan`,
-/// `.home`, `.internal`, `localhost` and bare host names. (Copy: the jellyfin crate has no
-/// public version yet.)
-pub(crate) fn is_home_network(text: &str) -> bool {
-    let name = text.split('/').find(|s| !s.is_empty()).unwrap_or(text);
-    if let Some(rest) = name.strip_prefix('[') {
-        return rest.find(']').is_some_and(|i| is_ipv6(&rest[..i]));
-    }
-    if is_ipv6(name) {
-        return true;
-    }
-    let without_port = name.split(':').find(|s| !s.is_empty()).unwrap_or(name);
-    let small = without_port.to_lowercase();
-    if [".local", ".lan", ".home", ".internal"]
-        .iter()
-        .any(|s| small.ends_with(s))
-        || small == "localhost"
-    {
-        return true;
-    }
-    if !small.contains('.') {
-        return true;
-    }
-    let parts: Vec<&str> = small.split('.').collect();
-    parts.len() == 4
-        && parts.iter().all(|p| {
-            !p.is_empty()
-                && p.chars().all(|c| c.is_ascii_digit())
-                && p.parse::<u32>().is_ok_and(|n| n < 256)
-        })
-}
-
-fn is_ipv6(text: &str) -> bool {
-    let without_zone = text.split('%').next().unwrap_or(text);
-    without_zone.matches(':').count() >= 2
-        && without_zone
-            .chars()
-            .all(|c| c == ':' || c == '.' || c.is_ascii_hexdigit())
 }

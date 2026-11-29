@@ -239,8 +239,15 @@ struct ProfileView: View {
                 allLibraries = await model.startSelection()
             }
             #if DEBUG
+            .task {
+                guard let route = LiveRun.resignInRoute else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                serverRoute = route
+            }
+            #endif
+            #if DEBUG
             // `-zeige einstellungen`: the page opens with focus on the first row on the right
-            // ("Immer Direct Play", area "Wiedergabe" selected), the state of the design picture.
+            // (Immer Direct Play, area "Wiedergabe" selected), the state of the design picture.
             .task {
                 let args = ProcessInfo.processInfo.arguments
                 guard let i = args.firstIndex(of: "-zeige"), args.indices.contains(i + 1),
@@ -525,7 +532,7 @@ struct ProfileView: View {
             SeparatorLine()
             // Applies from the next title; the same place and words as on iPhone.
             // Shared setting (`PlayerEndTime`): the player shows "Endet um …" instead of the
-            // remaining time. tvOS has no "Technische Daten" row, so it sits under "Player".
+            // remaining time. tvOS has no Technische Daten row, so it sits under "Player".
             coreToggle("endzeitImPlayer", icon: "clock")
             }
 
@@ -567,6 +574,11 @@ struct ProfileView: View {
                       select: { model.startLibraries.append(StartLibrary($0)) })
             SeparatorLine()
             coreToggle("neuGetrennt", icon: "square.split.2x1")
+            SeparatorLine()
+            // Jellyfin's "Next Up" options, synced; asked of the server with the next home load.
+            coreToggle("naechsteWiederschauen", icon: "arrow.counterclockwise")
+            SeparatorLine()
+            coreValueRow("naechsteMaxTage", icon: "calendar")
             }
 
             // **One list, two forms.** Which genres is set once; whether they show as rows
@@ -666,6 +678,9 @@ struct ProfileView: View {
             }
             // **"Add another account" is the plus in the account card**, where the accounts
             // stand. "Add server" in the Server area is the same path.
+            // u7-1b (UNBUILT): accounts the core could not read: one focusable row each, a press signs in again.
+            // The sentence is said once above the rows (`UnreadableAccounts`).
+            UnreadableAccountsTVRows { serverRoute = UnreadableAccounts.route(for: $0) }
             ActionRow(icon: "plus", title: "Server hinzufügen") { serverRoute = ServerRoute() }
                 .focused($right, equals: model.can(.settingsSync) ? nil : .top)
             SeparatorLine()
@@ -1319,5 +1334,30 @@ struct SettingsRowsStyle: ButtonStyle {
                 RowsStyle().makeBody(configuration: configuration)
             }
         }
+    }
+}
+
+/// u7-1b (UNBUILT): the notice and one focusable `ActionRow` per account the core could not read.
+struct UnreadableAccountsTVRows: View {
+    let signIn: (JellyfinKit.ServerKind) -> Void
+    @State private var state = UnreadableAccounts.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !state.kinds.isEmpty {
+                if let notice = state.notice {
+                    Text(verbatim: notice)
+                        .font(Theme.small)
+                        .foregroundStyle(Theme.fontQuiet)
+                }
+                ForEach(state.kinds, id: \.self) { kind in
+                    ActionRow(icon: "person.crop.circle.badge.exclamationmark",
+                              name: UnreadableAccounts.name(kind), value: state.label) { signIn(kind) }
+                    SeparatorLine()
+                }
+            }
+        }
+        .task { state.refresh() }
+        .onDisappear { state.markTold() }
     }
 }

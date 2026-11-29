@@ -102,7 +102,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../Packages/JellyfinKit/Sources/JellyfinKit/PlaybackPlan.swift");
         let Ok(swift) = std::fs::read_to_string(path) else {
-            return; // a source snapshot without the Swift package
+            swiftly_test_support::skip!("a source snapshot without the Swift package");
         };
         for needle in [
             "„\\(codec)“ wird nicht direkt unterstützt (\\(detail)).",

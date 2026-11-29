@@ -7,13 +7,14 @@ import de.paulherter.swiftly.rustcore.legacyLabels
 import de.paulherter.swiftly.rustcore.legacySavedGenres
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNull
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
 
 /** Old against new for the Library group: Swift `Kern` answers (Android/golden) against the core's, same fixture server. */
 class LegacyLibraryParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 

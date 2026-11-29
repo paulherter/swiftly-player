@@ -11,6 +11,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use swiftly_library::KeyValue;
+use swiftly_library::LibraryScope;
 use swiftly_library::client_ext::items_in_times;
 use swiftly_library::search_history;
 use swiftly_model::{Item, ItemKind};
@@ -26,7 +27,7 @@ use crate::host::Shared;
 use crate::host::{Host, Sleeper};
 use crate::load_state::{Load, LoadEvent, LoadFailure};
 use crate::parts::Tile;
-use crate::tile::{Words, grid_tile, plex_grid_tile};
+use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use swiftly_plex::PlexClient;
 
 /// How long the query rests before the request goes out (`Task.sleep(.milliseconds(300))`).
@@ -155,6 +156,8 @@ struct Live<T: HttpTransport> {
     /// Why the last search failed, when it did and the server could be reached (`Offline` status).
     failure: Option<crate::load_state::LoadFailure>,
     recents: Arc<Vec<String>>,
+    /// The libraries that are switched off (`bibliothekenAus`): a Jellyfin search asks each library that is on.
+    libraries_off: Vec<String>,
 }
 
 struct Inner<T: HttpTransport> {
@@ -171,6 +174,34 @@ struct Inner<T: HttpTransport> {
 /// The search view model. Cheap to clone (a handle).
 pub struct SearchVm<T: HttpTransport + 'static> {
     inner: Arc<Inner<T>>,
+}
+
+/// The Jellyfin search for `term` (at most `limit` hits) without the libraries that are switched off (`bibliothekenAus`):
+/// with some off, each library that is on is asked and the hits are merged (the same rule for every host). `off` empty (or
+/// every library off, [`LibraryScope`]): the plain search.
+pub(crate) async fn search_in_libraries_on<T: HttpTransport + 'static>(
+    client: &Client<T>,
+    term: &str,
+    limit: i64,
+    off: &[String],
+) -> Result<Vec<Item>, ErrorKind> {
+    if off.is_empty() {
+        return client.search(term, limit).await;
+    }
+    let views = client.user_views(false).await?;
+    let Some(on) = LibraryScope::from_off(&views, off).only_ids() else {
+        return client.search(term, limit).await;
+    };
+    let mut found: Vec<Item> = Vec::new();
+    for id in on {
+        for hit in client.search_in(term, limit, Some(&id)).await? {
+            if !found.iter().any(|f| f.id == hit.id) {
+                found.push(hit);
+            }
+        }
+    }
+    found.truncate(usize::try_from(limit).unwrap_or(40));
+    Ok(found)
 }
 
 impl<T: HttpTransport + 'static> Clone for SearchVm<T> {
@@ -225,6 +256,7 @@ impl<T: HttpTransport + 'static> SearchVm<T> {
             status: Arc::new(SearchStatusPart { version: 1, status }),
             failure: None,
             recents: Arc::new(recents),
+            libraries_off: Vec::new(),
         };
         Ok(Self {
             inner: Arc::new(Inner {
@@ -285,6 +317,11 @@ impl<T: HttpTransport + 'static> SearchVm<T> {
     /// Like an account switch: older answers are dropped and the page starts empty.
     pub fn set_plex(&self, plex: Option<Arc<PlexClient<Shared<T>>>>) {
         self.inner.set_plex(plex);
+    }
+
+    /// The libraries that are switched off (`bibliothekenAus`); a search from now on skips them. Empty: as before.
+    pub fn set_libraries_off(&self, off: Vec<String>) {
+        self.inner.live().libraries_off = off;
     }
 
     /// Sends an intent.
@@ -431,6 +468,16 @@ impl<T: HttpTransport + 'static> Inner<T> {
         live.generation == generation && live.switch == switch
     }
 
+    /// Movies and series for `term`: one request while nothing is off, else one per library that is on, merged
+    /// (the hits carry no library id, so the server has to do the scoping).
+    async fn jellyfin_search(
+        client: &Client<T>,
+        term: &str,
+        off: &[String],
+    ) -> Result<Vec<Item>, ErrorKind> {
+        search_in_libraries_on(client, term, MOVIE_SERIES_LIMIT, off).await
+    }
+
     /// The search. `Err` (with the reason) if the movie and series search failed.
     async fn find(
         &self,
@@ -444,7 +491,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
         });
         let works = match backend {
             Backend::Jellyfin(client) => {
-                let main = client.search(term, MOVIE_SERIES_LIMIT).await;
+                let off = self.live().libraries_off.clone();
+                let main = Self::jellyfin_search(client, term, &off).await;
                 items_in_times(
                     &**client,
                     &main.map_err(|e| LoadFailure::from_error(&e))?,
@@ -473,13 +521,15 @@ impl<T: HttpTransport + 'static> Inner<T> {
             works.iter().filter(|i| i.kind() == kind).cloned().collect()
         };
         let grid = |items: &[Item]| -> Vec<Tile> {
-            items
-                .iter()
-                .map(|i| match backend {
-                    Backend::Jellyfin(client) => grid_tile(i, &**client, &self.words),
-                    Backend::Plex(plex) => plex_grid_tile(i, &**plex, &self.words),
-                })
-                .collect()
+            keyed_tiles(
+                items
+                    .iter()
+                    .map(|i| match backend {
+                        Backend::Jellyfin(client) => grid_tile(i, &**client, &self.words),
+                        Backend::Plex(plex) => plex_grid_tile(i, &**plex, &self.words),
+                    })
+                    .collect(),
+            )
         };
         // The Mac's page lists "Serien" before "Filme" (`SearchView`), so the groups come in that order. The core's search
         // asks for movies and series only, so the Mac's "Folgen" and "Weiteres" groups stay empty there too.

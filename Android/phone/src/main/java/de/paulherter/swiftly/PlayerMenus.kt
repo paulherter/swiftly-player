@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import de.paulherter.swiftly.rustcore.PlayerMenuAction
+import de.paulherter.swiftly.rustcore.PlayerMenuDeviceRow
 import de.paulherter.swiftly.rustcore.PlayerMenuHandoffState
 import de.paulherter.swiftly.rustcore.PlayerMenuLevel
 import de.paulherter.swiftly.rustcore.PlayerMenuPanelTab
@@ -144,6 +146,8 @@ internal sealed class RowSpec {
     data class Action(val id: String, val label: String, val destructive: Boolean) : RowSpec()
     data class Section(val text: String) : RowSpec()
     data class Hint(val text: String) : RowSpec()
+    /** "noch 14 Min.": the core's deadline (unix ms) shown against the clock; display only. */
+    data class SleepLeft(val deadlineMs: Long) : RowSpec()
     object Divider : RowSpec()
 }
 
@@ -172,7 +176,8 @@ internal fun PlayerMenuWords.text(): String = when (this) {
 
 /** Turns the core's pages into level data. Decides nothing: order, words and selection come from the core. */
 internal class PlayerMenuSpecs(private val menus: PlayerMenus, private val tab: PlayerMenuTrackTab, private val handoffBusy: String?,
-                               private val canReport: Boolean, private val canLock: Boolean) {
+                               private val canReport: Boolean, private val canLock: Boolean,
+                               private val sleepDeadlineMs: Long? = null) {
     fun build(level: PlayerMenuLevel, isRoot: Boolean): Built {
         val actions = LinkedHashMap<String, PlayerMenuAction>()
         var n = 0
@@ -213,7 +218,8 @@ internal class PlayerMenuSpecs(private val menus: PlayerMenus, private val tab: 
             PlayerMenuLevel.Picture -> LevelSpec(backTitle = back(menus.picture.title.text()), rows = menus.picture.choices.map(::check))
             PlayerMenuLevel.Sleep -> {
                 val p = menus.sleep
-                LevelSpec(backTitle = back(p.title.text()), rows = p.choices.map(::check) + RowSpec.Capsules(
+                val left = sleepDeadlineMs?.let { listOf(RowSpec.SleepLeft(it)) } ?: emptyList()
+                LevelSpec(backTitle = back(p.title.text()), rows = left + p.choices.map(::check) + RowSpec.Capsules(
                     "minutes", p.minutesTitle.text(), capsules(p.minutes, "minutes"), p.minutes.indexOfFirst { it.selected }.takeIf { it >= 0 }?.toString()))
             }
             PlayerMenuLevel.Quality -> {
@@ -268,14 +274,17 @@ internal class PlayerMenuSpecs(private val menus: PlayerMenus, private val tab: 
             PlayerMenuLevel.Handoff -> {
                 val p = menus.handoff
                 val rows = mutableListOf<RowSpec>(RowSpec.Section(p.title.text()))
+                fun device(r: PlayerMenuDeviceRow) {
+                    val a = r.action
+                    val busy = a is PlayerMenuAction.Handoff && a.sessionId == handoffBusy
+                    rows += RowSpec.Device(key(a), r.name, r.detail.orEmpty(), busy, handoffBusy == null || busy)
+                }
                 when (p.state) {
-                    PlayerMenuHandoffState.LIST -> (p.rows + listOfNotNull(p.airplay)).forEach { r ->
-                        val a = r.action
-                        val busy = a is PlayerMenuAction.Handoff && a.sessionId == handoffBusy
-                        rows += RowSpec.Device(key(a), r.name, r.detail.orEmpty(), busy, handoffBusy == null || busy)
-                    }
+                    PlayerMenuHandoffState.LIST -> p.rows.forEach(::device)
                     else -> p.text?.let { rows += RowSpec.Hint(it.text()) }
                 }
+                // The system route row does not depend on other devices: it stays in every state (loading, empty, list).
+                p.airplay?.let(::device)
                 rows += RowSpec.Divider
                 rows += RowSpec.Hint(p.note.text())
                 LevelSpec(rows = rows)
@@ -307,7 +316,7 @@ private data class Slot(val kind: MenuKind?, val level: PlayerMenuLevel?, val de
  */
 @Composable
 internal fun PlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenus, canReport: Boolean, canLock: Boolean,
-                             press: (PlayerMenuAction) -> Unit, modifier: Modifier = Modifier) {
+                             press: (PlayerMenuAction) -> Unit, modifier: Modifier = Modifier, sleepDeadlineMs: () -> Long? = { null }) {
     val shown = remember { Animatable(0f) }
     LaunchedEffect(session.isOpen) {
         if (session.isOpen) shown.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f))
@@ -364,7 +373,7 @@ internal fun PlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenu
                     }.using(SizeTransform(clip = true) { _, _ -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f) })
                 }, label = "menuLevel") { slot ->
                 val lv = slot.level ?: return@AnimatedContent
-                val built = PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock).build(lv, slot.depth == 1)
+                val built = PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock, sleepDeadlineMs()).build(lv, slot.depth == 1)
                 LevelView(built.spec, rowHeight, maxHeight - menuBoxPad * 2) { act ->
                     fun doPress(id: String) { built.actions[id]?.let { a -> if (a is PlayerMenuAction.Open) session.push(a.level) else press(a) } }
                     when (act) {
@@ -493,6 +502,7 @@ private fun RowView(spec: RowSpec, h: Dp, act: (Act) -> Unit) {
         }
         is RowSpec.Section -> Text16(spec.text, Theme.fontVeryQuiet, size = 13, modifier = Modifier.padding(horizontal = menuPad, vertical = 6.dp))
         is RowSpec.Hint -> Text16(spec.text, Theme.fontVeryQuiet, size = 13, lines = 4, modifier = Modifier.padding(horizontal = menuPad, vertical = 6.dp))
+        is RowSpec.SleepLeft -> SleepLeftText(spec.deadlineMs)
         RowSpec.Divider -> Box(Modifier.fillMaxWidth().padding(horizontal = menuPad, vertical = 3.dp).height(1.dp).background(Color.White.copy(alpha = 0.08f)))
     }
 }
@@ -585,6 +595,7 @@ internal fun playerMenus(app: SwiftlyApplication, mediaWork: PlayItem, session: 
         de.paulherter.swiftly.rustcore.PlayerMenusState(
             tempo = mediaWork.tempo,
             sleep = if (mediaWork.sleepTime == 0) de.paulherter.swiftly.rustcore.PlayerMenuSleep.Off
+                    else if (mediaWork.sleepEnd) de.paulherter.swiftly.rustcore.PlayerMenuSleep.EndOfEpisode
                     else de.paulherter.swiftly.rustcore.PlayerMenuSleep.Minutes(mediaWork.sleepTime.toUInt()),
             fill = mediaWork.fillFrame,
             quality = if (qualityShow) de.paulherter.swiftly.rustcore.PlayerQuality(e.alwaysDirectPlay, e.bitratesLimit.toLong()) else null,
@@ -593,7 +604,7 @@ internal fun playerMenus(app: SwiftlyApplication, mediaWork: PlayItem, session: 
             tracks = de.paulherter.swiftly.rustcore.PlayerTracks(rows(true, session.audioSelected), rows(false, session.subtitleSelected),
                 session.subtitleSelected == -1, mediaWork.audioDelay.toLong(), mediaWork.subtitleDelay.toLong())),
         de.paulherter.swiftly.rustcore.PlayerMenusInputs(
-            decimalSeparator = java.text.DecimalFormatSymbols.getInstance().decimalSeparator.toString(),
+            language = de.paulherter.swiftly.shared.Texts.language,
             techBadge = e.techBadge,
             group = group?.let { g -> de.paulherter.swiftly.rustcore.PlayerMenuGroup(g.name, g.participant.map {
                 de.paulherter.swiftly.rustcore.PlayerMenuGroupMember(it, false, de.paulherter.swiftly.rustcore.PlayerMenuMemberStatus.WATCHING) }) },
@@ -619,9 +630,8 @@ internal fun playerMenuPress(app: SwiftlyApplication, mediaWork: PlayItem, sessi
             de.paulherter.swiftly.rustcore.PlayerIntent.SubtitleOffsetReset -> mediaWork.delaySet(false, 0)
             is de.paulherter.swiftly.rustcore.PlayerIntent.Tempo -> mediaWork.tempoSet(i.tempo)
             is de.paulherter.swiftly.rustcore.PlayerIntent.Fill -> mediaWork.imageFillingSet(i.on)
-            is de.paulherter.swiftly.rustcore.PlayerIntent.Sleep -> mediaWork.sleepTimeSet(i.minutes?.toInt() ?: 0)
-            de.paulherter.swiftly.rustcore.PlayerIntent.SleepEndOfEpisode ->
-                mediaWork.sleepTimeSet(kotlin.math.ceil((mediaWork.duration - mediaWork.position) / 60.0).toInt().coerceAtLeast(1))
+            is de.paulherter.swiftly.rustcore.PlayerIntent.Sleep -> mediaWork.sleepChoose(i.minutes?.toInt() ?: 0)
+            de.paulherter.swiftly.rustcore.PlayerIntent.SleepEndOfEpisode -> mediaWork.sleepEndOfEpisode()
             is de.paulherter.swiftly.rustcore.PlayerIntent.Quality -> {
                 val limit = i.limit
                 val before = e.alwaysDirectPlay to e.bitratesLimit
@@ -645,4 +655,20 @@ internal fun playerMenuPress(app: SwiftlyApplication, mediaWork: PlayItem, sessi
         }
         else -> {}
     }
+}
+
+/**
+ * "noch 14 Min." under the sleep choices. **Display only**: the core holds the deadline as a point in time and words the
+ * text (`playerSleepRemainingText`); this re-reads the clock once per second while the row is on screen (the
+ * `produceState` ends with it). It decides and fires nothing (`Werkzeuge/lint-shell-timers.py` allows exactly this).
+ */
+@Composable
+private fun SleepLeftText(deadlineMs: Long) {
+    val text by produceState<String?>(null, deadlineMs) {
+        while (true) {
+            value = de.paulherter.swiftly.rustcore.playerSleepRemainingText(deadlineMs, System.currentTimeMillis())
+            kotlinx.coroutines.delay(1000) // display refresh
+        }
+    }
+    text?.let { Text16(it, Theme.fontVeryQuiet, size = 13, modifier = Modifier.padding(horizontal = menuPad, vertical = 6.dp)) }   // token-lint: allow six-dp gap of the sleep remaining-time line (u1-9), tokenised in the design wave
 }

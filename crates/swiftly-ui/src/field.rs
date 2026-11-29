@@ -28,6 +28,12 @@ pub fn caret_on(now: f64, last_input: f64) -> bool {
     (((now - last_input).max(0.0) / BLINK_MS) as u64).is_multiple_of(2)
 }
 
+/// When the caret next changes between drawn and hidden, after `now`: the one moment a focused, otherwise still field
+/// needs a frame (asking for a frame every vsync rebuilt the whole page 60 times a second).
+pub fn next_blink_at(now: f64, last_input: f64) -> f64 {
+    last_input + (((now - last_input).max(0.0) / BLINK_MS).floor() + 1.0) * BLINK_MS
+}
+
 /// The long-press loupe seam: the platform draws the magnifier at the finger and the caret follows `index`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Loupe {
@@ -292,4 +298,23 @@ pub fn candidate_rect(cx: &crate::cx::Cx, v: &FieldView, look: &FieldLook) -> (f
     let b = layout.caret_rect(e, CARET_WIDTH);
     let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
     (x0, a.y, (x1 - x0).max(CARET_WIDTH), a.h)
+}
+
+#[cfg(test)]
+mod blink_wake_tests {
+    use super::*;
+
+    #[test]
+    fn the_next_wake_is_the_next_caret_toggle_after_now() {
+        // The caret toggles at last_input + k * 500 ms; the wake is the first toggle after `now`.
+        assert_eq!(next_blink_at(0.0, 0.0), 500.0);
+        assert_eq!(next_blink_at(499.0, 0.0), 500.0);
+        assert_eq!(next_blink_at(500.0, 0.0), 1000.0);
+        assert_eq!(next_blink_at(1730.0, 1000.0), 2000.0);
+        // Never before `now`, also when the clock is behind the last input.
+        assert!(next_blink_at(10.0, 20.0) > 10.0);
+        // The caret really changes between `now` and the wake's neighbour.
+        let at = next_blink_at(730.0, 100.0);
+        assert_ne!(caret_on(at - 1.0, 100.0), caret_on(at, 100.0));
+    }
 }

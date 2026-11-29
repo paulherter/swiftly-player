@@ -59,11 +59,7 @@ struct WatchlistView: View {
                         chipRail
                         if state.disrupted, state.items.isEmpty {
                             // Disturbed is not empty: `state.disrupted` was in the model but not read, so a full list with a silent server showed "nothing saved", which is wrong. Same text as the library: one cause, one diagnosis.
-                            EmptyState(
-                                symbol: "externaldrive.badge.xmark",
-                                title: "Server ist abgetaucht",
-                                hint: "\(model.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                                button: ("Erneut versuchen", { Task { await state.load(model) } }))
+                            EmptyState.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model) } })
                                 .frame(height: 460)
                         } else if state.items.isEmpty {
                             // The empty state says how to get in; otherwise it is a dead end, worse with a remote.

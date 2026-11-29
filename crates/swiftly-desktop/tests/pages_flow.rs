@@ -26,7 +26,7 @@ fn check(name: &str, img: &RgbaImage) {
     let path = common::manifest_dir()
         .join("../swiftly-ui/tests/golden")
         .join(format!("{name}.png"));
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path)
             .unwrap_or_else(|e| panic!("golden {name}: {e}"));
         return;
@@ -215,6 +215,39 @@ fn playlist_play_starts_the_first_entry_and_person_biography_toggles() {
         p.frame_of("bio-toggle").is_some(),
         "the toggle is still there (Weniger)"
     );
+}
+
+#[test]
+fn genre_and_collection_tiles_take_a_right_click_menu_and_the_person_page_has_none() {
+    for (kind, key) in [
+        (Kind::Genre, "tile:0"),
+        (Kind::Collection, "tile:0"),
+        (Kind::Playlist, "entry:0"),
+    ] {
+        let mut s = PageScreen::new(env(), Cx::deterministic(), kind, Scenario::Ready);
+        let mut now = 0.0;
+        let _ = s.frame(0.0);
+        s.open(0.0);
+        let _ = settle!(s, now, 1200.0);
+        let f = s.frame_of(key).expect("first tile");
+        assert!(s.secondary_click(f.x + 20.0, f.y + 20.0, now));
+        assert!(
+            s.menu_open(),
+            "{kind:?}: the right click opens the tile menu"
+        );
+        assert!(s.back(now), "{kind:?}: Esc closes the menu first");
+        assert!(!s.menu_open());
+    }
+    // The Mac's person page has no `.tileMenu`: its titles are plain buttons.
+    let mut p = PageScreen::new(env(), Cx::deterministic(), Kind::Person, Scenario::Ready);
+    let mut now = 0.0;
+    let _ = p.frame(0.0);
+    p.open(0.0);
+    let _ = settle!(p, now, 1200.0);
+    if let Some(f) = p.frame_of("titles:0") {
+        let _ = p.secondary_click(f.x + 20.0, f.y + 20.0, now);
+        assert!(!p.menu_open(), "no tile menu on the person page");
+    }
 }
 
 #[test]

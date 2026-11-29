@@ -60,6 +60,17 @@ public enum BufferLevel: String, CaseIterable, Sendable, Codable, Identifiable {
         }
     }
 
+    /// How many segments (about four seconds each) the Apple engine keeps ready ahead of the playhead, or `nil` for its
+    /// own default (10, about 40 s). The engine fills this window from the network while playback is paused too, so a
+    /// pause on a poor connection builds the lead up to this limit. Mirrors `BufferLevel::forward_buffer_segments`.
+    public var forwardBufferSegments: Int? {
+        switch self {
+        case .normal:  nil
+        case .bad:     45
+        case .veryBad: 90
+        }
+    }
+
     /// Rough guide for the UI: about how many seconds this is at the given bitrate.
     ///
     /// **Approximate, and it says so.** The bitrate varies considerably within a

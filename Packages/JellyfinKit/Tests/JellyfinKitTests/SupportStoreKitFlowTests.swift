@@ -45,7 +45,11 @@ struct SupportStoreKitConfigTests {
         #expect(found.filter { SupportTip.ordered.map(\.productID).contains($0.key) }.allSatisfy { $0.value.type == "Consumable" })
     }
 
-    @Test func storeKitAcceptsTheFile() throws {
+    /// `SKTestSession` aborts the process (SIGABRT in `-[SKTestSession bundleID]`) when no XCTestConfiguration
+    /// exists, which is the case under a bare `xcrun xctest <bundle>`. It runs under `xcodebuild test` and Xcode.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil,
+                   "SKTestSession needs an XCTestConfiguration (xcodebuild test or Xcode), not a bare xcrun xctest"))
+    func storeKitAcceptsTheFile() throws {
         _ = try SKTestSession(contentsOf: url)
     }
 }

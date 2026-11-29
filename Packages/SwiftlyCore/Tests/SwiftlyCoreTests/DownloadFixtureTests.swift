@@ -43,7 +43,7 @@ import Testing
         let model = DownloadsModel(vm: vm)
         let observing = Task { @MainActor in await model.observe() }
         defer { observing.cancel() }
-        try model.send(.signIn(account: "u1", client: true))
+        try await signInAndWait(model, vm)
         try model.send(.networkChanged(wlan: true, none: false))
         #expect(await eventuallyOnMain { model.list.rows.count == 2 })
 
@@ -92,7 +92,7 @@ import Testing
         }
         let vm = makeCore(store: store).downloadsVm(host: FakeDownloadHost(), locale: "de", onlyOverWlan: true, nextAuto: false)
         let model = DownloadsModel(vm: vm)
-        try model.send(.signIn(account: "u1", client: true))
+        try await signInAndWait(model, vm)
         try model.send(.playbackRemembered(id: "e1", ticks: 5_000_000_000, now: 800_000_000))
         let items = try #require(JSONSerialization.jsonObject(with: vm.itemsJson()) as? [[String: Any]])
         #expect(items.count == 4, "ids: \(items.map { $0["id"] ?? "?" })")
@@ -111,7 +111,7 @@ import Testing
         let host = FakeDownloadHost()
         let vm = makeCore(store: store).downloadsVm(host: host, locale: "de", onlyOverWlan: true, nextAuto: false)
         let model = DownloadsModel(vm: vm)
-        try model.send(.signIn(account: "u1", client: true))
+        try await signInAndWait(model, vm)
         // Mobile data with "only over Wi-Fi": the waiting title waits, nothing is asked of the server.
         try model.send(.networkChanged(wlan: false, none: false))
         #expect(!host.log.contains { $0.hasPrefix("address e2") }, "host log: \(host.log)")

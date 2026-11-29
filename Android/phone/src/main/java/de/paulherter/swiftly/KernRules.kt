@@ -35,6 +35,8 @@ object KernRules {
     fun bundleRecord(session: String, bundle: String): String = legacyBundleRecord(session, bundle)
     fun bundleSwitch(bundle: String, identifier: String): String = legacyBundleSwitch(bundle, identifier)
     fun bundleRemoved(bundle: String, identifier: String): String = legacyBundleRemoved(bundle, identifier)
+    /** The core rule `sign_out_revoked`: the bundle without `checkedKey`, or `null` when that is not the account in use any more. */
+    fun bundleSignOutRevoked(bundle: String, checkedKey: String): String? = legacyBundleSignOutRevoked(bundle, checkedKey)
     fun bundleActive(bundle: String): String = legacyBundleActive(bundle)
     fun bundleActiveId(bundle: String): String = legacyBundleActiveId(bundle)
     fun bundleActiveKind(bundle: String): String = legacyBundleActiveKind(bundle)
@@ -72,6 +74,13 @@ object KernRules {
     /** The order a collection page starts on (release year): the core's rule, same for phone and TV. */
     fun collectionPageSorting(): String = legacyCollectionPageSorting()
 
+    /** Subtitle clearance above the controls (`swiftly_rules::subtitle_lift`): px from the picture's bottom edge, 0 when the controls are clear. */
+    fun subtitleClearance(pictureHeightPx: Float, controlsTopPx: Float, spacingPx: Float): Float =
+        subtitleBottomMargin(0.0, pictureHeightPx.toDouble(), controlsTopPx.toDouble(), spacingPx.toDouble()).toFloat()
+
+    /** How many titles a list needs before it gets the alphabet strip: the core's rule, same on every platform. */
+    fun alphabetRailMinimumTitles(): Int = legacyAlphabetRailMinimumTitles().toInt()
+
     // Search
     fun searchTermFits(term: String): Boolean = legacySearchTermFits(term)
     fun searchHistoryKey(): String = legacySearchHistoryKey()
@@ -106,6 +115,7 @@ object KernRules {
     fun downloadProgressShow(loaded: Long, total: Long, before: Long, elapsed: Double): Boolean = legacyDownloadProgressShow(loaded, total, before, elapsed)
     fun downloadResumeFrom(entries: String): Double = legacyDownloadResumeFrom(entries)
     fun downloadNextEpisode(list: String): String = legacyDownloadNextEpisode(list, language)
+    fun downloadEpisodeOrder(list: String): String = legacyDownloadEpisodeOrder(list)
     fun downloadButtonShow(rights: String, functionOn: Boolean): Boolean = legacyDownloadButtonShow(rights, functionOn)
     fun downloadEstimatorReport(id: String, loaded: Long, total: Long) = legacyDownloadEstimatorReport(id, loaded, total)
     fun downloadEstimatorHalt(id: String) = legacyDownloadEstimatorHalt(id)
@@ -113,7 +123,7 @@ object KernRules {
     fun downloadEstimatorForget(id: String) = legacyDownloadEstimatorForget(id)
 
     // Player: delay
-    fun delayState(milliseconds: Long, language: String): String = legacyDelayState(milliseconds, language, Texts.language)
+    fun delayState(milliseconds: Long): String = legacyDelayState(milliseconds, Texts.language, Texts.language)
     fun delayShifted(milliseconds: Long, bearing: Long, steps: Long): Long = legacyDelayShifted(milliseconds, bearing, steps)
     fun delayForNewTitle(milliseconds: Long, oldTitle: String, oldSeries: String, newTitle: String, addedSeries: String): Long =
         legacyDelayForNewTitle(milliseconds, oldTitle, oldSeries, newTitle, addedSeries)
@@ -133,6 +143,9 @@ object KernRules {
         legacyStreamWatchRat(standstillSince, networkChangeForward, jumpOpen, lastJumpForward, bufferGrewPre)
     fun streamWatchImagesState(before: Long, now: Long): Boolean = legacyStreamWatchImagesState(before, now)
     fun streamWatchNetworkChangeDeadline(): Double = legacyStreamWatchNetworkChangeDeadline()
+    /** Does a player error mean a dropped connection? Never for a decoder failure (the core decides). */
+    fun streamErrorIsDeadStream(decoderFailure: Boolean, position: Double, duration: Double, picturesEver: Boolean, freshNetworkChange: Boolean): Boolean =
+        legacyStreamErrorIsDeadStream(decoderFailure, position, duration, picturesEver, freshNetworkChange)
 
     // Rating and community
     fun ratingCounts(position: Double, duration: Double): Boolean = legacyRatingCounts(position, duration)

@@ -396,3 +396,10 @@ mod tests {
         assert!(map_host_tracks(vec![], vec![], "nope".into(), vec![]).is_err());
     }
 }
+
+/// One decimal in the writing of the app's language ("7,5" in German, "7.5" in English): the one rule
+/// every platform shows a community rating through.
+#[uniffi::export]
+pub fn rating_text(value: f64, language: String) -> String {
+    swiftly_vm::rating_text(value, &language)
+}

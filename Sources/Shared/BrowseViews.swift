@@ -282,6 +282,9 @@ struct ItemDetailView: View {
                 .padding(.bottom, 32)
             }
             .scrollIndicators(.hidden)
+            #if DEBUG
+            .modifier(LiveScrollHook())
+            #endif
             .coordinateSpace(.named("blatt"))
             .ignoresSafeArea(edges: .top)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
@@ -577,7 +580,7 @@ struct ItemDetailView: View {
             // server, and with Seerr what can be requested. Reported by a tester.
             Segment(title: "Besetzung") {
                 HStack(spacing: 14) {
-                    ForEach(folks, id: \.id) { person in
+                    ForEach(folks, id: \.rowKey) { person in
                         NavigationLink(value: PersonRoute(person: Person(core: person), origin: current.name)) {
                             CastTile(image: person.image.flatMap { URL(string: $0.address) },
                                      name: person.name, role: person.role)
@@ -595,7 +598,7 @@ struct ItemDetailView: View {
         if let extras = bottom?.extras, !extras.isEmpty {
             Segment(title: "Extras") {
                 HStack(spacing: 12) {
-                    ForEach(extras, id: \.id) { extra in
+                    ForEach(extras, id: \.rowKey) { extra in
                         ExtraTile(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
                                     missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") }) {
                             play = $0
@@ -636,7 +639,7 @@ struct ItemDetailView: View {
         } else {
             Segment(title: "Ähnliche Titel") {
                 LazyHStack(spacing: Theme.tileSpacing) {
-                    ForEach(similar, id: \.id) { tile in
+                    ForEach(similar, id: \.rowKey) { tile in
                         NavigationLink(value: Item(rust: tile)) {
                             PosterTile(model: model, item: Item(rust: tile))
                         }

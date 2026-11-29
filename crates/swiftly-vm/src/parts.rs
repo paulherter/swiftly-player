@@ -47,6 +47,9 @@ pub enum Badge {
 pub struct Tile {
     /// Server id of the title.
     pub id: String,
+    /// The key a host lists this row under: unique within its list (the same title twice in a playlist keeps `id` for
+    /// navigation but gets `id#2`). Required in every literal; lists get theirs from [`crate::keyed_tiles`].
+    pub row_key: String,
     /// First line.
     pub title: String,
     /// Second line ("S1 · F3", "3 neue Folgen", the year).

@@ -56,15 +56,28 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     private val audioDelayProcessor = DelayAudioProcessor()
     private var passthroughBuilt = "auto"
     @Volatile private var dvOff = false
+    private var bufferBuilt = "normal"
+    private var multichannelBuilt = false
+    /** After a device sound-decoder failure: the FFmpeg extension takes the sound first for this title (see `ffmpegAudioFirst`). */
+    @Volatile private var ffmpegAudioFirst = false
+
+    /** Can the bundled FFmpeg audio extension decode this sound format? False in a build without its libraries. */
+    fun ffmpegDecodes(mime: String?): Boolean =
+        mime != null && !testMarker("no-ffmpeg") && runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime) }.getOrDefault(false)
+
+    /** The next open (`media3Configure`) offers the device's sound decoders last; the FFmpeg extension decodes where it can. */
+    fun ffmpegAudioPrefer(on: Boolean) { ffmpegAudioFirst = on }
 
     /**
      * Settings that are fixed when Media3 is built (main thread, before `openMedia3`): the sound output mode
      * (`Settings.passthrough`) and whether the Dolby Vision decoder is skipped for this title. A changed output mode
      * takes the player down so the next open builds it again.
      */
-    fun media3Configure(passthrough: String, dolbyVisionOff: Boolean) {
+    fun media3Configure(passthrough: String, dolbyVisionOff: Boolean, bufferLevel: String = "normal", multichannel: Boolean = false) {
         dvOff = dolbyVisionOff
-        if (passthrough != passthroughBuilt) { media3Down(); passthroughBuilt = passthrough }
+        // The buffer window (`pufferstufe`) and the 5.1 switch (`mehrkanalTon`) are fixed at build time too.
+        if (passthrough != passthroughBuilt || bufferLevel != bufferBuilt || multichannel != multichannelBuilt) media3Down()
+        passthroughBuilt = passthrough; bufferBuilt = bufferLevel; multichannelBuilt = multichannel
     }
     private var renderers: SwiftlyRenderersFactory? = null
 
@@ -94,7 +107,9 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     }
 
     /** Why the last playback error happened, for the message and the retry. */
-    class ErrorKind(val name: String, val soundOutput: Boolean, val decoder: Boolean)
+    class ErrorKind(val name: String, val soundOutput: Boolean, val decoder: Boolean,
+                    /** The failing renderer plays sound; `audioMime` is its format (null when unknown). */
+                    val audio: Boolean = false, val audioMime: String? = null)
     @Volatile var lastError: ErrorKind? = null
         private set
 
@@ -109,6 +124,9 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     private var layout: FrameLayout? = null
     private var frame: AspectRatioFrameLayout? = null
     private var subtitleView: CaptionLayer? = null
+    /** r12-r8: the captions live in their own frame (same aspect as the picture) in a host ABOVE the controls' scrim, never inside the video frame. */
+    private var captionFrame: AspectRatioFrameLayout? = null
+    private var videoAspect = 0f
     /** The text of the cues Media3 handed out last (tests and logs). */
     @Volatile var cueText: String = ""
         private set
@@ -172,7 +190,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         val resume = (preRoll as? PreRoll.State.Reading)?.resume ?: e.playWhenReady
         preRoll = PreRoll.State.Reading(target, from, resume, android.os.SystemClock.uptimeMillis() + PreRoll.TIMEOUT_MS)
         e.playWhenReady = false
-        frame?.alpha = 0f
+        frameAlphaSet(0f)
         AppLog.writeOut("[Media3] Untertitel-Vorlauf $from → $target")
         e.seekTo(from)
         mainHandler.removeCallbacks(preRollTick)
@@ -185,7 +203,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         e.seekTo(s.target)
         e.playWhenReady = s.resume
         updateMirror(e)
-        mainHandler.postDelayed({ if (unhideOnFrame) { unhideOnFrame = false; frame?.alpha = 1f } }, 1500)
+        mainHandler.postDelayed({ if (unhideOnFrame) { unhideOnFrame = false; frameAlphaSet(1f) } }, 1500)
     }
 
     private fun preRollCancel(e: ExoPlayer?) {
@@ -194,7 +212,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         preRoll = PreRoll.State.Idle
         if (s != null && e != null) { e.playWhenReady = s.resume; updateMirror(e) }
         unhideOnFrame = false
-        frame?.alpha = 1f
+        frameAlphaSet(1f)
     }
 
     /** Attach the video surface: a `SurfaceView` of Media3's own inside `l`. */
@@ -212,10 +230,6 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         val e = exo ?: return
         val r = frame ?: AspectRatioFrameLayout(context).also { neu ->
             neu.addView(SurfaceView(context), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            // Above the picture, inside the video frame, as `PlayerView` does it.
-            val sv = CaptionLayer(context).apply { subtitleStyleApply(this) }
-            neu.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            subtitleView = sv
             frame = neu
         }
         r.resizeMode = if (fillFrame) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -235,6 +249,14 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         view.apply(f)
     }
 
+    /** Px from the bottom the captions must clear while the controls show (0: none); the core's rule, see [KernRules.subtitleClearance]. */
+    private var captionClearance = 0f
+
+    fun captionClearanceSet(px: Float) = onMain {
+        captionClearance = px
+        subtitleView?.clearanceSet(px)
+    }
+
     /** The caption layer on screen (tests read pixels from it). */
     val captionLayer: CaptionLayer? get() = subtitleView
 
@@ -245,7 +267,31 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         subtitleView?.let { subtitleStyleApply(it) }
     }
 
+    private fun frameAlphaSet(a: Float) { frame?.alpha = a; captionFrame?.alpha = a }
+
+    /**
+     * Attach the captions into `h`, a host of its own that Compose stacks above the controls' scrim and below the buttons (the order
+     * `SubtitleOverlay` has on Apple). The caption frame has the picture's aspect ratio and resize mode, so the size rules (picture height) hold.
+     */
+    fun attachCaptions(h: FrameLayout) {
+        val c = captionFrame ?: AspectRatioFrameLayout(context).also { neu ->
+            val sv = CaptionLayer(context).apply { subtitleStyleApply(this); clearanceSet(captionClearance, animated = false) }
+            neu.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            subtitleView = sv
+            captionFrame = neu
+        }
+        (c.parent as? FrameLayout)?.takeIf { it !== h }?.removeView(c)
+        if (c.parent == null) h.addView(c, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        c.resizeMode = if (fillFrame) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        if (videoAspect > 0f) c.setAspectRatio(videoAspect)
+        c.alpha = frame?.alpha ?: 1f
+    }
+
+    fun captionsAttached(): Boolean = captionFrame?.parent != null
+
     private fun removeFrame() {
+        captionFrame?.let { (it.parent as? FrameLayout)?.removeView(it) }
+        captionFrame = null
         val r = frame ?: return
         (r.getChildAt(0) as? SurfaceView)?.let { exo?.clearVideoSurfaceView(it) }
         (r.parent as? FrameLayout)?.removeView(r)
@@ -255,7 +301,9 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
     fun fillFrameSet(new: Boolean) {
         fillFrame = new
-        frame?.resizeMode = if (new) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        val mode = if (new) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        frame?.resizeMode = mode
+        captionFrame?.resizeMode = mode
     }
 
     // MARK: Open
@@ -294,13 +342,33 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         e.prepare()
     }
 
+    /**
+     * The forward buffer of the stored level (`pufferstufe`), the window the core gives every host
+     * (`bufferWindow`: Apple's segment window in seconds, the prefetch bytes); `null` = Media3's own default (Normal).
+     * The byte cap is kept under a quarter of the app's heap, so a long window on a weak device cannot run it out of memory.
+     */
+    private fun loadControlFor(level: String): androidx.media3.exoplayer.DefaultLoadControl? {
+        val window = de.paulherter.swiftly.rustcore.bufferWindow(level) ?: return null
+        val ms = (window.seconds.toLong() * 1000).toInt()
+        val bytes = minOf(window.bytes.toLong(), Runtime.getRuntime().maxMemory() / 4).toInt()
+        return androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(ms, ms, 2_500, 5_000)
+            .setTargetBufferBytes(bytes)
+            .build()
+    }
+
     private fun buildMedia3(): ExoPlayer {
-        val factory = SwiftlyRenderersFactory(context, audioDelayProcessor, passthroughBuilt)
+        val factory = SwiftlyRenderersFactory(context, audioDelayProcessor, passthroughBuilt, stereoDownmix = !multichannelBuilt)
             .also { renderers = it }
             // Dolby Vision off (profile 7 setting, Fire TV HDR10+ switch): without the DV decoder Media3 takes the HEVC
             // base layer (HDR10) of profile 4/7/8; profile 5 has none, so it is never switched off.
             .setMediaCodecSelector { mime, secure, tunneling ->
                 if (dvOff && mime == MimeTypes.VIDEO_DOLBY_VISION) emptyList()
+                // No device decoder for a sound the FFmpeg extension decodes: Media3 then gives that track to the extension
+                // (the capability check runs again on every open, so no rebuild of the player is needed).
+                else if (ffmpegAudioFirst && MimeTypes.isAudio(mime) && ffmpegDecodes(mime)) emptyList()
+                // Debug builds only: a device sound decoder that cannot be created (proof of the retry chain, see `testMarker`).
+                else if (MimeTypes.isAudio(mime) && testMarker("fail-audio-decoder")) listOf(brokenDecoder(mime))
                 else androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
             }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -308,6 +376,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         val sources = DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent("Swiftly")
             .setAllowCrossProtocolRedirects(true)).setTransferListener(byteCounter)
         return ExoPlayer.Builder(context, factory)
+            .also { b -> loadControlFor(bufferBuilt)?.let { b.setLoadControl(it) } }
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources, DolbyVisionBaseLayerExtractors({ dvOff }, cueTable))
                 .setSubtitleParserFactory(RecordingSubtitleParsers(cueTable)))
             // `PlayItem` manages audio focus itself, as with VLC.
@@ -321,6 +390,17 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
                 if (!isTv) it.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
             }
     }
+
+    /**
+     * **Test hook, debug builds only:** a file of this name in the app's files folder switches a failure on
+     * (`fail-audio-decoder`: the device offers a sound decoder that does not exist; `no-ffmpeg`: the FFmpeg extension is
+     * treated as missing). Created by hand with `adb shell run-as`; release builds never look.
+     */
+    private fun testMarker(name: String): Boolean = BuildConfig.DEBUG && java.io.File(context.filesDir, name).exists()
+
+    private fun brokenDecoder(mime: String): androidx.media3.exoplayer.mediacodec.MediaCodecInfo =
+        androidx.media3.exoplayer.mediacodec.MediaCodecInfo.newInstance(
+            "c2.swiftly.broken.decoder", mime, mime, null, false, true, false, false, false)
 
     /** Take Media3 down (main thread), if it was running. */
     fun media3Down() {
@@ -368,7 +448,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         }
 
         override fun onRenderedFirstFrame() {
-            if (unhideOnFrame && preRoll is PreRoll.State.Idle) { unhideOnFrame = false; frame?.alpha = 1f }
+            if (unhideOnFrame && preRoll is PreRoll.State.Idle) { unhideOnFrame = false; frameAlphaSet(1f) }
             emit(Event.Frame)
             // The live runner (`Werkzeuge/android-live.py`) waits for this line: the format is known by now.
             AppLog.writeOut("[Media3] Erstes Bild")
@@ -395,6 +475,11 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
         override fun onPlayerError(error: PlaybackException) {
             AppLog.writeOut("[Media3] Fehler ${error.errorCodeName}: ${error.message}")
+            // Which renderer failed: a sound renderer is told by its format (`ExoPlaybackException.rendererFormat`).
+            val failed = (error as? androidx.media3.exoplayer.ExoPlaybackException)
+                ?.takeIf { it.type == androidx.media3.exoplayer.ExoPlaybackException.TYPE_RENDERER }?.rendererFormat
+            val audioMime = failed?.sampleMimeType?.takeIf { MimeTypes.isAudio(it) }
+            if (failed != null) AppLog.writeOut("[Media3] Fehler im Renderer ${failed.sampleMimeType} ${failed.channelCount} Kanäle")
             lastError = ErrorKind(error.errorCodeName,
                 soundOutput = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
@@ -403,13 +488,14 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
                 decoder = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
                     error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED,
+                audio = audioMime != null, audioMime = audioMime)
             emit(Event.Error)
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0)
-                frame?.setAspectRatio(videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                (videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height).let { videoAspect = it; frame?.setAspectRatio(it); captionFrame?.setAspectRatio(it) }
         }
 
         override fun onTracksChanged(tracks: Tracks) {

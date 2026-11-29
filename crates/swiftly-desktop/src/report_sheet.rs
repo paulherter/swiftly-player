@@ -547,13 +547,19 @@ impl ReportSheet {
         self.sync();
         let list = self.ui.frame(now);
         self.drain();
-        let busy = self.field.focused
-            || self.pending.is_some()
+        // The caret of a focused field wakes the window by itself (`next_wake`), not every vsync.
+        let busy = self.pending.is_some()
             || self
                 .flow
                 .as_ref()
                 .is_some_and(|f| f.info().phase == ReportPhase::Sending);
         (list, busy || self.ui.needs_frame())
+    }
+
+    /// The next moment (ms, app clock) the sheet changes without an event: the caret of its focused field toggles.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        self.wants_text()
+            .then(|| swiftly_ui::field::next_blink_at(now, self.field.last_input_ms))
     }
 
     /// The accessibility nodes of the open sheet.

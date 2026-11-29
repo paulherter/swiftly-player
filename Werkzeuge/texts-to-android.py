@@ -17,6 +17,8 @@ import json, re, sys, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "Sources/Shared/Localizable.xcstrings"
+# The direct-only texts (supporter key, website) are not in the Apple catalogue: store builds must not compile them.
+DIRECT_SOURCE = ROOT / "crates/swiftly-l10n/direct-only.xcstrings"
 TARGET = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "Android/shared/src/main/assets/texts"
 
 def kotlinformat(text: str) -> str:
@@ -41,6 +43,7 @@ def form(entry: dict, category: str):
 SUFFIXES = {"one": "eins", "two": "two", "few": "few", "many": "many"}
 
 catalog = json.loads(SOURCE.read_text(encoding="utf-8"))
+catalog["strings"].update(json.loads(DIRECT_SOURCE.read_text(encoding="utf-8"))["strings"])
 quellsprache = catalog.get("sourceLanguage", "de")
 languages = sorted({s for v in catalog["strings"].values() for s in v.get("localizations", {})} | {quellsprache})
 tabellen = {s: {} for s in languages}

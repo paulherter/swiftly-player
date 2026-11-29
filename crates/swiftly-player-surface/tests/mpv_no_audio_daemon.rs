@@ -59,8 +59,7 @@ fn child_plays_audio_and_closes() {
 #[test]
 fn closing_without_an_audio_daemon_never_hangs() {
     if MpvEngine::new().is_err() {
-        eprintln!("skipped: no libmpv");
-        return;
+        swiftly_test_support::skip!("no libmpv");
     }
     let dir = std::env::temp_dir().join(format!("swiftly-noaudio-{}", std::process::id()));
     let runtime = dir.join("run");

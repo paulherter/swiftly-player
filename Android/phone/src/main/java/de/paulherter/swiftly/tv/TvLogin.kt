@@ -65,6 +65,8 @@ fun TvServerPage(app: SwiftlyApplication, presetAddress: String? = null, back: (
     /** "Advanced": custom headers for a service in front of the server. */
     val headers = de.paulherter.swiftly.rememberHeaderRow()
     val found = de.paulherter.swiftly.rememberFoundServers(app)
+    /** The core's `InsecureServer` question while it waits for the answer. */
+    var ask by remember { mutableStateOf<de.paulherter.swiftly.InsecureAsk?>(null) }
 
     fun linkUp() {
         if (address.isBlank() || running) return
@@ -73,6 +75,7 @@ fun TvServerPage(app: SwiftlyApplication, presetAddress: String? = null, back: (
         verification = run.launch {
             try {
                 val answer = JSONObject(withContext(Dispatchers.IO) { app.rk.linkUp(checked, headers.asJson()).await() })
+                de.paulherter.swiftly.InsecureAsk.from(answer)?.let { ask = it; return@launch }
                 // Store only now: for an address where nothing answers, nothing is left behind.
                 if (headers.isNotEmpty()) app.storeOwnHeaders()
                 app.store.lastServer = checked
@@ -95,6 +98,14 @@ fun TvServerPage(app: SwiftlyApplication, presetAddress: String? = null, back: (
         }
         address = new
     }
+
+    fun insecureAnswer(allow: Boolean) {
+        val q = ask ?: return
+        ask = null
+        app.rk.insecureAnswer(q.address, allow)
+        if (allow) linkUp() else error = q.error.ifEmpty { null }
+    }
+    ask?.let { TvInsecureDialog(it) { allow -> insecureAnswer(allow) } }
 
     // With a picker in front, the Back key is one step back to it (`TVServerView` on tvOS).
     if (back != null) androidx.activity.compose.BackHandler { back() }

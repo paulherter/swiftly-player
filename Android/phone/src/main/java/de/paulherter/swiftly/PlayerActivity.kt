@@ -73,13 +73,12 @@ class PlayerActivity : ComponentActivity() {
             // rotate afterwards, and rotate again on close when restoring. Only users who turned the
             // rotation lock off may also use portrait.
             if (!app.settings.landscapeFixed) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-            // No system bars and screen kept on while this activity lives. Nothing is restored on close:
+            // No system bars while this activity lives (the screen is kept on only while the core says "playing": `ScreenKeep`). Nothing is restored on close:
             // the window goes with it, and showing the bars again would only flash.
             WindowCompat.getInsetsController(window, window.decorView).apply {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 hide(WindowInsetsCompat.Type.systemBars())
             }
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         wish.value = app.play.value ?: againRecord(app, savedInstanceState) ?: run { finish(); return }
         // Enter the small window with the gesture, not after. Swiping up first sent the activity to the
@@ -136,7 +135,7 @@ class PlayerActivity : ComponentActivity() {
     private fun againRecord(app: SwiftlyApplication, condition: Bundle?): PlayRequest? {
         val id = condition?.getString(PLAY_ID) ?: return null
         if (!app.sessionAgainFromSet() && app.downloads.file(id) == null) return null
-        val w = PlayRequest(id, condition.getDouble(PLAY_OFF, 0.0).takeIf { it > 1 }, condition.getString(PLAY_SOURCE).orEmpty())
+        val w = restoredPlayRequest(id, condition.getDouble(PLAY_OFF, 0.0), condition.getString(PLAY_SOURCE).orEmpty())
         app.playHandOver = w
         app.play.value = w
         AppLog.writeOut("Player nach Prozessende wieder aufgenommen")
@@ -193,6 +192,15 @@ class PlayerActivity : ComponentActivity() {
         (application as SwiftlyApplication).smallWindow.value = isInPictureInPictureMode
         // Out of the small window without the activity coming back to the front: swiped away.
         if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) finish()
+    }
+
+    /**
+     * The player left the screen (home, screen off, another app; not the small window): the core's chain holds, so no
+     * episode starts by itself until someone touches the player again (tvOS `coreScreenLost`).
+     */
+    override fun onStop() {
+        super.onStop()
+        if (!isInPictureInPictureMode) (application as SwiftlyApplication).rk.playbackScreenLost()
     }
 
     override fun onDestroy() {

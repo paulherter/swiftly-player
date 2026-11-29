@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -64,6 +66,8 @@ fun ServerPage(app: SwiftlyApplication, back: (() -> Unit)? = null, presetAddres
     /** "Advanced": custom headers for a service in front of the server. */
     val headers = rememberHeaderRow()
     val found = rememberFoundServers(app)
+    /** The core's `InsecureServer` question while it waits for the answer. */
+    var ask by remember { mutableStateOf<InsecureAsk?>(null) }
 
     fun linkUp() {
         if (address.isBlank() || running) return
@@ -72,9 +76,10 @@ fun ServerPage(app: SwiftlyApplication, back: (() -> Unit)? = null, presetAddres
         verification = scope.launch {
             try {
                 val json = withContext(Dispatchers.IO) { app.rk.linkUp(checked, headers.asJson()).await() }
+                val answer = JSONObject(json)
+                InsecureAsk.from(answer)?.let { ask = it; return@launch }
                 // Store only now: for an address where nothing answers, nothing is left behind.
                 if (headers.isNotEmpty()) app.storeOwnHeaders()
-                val answer = JSONObject(json)
                 app.store.lastServer = checked
                 connected(answer.getString("name"), answer.getString("version"))
             } catch (e: CancellationException) {
@@ -96,10 +101,21 @@ fun ServerPage(app: SwiftlyApplication, back: (() -> Unit)? = null, presetAddres
         address = new
     }
 
+    /** Allow checks the address again (now over http); cancel shows the first reason on the address step. */
+    fun insecureAnswer(allow: Boolean) {
+        val q = ask ?: return
+        ask = null
+        app.rk.insecureAnswer(q.address, allow)
+        if (allow) linkUp() else error = q.error.ifEmpty { null }
+    }
+    ask?.let { InsecureDialog(it) { allow -> insecureAnswer(allow) } }
+
     Column(Modifier.fillMaxSize()) {
     if (back != null) SubpageHeader(translated("Mit Jellyfin anmelden"), back)
     Column(
-        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Theme.edgeSpacing),
+        // Edge-to-edge: the first page of the app keeps its content clear of the status and navigation bars (a-inset1).
+        Modifier.fillMaxWidth().weight(1f).then(if (back == null) Modifier.statusBarsPadding() else Modifier)
+            .verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = Theme.edgeSpacing),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(Modifier.widthIn(max = Theme.formWidth), horizontalAlignment = Alignment.CenterHorizontally) {

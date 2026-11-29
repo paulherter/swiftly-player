@@ -235,7 +235,7 @@ struct SupporterKeyKeeperTests {
 struct SupporterKeyShopE2ETests {
     static let file = ProcessInfo.processInfo.environment["SUPPORTER_E2E_FILE"]
 
-    @Test(.enabled(if: file != nil))
+    @Test(.enabled(if: file != nil || swiftlyRequire))
     func keyFromTestPurchaseVerifies() throws {
         let path = try #require(Self.file)
         let data = try Data(contentsOf: URL(fileURLWithPath: path))

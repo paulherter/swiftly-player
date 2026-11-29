@@ -25,7 +25,7 @@ fn check(name: &str, img: &RgbaImage) {
     let path = common::manifest_dir()
         .join("../swiftly-ui/tests/golden")
         .join(format!("{name}.png"));
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path)
             .unwrap_or_else(|e| panic!("golden {name}: {e}"));
         println!("golden {name}: written");
@@ -386,4 +386,26 @@ fn the_open_panel_is_reachable_by_name() {
     names(&ui.a11y_nodes(), &mut all);
     assert!(all.iter().any(|n| n == "Gruppe \u{f6}ffnen"), "{all:?}");
     assert!(all.iter().any(|n| n == "Abbrechen"), "{all:?}");
+}
+
+#[test]
+fn a_focused_name_field_wakes_the_window_at_the_caret_toggle_not_every_frame() {
+    let mut ui = TogetherUi::new(env(), Cx::deterministic());
+    ui.show(Mode::Create {
+        title_id: "m1".into(),
+        line: "Nordlicht".into(),
+    });
+    let (_, now) = settle(&mut ui, 0.0);
+    assert!(ui.wants_text());
+    assert!(
+        !ui.wants_frame(),
+        "a still panel with a focused field is idle"
+    );
+    let (_, more) = ui.frame(now + 16.0);
+    assert!(!more, "the frame does not ask for the next vsync");
+    let at = ui.next_wake(now).expect("the caret toggles later");
+    assert!(
+        at > now && at - now <= 500.0,
+        "the next toggle is within one blink"
+    );
 }

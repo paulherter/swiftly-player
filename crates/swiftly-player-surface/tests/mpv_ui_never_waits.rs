@@ -32,12 +32,10 @@ fn clip() -> Option<String> {
 #[test]
 fn a_ui_tick_never_waits_for_a_big_frame() {
     let Ok(engine) = MpvEngine::new() else {
-        eprintln!("skipped: libmpv is not installed");
-        return;
+        swiftly_test_support::skip!("libmpv is not installed");
     };
     let Some(url) = clip() else {
-        eprintln!("skipped: ffmpeg is not installed");
-        return;
+        swiftly_test_support::skip!("ffmpeg is not installed");
     };
     engine.load(EngineLoad {
         url,
@@ -118,10 +116,7 @@ mod gpu {
     fn gpu_engine() -> Option<MpvEngine> {
         let engine = MpvEngine::new_with(true).ok()?;
         if engine.stats().path != "gpu-dmabuf" {
-            eprintln!(
-                "skipped: no GPU video path here (render node, EGL, GBM or an OpenGL libmpv is missing)"
-            );
-            return None;
+            swiftly_test_support::skip!(None; "no GPU video path here (render node, EGL, GBM or an OpenGL libmpv is missing)");
         }
         Some(engine)
     }
@@ -157,8 +152,16 @@ mod gpu {
 
     #[test]
     fn the_gpu_path_never_makes_a_ui_tick_wait() {
-        let Some(engine) = gpu_engine() else { return };
-        let Some(url) = clip() else { return };
+        let Some(engine) = gpu_engine() else {
+            swiftly_test_support::skip!(
+                "gpu_engine() returned nothing: the machine lacks what this test needs"
+            );
+        };
+        let Some(url) = clip() else {
+            swiftly_test_support::skip!(
+                "clip() returned nothing: the machine lacks what this test needs"
+            );
+        };
         let _w = Watchdog::new("gpu ticks", Duration::from_secs(30));
         load(&engine, &url);
         let (mut worst, mut fresh, mut ticks) = (Duration::ZERO, 0_u32, 0_u32);
@@ -184,9 +187,17 @@ mod gpu {
     #[test]
     fn the_gpu_path_survives_a_resize_storm_and_a_close_right_after() {
         let _w = Watchdog::new("resize storm", Duration::from_secs(60));
-        let Some(url) = clip() else { return };
+        let Some(url) = clip() else {
+            swiftly_test_support::skip!(
+                "clip() returned nothing: the machine lacks what this test needs"
+            );
+        };
         for round in 0..4_u32 {
-            let Some(engine) = gpu_engine() else { return };
+            let Some(engine) = gpu_engine() else {
+                swiftly_test_support::skip!(
+                    "gpu_engine() returned nothing: the machine lacks what this test needs"
+                );
+            };
             load(&engine, &url);
             let t0 = Instant::now();
             let mut worst = Duration::ZERO;
@@ -229,10 +240,18 @@ mod gpu {
     #[test]
     fn the_gpu_path_opens_loads_again_and_closes_without_hanging() {
         let _w = Watchdog::new("open/close cycles", Duration::from_secs(90));
-        let Some(url) = clip() else { return };
+        let Some(url) = clip() else {
+            swiftly_test_support::skip!(
+                "clip() returned nothing: the machine lacks what this test needs"
+            );
+        };
         for round in 0..12_u64 {
             let t0 = Instant::now();
-            let Some(engine) = gpu_engine() else { return };
+            let Some(engine) = gpu_engine() else {
+                swiftly_test_support::skip!(
+                    "gpu_engine() returned nothing: the machine lacks what this test needs"
+                );
+            };
             load(&engine, &url);
             let run = Duration::from_millis(round * round * 9);
             let t = Instant::now();

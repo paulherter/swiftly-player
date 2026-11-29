@@ -1,6 +1,7 @@
 import Foundation
 import JellyfinKit
 import SwiftUI
+import SwiftlyCore
 
 /// Dimensions, type sizes and building blocks for the TV.
 ///
@@ -595,8 +596,7 @@ struct ProofMarks: View {
         // item in the row.
         if let rating {
             ProofMark(symbol: "star.fill",
-                       word: Text(verbatim: String(format: "%.1f", rating)
-                           .replacingOccurrences(of: ".", with: ",")),
+                       word: Text(verbatim: SwiftlyCore.ratingText(value: rating, language: AppCore.language)),
                        color: Theme.fontQuiet, weight: .semibold)
         }
         if let sharing {
@@ -711,6 +711,10 @@ struct EmptyState: View {
     /// it you stand there unable to do anything, which is worse with a remote than
     /// with a finger.
     var button: (title: LocalizedStringKey, perform: () -> Void)?
+    /// The second, quieter action (only the failed page of a refused sign-in has one).
+    var quietButton: (title: LocalizedStringKey, perform: () -> Void)?
+    /// The focus lands on the main button, not on the one below it.
+    @Namespace private var buttons
 
     var body: some View {
         VStack(spacing: 20) {
@@ -731,9 +735,15 @@ struct EmptyState: View {
             if let button {
                 Button(button.title, action: button.perform)
                     .buttonStyle(ThemedButtonStyle())
+                    .prefersDefaultFocus(true, in: buttons)
                     .padding(.top, 12)
             }
+            if let quietButton {
+                Button(quietButton.title, action: quietButton.perform)
+                    .buttonStyle(ThemedButtonStyle())
+            }
         }
+        .focusScope(buttons)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // **The entrance belongs in the component**, as on iPhone and Mac: an empty
         // state would otherwise jump hard into view. The caller decides when; a
@@ -742,6 +752,17 @@ struct EmptyState: View {
     }
 }
 
+
+extension EmptyState {
+    /// **The failed page of Apple TV** (r12-r8): icon, words and buttons from `TroublePage`, the same decision as on iPhone and
+    /// Mac (`Trouble` in SwiftlyCore); the focus lands on the main button ("Neu anmelden" when the token was refused).
+    static func serverDived(_ model: AppModel, trouble: Trouble = .unreachable, retry: (() -> Void)?,
+                            switchTo: (() -> Void)? = nil) -> EmptyState {
+        let page = TroublePage(trouble, model: model, retry: retry, switchTo: switchTo)
+        return EmptyState(symbol: page.symbol, title: page.title, hint: page.text,
+                          button: page.primary, quietButton: page.quiet)
+    }
+}
 
 /// **One wording for "the server did not answer", not thirteen.**
 ///

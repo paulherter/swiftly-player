@@ -59,6 +59,9 @@ impl Switch {
         use SwitchEvent as E;
         match (self, event) {
             (S::Idle | S::Failed, E::Begin { back, reload }) => S::Planning { back, reload },
+            // A failed reload of the same title leaves nothing to retry by itself: the old title is back, and the next
+            // episode's automatic start is not blocked by it. Only a failed NEXT plan waits for the user.
+            (S::Planning { reload: true, .. }, E::PlanFailed) => S::Idle,
             (S::Planning { .. }, E::PlanFailed) => S::Failed,
             (S::Failed, E::Asked) => S::Idle,
             _ => self,

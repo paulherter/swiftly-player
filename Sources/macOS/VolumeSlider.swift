@@ -46,7 +46,7 @@ struct VolumeSlider: View {
     /// Gap between the lower edge of the half (36) and the pill.
     private static let gap: CGFloat = 4
 
-    /// Only `speaker.wave.2` has a Phosphor asset (`IconMap`); muted adds a slash drawn in the same stroke.
+    /// Only `speaker.wave.2` has a Lucide asset (`IconMap`); muted adds a slash drawn in the same stroke.
     private let symbol = "speaker.wave.2"
 
     var body: some View {

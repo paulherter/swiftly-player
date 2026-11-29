@@ -161,14 +161,13 @@ impl SettingsSync {
     pub const SEERR_CHANGED_KEY: &'static str = "swiftly.seerrChanged";
 
     /// The synced keys (same list and order as Swift).
-    pub const ENTRIES: [Entry; 22] = [
+    pub const ENTRIES: [Entry; 25] = [
         e!("tonSprache", Text, false),
         e!("utSprache", Text, false),
         e!("utAuto", Bool, false),
         e!("utAussehen", Json, false),
         e!("naechsteAuto", Bool, false),
         e!("introAbspannAuto", Bool, false),
-        e!("restzeitAlsEnde", Bool, false),
         e!("vorSek", Int, false),
         e!("zurueckSek", Int, false),
         e!("titelAlsLogo", Bool, false),
@@ -184,6 +183,10 @@ impl SettingsSync {
         e!("startGenres", List, false),
         e!("startBibliotheken", Json, true),
         e!("seerrServer", Json, true),
+        e!("endzeitImPlayer", Bool, false),
+        e!("naechsteWiederschauen", Bool, false),
+        e!("naechsteMaxTage", Int, false),
+        e!("bibliothekenAus", List, true),
     ];
 
     /// The entry for a device key, ignoring the `|server` suffix.
@@ -245,7 +248,13 @@ impl SettingsSync {
     /// Who wins (compared in whole milliseconds).
     pub fn decide(remote: &Remote, local_changed: Option<f64>, other_account: bool) -> Decision {
         let (true, Some(theirs)) = (remote.present(), remote.changed) else {
-            return Decision::Push;
+            // Nothing on the server: a device that has no change of its own (also one that just switched
+            // accounts, see `account_switched`) has nothing to write into the new copy.
+            return if local_changed.is_none() {
+                Decision::Nothing
+            } else {
+                Decision::Push
+            };
         };
         if other_account {
             return Decision::Apply;
@@ -258,6 +267,26 @@ impl SettingsSync {
             std::cmp::Ordering::Less => Decision::Push,
             std::cmp::Ordering::Equal => Decision::Nothing,
         }
+    }
+
+    /// [`Self::decide`] for a run that knows the device's sync history: `remote_seen` is the server's change time
+    /// this device last saw or wrote, for any account (`None` = it never met a server copy).
+    ///
+    /// The one case it adds: nothing on the server, no change stamp, and the device never met a server copy. Then
+    /// the stored values are the user's own from before the first sync (a default is never stored, so a fresh
+    /// install has none to send) and they are written. A device that did meet a copy lost its stamp through an
+    /// account switch: its values belong to the account that left and stay out of the new one.
+    pub fn decide_with_history(
+        remote: &Remote,
+        local_changed: Option<f64>,
+        remote_seen: Option<f64>,
+        other_account: bool,
+    ) -> Decision {
+        let empty = !remote.present();
+        if empty && local_changed.is_none() && remote_seen.is_none() {
+            return Decision::Push;
+        }
+        Self::decide(remote, local_changed, other_account)
     }
 
     /// The Seerr connection travels as one JSON value with its own change time.
@@ -369,5 +398,15 @@ impl DisplayPreferencesCopy {
         }
         object.insert("CustomPrefs".into(), Json::Object(prefs));
         serde_json::to_vec(&Json::Object(object)).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod end_time_tests {
+    use super::SettingsSync;
+
+    #[test]
+    fn end_time_in_player_is_synced() {
+        assert!(SettingsSync::entry_for_device_key("endzeitImPlayer").is_some());
     }
 }

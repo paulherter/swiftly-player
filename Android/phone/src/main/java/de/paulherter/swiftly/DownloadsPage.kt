@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.DownloadOrphans
 import de.paulherter.swiftly.rustcore.downloadLanguageName
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
@@ -41,9 +42,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -353,10 +357,53 @@ private fun subline(p: DownloadItem, loaded: Long = p.loaded): String {
  * one row. Removal goes through "Edit", not swiping: running items are selectable too, and so is
  * a series as a whole. The storage bar deliberately has no fixed upper limit.
  */
+/** The rows for files no list entry claims (u2-1b): offered again, or listed for cleanup. */
+internal fun LazyListScope.orphanItems(orphans: DownloadOrphans, offerAgain: () -> Unit, removeUnknown: () -> Unit) {
+    if (orphans.offers.isNotEmpty()) {
+        item(key = "waisen-wieder") {
+            OrphanRow(translated("Fertige Downloads gefunden"),
+                translated("Die Dateien sind noch da, nur die Liste kennt sie nicht mehr."),
+                translated("Wieder aufnehmen")) { offerAgain() }
+        }
+    }
+    if (orphans.unknown.isNotEmpty()) {
+        item(key = "waisen-unbekannt") {
+            OrphanRow(translated("Unbekannte Dateien entfernen"),
+                translated("Diese Dateien liegen im Download-Ordner, aber in deiner Liste fehlt der Eintrag dazu."),
+                translated("Entfernen")) { removeUnknown() }
+        }
+    }
+}
+
+/** "Nothing loaded yet" when the list is empty. */
+@Composable
+internal fun DownloadsEmptyState(entriesEmpty: Boolean, orphans: DownloadOrphans) {
+    // Files the core found without an entry are rows of their own; the page is not "empty" then.
+    if (entriesEmpty && orphans.offers.isEmpty() && orphans.unknown.isEmpty()) {
+        EmptyState(Glyph.LoadCircle, translated("Noch nichts geladen"),
+            translated("Lad was runter, bevor der Zug ins Funkloch fährt."))
+    }
+}
+
+/** A row for files no list entry claims: title, one line why, one button. Nothing is deleted from here without the dialog. */
+@Composable
+private fun OrphanRow(title: String, explain: String, button: String, onClick: () -> Unit) {
+    // The page margin of the title and the other rows (it sat at x = 0).
+    Row(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Theme.titleLarge.copy(fontSize = 16.sp), color = Theme.font)
+            Text(explain, color = Theme.fontQuiet, fontSize = 13.sp)
+        }
+        TextButton(onClick = onClick) { Text(button) }
+    }
+}
+
 @Composable
 fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val v = app.downloads
     val all = v.entries.value
+    val orphans = v.orphans.value
+    var confirmUnknown by remember { mutableStateOf(false) }
     val ongoing = all.filter { it.state != "fertig" }.sortedBy { it.created }
     val finished = all.filter { it.state == "fertig" }
     val groups = remember(finished) { groupsRead(KernRules.downloadGroups(DownloadItem.list(finished))) }
@@ -372,6 +419,13 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         derivedStateOf { if (list.firstVisibleItemIndex > 0) 100f else list.firstVisibleItemScrollOffset / density.density }
     }
 
+    if (confirmUnknown) {
+        AlertDialog(
+            onDismissRequest = { confirmUnknown = false },
+            title = { Text(translated("%lld Dateien löschen? Das geht nicht rückgängig.", orphans.unknown.size)) },
+            confirmButton = { TextButton(onClick = { confirmUnknown = false; v.removeUnknownFiles() }) { Text(translated("Löschen")) } },
+            dismissButton = { TextButton(onClick = { confirmUnknown = false }) { Text(translated("Abbrechen")) } })
+    }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
     HeaderAndContent(header = {
         RootHeader({ offset }) {
@@ -389,6 +443,7 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }) { headerDp ->
         LazyColumn(Modifier.fillMaxSize().areaContent(), state = list,
                    contentPadding = PaddingValues(top = headerDp, bottom = if (edit) 84.dp else 24.dp)) {
+            orphanItems(orphans, offerAgain = { v.offerAgain() }, removeUnknown = { confirmUnknown = true })
             if (ongoing.isNotEmpty()) {
                 item(key = "kopf-laufend") {
                     GroupsTitle(translated(if (network) "Lädt gerade" else "Wartet auf Netz"), Modifier.padding(top = 4.dp))
@@ -426,10 +481,7 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             }
         }
     }
-    if (all.isEmpty()) {
-        EmptyState(Glyph.LoadCircle, translated("Noch nichts geladen"),
-            translated("Lad was runter, bevor der Zug ins Funkloch fährt."))
-    }
+    DownloadsEmptyState(all.isEmpty(), orphans)
     if (edit) {
         DeleteBar(app, selected, Modifier.align(Alignment.BottomCenter)) {
             v.remove(selected)
@@ -620,7 +672,11 @@ private fun Modifier.dim(perform: (() -> Unit)?, lengthy: (() -> Unit)?): Modifi
 @Composable
 fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () -> Unit) {
     val v = app.downloads
-    val episodes = v.entries.value.filter { it.seriesIdentifier == target.id }.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
+    // Play order is the core rule (`KernRules.downloadEpisodeOrder`), not a sort of our own.
+    val episodes = v.entries.value.filter { it.seriesIdentifier == target.id }.let { own ->
+        val order = JSONArray(KernRules.downloadEpisodeOrder(DownloadItem.list(own))).let { a -> List(a.length()) { a.getString(it) } }
+        own.sortedBy { order.indexOf(it.id) }
+    }
     LaunchedEffect(episodes.isEmpty()) { if (episodes.isEmpty()) back() }
     var edit by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -662,7 +718,7 @@ fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () ->
             }
             episodes.groupBy { it.season }.forEach { (number, season) ->
                 if (number != null) item(key = "s-$number") {
-                    GroupsTitle(translated("Staffel %lld", number), Modifier.padding(top = 6.dp))
+                    GroupsTitle(translated("Staffel %lld", number), Modifier.padding(top = 6.dp))   // token-lint: allow six-dp gap above the season title, as before the merge
                 }
                 items(season, key = { it.id }) { p ->
                     Box(Modifier.animateItem()) {

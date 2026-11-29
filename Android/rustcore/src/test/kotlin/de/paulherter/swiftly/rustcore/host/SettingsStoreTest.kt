@@ -22,7 +22,8 @@ class SettingsStoreTest {
     private val store = AndroidSettingsStore(prefs)
 
     /** An old preference file, written by `Store.remember` with the string forms of `Settings.kt`. */
-    private fun oldFile() = prefs.map.putAll(
+    private fun oldFile() {
+        prefs.map.putAll(
         mapOf(
             "immerDirectPlay" to "0", "bitratenGrenze" to "20", "querformatFest" to "1", "zurueckSek" to "15",
             "tonSprache" to "deu", "utAussehen" to """{"groesse":3}""", "naechsteAuto" to "1",
@@ -33,7 +34,10 @@ class SettingsStoreTest {
             // not settings: must never be listed
             "konten.tresor" to "AAAA", "de.paulherter.swiftly.deviceID" to "abc", "sitzung" to "x",
         ),
-    )
+        )
+        // the app moves the old name once at start (SwiftlyApplication); the store was built before this file existed
+        AndroidSettingsStore.migrate(prefs)
+    }
 
     @Test fun oldStringsReadAsTheirTypes() {
         oldFile()
@@ -74,8 +78,16 @@ class SettingsStoreTest {
         assertEquals("""{"x":1}""", prefs.get("utAussehen"))
         assertEquals("""{"k":"v"}""", prefs.get("utJeTitel"))
         assertEquals("5.0", prefs.get("einstellungenSyncZeit"))
-        assertEquals("0", prefs.get("gesehenVon"))
-        assertNull(prefs.get("gesehenVonAn"))
+        assertEquals("0", prefs.get("gesehenVonAn"))
+        assertNull(prefs.get("gesehenVon"))
+    }
+
+    @Test fun oldWatchersNameMovesOnce() {
+        prefs.put("gesehenVon", "0")
+        AndroidSettingsStore.migrate(prefs)
+        assertEquals("0", prefs.get("gesehenVonAn")); assertNull(prefs.get("gesehenVon"))
+        prefs.put("gesehenVon", "1"); AndroidSettingsStore.migrate(prefs)
+        assertEquals("0", prefs.get("gesehenVonAn"))
     }
 
     @Test fun binaryDataSurvivesARoundTrip() {
@@ -111,7 +123,12 @@ class SettingsStoreTest {
     @Test fun tableMatchesTheRustRegistry() {
         var dir: File? = File("").absoluteFile
         while (dir != null && !File(dir, "crates/swiftly-settings/src/keys.rs").exists()) dir = dir.parentFile
-        val text = File(dir ?: return, "crates/swiftly-settings/src/keys.rs").readText()
+        // Not a full checkout (no crates/ next to Android/): not checked, and never silently under SWIFTLY_REQUIRE=1.
+        check(dir != null || System.getenv("SWIFTLY_REQUIRE") != "1") {
+            "SKIPPED (not checked) but SWIFTLY_REQUIRE=1 forbids skipping: crates/swiftly-settings/src/keys.rs not found"
+        }
+        assumeTrue("crates/swiftly-settings/src/keys.rs not found (SKIPPED, not checked)", dir != null)
+        val text = File(dir!!, "crates/swiftly-settings/src/keys.rs").readText()
         val rows = Regex("""^\s+[A-Z_0-9]+: ([^=]+?) = .*?"([^"]+)", \w+,""", RegexOption.MULTILINE).findAll(text).toList()
         val kind = mapOf(
             "bool" to AndroidSettingsStore.Kind.BOOL, "Option<bool>" to AndroidSettingsStore.Kind.BOOL,

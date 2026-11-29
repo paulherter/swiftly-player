@@ -43,8 +43,10 @@ fn episode_without_series_poster_tag_gets_the_untagged_series_poster() {
     assert!(
         url.path().contains("/Items/s1/") && url.query().unwrap_or_default().contains("tag=sp")
     );
+    // An episode without a series has only its own image (jellyfin-web shows it too).
     let orphan = item(r#"{"Id":"e1","Name":"Folge","Type":"Episode"}"#);
-    assert_eq!(ImageSelection::portrait(&orphan, &jellyfin(), 480), None);
+    let own = ImageSelection::portrait(&orphan, &jellyfin(), 480).expect("own image");
+    assert!(own.path().contains("/Items/e1/Images/Primary"), "{own}");
 }
 
 /// The head of a page never gets a guessed address: a title with no image at all (nothing tagged) shows the page's
@@ -171,18 +173,108 @@ fn poster_without_primary_tag_is_untagged_not_missing() {
     let tagged = item(r#"{"Id":"m1","Name":"F","Type":"Movie","ImageTags":{"Primary":"pp"}}"#);
     let url = ImageSelection::portrait(&tagged, &jellyfin(), 480).expect("poster");
     assert!(url.query().unwrap_or_default().contains("tag=pp"));
-    // No guess for what has no poster of its own: an episode without tags, a person, an untyped item.
-    for json in [
-        r#"{"Id":"f1","Name":"E","Type":"Episode"}"#,
-        r#"{"Id":"p1","Name":"P","Type":"Person"}"#,
-        r#"{"Id":"b1","Name":"B","Type":"BoxSet"}"#,
-        r#"{"Id":"x","Name":"X"}"#,
+    // No guess for an item that names no type at all (every Jellyfin item has one; the other types: see
+    // `only_media_items_get_the_untagged_primary_guess`).
+    assert_eq!(
+        ImageSelection::portrait(&item(r#"{"Id":"x","Name":"X"}"#), &jellyfin(), 480),
+        None
+    );
+}
+
+/// ub-thumbs2: a genre (or any other) answer can hold items of every type the server has. jellyfin-web builds the
+/// card address from the tag only (`src/components/cardbuilder/cardBuilder.js:328`, `getCardImageUrl`), so a DTO that
+/// leaves `ImageTags` out has no picture there; this core still asks for the untagged address (the tag only keeps
+/// caches honest), but only for media types that normally carry a `Primary`. Folders, views, people and genres often
+/// have none (a 404), so they get no guess and the tile shows its placeholder.
+#[test]
+fn only_media_items_get_the_untagged_primary_guess() {
+    for kind in [
+        "Movie",
+        "Series",
+        "Season",
+        "Episode",
+        "Video",
+        "MusicVideo",
+        "BoxSet",
+        "Trailer",
+        "Playlist",
+        "MusicAlbum",
+        "MusicArtist",
+        "Audio",
+        "AudioBook",
+        "Book",
+        "Photo",
+        "PhotoAlbum",
+        "Program",
+        "LiveTvChannel",
     ] {
-        assert_eq!(
-            ImageSelection::portrait(&item(json), &jellyfin(), 480),
-            None
+        let json = format!(r#"{{"Id":"i1","Name":"N","Type":"{kind}"}}"#);
+        let url = ImageSelection::portrait(&item(&json), &jellyfin(), 480)
+            .unwrap_or_else(|| panic!("{kind} without ImageTags got no poster address"));
+        assert!(
+            url.path().contains("/Items/i1/Images/Primary"),
+            "{kind}: {url}"
+        );
+        assert!(
+            !url.query().unwrap_or_default().contains("tag="),
+            "{kind}: {url}"
         );
     }
+    for kind in ["Folder", "CollectionFolder", "UserView", "Person", "Genre"] {
+        let json = format!(r#"{{"Id":"i1","Name":"N","Type":"{kind}"}}"#);
+        assert_eq!(
+            ImageSelection::portrait(&item(&json), &jellyfin(), 480),
+            None,
+            "{kind} must show the placeholder, not a guessed address"
+        );
+    }
+}
+
+/// ub-thumbs2: when the server names no `Primary` tag but does name another picture, jellyfin-web falls back in this
+/// order (`cardBuilder.js:372-387`): the item's own Backdrop, its own Thumb, the parent's Thumb, the parent's Backdrop.
+/// A named picture beats a guessed one (the guess may be a 404).
+#[test]
+fn a_named_thumb_or_backdrop_beats_the_guess_when_there_is_no_primary_tag() {
+    let cases = [
+        (
+            r#""BackdropImageTags":["bb"]"#,
+            "/Items/i1/Images/Backdrop",
+            "tag=bb",
+        ),
+        (
+            r#""ImageTags":{"Thumb":"tt"}"#,
+            "/Items/i1/Images/Thumb",
+            "tag=tt",
+        ),
+        (
+            r#""ParentThumbItemId":"p1","ParentThumbImageTag":"pt""#,
+            "/Items/p1/Images/Thumb",
+            "tag=pt",
+        ),
+        (
+            r#""ParentBackdropItemId":"p1","ParentBackdropImageTags":["pb"]"#,
+            "/Items/p1/Images/Backdrop",
+            "tag=pb",
+        ),
+    ];
+    for (extra, path, tag) in cases {
+        let json = format!(r#"{{"Id":"i1","Name":"N","Type":"Movie",{extra}}}"#);
+        let url = ImageSelection::portrait(&item(&json), &jellyfin(), 480).expect(extra);
+        assert!(url.path().contains(path), "{extra}: {url}");
+        assert!(
+            url.query().unwrap_or_default().contains(tag),
+            "{extra}: {url}"
+        );
+    }
+    // The poster itself still wins over all of them.
+    let both = item(
+        r#"{"Id":"i1","Name":"N","Type":"Movie","ImageTags":{"Primary":"pp","Thumb":"tt"},"BackdropImageTags":["bb"]}"#,
+    );
+    let url = ImageSelection::portrait(&both, &jellyfin(), 480).expect("poster");
+    assert!(
+        url.path().contains("/Images/Primary")
+            && url.query().unwrap_or_default().contains("tag=pp")
+    );
 }
 
 // MARK: Watched fraction

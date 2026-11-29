@@ -7,7 +7,6 @@ import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.net.URL
@@ -18,6 +17,8 @@ import javax.crypto.spec.SecretKeySpec
  * Plex, answers and the order of the timeline reports (`/fixture/reports`) compared.
  */
 class LegacyPlexPlaybackParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -39,6 +40,10 @@ class LegacyPlexPlaybackParityTest {
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val account = AccountRef(url!!, "pu1", "plex-token", ServerKind.PLEX, "golden-device")
         val failures = ArrayList<String>()
+        val offerCards: Map<String, Array<Triple<String, Any, Any>>> = mapOf(
+            "plpx-t04" to arrayOf(Triple("einblendung", "nichts", "karte"), Triple("countdown", 0, 0.5 / 7.0)),
+            "plpx-jump" to arrayOf(), "plpx-t05-after-jump" to arrayOf(), "plpx-t06-card" to arrayOf(), "plpx-t07-end" to arrayOf(),
+        )
         fun same(name: String, new: String) {
             File("/tmp/andplex-new-$name.json").writeText(new)
             val old = File(golden!!, "$name.json").readText()
@@ -52,6 +57,9 @@ class LegacyPlexPlaybackParityTest {
             val t = old.trimStart()
             val diff = when {
                 name.contains("switch") || name.contains("quality") -> JsonParity.diff(expand(old), expand(new))
+                // d4a6c31a9c, f6dbd1e228: the closing card offers the next episode in the last seconds of a file no outro reaches the end of (values from a real core run)
+                name in offerCards && t.startsWith("{") -> JsonParity.diffWith(old, new, JsonParity.Changes.fields(
+                    Triple("angebot", "keiner", "naechste"), Triple("angebotstext", "", "Next episode"), *offerCards.getValue(name)))
                 t.startsWith("{") || t.startsWith("[") -> JsonParity.diff(old, new)
                 old == new -> null
                 old.toDoubleOrNull() != null && new.toDoubleOrNull() != null && Math.abs(old.toDouble() - new.toDouble()) < 1e-6 -> null
@@ -62,7 +70,12 @@ class LegacyPlexPlaybackParityTest {
         // The queue coalesces progress reports, so repeats of one state count once; the order of the states is the contract.
         fun shape(name: String, newList: List<String>) {
             fun squash(l: List<String>) = l.map { it.replace("\\/", "/") }.fold(ArrayList<String>()) { acc, s -> if (acc.lastOrNull() != s) acc += s; acc }
-            val old = JSONArray(File(golden!!, "$name.json").readText()).let { a -> squash((0 until a.length()).map { a.getString(it) }) }
+            var old: List<String> = JSONArray(File(golden!!, "$name.json").readText()).let { a -> squash((0 until a.length()).map { a.getString(it) }) }
+            // u9a-3 (786a05fd8e, cf6f9e1701): a pause is reported once at the pause; the old queue let the quick resume swallow it
+            if (name == "plpx-reports") {
+                if (old.lastOrNull() != "/:/timeline/stopped" || "/:/timeline/paused" in old) failures += "$name: the old reports do not end in stopped without a pause"
+                else old = old.dropLast(1) + "/:/timeline/paused" + "/:/timeline/playing" + old.last() // the pause stands until it left the queue, then the resume is its own report
+            }
             val new = squash(newList)
             File("/tmp/andplex-new-$name.json").writeText(JSONArray(new).toString())
             if (old != new) failures += "$name: old $old new $new"
@@ -87,7 +100,13 @@ class LegacyPlexPlaybackParityTest {
             tick(p, "t06-card", 12.0, 10.5)
             same("plpx-display", p.displayTime(10.7, false).toString())
             same("plpx-prebuffer", p.prebufferDue(9.0, 12.0, true).toString())
+            // The report queue replaces an unsent progress by the next one, so a resume that comes before the pause left swallows the pause
+            // (by design). Whether it left depends on the drain thread, so the test waits until the fixture has seen it: that is the
+            // case it checks (a pause that stands for a while is reported), not the race.
+            val seen = reportsNow().size
             p.runStateReported(false, 10.7)
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (reportsNow().drop(seen).none { it == "/:/timeline/paused" } && System.nanoTime() < deadline) Thread.yield()
             p.runStateReported(true, 10.7)
             tick(p, "t07-end", 12.0, 11.95)
             same("plpx-end", p.playbackEnd(11.5))

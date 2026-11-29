@@ -11,6 +11,8 @@ import json, pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 catalog = json.loads((root / "Sources/Shared/Localizable.xcstrings").read_text())["strings"]
+# The direct-only texts (supporter key, website) live in their own file: store builds must not compile them.
+catalog.update(json.loads((root / "crates/swiftly-l10n/direct-only.xcstrings").read_text())["strings"])
 
 # The places where a label appears as a literal word in the code.
 # **Extended twice, each time because strings would otherwise slip through.**

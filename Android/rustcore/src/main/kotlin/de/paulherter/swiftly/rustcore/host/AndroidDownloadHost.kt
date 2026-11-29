@@ -1,6 +1,7 @@
 package de.paulherter.swiftly.rustcore.host
 
 import android.os.StatFs
+import de.paulherter.swiftly.rustcore.DownloadFolderFile
 import de.paulherter.swiftly.rustcore.DownloadHost
 import de.paulherter.swiftly.rustcore.DownloadsIntent
 import de.paulherter.swiftly.rustcore.PlayerSection
@@ -10,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -78,26 +80,47 @@ class AndroidDownloadHost(
 
     // ---- transfers ------------------------------------------------------------------------------------------------
 
+    /** The latest transfer per file: a new one waits for it to end, so two never write the same `.teil` at once. */
+    private val lastOfFile = HashMap<String, Job>()
+
     override fun startTransfer(id: String, generation: Long, file: String, address: String, resume: ByteArray?) {
-        val job = scope.launch {
+        val before = synchronized(running) { lastOfFile[file] }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            // A cancelled transfer may still be inside a blocking read; the new one starts only when it is out.
+            before?.cancelAndJoin()
             try {
                 val size = transfer(id, generation, file, address)
                 emit(DownloadsIntent.TransferFinished(id, generation, file, worked = size != null, realSize = size))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpStatus) {
-                emit(DownloadsIntent.TransferFailed(id, generation, file, hooks.failureText(e.code, null), null))
+                // A busy server (408, 429, 5xx) is temporary: the core waits and tries again. Any other status
+                // (404, 401, 403 ...) is a refusal: the title fails at once.
+                val reason = hooks.failureText(e.code, null)
+                emit(
+                    if (e.code == 408 || e.code == 429 || e.code in 500..599) DownloadsIntent.TransferFailed(id, generation, file, reason, null)
+                    else DownloadsIntent.TransferRejected(id, generation, file, reason)
+                )
+            } catch (e: DiskError) {
+                emit(DownloadsIntent.TransferRejected(id, generation, file, hooks.failureText(null, e.cause ?: e)))
             } catch (e: Throwable) {
                 // With a partial file the old manager paused instead of failing; resume data tells the core that.
                 val data = if (part(file).length() > 0) RESUME else null
                 emit(DownloadsIntent.TransferFailed(id, generation, file, hooks.failureText(null, e), data))
             }
         }
-        synchronized(running) { running.getOrPut(id) { ArrayList() }.add(Running(generation, file, job)) }
-        job.invokeOnCompletion { synchronized(running) { running[id]?.removeAll { it.job === job } } }
+        synchronized(running) {
+            running.getOrPut(id) { ArrayList() }.add(Running(generation, file, job))
+            lastOfFile[file] = job
+        }
+        job.start()
+        job.invokeOnCompletion { synchronized(running) { running[id]?.removeAll { it.job === job }; if (lastOfFile[file] === job) lastOfFile.remove(file) } }
     }
 
     private class HttpStatus(val code: Int) : IOException("HTTP $code")
+
+    /** The partial file could not be opened or written (full disk, no permission): a network error is not this. */
+    private class DiskError(cause: IOException) : IOException(cause.message, cause)
 
     /** Returns the size of the finished file, or `null` if it could not be put in place. */
     private suspend fun transfer(id: String, generation: Long, file: String, address: String): Long? {
@@ -116,13 +139,14 @@ class AndroidDownloadHost(
             val total = c.contentLengthLong.takeIf { it > 0 }?.plus(loaded) ?: 0L
             var reportedAt = Long.MIN_VALUE
             c.inputStream.use { input ->
-                FileOutputStream(part, append).use { out ->
+                val sink = try { FileOutputStream(part, append) } catch (e: IOException) { throw DiskError(e) }
+                sink.use { out ->
                     val buffer = ByteArray(256 * 1024)
                     while (true) {
                         kotlin.coroutines.coroutineContext.ensureActive()
                         val n = input.read(buffer)
                         if (n < 0) break
-                        out.write(buffer, 0, n)
+                        try { out.write(buffer, 0, n) } catch (e: IOException) { throw DiskError(e) }
                         loaded += n
                         val now = clock()
                         if (reportedAt == Long.MIN_VALUE || now - reportedAt >= progressEveryMs) {
@@ -227,6 +251,16 @@ class AndroidDownloadHost(
         }
     }
 
+    /** The core asks on sign-in; it sorts the names and deletes nothing itself. Plain files only, never the `.teil` parts. */
+    override fun listFolder() {
+        emit(DownloadsIntent.FolderListed(listFiles()))
+    }
+
+    /** The plain files directly in the folder with their size on disk, sorted by name; empty when it cannot be read. */
+    internal fun listFiles(): List<DownloadFolderFile> =
+        folder.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }
+            ?.map { DownloadFolderFile(it.name, it.length()) }?.sortedBy { it.name } ?: emptyList()
+
     override fun measureSpace() {
         emit(DownloadsIntent.SpaceChanged(runCatching { StatFs(folder.path).availableBytes }.getOrDefault(0L)))
     }
@@ -240,27 +274,46 @@ class AndroidDownloadHost(
 /**
  * The core keeps its download list in the key-value store under `downloads.list`. This store hands that one key to
  * the file the old app wrote, `Downloads/liste.json` (same JSON array of items, same German field names), so an old
- * and a new build read one index; every other key goes to [other]. The old app writes through `liste.json.neu` and a
- * rename, and so does this.
+ * and a new build read one index; the raw copy of a list with an unreadable entry (`downloads.list.defekt`) goes to
+ * `liste.defekt.json` next to it, like on Apple. Every other key goes to [other]. The old app writes through
+ * `liste.json.neu` and a rename, and so does this; one writer at a time, so two writes never share the `.neu` file.
  */
 class DownloadIndexStore(
     private val folder: File,
     private val other: de.paulherter.swiftly.rustcore.KeyValueStore,
 ) : de.paulherter.swiftly.rustcore.KeyValueStore {
     private val list get() = File(folder, "liste.json")
+    private val broken get() = File(folder, "liste.defekt.json")
 
-    override fun get(key: String): ByteArray? =
-        if (key == KEY) list.takeIf { it.exists() }?.readBytes() else other.get(key)
-
-    override fun set(key: String, value: ByteArray) {
-        if (key != KEY) return other.set(key, value)
-        folder.mkdirs()
-        val new = File(folder, "liste.json.neu")
-        new.writeBytes(value)
-        new.renameTo(list)
+    private fun fileOf(key: String): File? = when (key) {
+        KEY -> list
+        BROKEN_KEY -> broken
+        else -> null
     }
 
-    override fun remove(key: String) { if (key == KEY) list.delete() else other.remove(key) }
+    @Synchronized
+    override fun get(key: String): ByteArray? {
+        val file = fileOf(key) ?: return other.get(key)
+        return file.takeIf { it.exists() }?.readBytes()
+    }
 
-    companion object { const val KEY = "downloads.list" }
+    @Synchronized
+    override fun set(key: String, value: ByteArray) {
+        val file = fileOf(key) ?: return other.set(key, value)
+        folder.mkdirs()
+        val new = File(folder, file.name + ".neu")
+        new.writeBytes(value)
+        new.renameTo(file)
+    }
+
+    @Synchronized
+    override fun remove(key: String) {
+        val file = fileOf(key) ?: return other.remove(key)
+        file.delete()
+    }
+
+    companion object {
+        const val KEY = "downloads.list"
+        const val BROKEN_KEY = "downloads.list.defekt"
+    }
 }

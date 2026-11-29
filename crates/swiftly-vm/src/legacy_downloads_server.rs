@@ -137,12 +137,26 @@ impl<S: DetailServer> DetailOf<S> {
         source: Option<&str>,
         converted: bool,
     ) -> String {
+        self.download_subtitle_files_checked(id, source, converted)
+            .await
+            .unwrap_or_else(|| "[]".into())
+    }
+
+    /// [`Self::download_subtitle_files`], but `None` when the server could not be asked (the playback info request
+    /// failed), so a caller can tell "no answer" from "this title has no subtitle files" (`Some("[]")`).
+    pub async fn download_subtitle_files_checked(
+        &self,
+        id: &str,
+        source: Option<&str>,
+        converted: bool,
+    ) -> Option<String> {
         let plan = match DetailServer::plan(&*self.client, id, 200_000_000).await {
             Ok(Some(plan)) => plan,
-            _ => return "[]".into(),
+            Ok(None) => return Some("[]".into()),
+            Err(_) => return None,
         };
         let Some(media) = plan.source.as_ref() else {
-            return "[]".into();
+            return Some("[]".into());
         };
         let streams = media.media_streams.clone().unwrap_or_default();
         let source = source
@@ -150,7 +164,7 @@ impl<S: DetailServer> DetailOf<S> {
             .map(str::to_owned)
             .or_else(|| media.id.clone());
         let a = &self.addresses;
-        download_subtitle_rows(
+        Some(download_subtitle_rows(
             &streams,
             id,
             source.as_deref(),
@@ -158,7 +172,7 @@ impl<S: DetailServer> DetailOf<S> {
             a.token.as_deref(),
             a.token_name,
             converted,
-        )
+        ))
     }
 
     /// `Kern.downloadAddress`: the file address of a download from the server (Plex: the original file; Jellyfin and Emby

@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -41,6 +42,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -177,8 +180,7 @@ fun TileMenuStatus(app: SwiftlyApplication, wish: TileMenuRequest?, open: (Desti
                     alpha = if (calm) a else (a * 3f).coerceIn(0f, 1f)
                 }
                 .clip(smoothRoundedShape(Theme.cornerArea)).background(Theme.reason)) {
-            AsyncImage(model = w.image, contentDescription = null, contentScale = ContentScale.Crop,
-                       modifier = Modifier.size(width, imageHeight))
+            TileMenuPicture(w.image, width, imageHeight)
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(w.name, style = Theme.listTitle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(w.row.orEmpty().ifEmpty { " " }, style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet,
@@ -288,4 +290,22 @@ fun tileMenuPanel(app: SwiftlyApplication, w: TileMenuRequest, open: (Destinatio
     val entries = tileMenuEntries(app, w)
     app.sheet.value = SheetRequest(w.name, entries.map { Choice(it.first, it.second) }, null,
         entries.associate { it.first to it.third }) { was -> tileMenuAct(app, w, was, open) }
+}
+
+/**
+ * The picture above the tile menu. The core guesses an untagged Primary for every item type (ub-thumbs2 #66), so a 404 or no
+ * address at all shows the placeholder symbol, as on the tiles, never an empty box.
+ */
+@Composable
+internal fun TileMenuPicture(address: String?, width: Dp, height: Dp) {
+    var missing by remember(address) { mutableStateOf(address == null) }
+    Box(Modifier.size(width, height), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        if (missing) {
+            Symbol(Glyph.Film, 22.dp, color = Theme.fontVeryQuiet, modifier = Modifier.testTag("tile-picture-fallback"))
+        }
+        if (address != null) {
+            AsyncImage(model = address, contentDescription = null, contentScale = ContentScale.Crop,
+                       modifier = Modifier.fillMaxSize(), onError = { missing = true })
+        }
+    }
 }

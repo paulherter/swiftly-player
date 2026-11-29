@@ -327,6 +327,8 @@ struct Running {
     ime: crate::ime::ImeSync,
     /// The cursor is hidden with the player's controls.
     cursor_hidden: bool,
+    /// The window state from before the open player, to return to when it closes.
+    player_window: crate::window_rules::PlayerWindow,
     /// The system's media widgets (SMTC, MPRIS); only in the real app.
     media: Option<crate::media_keys::MediaSync<crate::os_media::OsMedia>>,
     /// The Discord presence worker (the real app only, and only where it can run).
@@ -394,6 +396,8 @@ struct App {
     shot_pause: Duration,
     run: Option<Running>,
     stats: Option<FrameStats>,
+    /// `SWIFTLY_FRAME_TRACE`: a line per frame.
+    frame_trace: Option<crate::stats::FrameTrace>,
     mods: ModifiersState,
     failure: Option<String>,
     verbose_events: bool,
@@ -421,6 +425,8 @@ struct App {
     cursor_px: (f64, f64),
     /// No surface image could be had: draw again at this time (ms).
     retry_at: Option<f64>,
+    /// The next toggle of a focused field's caret (ms): the page draws once then, not at every vsync.
+    caret_at: Option<f64>,
     /// Immediate retries in a row.
     retries: u8,
     /// A scale change happened: the title bar's dark mode is set again with the resize that follows it (Windows
@@ -490,7 +496,15 @@ impl App {
             return;
         }
         // The player's fullscreen button, double-click, F and Esc ask the window; the cursor hides with the controls.
-        let full = run.window.fullscreen().is_some();
+        let mut full = run.window.fullscreen().is_some();
+        // The window goes back to what it was before the player, whichever way the player closed.
+        let (state, restore) = run.player_window.step(run.shell.player_open(), full);
+        run.player_window = state;
+        if restore == crate::window_rules::Restore::LeaveFullscreen {
+            crate::script::trace("player closed: leave fullscreen");
+            crate::window_rules::set_fullscreen(&run.window, false);
+            full = false;
+        }
         run.shell.set_fullscreen(full);
         for e in run.shell.take_effects() {
             match e {
@@ -517,6 +531,7 @@ impl App {
             d.update(playing.as_ref(), run.shell.discord_allowed(), unix);
         }
         if run.shell.take_fullscreen_request() {
+            crate::script::trace("fullscreen toggle");
             crate::window_rules::set_fullscreen(&run.window, run.window.fullscreen().is_none());
         }
         let hide = run.shell.cursor_hidden();
@@ -727,8 +742,27 @@ impl App {
         if size_changed {
             self.resize_latency.frame_cost(cpu_ms);
         }
+        if let Some(t) = self.frame_trace.as_mut() {
+            eprintln!(
+                "{}",
+                t.line(
+                    now,
+                    t_layout,
+                    run.gpu.last_prelude_ms,
+                    run.gpu.last_render_ms,
+                    run.gpu.last_present_ms,
+                )
+            );
+        }
         if let Some(s) = self.stats.as_mut() {
             s.record(now, cpu_ms, run.continuous);
+            s.record_phases(
+                cpu_ms,
+                t_layout,
+                run.gpu.last_prelude_ms,
+                run.gpu.last_render_ms,
+                run.gpu.last_present_ms,
+            );
             s.why(run.shell.frame_reason(), more);
         }
         run.continuous = more;
@@ -1044,6 +1078,7 @@ impl ApplicationHandler<UserEvent> for App {
             a11y_at: 0.0,
             ime: crate::ime::ImeSync::default(),
             cursor_hidden: false,
+            player_window: crate::window_rules::PlayerWindow::default(),
             media,
             discord: (self.opts.live && !self.opts.offscreen && crate::discord_link::AVAILABLE)
                 .then(crate::discord_link::Presence::real),
@@ -1436,6 +1471,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 return;
             }
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
+        // A blinking caret: one frame when it toggles, instead of a frame at every vsync while the field has the focus.
+        if self.caret_at.is_some_and(|at| now >= at) {
+            self.caret_at = None;
+            if let Some(r) = self.run.as_ref() {
+                r.window.request_redraw();
+            }
+        }
+        if self.caret_at.is_none() {
+            self.caret_at = self.run.as_ref().and_then(|r| r.shell.next_wake(now));
+        }
+        if let Some(at) = self.caret_at {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         // The real app answers network results: when idle it looks again four times a second, not every vsync.
@@ -1837,6 +1885,18 @@ impl App {
                 }
                 Step::Shot(path) => self.shot = Some(std::path::PathBuf::from(path)),
                 Step::Mark(tag) => crate::script::trace(&format!("mark {tag}")),
+                Step::WindowState(tag) => {
+                    if let Some(run) = self.run.as_ref() {
+                        let size = run.window.inner_size();
+                        crate::script::trace(&format!(
+                            "window-state {tag} fullscreen={} maximized={} size={}x{}",
+                            run.window.fullscreen().is_some(),
+                            run.window.is_maximized(),
+                            size.width,
+                            size.height
+                        ));
+                    }
+                }
                 Step::Toast(text) => {
                     if let Some(s) = self.run.as_mut().and_then(|r| r.shell.suite_mut()) {
                         s.show_hint(&text, now);
@@ -2004,6 +2064,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         }
         None => None,
     };
+    crate::ui_thread::mark_ui_thread();
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|e| format!("event loop: {e}"))?;
@@ -2021,6 +2082,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         shot_pause: Duration::ZERO,
         run: None,
         stats: None,
+        frame_trace: crate::stats::FrameTrace::wanted().then(Default::default),
         mods: ModifiersState::empty(),
         failure: None,
         verbose_events: std::env::var_os("SWIFTLY_DESKTOP_TRACE").is_some(),
@@ -2031,6 +2093,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         script_anchor: None,
         shot: None,
         retry_at: None,
+        caret_at: None,
         retries: 0,
         retheme: false,
         resize_latency: crate::resize_latency::ResizeLatency::default(),

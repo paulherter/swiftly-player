@@ -286,6 +286,18 @@ public actor JellyfinClient {
         return req
     }
 
+    private var unauthorizedObserver: (@Sendable () -> Void)?
+    private var unauthorizedTold = false
+
+    /// Called when the server answers `401` to a request in the middle of the session. Once, until
+    /// ``unauthorizedHandled()``.
+    public func onUnauthorized(_ handler: (@Sendable () -> Void)?) {
+        unauthorizedObserver = handler
+    }
+
+    /// The `401` was looked into and the token still works (it was about one title): the next one may be reported again.
+    public func unauthorizedHandled() { unauthorizedTold = false }
+
     private func send<T: Decodable>(_ req: URLRequest, as: T.Type,
                                     over session: URLSession? = nil) async throws -> T {
         let (data, http) = try await sendData(req, over: session)
@@ -318,6 +330,12 @@ public actor JellyfinClient {
             // itself never rejects with HTML.
             if [401, 403].contains(http.statusCode), OwnHeaders.loginPage(http) {
                 throw JellyfinError.transport(OwnHeaders.loginPageText)
+            }
+            // The token can run out in the middle of a session (as on Plex, r12-r8): tell the app once, it checks
+            // the session and signs in again instead of showing "Server ist abgetaucht" on every page.
+            if http.statusCode == 401, !unauthorizedTold, let unauthorizedObserver {
+                unauthorizedTold = true
+                unauthorizedObserver()
             }
             throw JellyfinError.http(status: http.statusCode,
                                      body: String(data: data.prefix(400), encoding: .utf8))
@@ -391,7 +409,7 @@ public actor JellyfinClient {
     /// usual session.
     public func checkReachability() async throws -> PublicSystemInfo {
         try await send(request("System/Info/Public"), as: PublicSystemInfo.self,
-                       over: AddressCheck.session(for: baseURL))
+                       over: AddressCheck.session)
     }
 
     public func authenticate(username: String, password: String) async throws -> Session {
@@ -990,28 +1008,6 @@ public actor JellyfinClient {
         return try await send(first, as: ItemsResponse.self).items.first
     }
 
-    /// The episode after this one. `nil` for movies or at the end of a season.
-    ///
-    /// `adjacentTo` returns predecessor, current and successor in one go, which is easier
-    /// than computing season and episode numbers ourselves.
-    ///
-    /// **`isMissing=false`:** if the server shows missing episodes, the neighbor could
-    /// otherwise be an episode without a file and "Next Episode" would fail at the plan.
-    /// Jellyfin filters before the adjacency.
-    public func episodePost(itemID: String, seriesID: String) async throws -> Item? {
-        let s = try requireSession()
-        let req = try request("Shows/\(seriesID)/Episodes", query: [
-            .init(name: "userId", value: s.userID),
-            .init(name: "isMissing", value: "false"),
-            .init(name: "adjacentTo", value: itemID),
-            .init(name: "Fields", value: "Overview"),
-        ])
-        let episodes = try await send(req, as: ItemsResponse.self).items
-        guard let now = episodes.firstIndex(where: { $0.id == itemID }),
-              episodes.indices.contains(now + 1) else { return nil }
-        return episodes[now + 1]
-    }
-
     /// Started titles: the "Continue Watching" row.
     public func resumeItems(limit: Int = 20) async throws -> [Item] {
         let s = try requireSession()
@@ -1067,7 +1063,7 @@ public actor JellyfinClient {
     ///   episode.
     ///
     /// `IsVirtualItem=false` keeps out episodes the server only knows from the index and
-    /// that have no file; the same reasoning as ``episodePost(itemID:seriesID:)``.
+    /// that have no file; the same reasoning as the next-episode lookup (`isMissing=false`).
     ///
     /// Without `parentID` across all libraries.
     ///

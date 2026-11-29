@@ -102,12 +102,10 @@ fun GenrePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
                 modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 val list = title
                 if (list == null) items(count * 3, key = { "platzhalter$it" }) { TilePlaceholder() }
-                else items(list, key = { it.id }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
+                else items(list, key = { it.rowKey }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
             }
             if (disrupted) {
-                EmptyState(Glyph.WlanDisruption, translated("Server ist abgetaucht"),
-                    translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()),
-                    primaryButton = translated("Erneut versuchen") to { attempt++ })
+                PageDisruption(app, retry = { attempt++ })
             } else if (title?.isEmpty() == true) {
                 EmptyState(Glyph.Tag, translated("Nichts in diesem Genre"),
                             translated("In diesem Genre gibt es auf deinem Server gerade keine Filme und Serien."))

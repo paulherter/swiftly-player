@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 source Werkzeuge/android-environment.sh >/dev/null 2>&1
-source Werkzeuge/lastgrenze.sh
+python3 Werkzeuge/jna-version-guard.py   # refuses JNA < 5.18.1 (launch crash u9-c1)
 BASE=build/android-core
 mode="${1:-all}"
 flavors="${2:-both}"; [[ $flavors == both ]] && flavors="play direct"
@@ -22,7 +22,7 @@ for flavor in $flavors; do
   KEYFEATURE=(); [[ $flavor == direct ]] && KEYFEATURE=(--features supporter-key)
   if [[ $mode == libs || $mode == all ]]; then
     mkdir -p "$OUT/jniLibs"
-    schwer cargo ndk $ABI_ARGS -P 28 -o "$OUT/jniLibs" \
+    cargo ndk $ABI_ARGS -P 28 -o "$OUT/jniLibs" \
       rustc -p swiftly-uniffi --lib --release ${KEYFEATURE[@]+"${KEYFEATURE[@]}"} --crate-type cdylib -- "${FLAGS[@]}"
     for so in "$OUT"/jniLibs/*/libswiftly_uniffi.so; do
       echo "$so: LOAD alignments $("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf -lW "$so" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ') (0x4000 = 16 KB)"
@@ -31,13 +31,13 @@ for flavor in $flavors; do
   if [[ $mode == host || $mode == all || $mode == bindings ]]; then
     if [[ $mode != bindings || ! -f $OUT/host/libswiftly_uniffi.dylib ]]; then
       mkdir -p "$OUT/host"
-      schwer cargo rustc -p swiftly-uniffi --lib --release ${KEYFEATURE[@]+"${KEYFEATURE[@]}"} --crate-type cdylib
+      cargo rustc -p swiftly-uniffi --lib --release ${KEYFEATURE[@]+"${KEYFEATURE[@]}"} --crate-type cdylib
       cp target/release/libswiftly_uniffi.dylib "$OUT/host/"
     fi
   fi
   if [[ $mode == bindings || $mode == all ]]; then
     rm -rf "${OUT:?}/kotlin"; mkdir -p "${OUT:?}/kotlin"
-    schwer cargo run -q -p xtask --bin uniffi-bindgen -- generate "$OUT/host/libswiftly_uniffi.dylib" --language kotlin --no-format --out-dir "$OUT/kotlin"
+    cargo run -q -p xtask --bin uniffi-bindgen -- generate "$OUT/host/libswiftly_uniffi.dylib" --language kotlin --no-format --out-dir "$OUT/kotlin"
     # JNA on ART does not see `@JvmField internal` fields of Structure subclasses (the app died with "Structure.getFieldOrder()
     # ... do not match declared field names" on the first foreign async call); public fields work.
     sed -i '' 's/@JvmField internal var/@JvmField var/g' "$OUT"/kotlin/de/paulherter/swiftly/rustcore/*.kt

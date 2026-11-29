@@ -502,7 +502,7 @@ struct SeriesDetailView: View {
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 110), spacing: 14)],
                       spacing: Theme.gridRowGap) {
-                ForEach(folks, id: \.id) { person in
+                ForEach(folks, id: \.rowKey) { person in
                     NavigationLink(value: PersonRoute(person: Person(core: person), origin: series.name)) {
                         CastTile(image: person.image.flatMap { URL(string: $0.address) },
                                  name: person.name, role: person.role)
@@ -518,7 +518,7 @@ struct SeriesDetailView: View {
     private var extrasSection: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 12) {
-                ForEach(more?.extras ?? [], id: \.id) { extra in
+                ForEach(more?.extras ?? [], id: \.rowKey) { extra in
                     ExtraTile(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
                               missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") }) {
                         play = $0
@@ -550,7 +550,7 @@ struct SeriesDetailView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
                                      count: Theme.columns(usableNow: usableNow, wide: wide)),
                       alignment: .leading, spacing: Theme.gridRowGap) {
-                ForEach(similar, id: \.id) { tile in
+                ForEach(similar, id: \.rowKey) { tile in
                     NavigationLink(value: Item(rust: tile)) {
                         PosterTile(model: model, item: Item(rust: tile), width: nil)
                     }

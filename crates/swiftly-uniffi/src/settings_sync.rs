@@ -68,6 +68,98 @@ pub fn settings_sync_entries() -> Vec<SyncEntry> {
         .collect()
 }
 
+/// How a run ended, for `settings_sync_settle`.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum SettleKind {
+    /// The server's values were taken.
+    Applied,
+    /// The device's values were written.
+    Pushed,
+    /// Nothing to do.
+    Nothing,
+}
+
+/// What the device's sync bookkeeping does after a run.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct SettingsSyncSettle {
+    /// The server's values may be written into the settings (applied runs only).
+    pub apply_values: bool,
+    /// The new change time of the device's values, in milliseconds (`None` = leave it).
+    pub write_time: Option<f64>,
+    /// Remember the account of this run.
+    pub write_account: bool,
+    /// Something changed while the answer was on its way: run once more.
+    pub again: bool,
+}
+
+/// The bookkeeping after a run, one rule for every shell: `changed` is the time (seconds) the run took or wrote,
+/// `started` the stored change time (ms) before the run and `current` the one now.
+#[uniffi::export]
+pub fn settings_sync_settle(
+    kind: SettleKind,
+    changed: f64,
+    started: Option<f64>,
+    current: Option<f64>,
+) -> SettingsSyncSettle {
+    let outcome = match kind {
+        SettleKind::Applied => swiftly_vm::Settled::Applied { changed },
+        SettleKind::Pushed => swiftly_vm::Settled::Pushed { changed },
+        SettleKind::Nothing => swiftly_vm::Settled::Nothing,
+    };
+    let s = swiftly_vm::settle(outcome, started, current);
+    SettingsSyncSettle {
+        apply_values: s.apply_values,
+        write_time: s.write_time,
+        write_account: s.write_account,
+        again: s.again,
+    }
+}
+
+/// Whether the device last synced with another account: its stored change time belongs to that one and must be
+/// dropped before this account's first run (`stored` = the stored account key, `None` = never synced).
+#[uniffi::export]
+pub fn settings_sync_account_switched(stored: Option<String>, account: String) -> bool {
+    swiftly_vm::account_switched(stored.as_deref(), &account)
+}
+
+/// One move of a per-server setting between the server's slot and a profile's parked copy.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SlotMove {
+    /// The key to take the value from (no value there: `to` is cleared).
+    pub from: String,
+    /// The key to put it under.
+    pub to: String,
+}
+
+/// How a device makes the per-server settings that belong to one profile (the chosen home libraries, the libraries
+/// switched off) the signed-in profile's.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileSlotPlan {
+    /// The moves, in order.
+    pub moves: Vec<SlotMove>,
+    /// Remember this as the owner of the slots (`None` = it already is).
+    pub owner: Option<String>,
+}
+
+/// The core's rule for the profile slots of a server (`suffix` is the per-server key suffix, `|<server>`): the shells
+/// carry out the moves on their store before they read or write those keys. The owner is stored under
+/// `profileSlotsOwner<suffix>`.
+#[uniffi::export]
+pub fn settings_sync_profile_slots(
+    suffix: String,
+    stored_owner: Option<String>,
+    account: String,
+) -> ProfileSlotPlan {
+    let (moves, owner) = swiftly_vm::profile_slot_plan(&suffix, stored_owner.as_deref(), &account);
+    ProfileSlotPlan {
+        moves: moves
+            .into_iter()
+            .map(|(from, to)| SlotMove { from, to })
+            .collect(),
+        owner,
+    }
+}
+
 /// The synced settings of one account.
 #[derive(uniffi::Object)]
 pub struct SettingsSyncModel {
@@ -405,7 +497,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_server_gets_the_local_values_and_keeps_the_rest_of_its_document() {
         let (m, server) = model(r#"{"Id":"x","CustomPrefs":{"other":"keep"}}"#);
-        let out = m.run(local(), None, false, 1000.0).await.unwrap();
+        let out = m.run(local(), Some(900.0), false, 1000.0).await.unwrap();
         assert!(matches!(out, SettingsSyncOutcome::Pushed { .. }), "{out:?}");
         let post = server.posts.lock().unwrap()[0].clone();
         assert!(
@@ -450,7 +542,7 @@ mod tests {
         let r = m
             .run_with_seerr(
                 local(),
-                None,
+                Some(900.0),
                 None,
                 false,
                 1000.0,

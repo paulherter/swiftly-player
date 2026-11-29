@@ -296,9 +296,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     st.disrupted && st.hit.isEmpty() && st.seerr.isEmpty() && !AccountSwitchTransition.waits -> whole("gestoert") {
                         // The full server formula, as on every other page; 24 above.
                         Box(Modifier.fillMaxWidth().padding(top = 24.dp).height(360.dp)) {
-                            EmptyState(Glyph.WlanDisruption, translated("Server ist abgetaucht"),
-                                translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()),
-                                primaryButton = translated("Erneut versuchen") to { redo++ })
+                            PageDisruption(app, retry = { redo++ })
                         }
                     }
                     // Both empty, not only the library: an empty state, history below.
@@ -340,7 +338,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                      color = Theme.font, modifier = Modifier.padding(top = if (firstGroup) Theme.cardGap - 10.dp else 0.dp, bottom = 12.dp))
                             }
                             // Every result leads to its page; nothing plays directly from search.
-                            items(group, key = { it.id }) { k ->
+                            items(group, key = { it.rowKey }) { k ->
                                 // 20 as in Library, Watchlist and Genre; narrow search was the only one at 16.
                                 GridTileView(k, Modifier.padding(bottom = Theme.gridRow)) { open(Destination(k.id, k.title, k.type)) }
                             }

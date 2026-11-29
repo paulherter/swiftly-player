@@ -14,7 +14,7 @@ use swiftly_layout::Alignment;
 use swiftly_net::HttpTransport;
 use swiftly_render::{Atlas, DrawList, QuadKind};
 use swiftly_ui::icons::Icons;
-use swiftly_ui::view::{Node, Paint};
+use swiftly_ui::view::Node;
 use swiftly_ui::{Cx, ImageId};
 use swiftly_vm::ImageRef;
 
@@ -54,7 +54,8 @@ pub enum RemoteSlot {
     Ready {
         /// The part of the page, already cropped to fill the tile.
         image: ImageId,
-        /// Fade-in opacity.
+        /// Fade-in opacity at the time of the build. Only for decisions of the view (a placeholder under a picture that
+        /// is still fading); the picture itself is faded at draw time by the hub.
         alpha: f32,
     },
     /// No address or loading failed: the symbol shows.
@@ -71,15 +72,9 @@ pub fn remote_node(
 ) -> Node {
     match slot {
         RemoteSlot::Loading => Node::fixed(w, h),
-        RemoteSlot::Ready { image, alpha } => {
-            let mut n = Node::image(image, w, h, radius);
-            for p in &mut n.paint {
-                if let Paint::Image { tint, .. } = p {
-                    tint.a = alpha.clamp(0.0, 1.0);
-                }
-            }
-            n
-        }
+        // The fade-in is not part of the node: the hub applies it to the picture's quad when the frame is drawn
+        // (`ImageHub::sanitize`), so a fading picture costs a repaint and never a rebuild of the page.
+        RemoteSlot::Ready { image, .. } => Node::image(image, w, h, radius),
         RemoteSlot::Failed => Node::fixed(w, h).overlay(symbol(), Alignment::CENTER),
     }
 }
@@ -126,6 +121,10 @@ pub fn avatar_node(
 pub trait Backend {
     /// See `ImageLoader::request`.
     fn request(&self, url: &Url, border: u32, priority: Priority) -> Slot;
+    /// See `ImageLoader::known`. A backend that does not know says `Loading` (nothing is asked, nothing shown).
+    fn known(&self, _url: &Url) -> Slot {
+        Slot::Loading
+    }
     /// See `ImageLoader::cancel`.
     fn cancel(&self, url: &Url);
     /// See `ImageLoader::poll`.
@@ -139,6 +138,9 @@ pub trait Backend {
 impl<T: HttpTransport + 'static> Backend for ImageLoader<T> {
     fn request(&self, url: &Url, border: u32, priority: Priority) -> Slot {
         ImageLoader::request(self, url, border, priority)
+    }
+    fn known(&self, url: &Url) -> Slot {
+        ImageLoader::known(self, url)
     }
     fn cancel(&self, url: &Url) {
         ImageLoader::cancel(self, url);
@@ -259,10 +261,27 @@ impl Region {
     }
 }
 
+/// A picture that is fading in: when it arrived, how long the fade lasts, and the rectangle it is drawn from.
+struct Born {
+    at: f64,
+    fade_ms: f64,
+    uv: [f32; 4],
+}
+
+impl Born {
+    /// Opacity `now`: the catalogued `reveal` curve stretched to this fade's length.
+    fn alpha(&self, now: f64) -> f32 {
+        reveal_alpha((now - self.at) * REVEAL_MS / self.fade_ms.min(REVEAL_MS))
+    }
+}
+
 struct State {
     region: Option<Region>,
     waiting: HashSet<String>,
-    born: HashMap<String, f64>,
+    /// Pictures that arrived and are fading in, by key.
+    born: HashMap<String, Born>,
+    /// How many fades have ended: the one rebuild a page needs when a placeholder under a faded picture can go.
+    fade_ends: u64,
     now: f64,
     arrivals: u64,
     epoch: u64,
@@ -286,6 +305,8 @@ struct State {
     shown: HashMap<String, (Url, u32, u32, u32)>,
     /// BlurHash pictures already uploaded, by hash.
     blurs: HashMap<String, ImageId>,
+    /// Mood hues per BlurHash (the page colour of the first frame), counted once.
+    blur_tones: HashMap<String, Vec<f64>>,
 }
 
 /// The screen a build belongs to: its [`HubSlot`], held weakly so a closed screen does not keep anything alive.
@@ -361,10 +382,15 @@ impl HubSlotExt for HubSlot {
 /// Rows of the shared image page the hub's picture region leaves free for icons and other small images added later.
 pub const ICON_RESERVE_ROWS: u32 = 512;
 
+/// Rows of the page the picture region asks for. A 4K window at 1.5x builds about 100 poster tiles (13 columns, 7 rows with
+/// the overscan), and every tile of the running build is protected from eviction: 2048 rows held 90 pictures and the rest
+/// stayed grey for good. 3072 rows hold 160.
+pub const REGION_ROWS: u32 = 3072;
+
 impl ImageHub {
     /// A hub over `backend`, uploading into a region of `cx`'s page (as tall as fits).
     pub fn new(backend: Box<dyn Backend>, cx: &Cx, scale: f32, device: Device) -> Rc<ImageHub> {
-        ImageHub::with_region_height(backend, cx, scale, device, 2048)
+        ImageHub::with_region_height(backend, cx, scale, device, REGION_ROWS)
     }
 
     /// Like [`new`](Self::new) with the wanted region height (tests use a small one to force eviction).
@@ -424,6 +450,7 @@ impl ImageHub {
                 region,
                 waiting: HashSet::new(),
                 born: HashMap::new(),
+                fade_ends: 0,
                 now: 0.0,
                 arrivals: 1,
                 epoch: 1,
@@ -436,6 +463,7 @@ impl ImageHub {
                 cuts: 0,
                 shown: HashMap::new(),
                 blurs: HashMap::new(),
+                blur_tones: HashMap::new(),
             }),
         })
     }
@@ -478,7 +506,10 @@ impl ImageHub {
         let s = &mut *guard;
         s.now = now_ms;
         s.arrivals += arrived.len() as u64;
-        s.born.retain(|_, t| now_ms - *t < REVEAL_MS);
+        let fading = s.born.len();
+        s.born
+            .retain(|_, b| now_ms - b.at < b.fade_ms.min(REVEAL_MS));
+        s.fade_ends += (fading - s.born.len()) as u64;
         // A tile was denied room: once an older entry can go, rebuild so it asks again.
         if s.blocked
             && s.region
@@ -567,14 +598,23 @@ impl ImageHub {
         let Some(region) = s.region.as_ref() else {
             return 0;
         };
+        // The fade-in of the pictures that arrived lately, applied to their quads here: the view is not rebuilt for it.
+        let fades: Vec<([u32; 4], f32)> = s
+            .born
+            .values()
+            .map(|b| (bits(b.uv), b.alpha(s.now)))
+            .collect();
         let mut stale = 0;
         for q in list.quads_mut() {
-            if q.kind == QuadKind::Image
-                && region.covers(q.uv)
-                && !region.live.contains_key(&bits(q.uv))
-            {
+            if q.kind != QuadKind::Image {
+                continue;
+            }
+            let at = bits(q.uv);
+            if region.covers(q.uv) && !region.live.contains_key(&at) {
                 q.color.a = 0.0;
                 stale += 1;
+            } else if let Some((_, a)) = fades.iter().find(|(b, _)| *b == at) {
+                q.color.a *= *a;
             }
         }
         if stale > 0 {
@@ -619,16 +659,10 @@ impl ImageHub {
     }
 
     /// A number that changes whenever a view must be rebuilt for pictures: a load finished, a rectangle went stale,
-    /// or a fade is running (one step per 16 ms).
+    /// or a fade has ended. It does not change while a fade runs: that is painted at draw time (`sanitize`).
     pub fn stamp(&self) -> u64 {
         let s = self.state.borrow();
-        let fade = s
-            .born
-            .values()
-            .map(|t| ((s.now - t) / 16.0) as u64 + 1)
-            .max()
-            .unwrap_or(0);
-        (s.arrivals << 32) | fade
+        (s.arrivals << 32) | (s.fade_ends & 0xffff_ffff)
     }
 
     /// Whether a fade or a load is in progress (the screen wants more frames).
@@ -659,6 +693,20 @@ impl ImageHub {
             None => Url::parse(&image.address).ok()?,
         };
         self.backend.borrow().tones(&url)
+    }
+
+    /// Mood-colour hues of a picture from its BlurHash, at once (no download); counted once per hash and remembered.
+    /// Empty for a hash that is not valid.
+    pub fn tones_of_blur(&self, hash: &str) -> Vec<f64> {
+        if let Some(t) = self.state.borrow().blur_tones.get(hash) {
+            return t.clone();
+        }
+        let t = swiftly_images::tone::tones_from_blurhash(hash);
+        self.state
+            .borrow_mut()
+            .blur_tones
+            .insert(hash.to_owned(), t.clone());
+        t
     }
 
     /// A finished picture node: the tile ground, then the picture (fading in) or the symbol when it failed.
@@ -708,6 +756,30 @@ impl ImageHub {
         priority: Priority,
         fade_ms: f64,
     ) -> RemoteSlot {
+        self.slot_inner(image, w, h, priority, fade_ms, true)
+    }
+
+    /// [`ImageHub::slot`] for a tile that must not cause traffic (the rows of an account that is being left): the
+    /// picture when the loader holds it, else `Loading` without a request. Nothing is started, nothing waits for it.
+    pub fn slot_quiet(
+        &self,
+        image: Option<&ImageRef>,
+        w: f32,
+        h: f32,
+        priority: Priority,
+    ) -> RemoteSlot {
+        self.slot_inner(image, w, h, priority, REVEAL_MS, false)
+    }
+
+    fn slot_inner(
+        &self,
+        image: Option<&ImageRef>,
+        w: f32,
+        h: f32,
+        priority: Priority,
+        fade_ms: f64,
+        ask: bool,
+    ) -> RemoteSlot {
         let Some(image) = image else {
             return RemoteSlot::Failed;
         };
@@ -724,7 +796,13 @@ impl ImageHub {
         let mut guard = self.state.borrow_mut();
         let s = &mut *guard;
         s.touched.push((key.clone(), url.clone()));
-        match self.backend.borrow().request(&url, border, priority) {
+        let known = if ask {
+            self.backend.borrow().request(&url, border, priority)
+        } else {
+            self.backend.borrow().known(&url)
+        };
+        match known {
+            Slot::Loading if !ask => RemoteSlot::Loading,
             Slot::Loading => {
                 if trace_images() && s.waiting.insert(key.clone()) {
                     eprintln!("swiftly-desktop: picture {key}: asked for");
@@ -752,15 +830,15 @@ impl ImageHub {
                     s.blocked = true;
                     return RemoteSlot::Loading;
                 };
-                if s.waiting.remove(&key) {
-                    let now = s.now;
-                    s.born.insert(key.clone(), now);
+                if s.waiting.remove(&key) && fade_ms > 0.0 {
+                    let at = s.now;
+                    s.born.insert(key.clone(), Born { at, fade_ms, uv });
                 }
                 let alpha = if fade_ms <= 0.0 {
                     1.0
                 } else {
-                    s.born.get(&key).map_or(1.0, |t| {
-                        reveal_alpha((s.now - t) * REVEAL_MS / fade_ms.min(REVEAL_MS))
+                    s.born.get(&key).map_or(1.0, |b| {
+                        reveal_alpha((s.now - b.at) * REVEAL_MS / fade_ms.min(REVEAL_MS))
                     })
                 };
                 if s.shown.len() >= 2000 {
@@ -1117,6 +1195,7 @@ pub(crate) fn fit_fill(img: &Decoded, tw: u32, th: u32) -> Decoded {
 mod avatar_tests {
     use super::*;
     use std::cell::Cell;
+    use swiftly_ui::view::Paint;
 
     fn is_image(n: &Node) -> bool {
         n.paint.iter().any(|p| matches!(p, Paint::Image { .. }))
@@ -1137,10 +1216,11 @@ mod avatar_tests {
         });
         assert!(is_image(&n), "the node is the picture");
         assert!(!called.get(), "no letter under or over a picture");
+        // The fade is painted by the hub at draw time, so the node itself carries the full tint.
         assert!(
             n.paint
                 .iter()
-                .any(|p| matches!(p, Paint::Image { tint, .. } if (tint.a - 0.5).abs() < 1e-6))
+                .any(|p| matches!(p, Paint::Image { tint, .. } if (tint.a - 1.0).abs() < 1e-6))
         );
     }
 

@@ -158,7 +158,7 @@ fn a_cold_start_needs_three_waves_and_asks_the_libraries_once() {
                 "Weiterschauen".to_owned(),
                 vec!["r1".to_owned(), "e1".into()]
             ),
-            ("Nächste Folge".to_owned(), vec!["e2".to_owned()]),
+            ("Nächste Folge".to_owned(), vec!["e3".to_owned()]),
             (
                 "Zuletzt hinzugefügte Filme".to_owned(),
                 vec!["m1".to_owned(), "m2".into(), "m3".into()]

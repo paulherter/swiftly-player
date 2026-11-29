@@ -226,10 +226,39 @@ fn detail_vm_with(
         vm.send(DetailIntent::Load);
         return vm;
     }
+    mock_detail_vm(s, id, name, detail_transport(s, id, name, versions))
+}
+
+/// A `DetailVm` whose flag calls (Merken, Gesehen) of every item the server refuses with `status` (a test hook: the
+/// scripted server answers a toggle with an error, so a test sees the core's reason and the roll back).
+///
+/// # Panics
+/// As `detail_vm`.
+#[cfg(test)]
+pub fn detail_vm_refusing_flags(
+    s: Scenario,
+    id: &str,
+    name: &str,
+    status: u16,
+) -> DetailVm<crate::net::AppTransport> {
+    use swiftly_net::Method;
+    let mut t = detail_transport(s, id, name, 2);
+    for path in ["UserFavoriteItems", "UserPlayedItems"] {
+        for method in [Method::Post, Method::Delete] {
+            t = t.route_method(method, &format!("{path}/{id}"), status, "refused");
+        }
+    }
+    mock_detail_vm(s, id, name, t)
+}
+
+fn mock_detail_vm(
+    s: Scenario,
+    id: &str,
+    name: &str,
+    transport: MockTransport,
+) -> DetailVm<crate::net::AppTransport> {
     let vm = DetailVm::new(
-        Arc::new(crate::net::AppTransport::Mock(detail_transport(
-            s, id, name, versions,
-        ))),
+        Arc::new(crate::net::AppTransport::Mock(transport)),
         host(),
         detail_entry_for(id, name),
         Some(account()),

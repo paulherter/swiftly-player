@@ -27,6 +27,31 @@ fn silent_wav(path: &std::path::Path) {
     std::fs::write(path, b).expect("write wav");
 }
 
+/// Every thread of this process with its name, state, wait channel and syscall (what a stuck close is waiting in).
+fn dump_threads(why: &str) {
+    eprintln!("THREADS ({why}):");
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for e in dir.flatten() {
+        let read = |f: &str| {
+            std::fs::read_to_string(e.path().join(f))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let stat = read("stat");
+        let state = stat.rsplit(')').next().unwrap_or("").trim().chars().next();
+        eprintln!(
+            "  {:?} comm={} state={state:?} wchan={} syscall={}",
+            e.file_name(),
+            read("comm"),
+            read("wchan"),
+            read("syscall")
+        );
+    }
+}
+
 fn count(dir: &str) -> usize {
     std::fs::read_dir(dir).map_or(0, Iterator::count)
 }
@@ -34,8 +59,7 @@ fn count(dir: &str) -> usize {
 #[test]
 fn closing_the_engine_repeatedly_leaks_no_handles_or_threads() {
     if MpvEngine::new().is_err() {
-        eprintln!("skipped: no libmpv");
-        return;
+        swiftly_test_support::skip!("no libmpv");
     }
     let dir = std::env::temp_dir().join(format!("swiftly-cycles-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
@@ -68,6 +92,9 @@ fn closing_the_engine_repeatedly_leaks_no_handles_or_threads() {
         }
         drop(e);
         slowest = slowest.max(t0.elapsed());
+        if t0.elapsed() > Duration::from_secs(2) {
+            dump_threads(&format!("cycle {round} took {:?}", t0.elapsed()));
+        }
         eprintln!(
             "cycle {round}: {:?} fds {} threads {}",
             t0.elapsed(),

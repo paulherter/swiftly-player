@@ -237,6 +237,24 @@ pub fn work_area(window: &winit::window::Window) -> Option<Rect> {
     }
 }
 
+/// Whether a window of `outer` size must be fitted into `work` again after a size or scale change. Never for a
+/// maximised window, and never for a fullscreen one: it covers the whole monitor, which is larger than the work area
+/// by the taskbar, and fitting it there cut it to the work area with the taskbar visible.
+pub fn needs_refit(fullscreen: bool, maximized: bool, outer: (i32, i32), work: Rect) -> bool {
+    !fullscreen && !maximized && (outer.0 > work.w || outer.1 > work.h)
+}
+
+/// The rectangle `keep_in_work_area` moves a window to after a size or scale change, or `None` to leave it alone.
+/// A fullscreen window is never moved: it covers the whole monitor, never the work area.
+pub fn refit_target(
+    fullscreen: bool,
+    maximized: bool,
+    outer: (i32, i32),
+    work: Rect,
+) -> Option<Rect> {
+    needs_refit(fullscreen, maximized, outer, work).then(|| fit_to_work_area(outer, work))
+}
+
 /// After the system changed the window's scale (a 100 % to 125 % switch with the app open): when the window is now larger
 /// than its work area, it is fitted and centred again, so no button ends up off screen. Other sizes stay as they are.
 #[cfg(all(feature = "window", target_os = "windows"))]
@@ -244,11 +262,15 @@ pub fn keep_in_work_area(window: &winit::window::Window, min: (f64, f64)) {
     let Some(work) = work_area(window) else {
         return;
     };
-    if window.is_maximized() {
-        return;
-    }
     let outer = window.outer_size();
-    if outer.width as i32 > work.w || outer.height as i32 > work.h {
+    if refit_target(
+        window.fullscreen().is_some(),
+        window.is_maximized(),
+        (outer.width as i32, outer.height as i32),
+        work,
+    )
+    .is_some()
+    {
         place_in_work_area(window, min);
     }
 }
@@ -288,6 +310,52 @@ mod tests {
         w: 1280,
         h: 752,
     };
+
+    /// Issue 65: 2560x1440 monitor, 48 px taskbar. The released build refitted the fullscreen window on its resize
+    /// event: the monitor-sized window clamped to the work area and centred is exactly 0,0,2560,1392, the rectangle
+    /// the reporter measured, with the taskbar still visible.
+    #[test]
+    fn a_fullscreen_resize_event_never_moves_the_window_to_the_work_area() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1392,
+        };
+        let work_rect = Rect {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1392,
+        };
+        assert_eq!(
+            fit_to_work_area((2560, 1440), work),
+            work_rect,
+            "the measured rectangle"
+        );
+        assert_eq!(refit_target(true, false, (2560, 1440), work), None);
+        assert_eq!(refit_target(true, true, (2560, 1440), work), None);
+        // A normal window that is too large is still fitted.
+        assert_eq!(
+            refit_target(false, false, (2560, 1440), work),
+            Some(work_rect)
+        );
+    }
+
+    #[test]
+    fn a_fullscreen_window_is_never_fitted_to_the_work_area() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1392,
+        };
+        // Monitor 2560x1440 under a 48 px taskbar: fullscreen covers it, a normal window that large is fitted.
+        assert!(!needs_refit(true, false, (2560, 1440), work));
+        assert!(needs_refit(false, false, (2560, 1440), work));
+        assert!(!needs_refit(false, true, (2560, 1440), work));
+        assert!(!needs_refit(false, false, (1280, 800), work));
+    }
 
     #[test]
     fn the_default_window_is_clamped_to_a_small_screen_and_centred() {

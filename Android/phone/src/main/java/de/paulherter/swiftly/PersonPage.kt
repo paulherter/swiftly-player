@@ -4,6 +4,7 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.lazy.items
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.animateFloatAsState
@@ -183,7 +184,7 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                 if (s.title.isNotEmpty()) {
                     Box(Modifier.alpha(on)) {
                         Segment(translated("Auf deinem Server"), Theme.tileSpacing) {
-                            tilesWithKey(s.title, { it.id }) { k -> GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) } }
+                            items(s.title, key = { it.rowKey }) { k -> GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) } }
                         }
                     }
                 }

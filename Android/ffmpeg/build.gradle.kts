@@ -23,3 +23,20 @@ dependencies {
     implementation("androidx.annotation:annotation:1.9.1")
     compileOnly("org.checkerframework:checker-qual:3.49.0")
 }
+
+// **A release build without the FFmpeg libraries fails here** instead of shipping a player that cannot decode E-AC-3,
+// AC-3, DTS or TrueHD where the device's own decoder breaks (1.1.0 shipped without them: the .so files are not committed
+// and nothing built them). Debug builds may go without; `Werkzeuge/media3-ffmpeg-bauen.sh` makes them.
+val requiredFfmpegLibs = listOf("libffmpegJNI.so", "libavcodec.so", "libavutil.so", "libswresample.so")
+val requiredFfmpegAbis = listOf("arm64-v8a", "armeabi-v7a")
+val checkFfmpegLibs by tasks.registering {
+    val root = layout.projectDirectory.dir("src/main/jniLibs")
+    doLast {
+        val missing = requiredFfmpegAbis.flatMap { abi -> requiredFfmpegLibs.map { "$abi/$it" } }
+            .filter { !root.file(it).asFile.isFile }
+        if (missing.isNotEmpty()) throw GradleException(
+            "FFmpeg audio libraries missing in ${root.asFile}: ${missing.joinToString()}. " +
+                "Run Werkzeuge/media3-ffmpeg-bauen.sh (see Android/ffmpeg/build.gradle.kts); a release must not ship without them.")
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkFfmpegLibs) }

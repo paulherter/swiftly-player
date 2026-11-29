@@ -84,13 +84,18 @@ public extension JellyfinClient {
     /// Otherwise like ``titleWithNumber(person:limit:startIndex:)``.
     func titleWithNumber(genre: String, limit: Int = 24,
                       startIndex: Int = 0) async -> (items: [Item], total: Int)? {
-        guard let answer = try? await items(limit: limit, startIndex: startIndex,
+        try? await titleWithNumberChecked(genre: genre, limit: limit, startIndex: startIndex)
+    }
+
+    /// As ``titleWithNumber(genre:limit:startIndex:)``, but the failure is thrown, so a page can tell a refused token from a dead server.
+    func titleWithNumberChecked(genre: String, limit: Int = 24,
+                      startIndex: Int = 0) async throws -> (items: [Item], total: Int) {
+        let answer = try await items(limit: limit, startIndex: startIndex,
                                              sortBy: "DateCreated",
                                              sortOrder: "Descending",
                                              recursive: true,
                                              includeItemTypes: ["Movie", "Series"],
                                              genres: [genre])
-        else { return nil }
         let without = ListRules.withoutDouble(answer.items)
         return (await jeItemInTimes(without), max(answer.totalRecordCount, answer.items.count))
     }

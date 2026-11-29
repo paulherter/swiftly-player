@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import JellyfinKit
 #if os(macOS)
-@Suite("Plex: gemerkte Adresse", .serialized, .enabled(if: PlexLocal.available))
+@Suite("Plex: gemerkte Adresse", .serialized, .enabled(if: PlexLocal.available || swiftlyRequire))
 struct PlexRouteTests {
     @Test("Schweigt die gemerkte Adresse, wechselt die erste Anfrage nach wenigen Sekunden")
     func staleRoute() async throws {

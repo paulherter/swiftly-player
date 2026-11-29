@@ -117,6 +117,11 @@ impl SearchVm {
         Vec::clone(&self.vm.recents())
     }
 
+    /// The libraries that are switched off (`bibliothekenAus`): the next search skips them (Jellyfin).
+    pub fn set_libraries_off(&self, off: Vec<String>) {
+        self.vm.set_libraries_off(off);
+    }
+
     /// An intent. Never blocks.
     pub fn send(&self, intent: SearchIntent) {
         self.vm.send(intent);

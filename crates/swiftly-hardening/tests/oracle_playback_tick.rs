@@ -54,6 +54,7 @@ fn playback_tick() {
             since_message: f(&st["since_msg"]),
             after_change: b(&st["after_change"]),
             leap: None,
+            paused_since: None,
         };
         if st["leap"].is_object() {
             s.leap = Some(Jump {

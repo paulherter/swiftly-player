@@ -104,6 +104,20 @@ extension AppModel {
             model.users = nil
             model.step = .signIn(serverName: found.name, version: found.version)
             model.users = found.konten.map { EmbyUserChoice(id: $0.id, name: $0.name, image: $0.image.flatMap(URL.init(string:))) }
+        case "insecure":
+            undo()
+            guard let ask = found.insecureAsk else { model.problem = .unreachable(address: raw); return }
+            model.insecure = ask
+            model.actions.insecureAnswer = { [weak self, weak model] allow in
+                guard let self, let model else { return }
+                model.insecure = nil
+                AccountsHost.shared.insecureAnswer(address: ask.adresse, allow: allow)
+                if allow {
+                    Task { await self.embyCheck(raw, headers: headers, model: model, held: held) }
+                } else if !ask.fehler.isEmpty {
+                    model.problem = .other(ask.fehler)
+                }
+            }
         case "notEmby":
             undo()
             model.problem = .notEmby(kindFound: ServerKind.jellyfin.displayName)
@@ -158,7 +172,8 @@ extension AppModel {
         model.actions.pickServer = { s in Task { await run.pickServer(s) } }
         model.actions.reloadServers = { Task { await run.loadServers() } }
         model.actions.otherAccount = { run.otherAccount() }
-        model.actions.cancel = { run.stop(); back() }
+        model.actions.cancel = { run.stop(); run.back(); back() }
+        model.actions.back = { run.back() }
         return model
     }
 }

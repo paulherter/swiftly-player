@@ -67,13 +67,11 @@ public enum AddressCheck {
     /// server that does not answer within eight seconds is not usable for sign-in.
     public static let deadline: TimeInterval = 8
 
-    /// **At home, it keeps waiting for the connection**, just for less time: iOS asks for
-    /// local-network permission the first time, and the request should continue after the
-    /// user allows it instead of failing. Outside there is no such prompt, so an unknown
-    /// name fails immediately.
-    public static func session(for address: URL) -> URLSession {
-        AppModelURLNormalizer.isHomeNetwork(address.host() ?? "") ? homeNetwork : outside
-    }
+    /// **One session for the check, and it does not wait for a connection**: an unknown name fails at once
+    /// instead of at the deadline. Whether an address is on the home network (where waiting for the
+    /// local-network permission would pay off) is not decided here; that is the core's decision, and the
+    /// app's server checks run through the core.
+    public static var session: URLSession { checking }
 
     /// **Is it worth retrying with `http` after this error?**
     ///
@@ -111,6 +109,5 @@ public enum AddressCheck {
         return k
     }
 
-    private static let homeNetwork = URLSession(configuration: settingsConfig(wait: true))
-    private static let outside = URLSession(configuration: settingsConfig(wait: false))
+    private static let checking = URLSession(configuration: settingsConfig(wait: false))
 }

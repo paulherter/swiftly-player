@@ -109,6 +109,16 @@ pub fn legacy_bundle_removed(bundle: String, identifier: String) -> String {
     write(&all)
 }
 
+/// The server no longer accepts the token of `checked_key`: the bundle without that account, empty if none is left.
+/// `None` (nothing to change) when `checked_key` is not the account in use any more (u7-3: a slow check must not sign
+/// out whoever switched meanwhile). The core rule `sign_out_revoked`.
+#[uniffi::export]
+pub fn legacy_bundle_sign_out_revoked(bundle: String, checked_key: String) -> Option<String> {
+    let mut all = read(&bundle);
+    swiftly_accounts::sign_out_revoked(&mut all, &checked_key)?;
+    Some(write(&all))
+}
+
 /// The current session as JSON; empty if the bundle is not readable (`Kern.bundleActive`).
 #[uniffi::export]
 pub fn legacy_bundle_active(bundle: String) -> String {
@@ -305,6 +315,26 @@ mod tests {
             "u1".into(),
         );
         assert_eq!(rest, "");
+    }
+
+    // u7-3 (Android, the screen after the app start): the check of account A answers after the user switched to B.
+    #[test]
+    fn a_revoked_answer_for_a_left_account_keeps_the_account_in_use() {
+        let b1 = legacy_bundle_record(s("u1", "http://a.test:8096", ""), String::new());
+        let both = legacy_bundle_record(s("u2", "http://a.test:8096", ""), b1);
+        assert_eq!(
+            legacy_bundle_active_id(both.clone()),
+            "http://a.test:8096|u2"
+        );
+        // u1 was checked, u2 is in use now: nothing changes.
+        assert_eq!(
+            legacy_bundle_sign_out_revoked(both.clone(), "http://a.test:8096|u1".into()),
+            None,
+            "the answer for u1 signed out u2, the account in use"
+        );
+        // u2 was checked and is still in use: it goes, u1 takes over.
+        let rest = legacy_bundle_sign_out_revoked(both, "http://a.test:8096|u2".into()).unwrap();
+        assert_eq!(legacy_bundle_active_id(rest), "http://a.test:8096|u1");
     }
 
     #[test]

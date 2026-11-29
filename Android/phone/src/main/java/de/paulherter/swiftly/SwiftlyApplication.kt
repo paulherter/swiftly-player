@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.seerrSessionSlot
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersLoad
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersNames
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersRegistered
@@ -36,6 +37,23 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     lateinit var looks: de.paulherter.swiftly.support.Looks
         private set
 
+    /**
+     * The system asks for memory back (u9b-3). Drops what is rebuilt from the core or the server on the next visit: the
+     * core's image memory, Coil's memory cache, the page caches below and the trickplay sheets. Disk caches stay.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val trim = memoryTrimFor(level)
+        if (trim == MemoryTrim.NONE) return
+        runCatching { rk.memoryWarning(trim.coreLevel) }
+        trickplaySheets.clear()
+        runCatching { coil3.SingletonImageLoader.get(this).memoryCache?.clear() }
+        if (trim == MemoryTrim.FULL) {
+            titleCache.clear(); seriesCache.clear(); episodesCache.clear(); peopleCache.clear()
+            startRails = null
+        }
+    }
+
     /** Counts sign-outs; the activity then returns to server selection. */
     val signedOut = androidx.compose.runtime.mutableIntStateOf(0)
     /** Counts account switches (`AppModel.accountSwitch`); the main view rebuilds. */
@@ -68,6 +86,9 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     val seriesCache = mutableMapOf<String, Series>()
     val episodesCache = mutableMapOf<String, List<Episode>>()
     val peopleCache = mutableMapOf<String, PeopleState>()
+
+    /** Decoded trickplay sheets of the playing title (u9b-2): bounded by bytes, dropped on memory pressure. */
+    val trickplaySheets = ByteBudgetCache<Int, android.graphics.Bitmap>(TRICKPLAY_BUDGET_BYTES) { it.allocationByteCount.toLong() }
 
     /** The open selection sheet. It sits above the bar, so the app holds it, not the page. */
     val sheet = androidx.compose.runtime.mutableStateOf<SheetRequest?>(null)
@@ -185,8 +206,34 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     /** The shared core's Seerr screens over the stored connection (call from a background thread). */
     val seerr by lazy { SeerrScreens(this) }
 
-    /** One access per Jellyfin server, so Seerr survives a switch to another server. */
-    private fun seerrKey(): String = "seerr|" + seerrServer()
+    private var homeFlowKey = ""
+    private var homeFlowValue: SeerrHomeFlow? = null
+    /**
+     * The Seerr state of the Start page, kept here and not in the page: a tab switch takes the page out of composition, and a
+     * flow made again with it lost its answer and its "settled", so every return held the rows back until Seerr answered (the
+     * iPhone keeps it in the bridge). One per server and account; another one starts the profile's first read again.
+     */
+    fun seerrHomeFlow(): SeerrHomeFlow {
+        val key = seerrKey() + "|" + settings.serverKey()
+        homeFlowValue?.takeIf { homeFlowKey == key }?.let { return it }
+        return SeerrHomeFlow(this).also { homeFlowValue = it; homeFlowKey = key }
+    }
+
+    /**
+     * One Seerr session per server AND profile (the core names the slot): another profile of the same server never reads
+     * this cookie. A session kept under the old per-server key goes to the profile signed in at the first start after the
+     * update, and only to it.
+     */
+    private fun seerrKey(): String {
+        val server = seerrServer()
+        val user = seerrUserName() ?: return seerrSessionSlot(server, "")
+        val key = seerrSessionSlot(server, user)
+        val old = "seerr|$server"
+        if (server.isNotEmpty() && store.vaultRead(key) == null) {
+            store.vaultRead(old)?.let { store.vaultWrite(key, it); store.vaultWrite(old, null) }
+        }
+        return key
+    }
     /** The active server as the Seerr entries name it: lower case, no trailing slash (`SeerrModel.serverForm`). */
     fun seerrServer(): String = store.accounts?.let { KernRules.bundleActive(it) }?.let {
         runCatching { org.json.JSONObject(it).optString("serverURL") }.getOrNull()
@@ -207,11 +254,29 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         }
     }
 
+    /** The active account's name for the automatic Seerr sign-in; `null` while it is not known. */
+    fun seerrUserName(): String? = store.accounts?.let { KernRules.bundleActive(it) }?.let {
+        runCatching { org.json.JSONObject(it).optString("userName") }.getOrNull()
+    }?.takeIf { it.isNotEmpty() }
+    /** The stored password of the active account (Keystore vault); `null` while the server or user is not known. */
+    fun seerrPasswordSource(): VaultSeerrPassword? {
+        val server = seerrServer(); val user = seerrUserName() ?: return null
+        return if (server.isEmpty()) null else VaultSeerrPassword(store, server, user)
+    }
+    /** The Seerr form signed in with the Jellyfin account: keep the password for the silent sign-in. */
+    fun seerrPasswordRemember(user: String, password: String) {
+        if (password.isNotEmpty() && user.isNotEmpty()) VaultSeerrPassword(store, seerrServer(), user).remember(password)
+    }
+
     fun seerrLoad() {
         val access = store.vaultRead(seerrKey())
         seerrConnected.value = access != null
     }
     fun seerrRemember(access: String) { store.vaultWrite(seerrKey(), access); seerrConnected.value = true; seerrChanged?.invoke() }
+    /** The plex.tv token of a Plex media server account (the "Mit Plex" way), else null. */
+    fun plexAccountToken(): String? = store.accounts?.let { KernRules.bundleActive(it) }?.let {
+        runCatching { org.json.JSONObject(it).optJSONObject("plex")?.optString("accountToken") }.getOrNull()
+    }?.takeIf { it.isNotEmpty() }
     fun seerrDisconnect() { store.vaultWrite(seerrKey(), null); seerrConnected.value = false; seerrChanged?.invoke() }
     fun seerrAddress(): String? = store.vaultRead(seerrKey())?.let {
         runCatching { org.json.JSONObject(it).optString("adresse") }.getOrNull()
@@ -454,6 +519,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         store.vaultRead(OwnHeaders).orEmpty().let { legacyOwnHeadersLoad(it) }
         val language = Texts.language
         rk = RustKern(this)
+        rk.librariesOff = { settings.librariesOff }
         // The core-owned switches come from the store before the first list loads, not only once the settings page was opened.
         settings.coreSwitchesChanged = { KernRules.storedSettingsApply(this) }
         KernRules.storedSettingsApply(this)
@@ -483,6 +549,16 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
      * Restores the current account. **Migration:** a single old-format session becomes a bundle at
      * the first start, so nobody has to sign in again.
      */
+    /** The phase the app starts in, from the core's start state (u7-5 round 2). Blocking: reads the secret store. */
+    fun startPhase(): StartPhase {
+        val signedIn = sessionAgainFromSet()
+        val needs = !signedIn && runCatching { rk.startNeedsSignIn() }.onFailure { AppLog.writeOut("[Anmeldung] startNeedsSignIn failed: $it") }.getOrDefault(false)
+        AppLog.writeOut("[Anmeldung] start: signedIn=$signedIn needsSignIn=$needs")
+        return startPhaseFor(signedIn, needs)
+    }
+
+    fun signedOutAgain(again: Boolean) { AppLog.writeOut("[Anmeldung] after sign-out: core says needs sign-in = $again") }
+
     fun sessionAgainFromSet(): Boolean {
         if (store.accounts == null) {
             store.session?.let { alt -> KernRules.bundleFromSession(alt).takeIf { it.isNotEmpty() }?.let { store.accounts = it } }
@@ -511,24 +587,59 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         if (sessionChecked) return
         sessionChecked = true
         accountPreGiftFetch()
+        // The account this check asks about: the answer may come after the user switched to another one.
+        val checked = store.accounts?.let { KernRules.bundleActiveId(it) }.orEmpty()
         run.launch {
             val applies = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { rk.sessionApplies().await() }
             }.getOrDefault(true)
             if (applies) return@launch
-            revokedSignOff()
+            revokedSignOff(checked)
         }
     }
 
+
+    /** A page saw the server refuse the sign-in (a 401): ask the token once, then the same revoked sign-off as the start check (u7-5). */
+    fun revokedFromPage() {
+        val checked = store.accounts?.let { KernRules.bundleActiveId(it) }.orEmpty()
+        if (!revokedCheckDueFor(revokedFromPageFor, checked)) return
+        revokedFromPageFor = checked
+        run.launch {
+            val applies = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { rk.sessionApplies().await() }
+            }.getOrDefault(true)
+            AppLog.writeOut("[Anmeldung] Seite sah 401, Token gilt noch: $applies")
+            if (applies) { revokedFromPageFor = null; return@launch }
+            revokedSignOff(checked)
+        }
+    }
+    private var revokedFromPageFor: String? = null
+
+    /**
+     * "Neu anmelden" on the error page of a refused token (r12-r8): signs the account out and leaves for the u7-5 route (`markRevoked`, then the
+     * accounts page of "needs sign-in") without asking the server again: it may still accept the token while plex.tv refuses it.
+     */
+    fun signInAgainFromPage() {
+        val checked = store.accounts?.let { KernRules.bundleActiveId(it) }.orEmpty()
+        run.launch { AppLog.writeOut("[Anmeldung] Neu anmelden von der Fehlerseite"); revokedSignOff(checked) }
+    }
+
     /** The token no longer opens the server: sign this account out and say why (as after a failed check). */
-    private suspend fun revokedSignOff() {
+    private suspend fun revokedSignOff(checkedKey: String) {
+        val kindBefore = rk.kind()
+        // Only the checked account goes, and only while it is the one in use (core rule `sign_out_revoked`).
+        val rest = store.accounts?.let { KernRules.bundleSignOutRevoked(it, checkedKey) } ?: return
         val name = username()
-        val rest = store.accounts?.let { KernRules.bundleRemoved(it, KernRules.bundleActiveId(it)) }.orEmpty()
+        val address = activeServer().orEmpty()
         val proceed = rest.takeIf { it.isNotEmpty() }?.let { KernRules.bundleActive(it) }
             ?.let { runCatching { org.json.JSONObject(it).optString("userName") }.getOrNull() }
         val sentence = if (proceed.isNullOrEmpty()) de.paulherter.swiftly.shared.translated("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.")
                    else de.paulherter.swiftly.shared.translated("Die Anmeldung von %@ gilt nicht mehr. Jetzt angemeldet als %@.", name, proceed)
         AppLog.writeOut("Anmeldung widerrufen, abgemeldet (weiteres Konto: ${!proceed.isNullOrEmpty()})")
+        // The last account of this server: the core remembers it as "needs sign-in", so the next start (and this one) opens the accounts page.
+        if (proceed.isNullOrEmpty()) runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { rk.markRevoked(kindBefore, address, name) } }
+            .onFailure { AppLog.writeOut("[Anmeldung] markRevoked($kindBefore) failed: $it") }
+            .onSuccess { AppLog.writeOut("[Anmeldung] markRevoked($kindBefore) done") }
         if (proceed.isNullOrEmpty()) loginHint.value = sentence
         else android.widget.Toast.makeText(this@SwiftlyApplication, sentence, android.widget.Toast.LENGTH_LONG).show()
         signOutNow()
@@ -545,6 +656,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
             while (true) {
                 kotlinx.coroutines.delay(4000)
                 if (rk.kind() != "plex") continue
+                val checked = store.accounts?.let { KernRules.bundleActiveId(it) }.orEmpty()
                 val events = runCatching {
                     org.json.JSONObject(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { rk.sessionEvents().await() })
                 }.getOrNull() ?: continue
@@ -557,7 +669,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
                     if (current.isNotEmpty() && KernRules.bundleActiveId(next) != current) next = KernRules.bundleSwitch(next, current)
                     store.accounts = next
                 }
-                if (events.optBoolean("revoked")) revokedSignOff()
+                if (events.optBoolean("revoked")) revokedSignOff(checked)
             }
         }
     }
@@ -613,7 +725,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         fun adopt() {
             store.accounts = bundle
             rk.sessionSet(session)
-            if (before != null) afterSwitch() else { settings.librariesNewRead(); accountPreGiftFetch() }
+            if (before != null) afterSwitch() else { settingsSync.scopeProfileSlots(); settings.reloadAll(); accountPreGiftFetch() }
         }
         // A further account plays the switch motion on the phone, like iPhone. The first sign-in adopts at
         // once: the main view is built right after it and needs the session.
@@ -679,6 +791,8 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
 
     private suspend fun signOutNow() {
         playbackPreSwitchEnd()
+        // The stored account password for Seerr goes with the account.
+        seerrPasswordSource()?.forget()
         runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { rk.signOff().await() } }
         rk.sessionClear()
         val bundle = store.accounts
@@ -707,7 +821,8 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         // The socket belongs to the previous account; the main view starts it for the new one.
         run.launch { runCatching { rk.remoteControlEnd().await() } }
         startRails = null
-        settings.librariesNewRead()
+        settingsSync.scopeProfileSlots()
+        settings.reloadAll()
         libraries.clear(); titleCache.clear(); seriesCache.clear(); episodesCache.clear(); peopleCache.clear()
         serverName.value = null
         watchlist.forget()
@@ -741,8 +856,9 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
  * **Platform storage**, counterpart to Keychain and UserDefaults on Apple.
  * The session format comes from the package; this only stores.
  */
-class Store(context: Context) {
+class Store(context: Context) : SettingsBacking {
     private val prefs = context.getSharedPreferences("swiftly", Context.MODE_PRIVATE)
+        .also { de.paulherter.swiftly.rustcore.host.AndroidSettingsStore.migrate(de.paulherter.swiftly.rustcore.host.SharedStringPrefs(it)) }
 
     /**
      * **Decrypt once, not on every read.** Every access to `accounts` went through the Keystore
@@ -793,8 +909,11 @@ class Store(context: Context) {
         set(value) { prefs.edit().putString("letzterServer", value).apply() }
 
     /** Sort order, filter, selected library; same keys as in UserDefaults on Apple. */
-    fun rememberValue(key: String): String? = prefs.getString(key, null)
-    fun remember(key: String, value: String) { prefs.edit().putString(key, value).apply(); onChange?.invoke(key) }
+    override fun rememberValue(key: String): String? = prefs.getString(key, null)
+    /** A write that is not a change of the user's (moves by the core's rules): the settings sync is not told. */
+    fun rememberQuietly(key: String, value: String) { prefs.edit().putString(key, value).apply() }
+    fun forget(key: String) { prefs.edit().remove(key).apply() }
+    override fun remember(key: String, value: String) { prefs.edit().putString(key, value).apply(); onChange?.invoke(key) }
     /** Told after every `remember`; the settings sync watches its keys through it. */
     @Volatile var onChange: ((String) -> Unit)? = null
 

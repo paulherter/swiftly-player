@@ -74,6 +74,8 @@ struct ServerOnboardingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Theme.edgeSpacing)
         .padding(.top, Theme.contentTop)
+        // The core asks before plain http to a server outside the local network (u7-2b).
+        .insecureServerAlert(model.onboardingInsecureAsk) { model.onboardingInsecureAnswer($0) }
         .onAppear {
             // **Clean up before starting.** An aborted attempt otherwise leaves its server and
             // its error message behind.

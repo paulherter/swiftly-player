@@ -125,7 +125,7 @@ impl Page {
         match title_key {
             "Qualität" | "Sprache" | "Ablauf" | "Im Player" | "Verhalten" => Page::Playback,
             "Filme und Serien" | "Allgemein" | "Startseite" | "Neuzugänge" | "Genres"
-            | "Profil" => Page::Presentation,
+            | "Nächste Folge" | "Profil" => Page::Presentation,
             _ => Page::Settings,
         }
     }
@@ -297,6 +297,8 @@ fn symbol(f: &Fm, key: &str) -> &'static str {
         "titelAlsLogo" => "text-t",
         "neuGetrennt" => "columns",
         "genreChips" => "rows",
+        "naechsteWiederschauen" => "arrow-counter-clockwise",
+        "naechsteMaxTage" => "clock",
         "downloadsAn" => "arrow-circle-down",
         "nurUeberWLAN" => "wifi-high",
         "naechsteFolgeLaden" => "queue",
@@ -1889,6 +1891,9 @@ impl SettingsScreen {
             capabilities: Capabilities::ALL,
             server: "demo".into(),
             watchers_plugin: true,
+            // The demo plays no real title, so the level would change nothing here: no row that does nothing.
+            buffer_level_honoured: false,
+            title_logo_honoured: false,
             stored_downloads: stored.0,
             stored_bytes: 4_200_000_000,
             subtitle_look_summary: swiftly_l10n::tr("Standard").into(),
@@ -1920,6 +1925,7 @@ impl SettingsScreen {
         let context = SettingsContext {
             platform: platform_of(env),
             capabilities: crate::live_accounts::capabilities_of(kind),
+            title_logo_honoured: false,
             server: entry
                 .as_ref()
                 .map(|e| e.server_part().to_owned())
@@ -3382,6 +3388,7 @@ mod tests {
                             text: "1.204".into(),
                         }],
                         resolutions: vec![],
+                        resolutions_loading: false,
                         tasks_title: "Aufgaben".into(),
                         tasks: vec![],
                         streams_title: "Wiedergaben".into(),

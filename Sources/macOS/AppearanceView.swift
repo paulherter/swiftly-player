@@ -28,6 +28,7 @@ struct PresentationView: View {
 
     /// What the dragged row is currently hovering over; the line goes there.
     @State private var over: String?
+    @State private var daysOpen = false
     /// The Seerr sections of the Startseite list: the same keys the core and the Start page read.
     @AppStorage(SeerrArrival.hintKey) private var arrivalOn = true
     @AppStorage(SeerrArrival.requestsKey) private var requestsOn = false
@@ -160,11 +161,25 @@ struct PresentationView: View {
                                accent: true, arrow: true, hoverable: true)
                 }
                 .buttonStyle(Theme.PressRow())
-            }
-            Footer(text: "Zum Umsortieren eine Zeile ziehen oder mit dem Kontextmenü verschieben.")
-
-            SettingGroup(title: "Neuzugänge") {
+                SheetLine().padding(.leading, Theme.separatorInsetCard)
                 switchRow("neuGetrennt", "square.split.2x1")
+            }
+
+            // Jellyfin's "Next Up" options, synced; asked of the server with the next home load.
+            SettingGroup(title: "Nächste Folge") {
+                switchRow("naechsteWiederschauen", "arrow.counterclockwise")
+                SheetLine().padding(.leading, Theme.separatorInsetCard)
+                if let row = feed.row("naechsteMaxTage") {
+                    ValuesRow(symbol: "calendar", title: feed.title("naechsteMaxTage"),
+                              under: feed.under("naechsteMaxTage"), value: feed.shown("naechsteMaxTage"),
+                              arrow: true, action: { daysOpen.toggle() })
+                        .disabled(!row.enabled)
+                    if daysOpen {
+                        ValuesList(entries: feed.choices("naechsteMaxTage"), label: { $0.label },
+                                   isSelected: { $0.selected },
+                                   select: { feed.choose("naechsteMaxTage", $0.value); daysOpen = false })
+                    }
+                }
             }
         }
     }

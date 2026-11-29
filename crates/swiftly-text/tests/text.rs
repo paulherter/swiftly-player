@@ -157,8 +157,7 @@ fn arabic_and_hebrew() {
         Align::Start,
     );
     if t.missing_glyphs() > 0 {
-        println!("SKIP arabic: no fallback font on this machine");
-        return;
+        swiftly_test_support::skip!("no fallback font on this machine");
     }
     assert!(t.is_rtl(), "the paragraph runs right to left");
     let h = fonts.layout(
@@ -191,8 +190,7 @@ fn japanese() {
         Align::Start,
     );
     if t.missing_glyphs() > 0 {
-        println!("SKIP japanese: no fallback font on this machine");
-        return;
+        swiftly_test_support::skip!("no fallback font on this machine");
     }
     let mut cv = Canvas::new(300.0, 130.0, 2.0);
     cv.put(&t, 10.0);
@@ -401,8 +399,7 @@ fn hit_test_in_arabic_runs_right_to_left() {
         Align::Start,
     );
     if t.missing_glyphs() > 0 {
-        println!("SKIP arabic hit test: no fallback font");
-        return;
+        swiftly_test_support::skip!("no fallback font");
     }
     let start = t.caret_rect(0, 1.0).x;
     let end = t.caret_rect(t.text().len(), 1.0).x;
@@ -500,8 +497,7 @@ fn emoji_line_is_drawn_in_colour_and_cached() {
     let style: TextStyle = touch::text::BODY.into();
     let t = fonts.layout("🎬🍿 Kino-Nacht 🌙✨", &style, None, None, Align::Start);
     if t.missing_glyphs() > 0 {
-        println!("SKIP emoji: no colour emoji font on this machine");
-        return;
+        swiftly_test_support::skip!("no colour emoji font on this machine");
     }
     let mut cv = Canvas::new(220.0, 40.0, 2.0);
     cv.put(&t, 10.0);
@@ -512,8 +508,7 @@ fn emoji_line_is_drawn_in_colour_and_cached() {
         .filter(|q| q.kind == QuadKind::ColorGlyph)
         .count();
     if colour_quads == 0 {
-        println!("SKIP emoji: the fallback emoji font has no bitmap or COLR v0 colour data");
-        return;
+        swiftly_test_support::skip!("the fallback emoji font has no bitmap or COLR v0 colour data");
     }
     assert!(colour_quads >= 4, "four emoji, got {colour_quads}");
     assert!(

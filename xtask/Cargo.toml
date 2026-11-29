@@ -21,5 +21,8 @@ uniffi = { version = "0.32", features = ["cli"] }
 png = "0.18.1"
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
+[dev-dependencies]
+swiftly-test-support = { path = "../crates/swiftly-test-support" }
+
 [lints]
 workspace = true

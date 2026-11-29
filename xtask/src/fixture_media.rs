@@ -22,9 +22,28 @@ fn read(dir: &std::path::Path, name: &str) -> Option<Vec<u8>> {
         .or_else(|| extra_episode_file(dir, name, many_episodes()))
 }
 
-/// `SWIFTLY_FIXTURE_MANY_EPISODES=1`: season 1 of the bench series holds ten episodes (a strip that has to scroll).
-/// The episodes 5 to 12 have no media of their own; their files are the first episode's with the id and the number
-/// changed (the bench media script makes only four).
+/// The 404 of a bench file that cannot be read, with the reason in the body and on stderr: a link that points nowhere
+/// (the folder it points into was cleaned away) looks like any other missing title otherwise, and the player simply never
+/// opens.
+fn missing(dir: &std::path::Path, name: &str) -> Reply {
+    let path = dir.join(name);
+    let why = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => format!(
+            "{} is a dangling link to {}",
+            path.display(),
+            std::fs::read_link(&path).map_or_else(|_| "?".into(), |t| t.display().to_string())
+        ),
+        Ok(_) => format!("{} cannot be read", path.display()),
+        Err(_) => format!("{} does not exist", path.display()),
+    };
+    eprintln!("fixture: bench file missing: {why}");
+    Reply(404, "text/plain", why.into_bytes())
+}
+
+/// `SWIFTLY_FIXTURE_MANY_EPISODES=1`: season 1 of the bench series holds twelve episodes (a strip that has to scroll),
+/// season 2 two, and a season 0 holds one special (`bm-ep15`, "Special 1"; real Jellyfin lists specials first).
+/// The episodes 5 to 15 have no media of their own; their files are the first episode's with the id and the number
+/// changed (the bench media script makes only four). `bm-ep13` is S1E11, `bm-ep14` is S1E12 (so S1E12 is followed by S2E1).
 fn many_episodes() -> bool {
     std::env::var_os("SWIFTLY_FIXTURE_MANY_EPISODES").is_some()
 }
@@ -47,27 +66,96 @@ fn with_chapters(id: &str, json: String, on: bool) -> String {
     )
 }
 
+/// The id of the season-0 special of the many-episodes series.
+const SPECIAL_EP: u32 = 15;
+
 fn extra_episode_file(dir: &std::path::Path, name: &str, many: bool) -> Option<Vec<u8>> {
     let rest = name.strip_prefix("bm-ep")?;
     let (digits, ext) = rest.split_once('.')?;
     let n: u32 = digits.parse().ok()?;
-    if !many || !(5..=12).contains(&n) {
+    if !many || !(5..=15).contains(&n) {
         return None;
     }
     let bytes = std::fs::read(dir.join(format!("bm-ep1.{ext}"))).ok()?;
     if !ext.ends_with("json") {
         return Some(bytes);
     }
-    let number = n - 2;
     let text = String::from_utf8(bytes)
         .ok()?
-        .replace("bm-ep1", &format!("bm-ep{n}"))
-        .replace("Bench Episode 1", &format!("Bench Episode {number}"))
+        .replace("bm-ep1", &format!("bm-ep{n}"));
+    if n == SPECIAL_EP {
+        // The special: season 0, number 1.
+        let text = text
+            .replace("Bench Episode 1", "Special 1")
+            .replace(r#""SeasonId": "bm-s1""#, r#""SeasonId": "bm-s0""#)
+            .replace(r#""ParentIndexNumber": 1"#, r#""ParentIndexNumber": 0"#);
+        return Some(text.into_bytes());
+    }
+    let number = n - 2;
+    let text = text
+        .replace("Bench Episode 1", &format!("Bench Episode {n}"))
         .replace(
             r#""IndexNumber": 1"#,
             &format!(r#""IndexNumber": {number}"#),
         );
     Some(text.into_bytes())
+}
+
+/// The integer after `"<key>":` in an item's JSON text (the fixture has no JSON parser; the media script writes plain
+/// numbers).
+fn number_of(text: &str, key: &str) -> Option<i64> {
+    let rest = text[text.find(&format!("\"{key}\""))? + key.len() + 2..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '-')
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// The season number in `"SeasonId": "bm-sN"`.
+fn season_of_id(text: &str) -> Option<i64> {
+    let rest = &text[text.find("\"SeasonId\"")? + 10..];
+    let at = rest.find("bm-s")? + 4;
+    let digits: String = rest[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// The bench series' episode ids in (season, number) order, read from the items the server serves, so a list never
+/// contradicts an item (a media folder that already holds `bm-ep5` as S2E3 keeps it in season 2). `season` is the
+/// `seasonId` of the request (`bm-s1`, `bm-s2`); other values list nothing.
+fn episode_ids(
+    item: &dyn Fn(&str) -> Option<String>,
+    many: bool,
+    season: Option<&str>,
+) -> Vec<String> {
+    let wanted = match season {
+        None => None,
+        Some(s) => match s.strip_prefix("bm-s").and_then(|n| n.parse::<i64>().ok()) {
+            Some(n) => Some(n),
+            None => return Vec::new(),
+        },
+    };
+    let last = if many { SPECIAL_EP } else { 4 };
+    let mut found: Vec<((i64, i64, u32), String)> = (1..=last)
+        .filter_map(|n| {
+            let id = format!("bm-ep{n}");
+            let text = item(&id)?;
+            let of_season = number_of(&text, "ParentIndexNumber")
+                .or_else(|| season_of_id(&text))
+                .unwrap_or(1);
+            let number = number_of(&text, "IndexNumber").unwrap_or(0);
+            wanted
+                .is_none_or(|w| w == of_season)
+                .then_some(((of_season, number, n), id))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, id)| id).collect()
 }
 
 /// An episode of the bench series carries a still, like every episode a real server holds (the bench media script
@@ -193,7 +281,7 @@ fn answer_in(dir: &std::path::Path, path: &str, query: &str) -> Option<Reply> {
                 return series_item(&dir).map(|s| json(s.into_bytes()));
             }
             Some(item(id).map_or_else(
-                || Reply(404, "text/plain", Vec::new()),
+                || missing(&dir, &format!("{id}.item.json")),
                 |s| json(s.into_bytes()),
             ))
         }
@@ -203,25 +291,21 @@ fn answer_in(dir: &std::path::Path, path: &str, query: &str) -> Option<Reply> {
         }
         ["Items", id, "PlaybackInfo"] if id.starts_with("bm-") => Some(
             read(&dir, &format!("{id}.info.json"))
-                .map_or_else(|| Reply(404, "text/plain", Vec::new()), json),
+                .map_or_else(|| missing(&dir, &format!("{id}.info.json")), json),
         ),
-        ["Shows", "bm-series", "Seasons"] => Some(list(vec![
-            season_item(1, "Staffel 1"),
-            season_item(2, "Staffel 2"),
-        ])),
-        // Like a real server: with `seasonId` the episodes of that season, without it all of them.
+        ["Shows", "bm-series", "Seasons"] => {
+            let mut seasons = vec![season_item(1, "Staffel 1"), season_item(2, "Staffel 2")];
+            if many_episodes() {
+                // Like real Jellyfin: the specials season comes first.
+                seasons.insert(0, season_item(0, "Specials"));
+            }
+            Some(list(seasons))
+        }
+        // Like a real server: with `seasonId` the episodes of that season, without it all of them, in season and
+        // number order as the served items say (a file on disk keeps its own season and number).
         ["Shows", "bm-series", "Episodes"] => {
             let season = param("seasonId").or_else(|| param("SeasonId"));
-            let ids: &[&str] = match season.as_deref() {
-                Some("bm-s1") if many_episodes() => &[
-                    "bm-ep1", "bm-ep2", "bm-ep5", "bm-ep6", "bm-ep7", "bm-ep8", "bm-ep9",
-                    "bm-ep10", "bm-ep11", "bm-ep12",
-                ],
-                Some("bm-s1") => &["bm-ep1", "bm-ep2"],
-                Some("bm-s2") => &["bm-ep3", "bm-ep4"],
-                Some(_) => &[],
-                None => &["bm-ep1", "bm-ep2", "bm-ep3", "bm-ep4"],
-            };
+            let ids = episode_ids(&|id| item(id), many_episodes(), season.as_deref());
             Some(list(ids.iter().filter_map(|i| item(i)).collect()))
         }
         ["Shows", "NextUp"] if param("seriesId").as_deref() == Some("bm-series") => {
@@ -270,6 +354,35 @@ mod tests {
     use super::{answer_in, subtitle_file};
 
     #[test]
+    fn a_dangling_link_answers_404_and_names_the_link() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/fixture-media-dangling");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            dir.join("gone/bm-ep1.item.json"),
+            dir.join("bm-ep1.item.json"),
+        )
+        .unwrap();
+        let reply = answer_in(&dir, "/Items/bm-ep1", "userId=u1").expect("answered");
+        assert_eq!(reply.0, 404);
+        let why = String::from_utf8(reply.2).unwrap();
+        #[cfg(unix)]
+        assert!(
+            why.contains("dangling link") && why.contains("gone/bm-ep1.item.json"),
+            "{why}"
+        );
+        let none = answer_in(&dir, "/Items/bm-ep9", "userId=u1").expect("answered");
+        assert!(
+            String::from_utf8(none.2)
+                .unwrap()
+                .contains("does not exist")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_bench_series_has_two_seasons_with_two_episodes_each() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../target/fixture-media-seasons");
@@ -293,6 +406,139 @@ mod tests {
         assert!(one.contains("bm-ep1") && !one.contains("bm-ep3"));
         assert!(body("/Shows/bm-series/Episodes", "").contains("bm-ep4"));
         assert!(body("/Shows/bm-series/Episodes", "seasonId=nope").contains(r#""Items":[]"#));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn season_lists_follow_the_served_items_and_never_contradict_them() {
+        use super::episode_ids;
+        let ep = |id: &str, season: i64, number: i64| {
+            format!(
+                r#"{{"Id": "{id}", "SeasonId": "bm-s{season}", "ParentIndexNumber": {season}, "IndexNumber": {number}}}"#
+            )
+        };
+        // The synthesized case: ids 5..12 are season 1 (the later ids exist in the file-based test below), numbers 3..10, no gap.
+        let synth = |id: &str| {
+            let n: i64 = id.strip_prefix("bm-ep")?.parse().ok()?;
+            Some(match n {
+                1 | 2 => ep(id, 1, n),
+                3 | 4 => ep(id, 2, n - 2),
+                5..=12 => ep(id, 1, n - 2),
+                _ => return None,
+            })
+        };
+        let one = episode_ids(&synth, true, Some("bm-s1"));
+        assert_eq!(one.len(), 10, "{one:?}");
+        for (i, id) in one.iter().enumerate() {
+            let t = synth(id).unwrap();
+            assert_eq!(super::number_of(&t, "ParentIndexNumber"), Some(1), "{id}");
+            assert_eq!(
+                super::number_of(&t, "IndexNumber"),
+                Some(i as i64 + 1),
+                "{id}"
+            );
+        }
+        // A folder that already holds bm-ep5..8 as S2E3..6 keeps them in season 2, in order.
+        let on_disk = |id: &str| match id {
+            "bm-ep5" => Some(ep(id, 2, 3)),
+            "bm-ep6" => Some(ep(id, 2, 4)),
+            "bm-ep7" => Some(ep(id, 2, 5)),
+            "bm-ep8" => Some(ep(id, 2, 6)),
+            _ => synth(id),
+        };
+        let one = episode_ids(&on_disk, true, Some("bm-s1"));
+        assert_eq!(
+            one,
+            [
+                "bm-ep1", "bm-ep2", "bm-ep9", "bm-ep10", "bm-ep11", "bm-ep12"
+            ]
+        );
+        let two = episode_ids(&on_disk, true, Some("bm-s2"));
+        assert_eq!(
+            two,
+            ["bm-ep3", "bm-ep4", "bm-ep5", "bm-ep6", "bm-ep7", "bm-ep8"]
+        );
+        let all = episode_ids(&on_disk, true, None);
+        assert_eq!(all.len(), 12);
+        assert_eq!(&all[..2], ["bm-ep1", "bm-ep2"]);
+        // A season-0 special is listed before season 1 and answers to `bm-s0`.
+        let with_special = |id: &str| {
+            if id == "bm-ep15" {
+                Some(ep(id, 0, 1))
+            } else {
+                on_disk(id)
+            }
+        };
+        let everything = episode_ids(&with_special, true, None);
+        assert_eq!(everything[0], "bm-ep15", "{everything:?}");
+        assert_eq!(episode_ids(&with_special, true, Some("bm-s0")), ["bm-ep15"]);
+        assert!(episode_ids(&on_disk, true, Some("nope")).is_empty());
+        assert_eq!(
+            episode_ids(&on_disk, false, None),
+            ["bm-ep1", "bm-ep2", "bm-ep3", "bm-ep4"]
+        );
+    }
+
+    #[test]
+    fn many_episodes_hold_a_season_zero_special_and_s1e12_before_s2e1() {
+        use super::{episode_ids, extra_episode_file, number_of};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/fixture-media-special");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = |n: i64, season: i64| {
+            format!(
+                r#"{{"Id": "bm-ep{n}", "Name": "Bench Episode {n}", "Type": "Episode", "SeasonId": "bm-s{season}", "ParentIndexNumber": {season}, "IndexNumber": {}}}"#,
+                if n <= 2 { n } else { n - 2 }
+            )
+        };
+        std::fs::write(dir.join("bm-ep1.item.json"), base(1, 1)).unwrap();
+        std::fs::write(dir.join("bm-ep2.item.json"), base(2, 1)).unwrap();
+        std::fs::write(dir.join("bm-ep3.item.json"), base(3, 2)).unwrap();
+        std::fs::write(dir.join("bm-ep4.item.json"), base(4, 2)).unwrap();
+        let item = |id: &str| {
+            let name = format!("{id}.item.json");
+            std::fs::read(dir.join(&name))
+                .ok()
+                .or_else(|| extra_episode_file(&dir, &name, true))
+                .and_then(|b| String::from_utf8(b).ok())
+        };
+        let special = item("bm-ep15").expect("special");
+        assert_eq!(
+            number_of(&special, "ParentIndexNumber"),
+            Some(0),
+            "{special}"
+        );
+        assert_eq!(number_of(&special, "IndexNumber"), Some(1), "{special}");
+        assert!(special.contains("Special 1") && special.contains(r#""SeasonId": "bm-s0""#));
+        let last = item("bm-ep14").expect("S1E12");
+        assert_eq!(number_of(&last, "ParentIndexNumber"), Some(1), "{last}");
+        assert_eq!(number_of(&last, "IndexNumber"), Some(12), "{last}");
+        let all = episode_ids(&item, true, None);
+        assert_eq!(all.len(), 15, "{all:?}");
+        // Specials first, then S1E1..E12 in number order, then S2.
+        assert_eq!(all[0], "bm-ep15");
+        assert_eq!(all[12], "bm-ep14", "{all:?}");
+        assert_eq!(&all[13..], ["bm-ep3", "bm-ep4"]);
+        assert_eq!(episode_ids(&item, true, Some("bm-s0")), ["bm-ep15"]);
+        // Every name is unique.
+        let mut names: Vec<String> = all
+            .iter()
+            .map(|id| {
+                let t = item(id).unwrap();
+                t.split(r#""Name": ""#)
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 15);
+        // Off by default: no extra files.
+        assert!(extra_episode_file(&dir, "bm-ep15.item.json", false).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -328,11 +574,11 @@ mod tests {
             String::from_utf8(extra_episode_file(&dir, "bm-ep7.item.json", true).unwrap()).unwrap();
         assert!(
             seven.contains(r#""Id": "bm-ep7""#)
-                && seven.contains("Bench Episode 5")
+                && seven.contains("Bench Episode 7")
                 && seven.contains(r#""IndexNumber": 5"#),
             "{seven}"
         );
-        assert!(extra_episode_file(&dir, "bm-ep13.item.json", true).is_none());
+        assert!(extra_episode_file(&dir, "bm-ep16.item.json", true).is_none());
         // Progress and the watched mark only with many episodes, and only on the named ones.
         let unseen = r#"{"Id": "bm-ep7", "RunTimeTicks": 100000000, "UserData": {"PlaybackPositionTicks": 0, "Played": false}}"#;
         let part = with_progress("bm-ep7", unseen.to_owned(), true);

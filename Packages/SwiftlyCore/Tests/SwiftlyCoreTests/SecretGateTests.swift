@@ -24,19 +24,19 @@ struct SecretGateTests {
                 "a release build never switches")
     }
 
-    @Test func memoryModeNeverWritesTheKeychain() {
+    @Test func memoryModeNeverWritesTheKeychain() throws {
         let service = "swiftly.gate.\(UUID().uuidString)"
         let secrets = KeychainSecretStore(service: service, dataProtection: false, gate: SecretGate(memoryOnly: true))
-        secrets.set(name: "konten", value: #"{"konten":[]}"#)
-        secrets.set(name: "konten", value: #"{"konten":[1]}"#)
-        #expect(secrets.get(name: "konten") == #"{"konten":[1]}"#, "the run still reads back what it wrote")
+        try secrets.set(name: "konten", value: #"{"konten":[]}"#)
+        try secrets.set(name: "konten", value: #"{"konten":[1]}"#)
+        #expect(try secrets.get(name: "konten") == #"{"konten":[1]}"#, "the run still reads back what it wrote")
         // The system Keychain, asked directly, has nothing under that service.
         #expect(SecItemCopyMatching(query(service, "konten") as CFDictionary, nil) == errSecItemNotFound)
         secrets.remove(name: "konten")
-        #expect(secrets.get(name: "konten") == nil)
+        #expect(try secrets.get(name: "konten") == nil)
     }
 
-    @Test func memoryModeNeverReadsTheKeychain() {
+    @Test func memoryModeNeverReadsTheKeychain() throws {
         let service = "swiftly.gate.\(UUID().uuidString)"
         let system = KeychainSecretStore(service: service, dataProtection: false, gate: SecretGate(memoryOnly: false))
         defer { system.remove(name: "konten") }
@@ -46,23 +46,23 @@ struct SecretGateTests {
             Issue.record("keychain not usable in this test host")
             return
         }
-        #expect(system.get(name: "konten") == "stored account", "the system gate does read it")
+        #expect(try system.get(name: "konten") == "stored account", "the system gate does read it")
         let memory = KeychainSecretStore(service: service, dataProtection: false, gate: SecretGate(memoryOnly: true))
-        #expect(memory.get(name: "konten") == nil, "a memory run does not see a stored account")
+        #expect(try memory.get(name: "konten") == nil, "a memory run does not see a stored account")
         memory.remove(name: "konten")
-        #expect(system.get(name: "konten") == "stored account", "and its remove leaves the stored account alone")
+        #expect(try system.get(name: "konten") == "stored account", "and its remove leaves the stored account alone")
     }
 
-    @Test func twoStoresOnOneMemoryGateShareEntries() {
+    @Test func twoStoresOnOneMemoryGateShareEntries() throws {
         // The app's `Keychain` wrapper and the core's secrets are the same entries on the system Keychain, so they are
         // in memory too (the wrapper uses `SecretGate.shared`, the core's store the same gate).
         let gate = SecretGate(memoryOnly: true)
         let a = KeychainSecretStore(service: "swiftly.gate.shared", dataProtection: false, gate: gate)
         let b = KeychainSecretStore(service: "swiftly.gate.shared", dataProtection: false, gate: gate)
-        a.set(name: "aktiveArt", value: "jellyfin")
-        #expect(b.get(name: "aktiveArt") == "jellyfin")
+        try a.set(name: "aktiveArt", value: "jellyfin")
+        #expect(try b.get(name: "aktiveArt") == "jellyfin")
         b.remove(name: "aktiveArt")
-        #expect(a.get(name: "aktiveArt") == nil)
+        #expect(try a.get(name: "aktiveArt") == nil)
     }
 
     /// Nothing but the gate may talk to the Keychain for accounts: a new `SecItem…` call elsewhere would reopen the hole.

@@ -154,9 +154,10 @@ import JellyfinKit
     }
 
     @Test func theAddressRuleIsTheOldOne() async throws {
-        // The core tries these addresses in turn; the typed text is cleaned like `Seerr.addresses`.
-        #expect(Seerr.addresses(from: "   ").isEmpty)
-        #expect(Seerr.addresses(from: "192.168.1.5:5055").first?.absoluteString == "http://192.168.1.5:5055")
-        #expect(Seerr.addresses(from: "seerr.example.org").first?.absoluteString == "https://seerr.example.org")
+        // The core tries these addresses in turn; the typed text is cleaned by the core alone (u7-2b: the Swift
+        // `Seerr.addresses` is gone, its cases live on in `TypedAddressTests`).
+        #expect(typedSeerrAddresses(raw: "   ").isEmpty)
+        #expect(typedSeerrAddresses(raw: "192.168.1.5:5055").first == "http://192.168.1.5:5055")
+        #expect(typedSeerrAddresses(raw: "seerr.example.org").first == "https://seerr.example.org")
     }
 }

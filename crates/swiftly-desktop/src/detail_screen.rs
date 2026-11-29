@@ -21,7 +21,7 @@ use swiftly_text::TextStyle;
 use swiftly_ui::components::{color, focus_id};
 use swiftly_ui::icons::Icons;
 use swiftly_ui::interact::PressStyle;
-use swiftly_ui::nav::{Layers, Nav, NavStyle, stack_view};
+use swiftly_ui::nav::{Layers, Nav, NavStyle};
 use swiftly_ui::popover::{self, Anchor, MenuController, MenuEntry as PopEntry, MenuItem};
 use swiftly_ui::{Action, Cx, Env, FocusLook, ImageId, Node, Paint, Ui, UiEvent};
 use swiftly_vm::{
@@ -144,6 +144,7 @@ pub(crate) fn weight(
 }
 
 /// The pictures the demo stands in for server images.
+#[derive(Clone)]
 pub(crate) struct Art {
     posters: Vec<ImageId>,
     landscapes: Vec<ImageId>,
@@ -155,14 +156,24 @@ pub(crate) struct Art {
     pub(crate) blank: std::cell::Cell<bool>,
 }
 
+/// The hues of the demo landscape pictures, worked out once per process: the pictures are generated from their variant
+/// number alone, so every page made the same 6 ms of gradient pixels and colour counting again (the click frame of a
+/// title page, `page_transition_budget`).
+fn demo_tones() -> &'static [Vec<f64>] {
+    static TONES: std::sync::OnceLock<Vec<Vec<f64>>> = std::sync::OnceLock::new();
+    TONES.get_or_init(|| {
+        (0..art::HERO_VARIANTS)
+            .map(|v| thumb_tones(&art::hero_pixels(v)))
+            .collect()
+    })
+}
+
 impl Art {
     pub(crate) fn new(cx: &Cx) -> Art {
         Art {
             posters: art::posters(cx),
             landscapes: art::heroes(cx),
-            tones: (0..art::HERO_VARIANTS)
-                .map(|v| thumb_tones(&art::hero_pixels(v)))
-                .collect(),
+            tones: demo_tones().to_vec(),
             hub: Rc::new(RefCell::new(None)),
             blank: std::cell::Cell::new(false),
         }
@@ -252,6 +263,29 @@ impl Art {
             (Some(hub), Some(i)) => hub.tones(i).unwrap_or_default(),
             _ => self.tones(id).to_vec(),
         }
+    }
+
+    /// The mood-colour hues of a title page's head, there at the FIRST frame: the BlurHash of the head picture gives them
+    /// with no download (`swiftly_images::tone::tones_from_blurhash`, the core's own function), so the page colour never
+    /// waits for the sharp picture and never changes when it lands (one source per page, no pop). Without a BlurHash
+    /// (a server that sends none) the loaded sharp picture gives them, as before, and they fade in when they arrive.
+    pub(crate) fn tones_for_head(&self, head: &Head) -> Vec<f64> {
+        if !self.blank.get()
+            && self.hub.borrow().is_some()
+            && head.image.is_some()
+            && let Some(hash) = head.stand.blur.as_deref()
+        {
+            let tones = self
+                .hub
+                .borrow()
+                .as_ref()
+                .map(|hub| hub.tones_of_blur(hash))
+                .unwrap_or_default();
+            if !tones.is_empty() {
+                return tones;
+            }
+        }
+        self.tones_for(head.image.as_ref(), &head.id)
     }
 
     pub(crate) fn pick(&self, landscape: bool, id: &str) -> Option<ImageId> {
@@ -526,7 +560,10 @@ const RAIL_STEP_TILES: f64 = 3.0;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct PageParts<D: Clone + PartialEq> {
-    pos_bits: u64,
+    /// Which pages are on screen (top and the one below while a slide runs). How far the slide has come is not an input
+    /// of the view: the pages are placed at draw time by `Pushed::drive`.
+    top: usize,
+    below: Option<usize>,
     pages: Vec<(u64, Route)>,
     pub data: D,
     pub sx: UiState,
@@ -539,6 +576,8 @@ type PageFn<D> = dyn Fn(&D, &UiState, &Env, &Cx) -> Node;
 pub(crate) struct Pushed<D: Clone + PartialEq + 'static> {
     ui: Ui<PageParts<D>>,
     nav: Nav<Route>,
+    /// Places the pages at draw time (the slide, the dim over the page below, the edge strip).
+    drive: Rc<swiftly_ui::nav::NavDrive>,
     data: D,
     pub sx: UiState,
     pub now: f64,
@@ -627,9 +666,11 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
         let hub = Rc::clone(&art.hub);
         let hub_view = Rc::clone(&hub);
         let page: Rc<PageFn<D>> = Rc::new(page);
+        let nav = Nav::new(Route::Root, NavStyle::for_idiom(env.idiom));
+        let drive = swiftly_ui::nav::NavDrive::new(NavStyle::for_idiom(env.idiom), nav.layers());
+        let drive_view = Rc::clone(&drive);
         let view = move |p: &PageParts<D>, env: &Env, cx: &Cx| {
             hub_view.begin_build();
-            let layers = Layers::at(f64::from_bits(p.pos_bits), p.pages.len());
             let pages = p
                 .pages
                 .iter()
@@ -642,12 +683,17 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
                     (serial, n)
                 })
                 .collect();
-            stack_view(env, NavStyle::for_idiom(env.idiom), &layers, pages)
+            swiftly_ui::nav::stack_view_driven(
+                env,
+                NavStyle::for_idiom(env.idiom),
+                &drive_view,
+                pages,
+            )
         };
-        let nav = Nav::new(Route::Root, NavStyle::for_idiom(env.idiom));
         let sx = UiState::default();
         let parts = PageParts {
-            pos_bits: 0.0_f64.to_bits(),
+            top: 0,
+            below: None,
             pages: vec![(0, Route::Root)],
             data: data.clone(),
             sx: sx.clone(),
@@ -657,6 +703,7 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
         let mut s = Pushed {
             ui,
             nav,
+            drive,
             data,
             sx,
             now: 0.0,
@@ -702,8 +749,12 @@ impl<D: Clone + PartialEq + 'static> Pushed<D> {
             (t.clamp(0.0, 1.0) * 8.0).round() as u8
         };
         self.sx.glow = crate::look_glow::bar_state(off as f64);
+        // Place the pages first (the build below reads where they are), then tell the view only what changes its tree.
+        let layers = self.nav.layers();
+        self.drive.set(layers);
         self.ui.set_parts(PageParts {
-            pos_bits: self.nav.position().to_bits(),
+            top: layers.top,
+            below: layers.below,
             pages: self.nav.pages().map(|(s, r)| (s, *r)).collect(),
             data: self.data.clone(),
             sx: self.sx.clone(),
@@ -920,6 +971,17 @@ pub(crate) struct Kit<'a> {
     pub lk: Look,
     pub art: &'a Art,
     pub icons: &'a Icons,
+    /// `(held, fade)` of the page's mood colour (`MoodFade::step`): the cover of the desktop backdrop is drawn in the very
+    /// colour the page has behind it, so a held or fading tone never shows the picture's edge. The fade is set while the
+    /// tone fades in; its value moves at draw time and is never an input of the view.
+    pub mood: (bool, Option<swiftly_ui::Fade>),
+}
+
+/// The width of a fixed-width column on a page `available` points wide with `edge` points of margin on both sides: the
+/// column's own `max` where the page has room for it, what is left between the margins where it has not, never below 0.
+/// A frame of a fixed 640, 700 or 820 pt (the Mac's `maxWidth`) otherwise runs past the page edge in a narrow window.
+pub(crate) fn capped(max: f32, available: f32, edge: f32) -> f32 {
+    max.min(available - 2.0 * edge).max(0.0)
 }
 
 /// A picture or text whose colour changes with the focus of the nearest focusable (tv buttons: white on the white pill).
@@ -1687,25 +1749,63 @@ fn backdrop_cover(
 }
 
 /// The Mac backdrop: the picture right aligned and 454 high, covered by the page colour with alpha `1 - h(x) * v(y)`.
+/// The cover takes the page's colour as the page draws it this frame (held while the push slides in, faded in with
+/// `mood.1`), never the final tone ahead of it: before, the cover was in the new tone while the page behind was still
+/// black, so the picture showed as a hard-edged block (ledger row d-page1).
 fn desktop_backdrop(k: &Kit, h: &Head, w: f32) -> Node {
     let bw = (w * 0.62).max(520.0).min(w);
-    let tones = k.art.tones_for(h.image.as_ref(), &h.id);
-    let sample = mood_sampler(&tones, HERO_DESKTOP);
+    let (held, fade) = k.mood.clone();
+    let tones = if held {
+        Vec::new()
+    } else {
+        k.art.tones_for_head(h)
+    };
+    let mood = mood_sampler(&tones, HERO_DESKTOP);
+    let ground = color(color::SURFACE_BASE);
     let hues = tones
         .iter()
         .fold(0u64, |a, t| a.rotate_left(7) ^ t.to_bits());
-    let key = format!("backdrop:{}:{}:{hues:x}", h.id, (bw / w * 1000.0).round());
-    faded_backdrop(
-        k,
-        h.image.as_ref(),
-        &h.stand,
-        &h.id,
-        w,
-        bw,
-        HERO_DESKTOP,
-        &sample,
-        key,
-    )
+    // The cover in the colour `ground + (mood - ground) * a`.
+    let layer = |a: f32| {
+        let mood = &mood;
+        let sample = move |xf: f32, y: f32| {
+            let m = mood(xf, y);
+            Color::new(
+                ground.r + (m.r - ground.r) * a,
+                ground.g + (m.g - ground.g) * a,
+                ground.b + (m.b - ground.b) * a,
+                1.0,
+            )
+        };
+        let key = format!(
+            "backdrop:{}:{}:{hues:x}:{}",
+            h.id,
+            (bw / w * 1000.0).round(),
+            (a * 64.0).round()
+        );
+        faded_backdrop(
+            k,
+            h.image.as_ref(),
+            &h.stand,
+            &h.id,
+            w,
+            bw,
+            HERO_DESKTOP,
+            &sample,
+            key,
+        )
+    };
+    match fade {
+        // While the tone fades in: the picture under the ground's cover, and the picture under the tone's cover on top of
+        // it at the fade's opacity. The picture is opaque, so this is the same pixel as one cover of the mixed colour; the
+        // fade moves at draw time and the page is not built again for it.
+        Some(f) if !tones.is_empty() => Node::zstack(
+            Alignment::TOP_LEADING,
+            vec![layer(0.0), layer(1.0).driven_by(std::rc::Rc::new(f))],
+        )
+        .frame(Some(w), Some(HERO_DESKTOP), Alignment::TOP_LEADING),
+        _ => layer(1.0),
+    }
 }
 
 /// A page backdrop like `Backdrop` + `BackdropsFade` on the Mac: the picture `bw` wide and `height` high, right aligned
@@ -1792,7 +1892,7 @@ pub(crate) fn hero(k: &Kit, h: &Head, buttons: Vec<Node>) -> Node {
             };
             let stops: Vec<(f32, f32)> = cover.iter().map(|&(loc, op)| (loc, op)).collect();
             let mut run = ramp(ground, &stops, 1.0, w, 240.0);
-            let tones = k.art.tones_for(h.image.as_ref(), &h.id);
+            let tones = k.art.tones_for_head(h);
             if !tones.is_empty() {
                 let since = height;
                 let mood = mood_strips(
@@ -2001,6 +2101,7 @@ pub(crate) fn hero_buttons(k: &Kit, h: &Head, open: bool) -> Vec<Node> {
             }),
             Alignment::CENTER,
         )
+        .a11y_label(swiftly_ui::a11y::Role::Status, m.as_str())
         .key("message")
         .on_tap(Action::from("dismiss"))
         .appear_from(0.97, 0.0)
@@ -2266,11 +2367,11 @@ pub(crate) fn poster_tile(k: &Kit, t: &Tile, key: &str, landscape: bool) -> Node
         vec![img, Node::vstack(Align::Start, Some(2.0), lines)],
     )
     .key(key)
-    .on_tap(Action::from(format!("tile:{}", t.id).as_str()))
-    .on_long_press(Action::from(format!("tilemenu:{}", t.id).as_str()));
+    .on_tap(Action::from(format!("tile:{}", t.row_key).as_str()))
+    .on_long_press(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
     if lk.form == Form::Desktop {
         // A right click opens the tile menu.
-        n = n.on_secondary(Action::from(format!("tilemenu:{}", t.id).as_str()));
+        n = n.on_secondary(Action::from(format!("tilemenu:{}", t.row_key).as_str()));
     }
     if lk.form == Form::Tv {
         n = n.focusable(focus_id(key), Some(FocusLook::tile(lk.corner)));
@@ -2338,7 +2439,7 @@ pub(crate) fn cast_rail(k: &Kit, cast: &[CastTile]) -> Node {
                 )
                 .frame(Some(84.0), None, Alignment::TOP_LEADING)
                 .key(key.as_str())
-                .on_tap(Action::from(format!("person:{}", c.id).as_str()))
+                .on_tap(Action::from(format!("person:{}", c.row_key).as_str()))
                 .hover_scale(swiftly_ui::feel::HOVER_TILE_SCALE)
             })
             .collect();
@@ -3013,10 +3114,13 @@ struct Data {
     /// Late data waits for the push to settle (`InTravel.waitFor()`): what was not there at the first build.
     hold_bottom: bool,
     hold_mood: bool,
-    /// `ImageMood.reveal`: the tone arriving after the first build fades in with `Mood` (smooth 0.55 s); 1 when it was there.
-    mood_alpha: f32,
-    /// `Theme.reveal` on the rails arriving after the first build (`withAnimation(Theme.reveal) { bottomPresent = true }`).
-    bottom_alpha: f32,
+    /// `ImageMood.reveal`: the tone arriving after the first build fades in with `Mood` (smooth 0.55 s). Whether it is
+    /// fading is part of the view; how far it has come is `mood_fade`, read at draw time.
+    mood_fading: bool,
+    mood_fade: swiftly_ui::Fade,
+    /// `Theme.reveal` on the rails arriving after the first build (`withAnimation(Theme.reveal) { bottomPresent = true }`),
+    /// read at draw time.
+    bottom_fade: swiftly_ui::Fade,
 }
 
 fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
@@ -3069,6 +3173,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         lk: look(env),
         art,
         icons,
+        mood: (d.hold_mood, d.mood_fading.then(|| d.mood_fade.clone())),
     };
     let h = &d.head;
     let lk = &k.lk;
@@ -3084,14 +3189,14 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
                 kids.push(
                     bottom(&k, &d.bottom, 0.0)
                         .padding(ins(touch::RAILS_SPACING - touch::BLOCK_GAP, 0.0, 0.0, 0.0))
-                        .opacity(d.bottom_alpha, swiftly_ui::Motion::Instant),
+                        .driven_by(std::rc::Rc::new(d.bottom_fade.clone())),
                 );
             }
             let since = if lk.pad { 420.0 } else { HERO_TOUCH };
             let tones = if d.hold_mood {
                 Vec::new()
             } else {
-                art.tones_for(h.image.as_ref(), &h.id)
+                art.tones_for_head(h)
             };
             let stack = wide(
                 Node::vstack(Align::Start, Some(0.0), kids),
@@ -3102,9 +3207,8 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             } else {
                 let total = since + swiftly_images::mood::RUN_OUT as f32;
                 stack.background(
-                    mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| {
-                        d.mood_alpha
-                    }),
+                    mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0)
+                        .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
                     Alignment::TOP_LEADING,
                 )
             }
@@ -3116,11 +3220,10 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             // real rows replace them in place; only the rails that arrive after the page fade in.
             let mut rows = bottom_head(&k, &d.bottom);
             if d.bottom.ready && !d.hold_bottom {
-                let alpha = d.bottom_alpha;
                 rows.extend(
                     bottom_rest(&k, &d.bottom)
                         .into_iter()
-                        .map(|n| n.opacity(alpha, swiftly_ui::Motion::Instant)),
+                        .map(|n| n.driven_by(std::rc::Rc::new(d.bottom_fade.clone()))),
                 );
             }
             if !rows.is_empty() {
@@ -3134,16 +3237,15 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
             let tones = if d.hold_mood {
                 Vec::new()
             } else {
-                art.tones_for(h.image.as_ref(), &h.id)
+                art.tones_for_head(h)
             };
             if tones.is_empty() {
                 stack
             } else {
                 let total = HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
                 stack.background(
-                    mood_strips(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| {
-                        d.mood_alpha
-                    }),
+                    mood_strips(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0)
+                        .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
                     Alignment::TOP_LEADING,
                 )
             }
@@ -3266,6 +3368,8 @@ pub struct DetailScreen {
     mood_busy: bool,
     bottom_since: Option<f64>,
     alphas: (f32, f32),
+    /// The tone's and the rails' fade, read at draw time (`Data::mood_fade`, `Data::bottom_fade`).
+    fades: (swiftly_ui::Fade, swiftly_ui::Fade),
     art: Rc<Art>,
     vm: DetailVm<AppTransport>,
     menu: Vec<MenuEntry>,
@@ -3352,6 +3456,7 @@ impl DetailScreen {
             mood_busy: false,
             bottom_since: None,
             alphas: (1.0, 1.0),
+            fades: (swiftly_ui::Fade::default(), swiftly_ui::Fade::default()),
             art: art3,
             menu: vm.more_menu(),
             vm,
@@ -3396,8 +3501,9 @@ impl DetailScreen {
             loading,
             hold_bottom: false,
             hold_mood: false,
-            mood_alpha: 1.0,
-            bottom_alpha: 1.0,
+            mood_fading: false,
+            mood_fade: swiftly_ui::Fade::default(),
+            bottom_fade: swiftly_ui::Fade::default(),
         }
     }
 
@@ -3425,10 +3531,7 @@ impl DetailScreen {
             self.settled_once = true;
         }
         let travelling = self.host.depth() > 1 && !self.host.covers() && !self.settled_once;
-        let tones = !self
-            .art
-            .tones_for(d.head.image.as_ref(), &d.head.id)
-            .is_empty();
+        let tones = !self.art.tones_for_head(&d.head).is_empty();
         let first = *self.first_ready.get_or_insert((d.bottom.ready, tones));
         d.hold_bottom = travelling && !first.0;
         let reduce = self.host.ui().env().reduce_motion;
@@ -3436,23 +3539,28 @@ impl DetailScreen {
             .mood
             .step(tones, first.1, travelling, self.host.now, reduce);
         d.hold_mood = hold;
-        d.mood_alpha = alpha;
+        d.mood_fading = alpha < 1.0;
+        // The fades move at draw time: the screen sets their values, the page is not built again for a step of them.
+        d.mood_fade = self.fades.0.clone();
+        d.bottom_fade = self.fades.1.clone();
+        self.fades.0.set(alpha);
         self.mood_busy = self.mood.is_busy();
-        d.bottom_alpha = 1.0;
+        let mut bottom_alpha = 1.0;
         if d.bottom.ready && !d.hold_bottom && !first.0 {
             let now = self.host.now;
             let t0 = *self.bottom_since.get_or_insert(now);
             let p = swiftly_motion::catalogue::Id::Reveal
                 .curve()
                 .progress((now - t0) / 1000.0) as f32;
-            d.bottom_alpha = if self.host.ui().env().reduce_motion {
+            bottom_alpha = if self.host.ui().env().reduce_motion {
                 1.0
             } else {
                 (p.clamp(0.0, 1.0) * 64.0).round() / 64.0
             };
-            self.mood_busy |= d.bottom_alpha < 1.0;
+            self.mood_busy |= bottom_alpha < 1.0;
         }
-        self.alphas = (d.mood_alpha, d.bottom_alpha);
+        self.fades.1.set(bottom_alpha);
+        self.alphas = (alpha, bottom_alpha);
         self.host.set_data(d);
         self.host.sync();
     }
@@ -4344,9 +4452,10 @@ mod round2_tests {
     /// `SWIFTLY_PROOF_DIR` names a folder.
     #[test]
     fn proof_picture_of_the_open_version_menu() {
-        let Some(dir) = std::env::var_os("SWIFTLY_PROOF_DIR") else {
-            return;
-        };
+        // With no folder named the picture goes to a temporary one: the test always draws and checks the file.
+        let dir = std::env::var_os("SWIFTLY_PROOF_DIR")
+            .unwrap_or_else(|| std::env::temp_dir().join("swiftly-proof").into_os_string());
+        let _ = std::fs::create_dir_all(&dir);
         let env = Env::new(Size::new(1280.0, 800.0), 1.5, swiftly_ui::Idiom::Desktop);
         let mut s = DetailScreen::new(env, Cx::deterministic(), Scenario::Ready);
         s.open(0.0);
@@ -4355,8 +4464,12 @@ mod round2_tests {
         now = settle(&mut s, now);
         let list = s.frame(now).0;
         let img = s.render_software(&list);
-        img.write_png(&std::path::Path::new(&dir).join("desktop-versions-menu.png"))
-            .expect("png");
+        let file = std::path::Path::new(&dir).join("desktop-versions-menu.png");
+        img.write_png(&file).expect("png");
+        assert!(
+            std::fs::metadata(&file).is_ok_and(|m| m.len() > 1000),
+            "the proof picture was not written"
+        );
     }
 
     /// A title with one version has no choice to offer: a press held for 700 ms is still a tap and plays (a long press
@@ -4505,6 +4618,7 @@ mod round3_tests {
     fn tile(kind: &str, series: Option<&str>, badges: Vec<Badge>, progress: Option<f32>) -> Tile {
         Tile {
             id: "t1".into(),
+            row_key: "t1".into(),
             title: "Nordlicht".into(),
             subtitle: None,
             progress,
@@ -4559,6 +4673,7 @@ mod round3_tests {
             lk: look(&w.env),
             art: &w.art,
             icons: &w.icons,
+            mood: (false, None),
         }
     }
 
@@ -4696,6 +4811,61 @@ mod round3_tests {
 }
 
 #[cfg(test)]
+mod refused_flag_tests {
+    use super::*;
+
+    /// A refused Merken / Gesehen: the page's message strip shows the core's reason and the button state rolls back.
+    #[test]
+    fn a_refused_flag_shows_the_cores_reason_on_the_page_and_rolls_back() {
+        for (status, watchlist) in [(500, true), (401, false)] {
+            let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+            let vm =
+                title_data::detail_vm_refusing_flags(Scenario::Ready, "m1", "Nordlicht", status);
+            let mut s = DetailScreen::from_vm(env, Cx::deterministic(), vm, false);
+            let _ = s.frame(0.0);
+            let before = (s.vm.actions().favorite, s.vm.actions().watched);
+            let intent = if watchlist {
+                DetailIntent::SetWatchlist { on: !before.0 }
+            } else {
+                DetailIntent::SetWatched { on: !before.1 }
+            };
+            s.vm.send(intent);
+            let t = std::time::Instant::now();
+            while s.vm.actions().toggle_error.is_none() {
+                assert!(
+                    t.elapsed() < std::time::Duration::from_secs(10),
+                    "no reason after a refused flag ({status})"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let a = s.vm.actions();
+            let reason = a.toggle_error.clone().expect("the reason");
+            assert!(
+                !reason.trim().is_empty(),
+                "the reason is not empty ({status})"
+            );
+            assert_eq!(
+                a.message.as_deref(),
+                Some(reason.as_str()),
+                "the strip carries the core's reason ({status})"
+            );
+            assert_eq!(
+                (a.favorite, a.watched),
+                before,
+                "the button state rolled back ({status})"
+            );
+            let data = DetailScreen::data(&s.vm);
+            assert_eq!(
+                data.head.message.as_deref(),
+                Some(reason.as_str()),
+                "the page's head draws it ({status})"
+            );
+            let _ = s.frame(16.0);
+        }
+    }
+}
+
+#[cfg(test)]
 mod mood_fade_tests {
     use super::MoodFade;
 
@@ -4732,5 +4902,24 @@ mod mood_fade_tests {
             1.0,
             "reduce motion"
         );
+    }
+}
+
+#[cfg(test)]
+mod capped_tests {
+    use super::capped;
+
+    /// A column keeps its own width while the page has room and shrinks with the page (margins on both sides) once it has
+    /// not; it never goes below 0, however small the page.
+    #[test]
+    fn a_fixed_column_never_outgrows_the_page_between_its_margins() {
+        assert_eq!(capped(700.0, 1400.0, 36.0), 700.0);
+        assert_eq!(capped(700.0, 772.0, 36.0), 700.0);
+        assert_eq!(capped(700.0, 680.0, 36.0), 608.0);
+        assert_eq!(capped(820.0, 680.0, 36.0), 608.0);
+        assert_eq!(capped(640.0, 900.0, 36.0), 640.0);
+        assert_eq!(capped(640.0, 60.0, 36.0), 0.0);
+        assert_eq!(capped(640.0, 0.0, 36.0), 0.0);
+        assert_eq!(capped(640.0, -10.0, 0.0), 0.0);
     }
 }

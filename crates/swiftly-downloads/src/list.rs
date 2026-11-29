@@ -11,10 +11,11 @@ use crate::item::DownloadItem;
 /// Result of reading the list file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedList {
-    /// The items of all accounts; empty if the file is missing or unreadable.
+    /// The items of all accounts that could be decoded; empty if the file is missing or not a JSON array.
+    /// One undecodable entry (a state a newer build wrote, a missing key) costs only that entry.
     pub items: Vec<DownloadItem>,
-    /// `Some((byte count, message))` if the file exists but cannot be decoded. The platform
-    /// copies it to `liste.defekt.json` and logs it before anything is written.
+    /// `Some((byte count, message))` if the file exists but at least one entry, or the whole file, cannot be
+    /// decoded. The platform keeps the raw bytes as `liste.defekt.json` and logs it before anything is written.
     pub broken: Option<(usize, String)>,
 }
 
@@ -41,11 +42,40 @@ pub fn load_list(bytes: Option<&[u8]>) -> LoadedList {
             items,
             broken: None,
         },
-        Err(e) => LoadedList {
-            items: Vec::new(),
-            broken: Some((bytes.len(), e.to_string())),
-        },
+        Err(e) => {
+            // Not one clean array: keep every entry that decodes on its own.
+            let items = match serde_json::from_slice::<Vec<serde_json::Value>>(bytes) {
+                Ok(entries) => entries
+                    .into_iter()
+                    .filter_map(|v| serde_json::from_value::<DownloadItem>(v).ok())
+                    .collect(),
+                Err(_) => salvage(bytes),
+            };
+            LoadedList {
+                items,
+                broken: Some((bytes.len(), e.to_string())),
+            }
+        }
     }
+}
+
+/// The file is not even a JSON array (a byte of one entry broke the syntax): decode every entry that starts with
+/// `{"id":"` on its own, ignoring what follows it, so one damaged entry costs only itself.
+fn salvage(bytes: &[u8]) -> Vec<DownloadItem> {
+    const START: &[u8] = br#"{"id":""#;
+    let mut items = Vec::new();
+    let mut from = 0;
+    while let Some(found) = bytes[from..].windows(START.len()).position(|w| w == START) {
+        let at = from + found;
+        if let Some(Ok(item)) = serde_json::Deserializer::from_slice(&bytes[at..])
+            .into_iter::<DownloadItem>()
+            .next()
+        {
+            items.push(item);
+        }
+        from = at + START.len();
+    }
+    items
 }
 
 /// `allWrite`: the existing list without `account`'s entries, then the account's own entries.

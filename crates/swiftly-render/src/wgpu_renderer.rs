@@ -257,6 +257,21 @@ pub struct WgpuRenderer {
     video: Option<crate::video_layer::VideoLayer>,
 }
 
+static UPLOAD_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static UPLOAD_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static UPLOAD_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the atlas pages have sent to the GPU since the start: `(uploads, bytes, milliseconds spent in the queue call)`.
+/// Never reset; the frame trace of the app takes the difference between two frames.
+pub fn upload_totals() -> (u64, u64, f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        UPLOAD_COUNT.load(Relaxed),
+        UPLOAD_BYTES.load(Relaxed),
+        UPLOAD_US.load(Relaxed) as f64 / 1000.0,
+    )
+}
+
 impl WgpuRenderer {
     /// A renderer for targets of `format` (`Rgba8Unorm` for readback, `Bgra8Unorm` or `Rgba8Unorm` for windows).
     pub fn new(ctx: &GpuContext, format: wgpu::TextureFormat) -> Result<WgpuRenderer, RenderError> {
@@ -434,7 +449,7 @@ impl WgpuRenderer {
     /// rectangle only.
     fn sync_page(ctx: &GpuContext, slot: &mut Option<PageTexture>, page: &dyn Atlas, label: &str) {
         let (size, format) = (page.size(), page.format());
-        let dirty = page.take_dirty();
+        let dirty = page.take_dirty_rects();
         let fresh = slot
             .as_ref()
             .is_none_or(|p| p.size != size || p.format != format);
@@ -442,49 +457,59 @@ impl WgpuRenderer {
             *slot = Some(make_page(ctx.device(), size, format, label));
         }
         let Some(tex) = slot.as_ref() else { return };
-        let region = if fresh {
-            Some(crate::atlas::DirtyRect {
+        let regions = if fresh {
+            vec![crate::atlas::DirtyRect {
                 x: 0,
                 y: 0,
                 w: size.0,
                 h: size.1,
-            })
+            }]
         } else {
             dirty
         };
-        let Some(r) =
-            region.filter(|r| r.w > 0 && r.h > 0 && r.x + r.w <= size.0 && r.y + r.h <= size.1)
-        else {
-            return;
-        };
         let bpt = format.bytes_per_texel() as u32;
-        let offset = (u64::from(r.y) * u64::from(size.0) + u64::from(r.x)) * u64::from(bpt);
-        let Some(data) = page.pixels().get(offset as usize..) else {
-            return;
-        };
-        ctx.queue().write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: r.x,
-                    y: r.y,
-                    z: 0,
+        for r in regions {
+            if r.w == 0 || r.h == 0 || r.x + r.w > size.0 || r.y + r.h > size.1 {
+                continue;
+            }
+            let offset = (u64::from(r.y) * u64::from(size.0) + u64::from(r.x)) * u64::from(bpt);
+            let Some(data) = page.pixels().get(offset as usize..) else {
+                continue;
+            };
+            let began = std::time::Instant::now();
+            UPLOAD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            UPLOAD_BYTES.fetch_add(
+                u64::from(r.w) * u64::from(r.h) * u64::from(bpt),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            ctx.queue().write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: r.x,
+                        y: r.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.0 * bpt),
-                rows_per_image: Some(r.h),
-            },
-            wgpu::Extent3d {
-                width: r.w,
-                height: r.h,
-                depth_or_array_layers: 1,
-            },
-        );
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size.0 * bpt),
+                    rows_per_image: Some(r.h),
+                },
+                wgpu::Extent3d {
+                    width: r.w,
+                    height: r.h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            UPLOAD_US.fetch_add(
+                began.elapsed().as_micros() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
     }
 
     /// Records and submits one draw of `list` into `target` (a view of `size` pixels, cleared to `clear`) without

@@ -73,9 +73,8 @@ jobs:
       - name: Projekt erzeugen
         run: xcodegen generate
 
-      # **A full build is not possible here.** Linking needs
-      # `Vendor/VLCKit.xcframework` - 2.7 GB, not in the repo, and fetching
-      # it on every run costs more than it gains.
+      # **A full build is not run here.** It needs the Rust core for every slice
+      # and takes much longer than this check is worth.
       #
       # What is still checked is exactly the class of error that breaks an
       # unrelated target "for no reason": whether `project.yml` still

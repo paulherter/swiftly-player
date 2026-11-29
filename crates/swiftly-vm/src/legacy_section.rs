@@ -31,7 +31,7 @@ use swiftly_rules::natural_order::NaturalCollator;
 use crate::account::AccountRef;
 use crate::home::{Source, build_source};
 use crate::host::{Host, age};
-use crate::legacy_library::{LegacyGridTile, grid_tile_sorted};
+use crate::legacy_library::{LegacyGridTile, grid_tile_sorted, keyed, unique_keys};
 use crate::tile::Words;
 
 #[derive(Serialize)]
@@ -97,6 +97,8 @@ struct Offering {
 #[derive(Serialize)]
 struct CardEntry {
     id: String,
+    #[serde(rename = "row_key")]
+    row_key: String,
     name: String,
     #[serde(rename = "plakat", skip_serializing_if = "Option::is_none")]
     poster: Option<String>,
@@ -143,6 +145,8 @@ struct State {
     natural: Option<(String, Vec<Item>)>,
     /// The entries of the playlist started last (`playlistStart`), for the player's "next episode" run.
     run: Vec<Item>,
+    /// The libraries that are switched off (`bibliothekenAus`): they leave the title menu and the pages behind it.
+    off: Vec<String>,
 }
 
 /// The library section state of one account.
@@ -317,6 +321,18 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         Ok(list)
     }
 
+    /// The libraries that are switched off; the next menu and page ask only the others.
+    pub fn set_libraries_off(&self, off: Vec<String>) {
+        self.locked(|s| s.off = off);
+    }
+
+    /// The views without the libraries that are off ([`swiftly_library::LibraryScope`]).
+    async fn scoped_views(&self) -> Result<Vec<Item>, ErrorKind> {
+        let views = self.view_list().await?;
+        let off = self.locked(|s| s.off.clone());
+        Ok(swiftly_library::LibraryScope::visible_views(&views, &off))
+    }
+
     /// The account's short-term memory of what it offers ([`crate::offered`]).
     fn whose(&self) -> crate::offered::Whose {
         crate::offered::Whose::new(&self.key, &self.host)
@@ -485,7 +501,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     }
 
     pub async fn section_offering(&self, art: &str, remembered: &str) -> Result<String, ErrorKind> {
-        let views = self.view_list().await?;
+        let views = self.scoped_views().await?;
         let a = self.offering(art, &views);
         let first = a.first_library();
         let entries = a
@@ -524,7 +540,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         art: &str,
         choice: &str,
     ) -> Result<Option<ShelfSource>, ErrorKind> {
-        let views = self.view_list().await?;
+        let views = self.scoped_views().await?;
         let offering = self.offering(art, &views);
         let art_opt = Some(art);
         let source: Option<ShelfSource> = match SectionSelection::from_remember_value(Some(choice))
@@ -765,7 +781,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         if !source.is_filtering() && !narrowed {
             let answer = page(since, count).await?;
             return json(&SectionPage {
-                title: answer.items.iter().map(|i| self.tile(i, s)).collect(),
+                title: keyed(answer.items.iter().map(|i| self.tile(i, s)).collect()),
                 total: answer.total_record_count,
                 filtered: false,
                 even_more: false,
@@ -835,7 +851,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
             })
         });
         json(&SectionPage {
-            title: new.iter().map(|i| self.tile(i, s)).collect(),
+            title: keyed(new.iter().map(|i| self.tile(i, s)).collect()),
             total,
             filtered: true,
             even_more: ListRules::still_more_present(offset, raw),
@@ -844,10 +860,13 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     }
 
     fn cards(&self, entries: Vec<(&Item, usize)>) -> Vec<CardEntry> {
+        let keys = unique_keys(entries.iter().map(|(i, _)| i.id.clone()).collect());
         entries
             .into_iter()
-            .map(|(item, count)| CardEntry {
+            .zip(keys)
+            .map(|((item, count), row_key)| CardEntry {
                 id: item.id.clone(),
+                row_key,
                 name: item.name.clone(),
                 poster: ImageSelection::portrait(item, &self.addresses, 480).map(|u| u.to_string()),
                 count,
@@ -885,7 +904,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     pub async fn playlist_page(&self, id: &str, art: &str) -> Result<String, ErrorKind> {
         let shown = Self::playlist_shown(&self.playlist_entries(id).await?, art);
         json(&Page {
-            title: shown.iter().map(|i| self.tile(i, Sorting::Name)).collect(),
+            title: keyed(shown.iter().map(|i| self.tile(i, Sorting::Name)).collect()),
             total: i64::try_from(shown.len()).unwrap_or(0),
             letters: None,
         })
@@ -970,11 +989,13 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
                 )
                 .await?;
             return json(&Page {
-                title: answer
-                    .items
-                    .iter()
-                    .map(|i| self.tile(i, Sorting::Name))
-                    .collect(),
+                title: keyed(
+                    answer
+                        .items
+                        .iter()
+                        .map(|i| self.tile(i, Sorting::Name))
+                        .collect(),
+                ),
                 total: answer.total_record_count,
                 letters: (since == 0).then(|| Self::letters(&list, Sorting::Name)),
             });
@@ -999,7 +1020,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
             None
         };
         json(&Page {
-            title: answer.items.iter().map(|i| self.tile(i, s)).collect(),
+            title: keyed(answer.items.iter().map(|i| self.tile(i, s)).collect()),
             total: answer.total_record_count,
             letters,
         })
@@ -1030,7 +1051,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
                     id: collection.id().to_owned(),
                     name: collection.item.name.clone(),
                     art: art.to_owned(),
-                    title: other.iter().map(|i| self.tile(i, Sorting::Name)).collect(),
+                    title: keyed(other.iter().map(|i| self.tile(i, Sorting::Name)).collect()),
                 });
             }
         }

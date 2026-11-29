@@ -19,6 +19,7 @@ swiftly-settings = { path = "../../swiftly-settings" }
 swiftly-downloads = { path = "../../swiftly-downloads" }
 swiftly-images = { path = "../../swiftly-images" }
 swiftly-jellyfin = { path = "../../swiftly-jellyfin", default-features = false }
+swiftly-accounts = { path = "../../swiftly-accounts" }
 
 # Excluded from the workspace on purpose (needs nightly + cargo-fuzz).
 [workspace]
@@ -74,5 +75,23 @@ doc = false
 [[bin]]
 name = "image_url"
 path = "fuzz_targets/image_url.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "downloads_list_load"
+path = "fuzz_targets/downloads_list_load.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "account_bundle_load"
+path = "fuzz_targets/account_bundle_load.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "subtitle_decode"
+path = "fuzz_targets/subtitle_decode.rs"
 test = false
 doc = false

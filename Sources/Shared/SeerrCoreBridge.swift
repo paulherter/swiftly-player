@@ -157,12 +157,31 @@ enum SeerrCore {
 }
 
 
-/// The Jellyfin account's password for the automatic Seerr sign-in, read from the Keychain only when a
-/// sign-in is needed. Kept per server next to the Seerr entry; never logged.
+/// The Jellyfin account's password for the automatic Seerr sign-in, in the Keychain (this device only). One slot per
+/// server and user (`seerrPasswordSlot`, the core's name). Written at the media server sign-in, read only when a Seerr
+/// sign-in is needed, deleted at sign-out; never in settings, the settings sync or a log.
 final class KeychainSeerrPassword: SwiftlyCore.SeerrPasswordSource, @unchecked Sendable {
     private let key: String
     init(key: String) { self.key = key }
+    convenience init(server: String, user: String) {
+        self.init(key: SwiftlyCore.seerrPasswordSlot(server: server, user: user))
+    }
+    /// The slot an earlier version used (one per server, shared by every profile).
+    static func legacySlot(server: String) -> String { SwiftlyCore.seerrLegacyPasswordSlot(server: server) }
     func password() -> String? {
         Keychain.load(key: key).flatMap { String(data: $0, encoding: .utf8) }
     }
+    func remember(password: String) {
+        try? Keychain.save(Data(password.utf8), key: key)
+    }
+    func forget() {
+        Keychain.delete(key: key)
+    }
+}
+
+/// The names of one account's Seerr session in the Keychain and the settings, as the core gives them: per server AND user,
+/// so a profile never reads another profile's cookie.
+enum SeerrSlots {
+    static func session(server: String, user: String) -> String { SwiftlyCore.seerrSessionSlot(server: server, user: user) }
+    static func time(server: String, user: String) -> String { SwiftlyCore.seerrSessionTimeSlot(server: server, user: user) }
 }

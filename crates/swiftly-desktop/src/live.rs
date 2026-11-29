@@ -67,6 +67,26 @@ pub struct Core {
     pub kv: Arc<dyn KeyValue>,
     device_id: String,
     host: Host,
+    /// Set when the server refused the active account's token and the account was dropped; the shell takes it once.
+    pub(crate) revoked: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Drops the active account when `token` is its token (the core rule `sign_out_revoked`: nobody else is touched).
+/// `true` when an account was dropped.
+fn revoke_active_by_token(secrets: &dyn SecretStore, token: &str) -> bool {
+    let mut all = load_bundles(secrets);
+    let Some(account) = all.active().map(|b| b.active()) else {
+        return false;
+    };
+    if account.session.access_token != token {
+        return false;
+    }
+    let key = account.account_key();
+    if swiftly_accounts::sign_out_revoked(&mut all, &key).is_none() {
+        return false;
+    }
+    save_bundles(secrets, &all);
+    true
 }
 
 /// The TLS cases read from the settings file (`tls.ca` path to a PEM/DER file, `tls.acceptSelfSigned`, `net.proxy`)
@@ -180,7 +200,7 @@ impl Core {
         if mock_is_none {
             apply_tile_image_sizes();
         }
-        let net = Arc::new(match (mock, crate::net::host_http()) {
+        let net0 = match (mock, crate::net::host_http()) {
             (Some(m), _) => AppTransport::Mock(m),
             (None, Some(h)) => AppTransport::Host(h, rt.handle().clone()),
             (None, None) => {
@@ -189,7 +209,7 @@ impl Core {
                         .map_err(|e| format!("network: {e:?}"))?;
                 AppTransport::Real(real, rt.handle().clone())
             }
-        });
+        };
         if let Some(Value::Str(table)) = settings.get("net.ownHeaders") {
             OwnHeaders::load(Some(&table));
         }
@@ -227,8 +247,24 @@ impl Core {
                 None
             },
         };
+        // A 401 on the active account's token anywhere (a page, playback, a download) ends in the one revoked state.
+        let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let net = {
+            let secrets: Arc<dyn SecretStore> =
+                Arc::<crate::store::PlatformSecrets>::clone(&secrets);
+            let flag = Arc::clone(&revoked);
+            Arc::new(AppTransport::Watched(
+                Box::new(net0),
+                Arc::new(move |token: &str| {
+                    if revoke_active_by_token(&*secrets, token) {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }),
+            ))
+        };
         Ok(Core {
             rt: Some(rt),
+            revoked,
             net,
             secrets,
             settings,
@@ -284,7 +320,10 @@ impl Core {
 
     /// The scripted transport of the tests is in use: nothing here talks to a real server.
     pub fn is_scripted(&self) -> bool {
-        matches!(*self.net, AppTransport::Mock(_))
+        match &*self.net {
+            AppTransport::Watched(inner, _) => matches!(**inner, AppTransport::Mock(_)),
+            other => matches!(other, AppTransport::Mock(_)),
+        }
     }
 
     /// The display name of the signed-in user, as the server names it (excluded from "mit A und B").
@@ -311,6 +350,10 @@ impl Core {
 
     /// Forgets all accounts (sign out).
     pub fn sign_out(&self) {
+        crate::live_downloads::retire_shared(None);
+        for e in self.accounts_list() {
+            self.seerr_password_forget(&e.server, &e.name);
+        }
         save_bundles(
             &*self.secrets,
             &ServerBundles::new(Vec::new(), ServerKind::Jellyfin),
@@ -372,6 +415,8 @@ struct Flow {
     /// The picture addresses of the Emby users the last list held (`emby_user_pictures`).
     user_pictures: Vec<Option<String>>,
     plex: SharedPlex,
+    /// The open `InsecureServer` question and the http address it is about.
+    insecure: Option<(swiftly_vm::InsecurePrompt, String, String)>,
 }
 
 struct Backend {
@@ -444,6 +489,14 @@ impl Backend {
 
 /// Registers the typed headers for `address` (the transport adds them to every request to that server) and keeps the
 /// table in the settings file.
+/// The stored answers to "connect over http anyway?" (`unsichereServer`, per server, on this device).
+fn insecure_store(settings: &JsonFileStore) -> String {
+    match settings.get(swiftly_settings::keys::UNSICHERE_SERVER.name) {
+        Some(Value::Str(s)) => s,
+        _ => String::new(),
+    }
+}
+
 fn put_headers(core: &Core, headers: &[OwnHeader], address: &str) {
     if let Ok(url) = swiftly_net::Url::parse(address) {
         OwnHeaders::set_down(headers, &url);
@@ -454,6 +507,38 @@ fn put_headers(core: &Core, headers: &[OwnHeader], address: &str) {
 }
 
 impl SignInBackend for Backend {
+    fn take_insecure(&self) -> Option<swiftly_vm::InsecurePrompt> {
+        self.state
+            .lock()
+            .ok()?
+            .insecure
+            .as_ref()
+            .map(|(p, _, _)| p.clone())
+    }
+    fn insecure_answer(&self, typed: &str, allow: bool) -> Pending<Result<String, String>> {
+        let pending = self.state.lock().ok().and_then(|mut s| s.insecure.take());
+        if let Some((_, url, first_reason)) = pending {
+            let raw = swiftly_vm::choice_put(
+                &insecure_store(&self.core.settings),
+                &url,
+                if allow {
+                    swiftly_net::InsecureChoice::Allow
+                } else {
+                    swiftly_net::InsecureChoice::Decline
+                },
+            );
+            let _ = self.core.settings.set(
+                swiftly_settings::keys::UNSICHERE_SERVER.name,
+                Value::Str(raw),
+            );
+            // Cancel: back to the address with the first reason; a check again would only ask again.
+            if !allow {
+                return self.spawn(async move { Err(first_reason) });
+            }
+        }
+        // Allow: the same check again, now over http.
+        self.connect(typed)
+    }
     fn connect(&self, typed: &str) -> Pending<Result<String, String>> {
         let core = Arc::clone(&self.core);
         let state = Arc::clone(&self.state);
@@ -477,7 +562,7 @@ impl SignInBackend for Backend {
             }
             let cleaned = OwnHeaders::cleaned(&headers);
             let mut shown: Option<String> = None;
-            for address in candidates {
+            for (index, address) in candidates.iter().cloned().enumerate() {
                 let url = swiftly_net::Url::parse(&address).ok();
                 let before = url.as_ref().map(OwnHeaders::registered);
                 if !cleaned.is_empty() {
@@ -505,7 +590,32 @@ impl SignInBackend for Backend {
                                 .set("net.ownHeaders", Value::Str(OwnHeaders::store()));
                         }
                         shown.get_or_insert_with(|| connection_say(&e, &address));
-                        if !e.fallback_pays_off() {
+                        // u7-9: http only on the local network or after the stored answer; a public host
+                        // that never answered asks first (nothing goes over http before the answer).
+                        let next = candidates.get(index + 1);
+                        let next_host = next
+                            .and_then(|n| swiftly_vm::insecure_host(n))
+                            .unwrap_or_default();
+                        let stored = next.and_then(|n| {
+                            swiftly_vm::choice_get(&insecure_store(&core.settings), n)
+                        });
+                        let decision = swiftly_net::scheme_fallback(&e, &next_host, stored);
+                        if decision == swiftly_net::SchemeFallback::AskInsecure
+                            && let Some(n) = next
+                        {
+                            let prompt = swiftly_vm::insecure_prompt_text(
+                                &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
+                                &next_host,
+                            );
+                            if let Ok(mut s) = state.lock() {
+                                s.insecure =
+                                    Some((prompt, n.clone(), shown.clone().unwrap_or_default()));
+                            }
+                            return Err(shown.unwrap_or_default());
+                        }
+                        let go_on = !next_host.is_empty()
+                            && decision == swiftly_net::SchemeFallback::TryHttp;
+                        if !go_on {
                             break;
                         }
                     }
@@ -526,6 +636,9 @@ impl SignInBackend for Backend {
                 .await
                 .map_err(|e| say(&e))?;
             let name = session.user_name.clone();
+            if kind != ServerKind::Plex {
+                core.seerr_password_remember(&session.server_url, &name, &password);
+            }
             core.store_session(session);
             Ok(name)
         })
@@ -780,6 +893,28 @@ thread_local! {
 /// The wiring of the real app on this thread, `None` in the demo.
 pub fn current() -> Option<Rc<Wiring>> {
     CURRENT.with(|c| c.borrow().clone())
+}
+
+/// The saved bool setting `key` of the real app; `default` in the demo (no wiring).
+fn flag(key: &swiftly_settings::Key<bool>) -> bool {
+    current().is_none_or(|w| {
+        swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(std::sync::Arc::<
+            swiftly_settings::JsonFileStore,
+        >::clone(
+            &w.core.settings
+        )))
+        .get(key)
+    })
+}
+
+/// Settings > Aussehen > "Fortschritt auf Kacheln" (`fortschritt`): whether posters and stills draw their progress bar.
+pub fn progress_on_tiles() -> bool {
+    flag(&swiftly_settings::keys::FORTSCHRITT)
+}
+
+/// Settings > Aussehen > "Alphabetische Suche in Listen" (`alphabetAn`): whether the library lists show the letter strip.
+pub fn alphabet_shown() -> bool {
+    flag(&swiftly_settings::keys::ALPHABET_AN)
 }
 
 /// Makes `w` the wiring of this thread (`None`: back to the demo).

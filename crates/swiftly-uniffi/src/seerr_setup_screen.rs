@@ -103,7 +103,9 @@ impl SeerrSetupScreen {
     ) -> Result<(), CoreError> {
         let config = config.and_then(|c| SeerrServerConfig::from_json(c.as_bytes()));
         let stored = stored.map(|c| SeerrAccess::new(&c.address, &c.cookie, &c.headers));
-        self.vm
+        let store = secret.clone();
+        let refused = self
+            .vm
             .start(is_admin, config, stored, move || {
                 if let (Some(user), Some(secret)) = (user, secret)
                     && let Some(password) = secret.password()
@@ -113,6 +115,10 @@ impl SeerrSetupScreen {
                 plex_token.map(|token| SignInKind::Plex { token })
             })
             .await;
+        // Seerr refused the stored password: delete it; the form shows and the next typed one is remembered.
+        if refused && let Some(store) = store {
+            store.forget();
+        }
         Ok(())
     }
 

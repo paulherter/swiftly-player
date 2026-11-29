@@ -66,3 +66,31 @@ fn key_values_and_blobs_persist() {
     assert_eq!(blobs.read("a|b"), None);
     let _ = std::fs::remove_dir_all(d);
 }
+
+#[test]
+fn seerr_password_lives_in_the_secret_store_per_user_and_is_forgotten() {
+    let d = dir("seerrpw");
+    swiftly_desktop::store::set_config_dir_override(&d);
+    let core = swiftly_desktop::live::Core::open().expect("core");
+    core.seerr_password_remember("https://JF.test/", "Jane", "pw-jane");
+    core.seerr_password_remember("https://jf.test", "joe", "pw-joe");
+    // Same server (case and slash do not matter), user names are not case sensitive, profiles stay apart.
+    assert_eq!(
+        core.seerr_password("https://jf.test", "jane").as_deref(),
+        Some("pw-jane")
+    );
+    assert_eq!(
+        core.seerr_password("https://jf.test", "joe").as_deref(),
+        Some("pw-joe")
+    );
+    // It sits in the secret store and in no settings file.
+    let settings = std::fs::read_to_string(d.join("settings.json")).unwrap_or_default();
+    assert!(!settings.contains("pw-jane") && !settings.contains("pw-joe"));
+    core.seerr_password_forget("https://jf.test", "Jane");
+    assert_eq!(core.seerr_password("https://jf.test", "jane"), None);
+    assert_eq!(
+        core.seerr_password("https://jf.test", "joe").as_deref(),
+        Some("pw-joe")
+    );
+    let _ = std::fs::remove_dir_all(d);
+}

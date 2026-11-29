@@ -84,7 +84,7 @@ fn check(name: &str, img: &RgbaImage) {
     let path = common::manifest_dir()
         .join("../swiftly-ui/tests/golden")
         .join(format!("{name}.png"));
-    if std::env::var_os("UPDATE_GOLDENS").is_some() || !path.exists() {
+    if swiftly_test_support::golden_write(&path) {
         img.write_png(&path)
             .unwrap_or_else(|e| panic!("golden {name}: {e}"));
         println!("golden {name}: written");
@@ -139,8 +139,7 @@ fn player_controls_over_video_goldens() {
 #[test]
 fn gpu_layer_matches_software() {
     let Ok(ctx) = GpuContext::headless() else {
-        eprintln!("no wgpu adapter: skipped");
-        return;
+        swiftly_test_support::skip!("no wgpu adapter: skipped");
     };
     let f = Form {
         name: "hd",

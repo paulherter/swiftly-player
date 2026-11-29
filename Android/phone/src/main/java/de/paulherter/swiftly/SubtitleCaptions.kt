@@ -1,5 +1,7 @@
 package de.paulherter.swiftly
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.platform.testTag
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,6 +30,13 @@ import org.json.JSONObject
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /**
@@ -69,9 +78,32 @@ class CaptionLayer @JvmOverloads constructor(context: Context, attrs: AttributeS
 
     private var raised = false
 
+    /**
+     * **Clearance above the controls** (px from the bottom edge), animated: while the controls show, the captions stand at least this far
+     * up (`swiftly_rules::subtitle_lift`, the rule Apple's overlay uses too); the larger of this and the look's margin wins.
+     */
+    private var clearance = 0f
+    private var clearanceMove: android.animation.ValueAnimator? = null
+
+    fun clearanceSet(px: Float, animated: Boolean = true) {
+        clearanceMove?.cancel()
+        if (!animated || abs(px - clearance) < 0.5f || !isAttachedToWindow) { clearance = px; clearanceApply(); return }
+        clearanceMove = android.animation.ValueAnimator.ofFloat(clearance, px).apply {
+            duration = 250
+            interpolator = android.view.animation.DecelerateInterpolator(1.5f)
+            addUpdateListener { clearance = it.animatedValue as Float; clearanceApply() }
+            start()
+        }
+    }
+
+    private fun clearanceApply() {
+        text.clearancePx = clearance
+        bitmapMarginApply()
+    }
+
     /** Picture cues (PGS) that carry no position of their own sit at the same margin as the text. */
     private fun bitmapMarginApply() {
-        if (height > 0) bitmaps.setBottomPaddingFraction(SubtitleMargin.px(height, resources.displayMetrics.density, raised) / height)
+        if (height > 0) bitmaps.setBottomPaddingFraction(maxOf(SubtitleMargin.px(height, resources.displayMetrics.density, raised), clearance) / height)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -159,6 +191,10 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var keepFileStyle = true
     private var raised = false
 
+    /** The captions stand at least this far (px) from the bottom: the clearance above the controls ([CaptionLayer.clearanceSet]). */
+    var clearancePx = 0f
+        set(v) { if (field != v) { field = v; invalidate() } }
+
     private val typeface: Typeface by lazy { inter(context) }
 
     fun setCues(c: List<CharSequence>) {
@@ -184,7 +220,7 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
     private fun paint(canvas: Canvas, w: Int, h: Int) {
         if (cues.isEmpty() || w < 2 || h < 2) return
         val size = h * fraction
-        var bottom = h - SubtitleMargin.px(h, resources.displayMetrics.density, raised)
+        var bottom = h - maxOf(SubtitleMargin.px(h, resources.displayMetrics.density, raised), clearancePx)
         for (cue in cues.asReversed()) {
             val layouts = layoutsFor(cue, size, (w * 0.9f).roundToInt())
             val height = layouts.fill.height.toFloat()
@@ -297,3 +333,43 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
 /** The player follows the stored look: a change (settings page, sync from another device) applies at once. */
 fun PlayerEngine.followLook(settings: Settings, scope: kotlinx.coroutines.CoroutineScope): kotlinx.coroutines.Job =
     scope.launch { androidx.compose.runtime.snapshotFlow { settings.subtitleLook }.collect { lookSet(it) } }
+
+/** Where the bottom controls start, measured in the window (`top` from the window's top edge); `top < 0` until the first measure. */
+class ControlsTop {
+    var top by androidx.compose.runtime.mutableFloatStateOf(-1f)
+    var rootHeight by androidx.compose.runtime.mutableFloatStateOf(0f)
+}
+
+/** Put on the bottom controls (the seek bar): reports their top edge into [into]. */
+fun androidx.compose.ui.Modifier.measureControlsTop(into: ControlsTop): androidx.compose.ui.Modifier =
+    this.onGloballyPositioned { c ->
+        into.top = c.positionInRoot().y
+        into.rootHeight = c.findRootCoordinates().size.height.toFloat()
+    }
+
+/**
+ * **The subtitles stand above the seek bar while the controls show**, and settle back when they fade: the clearance is the core's rule
+ * (`KernRules.subtitleClearance`), the move runs in the layer (phone and TV alike). 8 dp stay between the lowest line and the bar.
+ */
+@androidx.compose.runtime.Composable
+fun SubtitleClearanceEffect(engine: PlayerEngine, controlsUp: Boolean, measured: ControlsTop) {
+    val spacing = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
+    androidx.compose.runtime.LaunchedEffect(controlsUp, measured.top, measured.rootHeight) {
+        val px = if (controlsUp && measured.top >= 0f && measured.rootHeight > 0f) KernRules.subtitleClearance(measured.rootHeight, measured.top, spacing) else 0f
+        engine.captionClearanceSet(px)
+    }
+}
+
+/**
+ * The host of the captions in the player's Compose stack (r12-r8): placed after the controls' veil and before the control buttons, so the
+ * captions stand above the scrim (full brightness) and below the buttons, as `SubtitleOverlay` does on Apple. It takes no touches.
+ */
+@androidx.compose.runtime.Composable
+fun CaptionHost(player: PlayerEngine, area: Array<android.widget.FrameLayout?>) {
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { ctx -> android.widget.FrameLayout(ctx).also { area[0] = it; player.attachCaptions(it) } },
+        modifier = androidx.compose.ui.Modifier.fillMaxSize().testTag(CAPTION_HOST_TAG))
+}
+
+/** The semantics tag the z-order test finds the host by. */
+const val CAPTION_HOST_TAG = "caption-host"

@@ -7,6 +7,11 @@ pub trait Localizer {
     /// Translate `key`, substituting each `%lld` with the next entry of `args`.
     fn text(&self, key: &str, args: &[i64]) -> String;
 
+    /// The decimal mark of the interface language ("," unless the language writes a dot).
+    fn decimal_mark(&self) -> &'static str {
+        ","
+    }
+
     /// Name of a track language in the interface language
     /// (`TrackLabel.language`, JellyfinKit/TrackLabel.swift:61), `None` if
     /// there is no language.

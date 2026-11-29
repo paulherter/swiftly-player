@@ -40,7 +40,16 @@ pub mod url_error {
     pub const CLIENT_CERTIFICATE_REJECTED: i32 = -1205;
     /// `.clientCertificateRequired`
     pub const CLIENT_CERTIFICATE_REQUIRED: i32 = -1206;
+    /// Not an `NSURLErrorDomain` code: the https attempt reached a port whose peer does not speak
+    /// TLS at all (plain http). Same meaning as a refused connection for the scheme fallback: nothing
+    /// answers https there. Only [`ErrorKind::from_tls_failure`](super::ErrorKind::from_tls_failure) makes it.
+    pub const NO_TLS_LISTENER: i32 = -2200;
 }
+
+/// `errSSL…` codes (Security framework) that say "the peer did not speak TLS": `errSSLProtocol`,
+/// `errSSLClosedAbort`, `errSSLClosedNoNotify`, `errSSLRecordOverflow`. The Apple shell appends
+/// the underlying code to the text as `(errSSL -9800)`, see [`peer_is_not_tls`].
+pub const NOT_TLS_ERRSSL_CODES: [i32; 4] = [-9800, -9806, -9816, -9847];
 
 /// What made the server's certificate fail (JellyfinClient.swift:11-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,24 +182,108 @@ impl ErrorKind {
     }
 
     /// Does a second try on the other scheme (http/https) make sense after this failure?
-    /// (`AddressCheck.fallbackPaysOff`, AddressCheck.swift)
+    /// This is the ONE place that decides; every sign-in path (Apple/Android `LegacyLogin`,
+    /// desktop `Backend::connect`, `LoginVm`, Emby) asks it.
     ///
-    /// No when the name does not resolve, the time ran out, the user cancelled or there is
-    /// no network at all; yes for everything else (refused connection, certificate, ...).
+    /// Only when nothing listens at that scheme and port (the connection was refused). Never
+    /// after a certificate or TLS failure: that would send the sign-in over plain http to a
+    /// server (or an attacker) that just failed to prove who it is. A timeout, a missing
+    /// name, a lost network, a cancel or any answer from the server does not pay off either.
     pub fn fallback_pays_off(&self) -> bool {
-        match self {
-            Self::Cancelled => false,
-            Self::Network { code } => !matches!(
-                *code,
-                url_error::CANNOT_FIND_HOST
-                    | url_error::DNS_LOOKUP_FAILED
-                    | url_error::TIMED_OUT
-                    | url_error::CANCELLED
-                    | url_error::NOT_CONNECTED_TO_INTERNET
-            ),
-            _ => true,
-        }
+        matches!(
+            self,
+            Self::Network { code }
+                if *code == url_error::CANNOT_CONNECT_TO_HOST || *code == url_error::NO_TLS_LISTENER
+        )
     }
+
+    /// The ONE place that sorts a failed TLS handshake from any transport (rustls, URLSession,
+    /// Android `SSLException`): the peer is not speaking TLS at all (a plain-http port answered or
+    /// hung up on the ClientHello) is "no TLS listener", [`url_error::NO_TLS_LISTENER`]; everything
+    /// else stays a certificate failure with its reason. A real certificate problem (untrusted,
+    /// expired, wrong name) is never turned into a listener problem.
+    pub fn from_tls_failure(code: i32, text: &str) -> Self {
+        if peer_is_not_tls(code, text) {
+            return Self::Network {
+                code: url_error::NO_TLS_LISTENER,
+            };
+        }
+        Self::Certificate(certificate_reason(code, text).unwrap_or(CertificateReason::Otherwise))
+    }
+}
+
+/// Is this TLS failure "the peer is not speaking TLS" (see [`ErrorKind::from_tls_failure`])?
+///
+/// A named certificate cause (code -1201..-1204 or one of the certificate words) always wins. Then
+/// the text decides: rustls ("received corrupt message of type InvalidContentType", handshake EOF),
+/// OpenSSL/BoringSSL/Conscrypt ("wrong version number", "packet length too long", "http request"),
+/// the JDK ("Unable to parse TLS packet header", "Connection closed by peer"), and Apple's
+/// `(errSSL -9800)` marker. A TLS alert from a real TLS server ("received fatal alert") is not it.
+pub fn peer_is_not_tls(code: i32, text: &str) -> bool {
+    if matches!(
+        code,
+        url_error::CERTIFICATE_BAD_DATE
+            | url_error::CERTIFICATE_UNTRUSTED
+            | url_error::CERTIFICATE_UNKNOWN_ROOT
+            | url_error::CERTIFICATE_NOT_YET_VALID
+            | url_error::CLIENT_CERTIFICATE_REJECTED
+            | url_error::CLIENT_CERTIFICATE_REQUIRED
+    ) {
+        return false;
+    }
+    let k = text.to_lowercase();
+    let names_certificate = [
+        "invalid peer certificate",
+        "certificate verif",
+        "invalid certificate",
+        "certificate has expired",
+        "not yet valid",
+        "unknownissuer",
+        "unknown issuer",
+        "self signed",
+        "self-signed",
+        "trust anchor",
+        "notvalidforname",
+        "subject name",
+        "hostname",
+        "certpathvalidator",
+        "certificateexpired",
+        "received fatal alert",
+    ]
+    .iter()
+    .any(|w| k.contains(w));
+    if names_certificate {
+        return false;
+    }
+    if NOT_TLS_ERRSSL_CODES
+        .iter()
+        .any(|c| k.contains(&format!("errssl {c}")))
+    {
+        return true;
+    }
+    [
+        "invalidcontenttype",
+        "received corrupt message",
+        "wrong version number",
+        "wrong_version_number",
+        "packet length too long",
+        "packet_length_too_long",
+        "http request",
+        "http_request",
+        "unable to parse tls packet header",
+        "connection closed by peer",
+        "close_notify",
+        "handshake eof",
+        "eof during handshake",
+        "unexpected eof",
+        "unexpected end of stream",
+        "record overflow",
+        "rx_record_too_long",
+        "record too long",
+        "first record does not look like a tls handshake",
+    ]
+    .iter()
+    .any(|w| k.contains(w))
 }
 
 /// Sorts a TLS failure (`certificateReason(code:text:)`, ErrorText.swift).
@@ -345,11 +438,94 @@ mod tests {
     // AddressCheckTests.swift: noFallBackNameDeadlineCancel, fallBackRejectedConnection
     #[test]
     fn address_fallback_rule() {
-        for code in [-1003, -1006, -1001, -999, -1009] {
+        for code in [-1003, -1006, -1001, -999, -1009, -1005, -1200, -1202] {
             assert!(!ErrorKind::Network { code }.fallback_pays_off(), "{code}");
         }
         assert!(ErrorKind::Network { code: -1004 }.fallback_pays_off());
-        assert!(ErrorKind::Certificate(CertificateReason::NotTrusted).fallback_pays_off());
+        assert!(
+            ErrorKind::Network {
+                code: url_error::NO_TLS_LISTENER
+            }
+            .fallback_pays_off()
+        );
+        // A refused certificate never steps down to http (u7-2).
+        assert!(!ErrorKind::Certificate(CertificateReason::NotTrusted).fallback_pays_off());
         assert!(!ErrorKind::Cancelled.fallback_pays_off());
+    }
+
+    // u7-2d: a peer that does not speak TLS is a listener problem, a real certificate problem is not.
+    #[test]
+    fn plain_http_peer_is_no_tls_listener() {
+        let no_tls = ErrorKind::Network {
+            code: url_error::NO_TLS_LISTENER,
+        };
+        for (code, text) in [
+            (-1, "received corrupt message of type InvalidContentType"),
+            (-1, "SSL routines:OPENSSL_internal:WRONG_VERSION_NUMBER"),
+            (
+                -1,
+                "error:1408F10B:SSL routines:ssl3_get_record:wrong version number",
+            ),
+            (-1, "SSL_ERROR_RX_RECORD_TOO_LONG packet length too long"),
+            (
+                -1,
+                "javax.net.ssl.SSLException: Unable to parse TLS packet header",
+            ),
+            (-1, "SSLHandshakeException: Connection closed by peer"),
+            (
+                -1,
+                "peer closed connection without sending TLS close_notify",
+            ),
+            (-1200, "An SSL error has occurred (errSSL -9800)"),
+            (-1200, "Secure connection failed (errSSL -9806)"),
+            (-1200, "Secure connection failed (errSSL -9816)"),
+        ] {
+            assert_eq!(
+                ErrorKind::from_tls_failure(code, text),
+                no_tls,
+                "{code} {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_certificate_problem_stays_a_certificate_error() {
+        let cert = |r| ErrorKind::Certificate(r);
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1200, ""),
+            cert(CertificateReason::Otherwise)
+        );
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1202, "wrong version number"),
+            cert(CertificateReason::NotTrusted)
+        );
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1, "invalid peer certificate: UnknownIssuer"),
+            cert(CertificateReason::NotTrusted)
+        );
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1, "invalid peer certificate: Expired"),
+            cert(CertificateReason::Expired)
+        );
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1, "invalid peer certificate: NotValidForName"),
+            cert(CertificateReason::OtherAddress)
+        );
+        assert_eq!(
+            ErrorKind::from_tls_failure(
+                -1202,
+                "CertPathValidatorException: Trust anchor for certification path not found."
+            ),
+            cert(CertificateReason::NotTrusted)
+        );
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1200, "TLS received fatal alert: HandshakeFailure"),
+            cert(CertificateReason::Otherwise)
+        );
+        // Apple: an errSSL code for an untrusted chain is not a missing listener.
+        assert_eq!(
+            ErrorKind::from_tls_failure(-1202, "certificate is not trusted (errSSL -9807)"),
+            cert(CertificateReason::NotTrusted)
+        );
     }
 }

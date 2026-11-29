@@ -7,86 +7,16 @@ use crate::live_play::Prepared;
 use crate::login_screen::Pending;
 use std::path::Path;
 use swiftly_downloads::DownloadItem;
-use swiftly_jellyfin::{PlayMethod, ReportPlan};
-use swiftly_playback::player_state::EngineRequest;
-use swiftly_rules::buffer_level::BufferLevel;
 use swiftly_vm::{AccountRef, PlayerSpec};
 
-/// The subtitle files that were downloaded with the title (`<file>.untertitel/<index>.<ext>`), as the external tracks of
-/// the engine request: the stream entries the track list is built from and the files themselves (local paths).
-fn downloaded_subtitles(
-    item: &DownloadItem,
-    file: &Path,
-) -> (
-    Vec<swiftly_model::MediaStream>,
-    Vec<swiftly_playback::track_mapping::SubtitleFile>,
-) {
-    let folder = file.with_file_name(item.subtitle_folder_name());
-    let mut found: Vec<(i64, String, std::path::PathBuf)> = std::fs::read_dir(&folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let (index, ext) = name.split_once('.')?;
-            Some((
-                index.parse::<i64>().ok()?,
-                ext.to_ascii_lowercase(),
-                e.path(),
-            ))
-        })
-        .collect();
-    found.sort_by_key(|f| f.0);
-    let streams = swiftly_vm::subtitle_sidecar::streams(&folder);
-    let files = found
-        .into_iter()
-        .map(
-            |(index, ext, path)| swiftly_playback::track_mapping::SubtitleFile {
-                index,
-                address: path.to_string_lossy().into_owned(),
-                attribute: Some(ext),
-            },
-        )
-        .collect();
-    (streams, files)
-}
-
-/// The spec for a downloaded file; pure, so it can be tested without a server.
+/// The spec for a downloaded file: the core builds it ([`swiftly_vm::offline_player_spec`]) from the `liste.json` next to
+/// the file; the shell builds nothing of its own.
 pub fn offline_spec(item: &DownloadItem, file: &Path, since: f64) -> Result<PlayerSpec, String> {
-    let url = swiftly_images::Url::from_file_path(file)
-        .map_err(|()| swiftly_l10n::tr("Der Pfad der Datei ist nicht gültig.").to_owned())?;
-    let runtime = item.runtime_ticks.map_or(0.0, |t| t as f64 / 1e7);
-    let (streams, subtitle_files) = downloaded_subtitles(item, file);
-    Ok(PlayerSpec {
-        item_id: item.id.clone(),
-        title: item.title.clone(),
-        plan: ReportPlan {
-            play_session_id: None,
-            media_source_id: item.source.clone(),
-            method: PlayMethod::DirectPlay,
-        },
-        request: EngineRequest {
-            // Empty like the Mac's file request: a file on the device has no server description, so the engine's own
-            // audio tracks fill the list (the subtitles come from the download's `info.json`).
-            item_id: String::new(),
-            streams,
-            runtime,
-            subtitle_files,
-            url: url.to_string(),
-            headers: Vec::new(),
-            software_decode: false,
-            buffer_level: BufferLevel::Normal,
-            frame_rate_match: false,
-            external_track_id_base: 1000,
-        },
-        start_at: since,
-        audio_index: None,
-        subtitle_index: -1,
-        next: None,
-        series_id: item.series_identifier.clone(),
-        track_title: None,
-        downloaded: true,
-    })
+    let list = file
+        .parent()
+        .map(crate::live_downloads::read_list)
+        .unwrap_or_default();
+    swiftly_vm::offline_player_spec(item, &list, file, since)
 }
 
 /// Everything the player needs for the finished download `id`, from `liste.json` and the file; no network.
@@ -219,6 +149,40 @@ mod subtitle_tests {
                 ("ger".to_owned(), Some("Signs".to_owned()), Some(true))
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod next_episode_tests {
+    use super::*;
+    use swiftly_downloads::{Art, DownloadState, encode_list};
+
+    fn episode(id: &str, number: i64) -> DownloadItem {
+        let mut e = DownloadItem::new(id, "acc", Art::Episode, id, 10, 1.0);
+        e.series_identifier = Some("serie".into());
+        e.season = Some(1);
+        e.episode = Some(number);
+        e.container = Some("mkv".into());
+        e.state = DownloadState::Done;
+        e
+    }
+
+    /// u1-8d-b: the episode that plays from the device names the next downloaded episode, so the end of the file starts
+    /// it (the player only chains when `spec.next` is set). Today `offline_spec` always sets `next: None`.
+    #[test]
+    fn a_downloaded_episode_hands_over_to_the_next_downloaded_one() {
+        let dir = std::env::temp_dir().join(format!("swiftly-offline-next-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = [episode("e3", 3), episode("e1", 1), episode("e2", 2)];
+        std::fs::write(dir.join("liste.json"), encode_list(&list).unwrap()).unwrap();
+        let first = &list[1];
+        let spec = offline_spec(first, &dir.join(first.file_name()), 0.0).unwrap();
+        assert_eq!(spec.next.as_ref().map(|n| n.id.as_str()), Some("e2"));
+        let last = &list[0];
+        let spec = offline_spec(last, &dir.join(last.file_name()), 0.0).unwrap();
+        assert!(spec.next.is_none(), "nothing follows the last download");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

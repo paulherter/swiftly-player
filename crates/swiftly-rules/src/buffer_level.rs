@@ -15,6 +15,9 @@ pub enum BufferLevel {
     VeryBad,
 }
 
+/// About how long one segment of the Apple engine's window is, in seconds.
+const SEGMENT_SECONDS: i64 = 4;
+
 impl BufferLevel {
     /// `CaseIterable.allCases`, in declaration order.
     pub const ALL: [BufferLevel; 3] = [BufferLevel::Normal, BufferLevel::Bad, BufferLevel::VeryBad];
@@ -52,6 +55,24 @@ impl BufferLevel {
         }
     }
 
+    /// How many segments (about four seconds each) the Apple engine keeps ready ahead of the playhead, or `None` for
+    /// its own default (10, about 40 s). The engine fills this window from the network also while playback is paused,
+    /// so a pause on a poor connection builds the lead up to this limit. Mirrors `BufferLevel.forwardBufferSegments`
+    /// in `JellyfinKit`.
+    pub fn forward_buffer_segments(self) -> Option<i64> {
+        match self {
+            BufferLevel::Normal => None,
+            BufferLevel::Bad => Some(45),
+            BufferLevel::VeryBad => Some(90),
+        }
+    }
+
+    /// The same window in seconds (a segment is about four seconds), for engines that count time, not segments: Media3
+    /// on Android. `None` for the engine's own default.
+    pub fn forward_buffer_seconds(self) -> Option<i64> {
+        self.forward_buffer_segments().map(|n| n * SEGMENT_SECONDS)
+    }
+
     /// Rough guide for the UI: about how many seconds this is at the given bitrate;
     /// `None` without a bitrate. `Int((bytes * 8 / bps).rounded())`, half away from zero.
     pub fn approx_seconds(self, bits_per_second: i64) -> Option<i64> {
@@ -74,6 +95,19 @@ mod tests {
     fn normal_lets_vlc_in_idle() {
         assert_eq!(BufferLevel::Normal.network_lead_milliseconds(), None);
         assert_eq!(BufferLevel::Normal.prefetch_kib(), 16_384);
+    }
+
+    #[test]
+    fn engine_window_grows_with_the_level() {
+        assert_eq!(BufferLevel::Normal.forward_buffer_segments(), None);
+        assert!(BufferLevel::Bad.forward_buffer_segments().unwrap() > 10);
+        assert!(
+            BufferLevel::Bad.forward_buffer_segments()
+                < BufferLevel::VeryBad.forward_buffer_segments()
+        );
+        assert_eq!(BufferLevel::Normal.forward_buffer_seconds(), None);
+        assert_eq!(BufferLevel::Bad.forward_buffer_seconds(), Some(180));
+        assert_eq!(BufferLevel::VeryBad.forward_buffer_seconds(), Some(360));
     }
 
     // Swift: levelsGrow()

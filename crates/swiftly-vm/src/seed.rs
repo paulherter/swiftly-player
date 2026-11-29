@@ -207,6 +207,7 @@ mod tests {
     fn tile(badges: Vec<Badge>, progress: Option<f32>) -> Tile {
         Tile {
             id: "e1".into(),
+            row_key: "e1".into(),
             title: "Folge".into(),
             subtitle: None,
             progress,

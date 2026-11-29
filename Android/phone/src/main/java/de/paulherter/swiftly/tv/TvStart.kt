@@ -342,7 +342,7 @@ private fun disturbedRead(json: String): Boolean = JSONObject(json).optBoolean("
 @Composable
 fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val e = app.settings
-    val seerrFlow = remember(app) { de.paulherter.swiftly.SeerrHomeFlow(app) }
+    val seerrFlow = remember(app) { app.seerrHomeFlow() }
     var rails by remember { mutableStateOf(app.startRails) }
     var disrupted by remember { mutableStateOf(false) }
     // Why the core says the page has no answer (`homeFailure`), for "the server does not answer over rows that are already there".
@@ -366,7 +366,8 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             withContext(Dispatchers.IO) {
                 app.rk.home(e.newAccessDisconnected, e.startRails.toTypedArray(), e.startOut.toTypedArray(),
                                     app.store.rememberValue("bibliothek-movies").orEmpty(), app.store.rememberValue("bibliothek-tvshows").orEmpty(),
-                                    e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson()).await()
+                                    e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson(),
+                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong()).await()
             }
         }.onSuccess { json ->
             // A reload the core started (`followListsStale`) never takes an answer that says the server is away: the rows stay.
@@ -619,7 +620,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     Box(Modifier.fillMaxSize()) {
         when {
             disrupted && !inSwitch && !noticeOverRows -> TvDisruption(app, buttonModifier = Modifier.focusRequester(retryFocus), retrying = retryBusy || running > 0,
-                retry = retryNow)
+                cause = failure, retry = retryNow)
             allEmpty -> TvEmpty(translated("Hier ist noch nichts"), translated("Sobald auf dem Server etwas liegt, taucht es hier auf."))
             else -> {
                 Column(Modifier.fillMaxSize()) {
@@ -705,7 +706,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                     CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
                                         LazyRow(state = row, contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
                                                 horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
-                                            itemsIndexed(r.tiles, key = { _, k -> k.id }) { _, k ->
+                                            itemsIndexed(r.tiles, key = { _, k -> k.rowKey }) { _, k ->
                                                 // "Continue watching" shows the time left: "S2 · E5 · 12 min left".
                                                 TvTile(if (r.landscape) k.landscape ?: k.poster else k.poster, k.name,
                                                          (if (r.landscape) k.continueWatchingRow else null) ?: k.subline, r.landscape,

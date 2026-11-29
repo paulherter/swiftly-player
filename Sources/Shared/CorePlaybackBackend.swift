@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import JellyfinKit
+import SwiftUI
 import SwiftlyCore
 
 /// Which way a title is played. **Code and debug only, never a setting the user sees.** On the Rust beta line the
@@ -82,7 +83,8 @@ final class CorePlaybackBackend: PlaybackBackend {
             method: method, url: url.absoluteString, headers: [], streams: StartTracks.rows(source.mediaStreams ?? [], transcoded: plan.method == .transcode),
             runtime: source.runtimeSeconds ?? 0, startAt: startAt, audioIndex: audioIndex.map(Int64.init),
             subtitleIndex: Int64(subtitleIndex), next: nil, seriesId: item.seriesId, trackTitle: trackTitle,
-            downloaded: url.isFileURL, softwareDecode: plan.softwareDecoder, frameRateMatch: false, bufferLevel: .normal,
+            downloaded: url.isFileURL, softwareDecode: plan.softwareDecoder, frameRateMatch: false,
+            bufferLevel: { switch app.bufferLevel { case .normal: .normal; case .bad: .bad; case .veryBad: .veryBad } }(),
             subtitleFiles: StartTracks.files(request.subtitleFiles), externalTrackIdBase: CoreTrackIDs.externalBase)
         // The core decides auto skip and the next episode (card countdown, end of file); the screen only shows it.
         let prefs = Self.prefs(app, networkFavorable: networkFavorable)
@@ -91,6 +93,9 @@ final class CorePlaybackBackend: PlaybackBackend {
         self.port = port
         self.driver = driver
         self.model = vm
+        // The chain of automatic episodes goes on from the model this one replaces (a switch), or starts fresh.
+        vm.setAutoplayRun(app.autoplayCarry ? app.autoplayRun : 0)
+        app.autoplayCarry = false
         driver.connect { [weak vm] event in
             #if DEBUG
             if case .clock = event { LiveRun.noteClock() }
@@ -107,9 +112,9 @@ final class CorePlaybackBackend: PlaybackBackend {
             subtitleDelayValue = Delay(milliseconds: Int(remembered))
             host.subtitleDelay = subtitleDelayValue
         } else if subtitleDelay != .null {
-            vm.send(.subtitleDelay(milliseconds: Int64(subtitleDelay.milliseconds)))
+            vm.send(.carriedSubtitleDelay(milliseconds: Int64(subtitleDelay.milliseconds)))
         }
-        if audioDelay != .null { vm.send(.audioDelay(milliseconds: Int64(audioDelay.milliseconds))) }
+        if audioDelay != .null { vm.send(.carriedAudioDelay(milliseconds: Int64(audioDelay.milliseconds))) }
         observing = Task { @MainActor [weak self] in
             guard let model = self?.model else { return }
             await model.observe()
@@ -122,16 +127,21 @@ final class CorePlaybackBackend: PlaybackBackend {
         #if DEBUG
         // A live run pins the choice (`-SwiftlyLiveNextAutomatic YES|NO`): a title's end is then judged the same on every device,
         // whatever its owner chose or synced. The stored choice is never written.
-        let nextAutomatic = LiveRun.pinnedNextAutomatic ?? app.nextAutomatic
+        let chosen = LiveRun.pinnedNextAutomatic ?? app.nextAutomatic
         #else
-        let nextAutomatic = app.nextAutomatic
+        let chosen = app.nextAutomatic
         #endif
+        // The core itself counts the episodes that started without anyone there and stops after three (`AutoplayChain`).
+        let nextAutomatic = chosen
         return PlayerPrefs(
             backSeconds: Int64(app.backSeconds), forwardSeconds: Int64(app.forwardSeconds),
             autoSkip: UserDefaults.standard.bool(forKey: "introAbspannAuto"),
             nextAutomatic: nextAutomatic, networkFavorable: networkFavorable, directPlay: app.alwaysDirectPlay,
             bitrateLimit: Int64(app.bitratesLimit), convertAllowed: app.convertAllowed)
     }
+
+    /// Sends the settings again (the autoplay chain changed while the title runs).
+    func refreshPrefs() { model.setPrefs(Self.prefs(app, networkFavorable: networkFavorable)) }
 
     /// The next episode and the sections of the running title (the lookup after the open or a switch).
     func adopt(next: Item?, sections: [JellyfinKit.Segment]?) {
@@ -188,6 +198,8 @@ final class CorePlaybackBackend: PlaybackBackend {
         if let subtitle = calls.reloadSubtitle, let id = calls.switchTo?.id { app.subtitleWish[id] = subtitle }
         // The reload gets a new model (`startEngine`): the old stream's pause goes to it through the view.
         if calls.reloadPaused { host?.coreReloadPaused = true }
+        // The next model (`startEngine`) takes the chain of automatic episodes over from this one.
+        if calls.switchTo != nil { app.autoplayRun = model.autoplayRun(); app.autoplayCarry = true }
         return calls
     }
 
@@ -205,7 +217,22 @@ final class CorePlaybackBackend: PlaybackBackend {
 
     /// The screen got no plan for the switch the core asked for: the core puts the old title back (a no-op when it
     /// asked for nothing, so a switch the screen started on its own is not touched).
+    /// Someone is there (a press or touch the core does not see as an intent): the chain of automatic episodes starts again.
+    func present() { model.present() }
+
+    /// The app lost the screen (Apple TV asleep): no episode starts by itself until someone presses.
+    func screenLost() {
+        model.screenLost()
+        // A switch is under way: the next model takes its run number from `app.autoplayRun`, copied before the screen
+        // went. Hold it too, or the new episode would count on from a number nobody is there for any more.
+        if app.autoplayCarry { app.autoplayRun = model.autoplayRun() }
+    }
+
+    /// The chain of automatic episodes for the title that plays now.
+    func autoplayRun() -> UInt8 { model.autoplayRun() }
+
     func switchFailed() {
+        app.autoplayCarry = false
         // No new model comes: the old title is put back by the core, nothing is left to carry over.
         host?.coreReloadPaused = false
         model.switchFailed()
@@ -305,6 +332,38 @@ final class CorePlaybackBackend: PlaybackBackend {
         set { tempoValue = newValue; model.send(.tempo(tempo: newValue)) }
     }
 
+    // MARK: Hold to fast-forward
+
+    /// The rate while a finger is held on the picture.
+    static let holdRate: Float = 2
+    private var holdActive = false
+
+    /// The speed the person chose, as the core's menu marks it. The core owns it (a new title resets it),
+    /// so it is read from there, never from a copy kept here.
+    private var chosenTempo: Float { playerMenu().speeds.first(where: \.selected)?.value ?? tempoValue }
+
+    /// Hold on the picture: the engine runs at `holdRate`, and on release at the chosen speed again.
+    /// **Straight to the port, not through the core**: the temporary rate must not become the chosen speed
+    /// (menu mark, memory, position estimate). Returns whether the state changed (false: already at
+    /// `holdRate` or faster, or nothing to restore).
+    @discardableResult
+    func holdBoost(_ on: Bool) -> Bool {
+        if on {
+            let chosen = chosenTempo
+            guard !holdActive, chosen < Self.holdRate else { return false }
+            holdActive = true
+            port.setRate(Self.holdRate)
+            AppLog.writeOut("[Player] Halten: \(Self.holdRate)x an (gewaehlt \(chosen)x)")
+            return true
+        }
+        guard holdActive else { return false }
+        holdActive = false
+        let chosen = chosenTempo
+        port.setRate(chosen)
+        AppLog.writeOut("[Player] Halten: aus, zurueck auf \(chosen)x")
+        return true
+    }
+
     var subtitleDelay: Delay {
         get { subtitleDelayValue }
         set { subtitleDelayValue = newValue; model.send(.subtitleDelay(milliseconds: Int64(newValue.milliseconds))) }
@@ -313,7 +372,7 @@ final class CorePlaybackBackend: PlaybackBackend {
     /// The speed and subtitle-offset rows, all from the core (`PlayerVm.menu`).
     /// The core's player, for the menus' model.
     var playerModel: PlayerModel { model }
-    func playerMenu() -> PlayerMenu { model.menu(decimalSeparator: Locale.current.decimalSeparator ?? ".") }
+    func playerMenu() -> PlayerMenu { model.menu(language: AppCore.language) }
 
     /// A press on an offset button of the menu: the core adds the step, clamps it, remembers it for the title and
     /// tells the engine; the host only keeps its copy (carried to the next episode) in step.
@@ -340,18 +399,32 @@ final class CorePlaybackBackend: PlaybackBackend {
 
     func move(to seconds: Double) { model.send(.engineSeek(seconds: seconds)) }
 
+    /// A user skip (key, button, double tap) as the core's own intent, so its rules apply (an ended title ignores
+    /// Forward, p5-fwd1). The core skips by the seconds it was given at load (`backSeconds` / `forwardSeconds`);
+    /// any other amount is not a configured skip and seeks directly. Returns whether the core took it.
+    func skip(seconds: Int32) -> Bool {
+        if seconds > 0, Int(seconds) == app.forwardSeconds { model.send(.forward); return true }
+        if seconds < 0, Int(-seconds) == app.backSeconds { model.send(.back); return true }
+        return false
+    }
+
     /// The slider as intents, so the core's own state (`atPush`, preview, hide timer) follows the finger. `scrubEnd`
     /// is the seek itself (same path as `move`), so the screen sends it instead of, not after, a seek.
     func scrubStart() { model.send(.scrubStart) }
     func scrubMove(_ seconds: Double) { model.send(.scrubMove(seconds: seconds)) }
     func scrubEnd(_ seconds: Double) { model.send(.scrubEnd(seconds: seconds)) }
     func pause() { model.send(.enginePause) }
+    /// The sleep timer is the core's: the shell only sends the choice and shows what the core holds.
+    func sleep(minutes: UInt32?) { model.send(.sleep(minutes: minutes)) }
+    var sleepMinutes: UInt32? { model.controls.sleepMinutes }
+    var sleepDeadlineMs: Int64? { model.controls.sleepDeadlineMs }
     func resume() { model.send(.enginePlay) }
     func volume(_ percent: Int) { model.send(.volume(percent: Int32(percent))) }
     func fill(_ on: Bool) { model.send(.fill(on: on)) }
     func place(in bounds: CGRect) {
         port.place(PlayerRect(x: bounds.origin.x, y: bounds.origin.y, width: bounds.width, height: bounds.height))
     }
+    func subtitleLiftChanged(spring: Spring?) { port.subtitleLiftChanged(spring: spring) }
     func switchAudio(to index: Int) { model.send(.selectAudio(index: Int64(index))) }
 
     /// The engine answers through the next `tracks` event if it cannot show the track (the port says so), so the
@@ -373,7 +446,7 @@ final class CorePlaybackBackend: PlaybackBackend {
         app.coreReleased(ownedKey)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     var pipPossible: Bool { engine?.pipPossible ?? false }
     func startPiP() { port.pip(.start) }
     func stopPiP() { port.pip(.stop) }
@@ -421,8 +494,13 @@ extension VLCPlayerView {
     /// A new episode starts: what was found for the old one is void.
     func coreForgetLookup() { corePendingNext = nil; corePendingSections = nil; corePendingChapters = nil; corePendingTrickplay = nil }
     func coreNetworkChanged(_ favorable: Bool) { (avEngine as? CorePlaybackBackend)?.networkChanged(favorable) }
+    func coreRefreshPrefs() { (avEngine as? CorePlaybackBackend)?.refreshPrefs() }
     func coreTakeCalls() -> CorePlaybackBackend.Calls? { (avEngine as? CorePlaybackBackend)?.takeCalls() }
     /// The plan for the switch the core asked for did not come: the old title plays on (see `CorePlaybackBackend.switchFailed`).
+    func corePresent() { (avEngine as? CorePlaybackBackend)?.present() }
+    /// The core's chain of automatic episodes for the title that plays now (0 when no core model is there).
+    func coreAutoplayRun() -> UInt8 { (avEngine as? CorePlaybackBackend)?.autoplayRun() ?? 0 }
+    func coreScreenLost() { (avEngine as? CorePlaybackBackend)?.screenLost() }
     func coreSwitchFailed() { (avEngine as? CorePlaybackBackend)?.switchFailed() }
     func coreChooseQuality(_ limit: Int?) { (avEngine as? CorePlaybackBackend)?.chooseQuality(limit) }
     func coreAdopt(chapters: [Chapter]) {
@@ -440,6 +518,9 @@ extension VLCPlayerView {
     func corePressOffer() { (avEngine as? CorePlaybackBackend)?.pressOffer() }
     func coreDismissOffer() { (avEngine as? CorePlaybackBackend)?.dismissOffer() }
     func coreRemoteToggle() { (avEngine as? CorePlaybackBackend)?.remoteToggle() }
+    func coreSleep(_ minutes: Int?) { (avEngine as? CorePlaybackBackend)?.sleep(minutes: minutes.map(UInt32.init)) }
+    var coreSleepMinutes: UInt32? { (avEngine as? CorePlaybackBackend)?.sleepMinutes }
+    var coreSleepDeadlineMs: Int64? { (avEngine as? CorePlaybackBackend)?.sleepDeadlineMs }
     func coreSurfaceEvent(_ event: PlayerSurfaceEvent) { (avEngine as? CorePlaybackBackend)?.surfaceEvent(event) }
     func coreAirplayStart(source: MediaSource) -> AirPlayStartDecision? { (avEngine as? CorePlaybackBackend)?.airplayStart(source: source) }
 }

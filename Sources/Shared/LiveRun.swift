@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import JellyfinKit
+import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #else
@@ -26,7 +27,9 @@ import AppKit
 ///   -SwiftlyLivePosition <s>     where the subtitle shots are taken (default 2)
 ///   -SwiftlyLiveLookPage         first open the subtitle look page, shoot it (`look-page`), close it; with an empty title
 ///                                list (`-SwiftlyLiveTitles ""`) that is the whole run
-///   -SwiftlyLiveCues <file>      JSON `{"<title>": {"<stream index>": <seconds>}}`: a track whose first cue is not at the
+///   -SwiftlyLiveSnapshot <dir>   macOS: `snapshot(_:)` renders the key window's content view to `<dir>/<name>.png` inside the app
+///                                (`cacheDisplay`, no Screen Recording right, no `screencapture`); scenario `mac-menus` uses it
+///   -SwiftlyLiveCues <base64|file> base64 of the JSON `{"<title>": {"<stream index>": <seconds>}}` (the Mac: always base64 on the launch line; a simulator may name a host file): a track whose first cue is not at the
 ///                                default position is shot where it HAS a cue, against its own "off@<s>" reference frame
 ///
 /// Per title: open the player, wait for the first picture, then for "off" and for every subtitle track
@@ -40,10 +43,21 @@ enum LiveRun {
         arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
     }
 
+    /// `-SwiftlyLiveOpen resignin` (u7-5 proof): with `-SwiftlyLiveRevoked <kind> <address>` the profile opens that kind's
+    /// "sign in again" form by itself, the route a tap on the row takes (`UnreadableAccounts.route(for:)`).
+    static var resignInRoute: ServerRoute? {
+        guard value("-SwiftlyLiveOpen") == "resignin", let kind = value("-SwiftlyLiveRevoked") else { return nil }
+        let known: [String: JellyfinKit.ServerKind] = ["jellyfin": .jellyfin, "emby": .emby, "plex": .plex]
+        return known[kind].map { UnreadableAccounts.route(for: $0) }
+    }
+
     /// `-SwiftlyLiveNextAutomatic YES|NO`: the "next episode automatically" choice for this run only (never stored). Without it the
     /// device owner's own choice (stored or synced) decides, and a title's end on a device whose owner turned it off shows no
     /// card at all, which is the rule and not a failure (see `scenarioEndCard`, which reports who decided).
     static var pinnedNextAutomatic: Bool? { value("-SwiftlyLiveNextAutomatic").map { ["YES", "TRUE", "1"].contains($0.uppercased()) } }
+
+    /// `-SwiftlyLiveSort name|neueste|bewertung|erscheinung`: the list order for this run only (never stored).
+    static var pinnedSort: Sorting? { value("-SwiftlyLiveSort").flatMap(Sorting.init(rawValue:)) }
 
     /// `-SwiftlyLiveDemoDevices`: the handoff box lists two made-up devices (the fixture server has none), for the `menus` scenario.
     static var demoDevices: Bool { value("-SwiftlyLiveDemoDevices") != nil }
@@ -81,6 +95,12 @@ enum LiveRun {
     }
     /// Set by the `MainView` of iPhone/iPad and Mac: shows a section by its case name (`"movies"`), the way a tap on the bar does.
     static var showRegion: ((String) -> Void)?
+    /// Set by the `MainView`: pushes a title's detail page on the shown section's stack (scenario `detail-watchers`).
+    static var showDetail: ((Item) -> Void)?
+    /// Posted with the offset (points) the detail page should scroll to.
+    nonisolated static let scrollDetail = Notification.Name("SwiftlyLiveScrollDetail")
+    /// Posted to open or close the description's "Mehr" (macOS detail page): runs the action the tap on the text runs.
+    nonisolated static let expandOverview = Notification.Name("SwiftlyLiveExpandOverview")
 
     /// How many of the next plans the app asks for are refused (`AppModel.plan`), for the `switchfail` scenario.
     static var failPlans = 0
@@ -89,6 +109,20 @@ enum LiveRun {
     static var qualityLimit: Int { Int(value("-SwiftlyLiveQualityLimit") ?? "") ?? 8 }
 
     static var an: Bool { value("-SwiftlyLiveTitles") != nil }
+    /// **A run starts from the rule, not from what an earlier run left.** The matrix picks every track in turn and the player
+    /// remembers each pick per title (`utJeTitel`, `tonJeTitel`), so a second run of the same title opened with the last pick of
+    /// the first (measured: the same forced-PGS title opened with its forced track in run 1 and with no subtitle in run 2, the
+    /// remembered pick being "off"). The run's own titles lose their memory before it starts.
+    private static func forgetTrackMemory() {
+        let ids = Set(titles)
+        guard !ids.isEmpty else { return }
+        for key in ["utJeTitel", "tonJeTitel"] {
+            guard var all = UserDefaults.standard.dictionary(forKey: key) else { continue }
+            for name in all.keys where ids.contains(where: { name == $0 || name.hasSuffix("|" + $0) }) { all[name] = nil }
+            UserDefaults.standard.set(all, forKey: key)
+        }
+    }
+
     static var titles: [String] { (value("-SwiftlyLiveTitles") ?? "").split(separator: ",").map(String.init) }
     /// `-SwiftlyLiveLookWatch`: per title open the player, report the look its overlay draws (`overlay` events), and keep it
     /// open until the outside creates `next-<n>` in the live folder (at most 120 s). Proves a look changed on another device
@@ -96,9 +130,13 @@ enum LiveRun {
     static var lookWatch: Bool { arguments.contains("-SwiftlyLiveLookWatch") }
     static var position: Double { value("-SwiftlyLivePosition").flatMap(Double.init) ?? 2 }
 
-    /// Where a track has a cue (seconds), from `-SwiftlyLiveCues`; `nil` = the default position.
+    /// Where a track has a cue (seconds), from `-SwiftlyLiveCues`; `nil` = the default position. The value is the JSON itself,
+    /// base64-encoded, on the launch line: the sandboxed Mac app reads no file from outside its container, and nothing is staged in
+    /// it. A simulator app still takes a host file path (it sees host paths).
     static func cueTime(title: String, streamIndex: Int) -> Double? {
-        guard let path = value("-SwiftlyLiveCues"), let data = FileManager.default.contents(atPath: path),
+        guard let text = value("-SwiftlyLiveCues"),
+              let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters).flatMap({ $0.first == UInt8(ascii: "{") ? $0 : nil })
+                  ?? FileManager.default.contents(atPath: text),
               let all = try? JSONDecoder().decode([String: [String: Double]].self, from: data) else { return nil }
         return all[title]?[String(streamIndex)]
     }
@@ -194,6 +232,106 @@ enum LiveRun {
         guard let image = capture(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0)?.takeRetainedValue() else { return nil }
         let rep = NSBitmapImageRep(cgImage: image)
         return rep.representation(using: .png, properties: [:])
+    }
+    #endif
+
+    /// `-SwiftlyLiveSnapshot <dir>`: where in-process snapshots go (`nil` = not asked for).
+    static var snapshotDir: URL? { value("-SwiftlyLiveSnapshot").map { URL(fileURLWithPath: $0, isDirectory: true) } }
+
+    #if os(macOS)
+    /// The scenario step "snapshot <name>": the key window's content view drawn in-process to `<dir>/<name>.png`. It asks nobody
+    /// and needs no Screen Recording right (`cacheDisplay` draws the view tree itself; a video layer would stay black, which the
+    /// menu destinations have none of). Reports a `snapshot` event with the size and the PNG's byte count; returns whether it wrote.
+    @discardableResult
+    static func snapshot(_ name: String) -> Bool {
+        guard let folder = snapshotDir else { event(["kind": "snapshot", "name": name, "ok": false, "why": "no -SwiftlyLiveSnapshot"]); return false }
+        let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain } ?? NSApp.windows.first
+        guard let view = window?.contentView, view.bounds.width > 0, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            event(["kind": "snapshot", "name": name, "ok": false, "why": "no window content"]); return false
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            event(["kind": "snapshot", "name": name, "ok": false, "why": "no PNG"]); return false
+        }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("\(name).png")
+        let wrote = (try? png.write(to: file)) != nil
+        event(["kind": "snapshot", "name": name, "ok": wrote, "file": file.path, "bytes": png.count,
+               "width": Int(view.bounds.width), "height": Int(view.bounds.height)])
+        return wrote
+    }
+
+    /// The run's result JSON next to its PNGs (`<-SwiftlyLiveSnapshot dir>/result.json`).
+    private static func writeResult(_ fields: [String: Any]) {
+        guard let folder = snapshotDir, let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .prettyPrinted]) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: folder.appendingPathComponent("result.json"))
+    }
+
+    /// `-SwiftlyLiveScenario mac-menus`: every "Gehe zu" item (Start, Filme, Serien, Suche, Merkliste, Downloads), "Zurück" twice, "Vorwärts",
+    /// "Profil wechseln" and "Einstellungen…" is triggered the way the menu bar triggers it (`CommandPost`), and each destination is snapshotted
+    /// (`menu-<name>`). Each step records the two flags the menu items are enabled by (`downloadsAn`, `watchlistShown`); the NSMenu itself is not readable in-process (SwiftUI sets its enabled state only when it opens). Needs `-SwiftlyLiveSnapshot <dir>`.
+    /// `mac-menus-off`: the two optional items (Merkliste, Downloads) stay OFF as in a fresh install; only the disabled state is recorded and shot.
+    private static func scenarioMacMenus(_ model: AppModel, off: Bool = false) async {
+        let downloads = model.downloadsAn, watchlist = model.watchlistShown
+        model.downloadsAn = !off; model.watchlistShown = !off   // forced for the run only: the two items are disabled otherwise
+        let prefix = off ? "menu-aus-" : "menu-"
+        try? await Task.sleep(for: .seconds(2))
+        var steps: [[String: Any]] = []
+        func step(_ name: String, _ screen: String, _ post: () -> Void) async {
+            post()
+            try? await Task.sleep(for: .seconds(2))
+            event(["kind": "menu-step", "name": name, "screen": screen, "downloadsAn": model.downloadsAn, "watchlistShown": model.watchlistShown])
+            let wrote = snapshot("\(prefix)\(name)")
+            steps.append(["name": name, "screen": screen, "png": "\(prefix)\(name).png", "ok": wrote, "downloadsAn": model.downloadsAn, "watchlistShown": model.watchlistShown])
+        }
+        await step("start", "screen-start") { CommandPost.dispatch(.start) }
+        await step("filme", "screen-movies") { CommandPost.dispatch(.movies) }
+        await step("serien", "screen-seriesList") { CommandPost.dispatch(.seriesList) }
+        if !off {
+            await step("suche", "screen-search") { CommandPost.dispatch(.search) }
+            await step("merkliste", "screen-watchlist") { CommandPost.dispatch(.watchlist) }
+            await step("downloads", "screen-downloads") { CommandPost.dispatch(.downloads) }
+            // The Zurück / Vorwärts items send the same messages (`CommandButton("Zurück", .back)`, `Button("Vorwärts") { dispatch(.forward) }`).
+            await step("zurueck-1", "screen-watchlist") { CommandPost.dispatch(.back) }
+            await step("zurueck-2", "screen-search") { CommandPost.dispatch(.back) }
+            await step("vorwaerts", "screen-watchlist") { CommandPost.dispatch(MenuCommand.forward) }
+            await step("profil", "screen-profile") { CommandPost.dispatch(.switchProfile) }
+            await step("einstellungen", "screen-settings") { CommandPost.dispatch(.settings) }
+        }
+        model.downloadsAn = downloads; model.watchlistShown = watchlist
+        var ok = steps.allSatisfy { $0["ok"] as? Bool == true }
+        if off { ok = ok && steps.allSatisfy { $0["downloadsAn"] as? Bool == false && $0["watchlistShown"] as? Bool == false } }
+        writeResult(["scenario": off ? "mac-menus-off" : "mac-menus", "ok": ok, "steps": steps])
+        event(["kind": "result", "ok": ok])
+    }
+
+    /// `-SwiftlyLiveScenario mac-detail`: the detail page of each id in `-SwiftlyLiveDetailIds` (comma list, default `m1,s1`) is pushed the way a
+    /// click pushes it, and snapshotted in-process (`detail-<id>`, then `detail-<id>-scrolled` after scrolling `-SwiftlyLiveScrollY` points,
+    /// default 500). Run against a fixture with long descriptions (`SWIFTLY_FIXTURE_MODE=long`).
+    private static func scenarioMacDetail(_ model: AppModel) async {
+        let ids = (value("-SwiftlyLiveDetailIds") ?? "m1,s1").split(separator: ",").map(String.init)
+        var steps: [[String: Any]] = []
+        showRegion?("start")
+        try? await Task.sleep(for: .seconds(2))
+        for id in ids {
+            guard let item = await model.item(id: id) else { steps.append(["id": id, "ok": false, "why": "no item"]); continue }
+            showDetail?(item)
+            try? await Task.sleep(for: .seconds(4))
+            let top = snapshot("detail-\(id)")
+            NotificationCenter.default.post(name: expandOverview, object: nil)   // the tap on "Mehr"
+            try? await Task.sleep(for: .seconds(1.5))
+            let more = snapshot("detail-\(id)-mehr")
+            NotificationCenter.default.post(name: scrollDetail, object: Double(value("-SwiftlyLiveScrollY") ?? "") ?? 500)
+            try? await Task.sleep(for: .seconds(1.5))
+            let low = snapshot("detail-\(id)-scrolled")
+            steps.append(["id": id, "name": item.name, "ok": top && more && low, "png": "detail-\(id).png", "mehr": "detail-\(id)-mehr.png"])
+            CommandPost.dispatch(.back)
+            try? await Task.sleep(for: .seconds(1.5))
+        }
+        let ok = !steps.isEmpty && steps.allSatisfy { $0["ok"] as? Bool == true }
+        writeResult(["scenario": "mac-detail", "ok": ok, "steps": steps])
+        event(["kind": "result", "ok": ok])
     }
     #endif
 
@@ -328,6 +466,7 @@ enum LiveRun {
             event(["kind": "overlay", "what": what, "colour": "\(look.colour)", "size": "\(look.size)"])
         }
         if arguments.contains("-SwiftlyLiveLookPage"), let look { await lookPage(look) }
+        forgetTrackMemory()
         if let name = value("-SwiftlyLiveScenario") {
             await scenario(name, model, open: open, close: close)
             phase = .finished
@@ -633,7 +772,9 @@ extension LiveRun {
         case "timing": await scenarioTiming(model, open: open, close: close)
         case "menu": await scenarioMenu(model, open: open, close: close)
         case "menus": await scenarioMenus(model, open: open, close: close)
+        case "sleep-countdown": await scenarioSleepCountdown(model, open: open, close: close)
         case "skipintro": await scenarioSkipIntro(model, open: open, close: close)
+        case "autoskip": await scenarioAutoSkip(model, open: open, close: close)
         case "menu-motion": await scenarioMenuMotion(model, open: open, close: close)
         case "player-bar": await scenarioPlayerBar(model, open: open, close: close)
         case "chapters": await scenarioChapters(model, open: open, close: close)
@@ -642,6 +783,8 @@ extension LiveRun {
         case "pausedpick": await scenarioPausedPick(model, open: open, close: close)
         case "chain": await scenarioChain(model, open: open, close: close)
         case "soak": await scenarioSoak(model, open: open, close: close)
+        case "hold": await scenarioHold(model, open: open, close: close)
+        case "mac-pip": await scenarioMacPiP(model, open: open, close: close)
         case "exit": await scenarioExit(model, open: open, close: close)
         case "firstframe": await scenarioFirstFrame(model, open: open, close: close)
         case "background": await scenarioBackground(model, open: open, close: close)
@@ -654,6 +797,14 @@ extension LiveRun {
         case "menus-countdown": await scenarioMenusCountdown(model, open: open, close: close)
         case "filter": await scenarioFilter()
         case "tabs": await scenarioTabs(model)
+        #if os(macOS)
+        case "mac-menus": await scenarioMacMenus(model)
+        case "mac-menus-off": await scenarioMacMenus(model, off: true)
+        case "mac-detail": await scenarioMacDetail(model)
+        #endif
+        case "detail-watchers": await scenarioDetailWatchers(model)
+        case "chain-bg": await scenarioChainBackground(model, open: open, close: close)
+        case "subtitle-lift": await scenarioSubtitleLift(model, open: open, close: close)
         case "subtitle-search": await scenarioSubtitleSearch(model, open: open, close: close)
         default: event(["kind": "result", "ok": false, "why": "unknown scenario \(name)"])
         }
@@ -772,6 +923,54 @@ extension LiveRun {
             await shot("tab-\(region)", ["region": region])
         }
         model.downloadsAn = before
+        event(["kind": "result", "ok": true])
+    }
+
+    /// `-SwiftlyLiveScenario chain-bg` (tvOS): the first title is sought to just before its end with the next episode set to start
+    /// by itself, the app goes to the background (the outside launches another app) and comes back after `--bg-seconds`; the next
+    /// episode must NOT have started. Events `chain-bg` with the engine identity and the `[Kette]` log lines.
+    private static func scenarioChainBackground(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let id = titles.first ?? "bm-ep1"
+        guard let first = await openTitle(model, id, open: open) else { return }
+        NotificationCenter.default.post(name: hideControls, object: nil)
+        let engine = ObjectIdentifier(first.avEngine as AnyObject)
+        _ = await waitFor(30) { first.isPlaying && first.positionSeconds > 2 && first.durationSeconds > 5 }
+        first.seek(toSeconds: max(1, first.durationSeconds - 6))
+        try? await Task.sleep(for: .seconds(1))
+        #if canImport(UIKit)
+        event(["kind": "chain-bg", "step": "before", "position": first.positionSeconds, "duration": first.durationSeconds])
+        event(["kind": "background-wanted"])
+        _ = await waitFor(60) { UIApplication.shared.applicationState != .active }
+        event(["kind": "chain-bg", "step": "left", "state": "\(UIApplication.shared.applicationState.rawValue)"])
+        _ = await waitFor(180) { UIApplication.shared.applicationState == .active }
+        // The episode runs out around here; if a switch is going to happen by itself, it happens within this time.
+        try? await Task.sleep(for: .seconds(25))
+        let now = current()
+        let switched = now.map { ObjectIdentifier($0.avEngine as AnyObject) != engine } ?? true
+        event(["kind": "chain-bg", "step": "after", "switched": switched, "position": now?.positionSeconds ?? -1, "playing": now?.isPlaying ?? false,
+               "log": Array(LogRing.shared.excerpt(seconds: 600).filter { $0.contains("[Kette]") || $0.contains("[Ton]") }.suffix(20))])
+        await shot("\(id)--after-return", ["title": id, "switched": switched])
+        event(["kind": "result", "ok": !switched, "why": switched ? "the next episode started by itself" : "no automatic switch after the background"])
+        #endif
+        await closeTitle(current() ?? first, id, close: close)
+    }
+
+    /// `-SwiftlyLiveScenario detail-watchers` (first title of `-SwiftlyLiveTitles`): the detail page of a movie, shot at the top and
+    /// scrolled down to the "Gesehen von" row (`detail-top`, `detail-watchers`).
+    private static func scenarioDetailWatchers(_ model: AppModel) async {
+        showRegion?("start")
+        try? await Task.sleep(for: .seconds(2))
+        guard let item = await model.item(id: titles.first ?? "") else {
+            event(["kind": "result", "ok": false, "why": "no item"])
+            return
+        }
+        showDetail?(item)
+        try? await Task.sleep(for: .seconds(5))
+        await shot("detail-top", [:])
+        let y = Double(value("-SwiftlyLiveScrollY") ?? "") ?? 520
+        NotificationCenter.default.post(name: scrollDetail, object: y)
+        try? await Task.sleep(for: .seconds(1.5))
+        await shot("detail-watchers", ["y": y])
         event(["kind": "result", "ok": true])
     }
 
@@ -1199,6 +1398,206 @@ extension LiveRun {
         await closeTitle(view, id, close: close)
     }
 
+    /// **Picture in Picture on the Mac** (`-SwiftlyLiveScenario mac-pip`): the picture goes into the system window through the
+    /// same call as the right-click item, plays on there (position keeps moving), and comes back. Every window of the app
+    /// (the PiP window is one of them) is saved as `pip-window-<n>.png`. With `-SwiftlyLiveHoldPiP` the run stops before
+    /// the PiP step and the title stays open, playing, for a person to try it.
+    private static func scenarioMacPiP(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        #if os(macOS)
+        let id = titles.first ?? "bm-soak-mkv"
+        guard let view = await openTitle(model, id, open: open) else { return }
+        _ = await waitFor(20) { view.isPlaying && view.positionSeconds > 2 }
+        let possible = await waitFor(10) { view.isPiPPossible }
+        event(["kind": "pip", "step": "possible", "possible": possible, "position": view.positionSeconds])
+        guard possible else { await closeTitle(view, id, close: close); return }
+        await shot("pip-0-before", ["title": id, "track": "pip"])
+        if let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }), let content = window.contentView {
+            // The right-click goes into the window as AppKit delivers it; the menu then runs its own tracking loop, so the
+            // pictures are taken from a timer in the common modes, and the menu is closed with Escape.
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            _ = await waitFor(10) { NSApp.isActive && window.isKeyWindow }
+            let at = content.convert(CGPoint(x: content.bounds.midX - content.bounds.width * 0.3, y: content.bounds.midY + 60), to: nil)
+            let folder = dir.appendingPathComponent("shots", isDirectory: true)
+            let timer = Timer(timeInterval: 1.2, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    var rows: [[String: Any]] = []
+                    for (n, w) in NSApp.windows.enumerated() where w.isVisible {
+                        var row: [String: Any] = ["n": n, "class": "\(type(of: w))", "frame": NSStringFromRect(w.frame)]
+                        if let png = composited(w) {
+                            let file = folder.appendingPathComponent("menu-window-\(n).png")
+                            if (try? png.write(to: file)) != nil { row["file"] = file.path }
+                        }
+                        rows.append(row)
+                    }
+                    event(["kind": "pip", "step": "context-menu", "windows": rows])
+                    if let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                  isARepeat: false, keyCode: 53) { NSApp.postEvent(esc, atStart: true) }
+                }
+            }
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            RunLoop.main.add(timer, forMode: .common)
+            if let e = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 900, clickCount: 1, pressure: 1) {
+                window.sendEvent(e)
+            }
+            event(["kind": "pip", "step": "context-menu-closed"])
+        }
+        if arguments.contains("-SwiftlyLiveHoldPiP") { event(["kind": "pip", "step": "held-open"]); return }
+        let previous = view.onPiPStateChanged
+        var active = false
+        view.onPiPStateChanged = { active = $0; previous?($0) }
+        let before = view.positionSeconds
+        view.startPiP()
+        let started = await waitFor(10) { active }
+        try? await Task.sleep(for: .seconds(3))
+        var rows: [[String: Any]] = []
+        for (n, window) in NSApp.windows.enumerated() where window.isVisible {
+            var row: [String: Any] = ["n": n, "class": "\(type(of: window))", "frame": NSStringFromRect(window.frame)]
+            if let png = composited(window) {
+                let folder = dir.appendingPathComponent("shots", isDirectory: true)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent("pip-window-\(n).png")
+                if (try? png.write(to: file)) != nil { row["file"] = file.path }
+            }
+            rows.append(row)
+        }
+        event(["kind": "pip", "step": "inside", "started": started, "playing": view.isPlaying,
+               "positionBefore": before, "positionAfter": view.positionSeconds, "windows": rows])
+        do {
+            view.stopPiP()
+            let back = await waitFor(10) { !active }
+            try? await Task.sleep(for: .seconds(2))
+            event(["kind": "pip", "step": "back", "closed": back, "playing": view.isPlaying, "position": view.positionSeconds])
+            await shot("pip-1-after", ["title": id, "track": "pip"])
+            await closeTitle(view, id, close: close)
+        }
+        #endif
+    }
+
+    /// **Hold on the picture** (`-SwiftlyLiveScenario hold`, macOS): real AppKit mouse events are sent into the player window
+    /// (`NSWindow.sendEvent`, the path a mouse takes after the window server), so the gesture runs as it does for a person and
+    /// no Accessibility right is needed. Steps, each one `hold-step` event with the position and the `[Player] Halten` log lines:
+    /// press and hold 1.2 s (shot), release (shot), a single click, a press with the pointer dragged away before 0.5 s, a hold
+    /// followed at once by a double click (must not toggle full screen), a real double click (full screen on, and off again).
+    private static func scenarioHold(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        #if os(macOS)
+        let id = titles.first ?? "bm-soak-mkv"
+        guard let view = await openTitle(model, id, open: open) else { return }
+        NotificationCenter.default.post(name: hideControls, object: nil)
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }), let content = window.contentView else {
+            event(["kind": "hold-step", "step": "no-window", "ok": false]); await closeTitle(view, id, close: close); return
+        }
+        // The hold only starts in the key window of the active app (as for a user), and an inactive window takes no
+        // first mouse: without the front the steps below prove nothing, so the run says so and stops.
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        guard await waitFor(15, { NSApp.isActive && window.isKeyWindow }) else {
+            event(["kind": "hold-step", "step": "not-active", "ok": false]); await closeTitle(view, id, close: close); return
+        }
+        var number = 0
+        func point(_ dx: CGFloat = 0, _ dy: CGFloat = 0) -> CGPoint {
+            content.convert(CGPoint(x: content.bounds.midX + dx, y: content.bounds.midY + dy), to: nil)
+        }
+        func send(_ type: NSEvent.EventType, _ at: CGPoint, clicks: Int = 1) {
+            number += 1
+            guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: number, clickCount: clicks,
+                                             pressure: type == .leftMouseUp ? 0 : 1) else { return }
+            window.sendEvent(e)
+        }
+        func step(_ name: String, _ extra: [String: Any] = [:]) {
+            let rows = LogRing.shared.excerpt(seconds: 6).filter { $0.contains("Halten") }
+            var f: [String: Any] = ["kind": "hold-step", "step": name, "position": view.positionSeconds, "playing": view.isPlaying,
+                                    "fullscreen": window.styleMask.contains(.fullScreen), "active": NSApp.isActive, "key": window.isKeyWindow,
+                                    "log": rows]
+            f.merge(extra) { a, _ in a }
+            event(f)
+        }
+        func click(_ at: CGPoint, clicks: Int = 1) async {
+            send(.leftMouseDown, at, clicks: clicks); try? await Task.sleep(for: .milliseconds(60))
+            send(.leftMouseUp, at, clicks: clicks)
+        }
+        func doubleClick(_ at: CGPoint) async {
+            await click(at); try? await Task.sleep(for: .milliseconds(70)); await click(at, clicks: 2)
+        }
+        _ = await waitFor(20) { view.isPlaying && view.positionSeconds > 3 }
+        step("ready")
+        // Left of the middle, off the transport row: once a click has brought the controls up, the middle is the
+        // play button, and a press there pauses the film instead of reaching the picture.
+        let side = -content.bounds.width * 0.3
+        let centre = point(side)
+        func calm() async {
+            NotificationCenter.default.post(name: hideControls, object: nil)
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+
+        // 1. Hold 1.2 s: the engine runs at 2x, the label shows (shot during), release returns to the chosen speed.
+        let p0 = view.positionSeconds
+        send(.leftMouseDown, centre)
+        try? await Task.sleep(for: .seconds(1.2))
+        let pHold = view.positionSeconds
+        step("hold-down", ["advancedWhileHeld": pHold - p0])
+        await shot("hold-1-during", ["title": id, "track": "hold"])
+        try? await Task.sleep(for: .milliseconds(600))
+        let q0 = view.positionSeconds
+        send(.leftMouseUp, centre)
+        try? await Task.sleep(for: .milliseconds(300))
+        step("hold-released")
+        let q1 = view.positionSeconds
+        try? await Task.sleep(for: .seconds(1.5))
+        step("after-release", ["advancedAfter1.5s": view.positionSeconds - q1, "advancedHeldLast0.6s": q1 - q0])
+        await shot("hold-2-after-release", ["title": id, "track": "hold"])
+
+        // 2. A single click: the controls come up, nothing else (no hold line).
+        try? await Task.sleep(for: .seconds(1.5))
+        await click(point(60, 20))
+        try? await Task.sleep(for: .milliseconds(500))
+        step("single-click")
+        await shot("hold-3-single-click", ["title": id, "track": "click"])
+
+        // 3. Pointer dragged 14 points within 0.15 s: no hold.
+        try? await Task.sleep(for: .seconds(1.5))
+        await calm()
+        send(.leftMouseDown, centre)
+        try? await Task.sleep(for: .milliseconds(150))
+        for i in 1...7 { send(.leftMouseDragged, point(side + CGFloat(2 * i))); try? await Task.sleep(for: .milliseconds(20)) }
+        try? await Task.sleep(for: .seconds(1.2))
+        step("drag-away-held", ["note": "no 'Halten: 2.0x an' expected after this step"])
+        send(.leftMouseUp, point(side + 14))
+        try? await Task.sleep(for: .seconds(1.5))
+
+        // 4. Hold, release, double click at once: the release must not count as the first click.
+        await calm()
+        let before = window.styleMask.contains(.fullScreen)
+        send(.leftMouseDown, centre)
+        try? await Task.sleep(for: .seconds(1.0))
+        send(.leftMouseUp, centre)
+        try? await Task.sleep(for: .milliseconds(120))
+        send(.leftMouseDown, centre, clicks: 2); try? await Task.sleep(for: .milliseconds(50)); send(.leftMouseUp, centre, clicks: 2)
+        try? await Task.sleep(for: .seconds(2))
+        step("hold-then-click", ["fullscreenBefore": before, "fullscreenAfter": window.styleMask.contains(.fullScreen)])
+        try? await Task.sleep(for: .seconds(1))
+
+        // 5. A real double click: full screen on; the same again: off.
+        await calm()
+        await doubleClick(centre)
+        try? await Task.sleep(for: .seconds(2.5))
+        step("double-click-1")
+        await shot("hold-4-double-click", ["title": id, "track": "double"])
+        await calm()
+        let again = point(-content.bounds.width * 0.3)  // full screen changed the size
+        await doubleClick(again)
+        try? await Task.sleep(for: .seconds(2.5))
+        step("double-click-2")
+        event(["kind": "engine-log", "lines": Array(LogRing.shared.excerpt(seconds: 120).filter { $0.contains("Halten") }.suffix(40))])
+        await closeTitle(view, id, close: close)
+        #else
+        event(["kind": "result", "ok": false, "why": "the hold scenario runs on the Mac only"])
+        #endif
+    }
+
     /// **Closing the player with a downloaded title while other downloads run, again and again** (`-SwiftlyLiveCycles`, default 20;
     /// the first of `-SwiftlyLiveTitles` plays from its file, the rest are the other downloads, started again before every close).
     /// Build 48 crashed on exit after about half an hour of watching: the driver's receiver was a chain of one closure context per
@@ -1511,6 +1910,31 @@ extension LiveRun {
     /// **The player's menu boxes in the real player** (iPhone): `bm-tracks45` shows "Ton & Untertitel" with its long list and
     /// "Zeit anpassen"; the episode `bm-ep1` shows "Optionen", the episodes panel with the season button switched to season 2
     /// and "Übergeben an …". Steps go through `openLayer` (see `PlayerScreen`).
+    /// `-SwiftlyLiveScenario sleep-countdown`: u1-9-ios. Options, the Schlafzeit page, 15 min picked, then shots of the page and of the
+    /// options list at 5 s, 35 s and 70 s: the "noch N Min." text must be there and change.
+    private static func scenarioSleepCountdown(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let id = titles.first ?? "bm-ep2"
+        guard await openTitle(model, id, open: open) != nil else { return }
+        try? await Task.sleep(for: .seconds(2))
+        func step(_ what: String, _ name: String, wait: Double = 1.0) async {
+            NotificationCenter.default.post(name: openLayer, object: what)
+            try? await Task.sleep(for: .seconds(wait))
+            await shot(name, ["title": id, "track": name])
+        }
+        await step("settings", "sleep-options-before")
+        await step("sleep", "sleep-page-before")
+        await step("sleep15", "sleep-page-picked")
+        try? await Task.sleep(for: .seconds(4))
+        await shot("sleep-page-5s", ["track": "sleep-page-5s"])
+        try? await Task.sleep(for: .seconds(30))
+        await shot("sleep-page-35s", ["track": "sleep-page-35s"])
+        try? await Task.sleep(for: .seconds(35))
+        await shot("sleep-page-70s", ["track": "sleep-page-70s"])
+        await step("none", "sleep-closed", wait: 0.8)
+        await step("settings", "sleep-options-70s")
+        await step("none", "sleep-closed-2", wait: 0.6)
+    }
+
     private static func scenarioMenus(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
         let id = titles.first ?? "bm-ep1"
         guard let view = await openTitle(model, id, open: open) else { return }
@@ -1567,6 +1991,24 @@ extension LiveRun {
     }
 
     /// **Skip intro** (Mac): the fixture's intro runs 2 s to 5 s; with the offer showing, its press must land the position at the end of it.
+    /// "Skip intro and outro automatically" on: nothing is pressed; the position must pass the intro's end by itself.
+    private static func scenarioAutoSkip(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let id = titles.first ?? "bm-soak-mkv"
+        let key = "introAbspannAuto"
+        let before = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(true, forKey: key)
+        defer { if let before { UserDefaults.standard.set(before, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        guard let view = await openTitle(model, id, open: open) else { return }
+        var trail: [Double] = []
+        for _ in 0..<44 {
+            try? await Task.sleep(for: .milliseconds(500))
+            trail.append((view.positionSeconds * 10).rounded() / 10)
+        }
+        event(["kind": "auto-skip", "title": id, "trail": trail, "ok": trail.contains { $0 >= 60 }])
+        await shot("auto-skip-after", ["title": id, "track": "auto-skip-after", "position": view.positionSeconds])
+        close()
+    }
+
     private static func scenarioSkipIntro(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
         let id = titles.first ?? "bm-tracks45"
         guard let view = await openTitle(model, id, open: open) else { return }
@@ -1610,6 +2052,36 @@ extension LiveRun {
     }
 
     /// **The top bar in the real player**: controls shown and idle, the volume pill dropped down, the subtitles menu open.
+    /// Subtitles above the controls: for the SRT and the PGS track, paused on a cue, shoot with the controls hidden, shown and hidden
+    /// again; then a pause of 14 s whose "[Puffer]" log lines (the lead grows while paused) go into one event.
+    private static func scenarioSubtitleLift(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let id = titles.first ?? "bm-pgs-mkv"
+        guard var view = await openTitle(model, id, open: open) else { return }
+        listing(view, id, "subtitle-lift")
+        func lift(_ track: SurfaceTrack?, name: String, at: Double) async {
+            guard let track else { event(["kind": "subtitle-lift", "name": name, "ok": false, "why": "no track"]); return }
+            // The matrix's own pick: select, wait for the engine, pause, seek, wait for the cue (controls hidden afterwards).
+            view = await still(view, id: id, label: name, track: track, at: at, warmUp: true)
+            if track.stream?.codec == "subrip" {  // `still` returns early when priming: wait for the cue list and its line here
+                _ = await waitFor(10) { ((view.avEngine as? CorePlaybackBackend)?.liveSubtitleState?["line"] as? String ?? "") != "" }
+            }
+            event(["kind": "subtitle-lift", "name": name, "engine": (view.avEngine as? CorePlaybackBackend)?.liveSubtitleState ?? [:]])
+            for (state, post) in [("hidden", hideControls), ("controls", showControls), ("hidden-again", hideControls)] {
+                NotificationCenter.default.post(name: post, object: nil)
+                try? await Task.sleep(for: .seconds(1.2))
+                await shot("\(name)-\(state)", ["title": id, "track": name, "position": view.positionSeconds, "controls": state])
+            }
+        }
+        await lift(textTrack(view), name: "srt", at: 4)
+        await lift(view.subtitleTracks.first { $0.stream?.codec == "hdmv_pgs_subtitle" && $0.stream?.isForced != true }, name: "pgs", at: 125.5)
+        // Buffer: stay paused, read the engine's own log lines.
+        view.pause()
+        try? await Task.sleep(for: .seconds(14))
+        let lines = LogRing.shared.excerpt(seconds: 60).filter { $0.contains("[Puffer]") }
+        event(["kind": "buffer-paused", "lines": lines, "grew": lines.count > 0])
+        close()
+    }
+
     private static func scenarioPlayerBar(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
         let id = titles.first ?? "bm-ep1"
         guard let view = await openTitle(model, id, open: open) else { return }
@@ -1767,6 +2239,18 @@ extension LiveRun {
         view.pause(); view.seek(toSeconds: 3.5); try? await Task.sleep(for: .seconds(1.5)); _ = view.resume()
         await sample("after-quality", until: 9.5)
         await closeTitle(view, id, close: close)
+    }
+}
+
+/// Debug hook of the detail page: scrolls it to an offset on `LiveRun.scrollDetail`.
+struct LiveScrollHook: ViewModifier {
+    @State private var position = ScrollPosition()
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onReceive(NotificationCenter.default.publisher(for: LiveRun.scrollDetail)) { note in
+                if let y = note.object as? Double { position.scrollTo(y: y) }
+            }
     }
 }
 #endif

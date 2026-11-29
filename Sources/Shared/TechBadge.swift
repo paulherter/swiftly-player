@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyCore
 
 /// The tech badge over the running picture: **the info that makes a bug
 /// report usable.**
@@ -281,9 +282,7 @@ struct TechBadge: View {
                       conspicuous: (seconds ?? .infinity) < 2)
     }
 
-    private func comma(_ value: Double) -> String {
-        String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
-    }
+    private func comma(_ value: Double) -> String { SwiftlyCore.ratingText(value: value, language: AppCore.language) }
 
     private func loss(_ w: PlayValues) -> Bool {
         w.discarded > 0 || w.tooLate > 0 || w.audioLost > 0
@@ -343,7 +342,7 @@ struct TechBadge: View {
         // an instantaneous value and every fluctuation reads as an event.
         var text = "\(String(localized: "Zeigt Ø")) "
         if let actualValue = w.showsProSecond {
-            text += String(format: "%.1f", actualValue).replacingOccurrences(of: ".", with: ",")
+            text += comma(actualValue)
         } else {
             text += "—"
         }
@@ -408,7 +407,7 @@ struct TechBadge: View {
         let should = video?.frameRate
         var text = "\(String(localized: "Dekodiert Ø")) "
         if let actualValue = w.decodedProSecond {
-            text += String(format: "%.1f", actualValue).replacingOccurrences(of: ".", with: ",")
+            text += comma(actualValue)
         } else {
             text += "—"
         }

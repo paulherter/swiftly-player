@@ -47,6 +47,8 @@ pub const NOTICE_SECONDS: f64 = swiftly_vm::HINT_SECONDS;
 pub const DOUBLE_TAP: f64 = 0.26;
 /// Seconds a running seek chain waits for the next tap (`PlayerScreen.chainTap`).
 pub const CHAIN_TAP: f64 = 0.5;
+/// Seconds the primary button stays down on the bare picture before the hold runs the engine at 2x.
+pub const HOLD_AFTER: f64 = 0.5;
 /// How far (points) a press on the bare background must travel before it is a window drag and no tap.
 const WINDOW_DRAG_SLOP: f32 = 4.0;
 /// Pinch thresholds of the Swift `MagnifyGesture`.
@@ -259,6 +261,7 @@ impl PlaybackEngine for DynEngine {
         self.0.seek(seconds);
     }
     fn set_rate(&self, tempo: f32) {
+        crate::script::trace(&format!("engine-rate {tempo}"));
         self.0.set_rate(tempo);
     }
     fn set_volume(&self, percent: u8) {
@@ -807,8 +810,8 @@ fn act(c: &Ctx<'_>, n: Node, on: bool, key: &str, action: &str) -> Node {
     let name = match action {
         "toggle" if matches!(c.p.t.phase, Phase::Playing) => swiftly_l10n::tr("Pause").to_owned(),
         "toggle" => swiftly_l10n::tr("Wiedergabe").to_owned(),
-        "back" => swiftly_l10n::t_args("%lld Sekunden zurück", &[c.p.c.jump_seconds.0.into()]),
-        "fwd" => swiftly_l10n::t_args("%lld Sekunden vor", &[c.p.c.jump_seconds.1.into()]),
+        "back" => swiftly_l10n::plural("%lld Sekunden zurück", c.p.c.jump_seconds.0, &[]),
+        "fwd" => swiftly_l10n::plural("%lld Sekunden vor", c.p.c.jump_seconds.1, &[]),
         "tracks" => swiftly_l10n::tr("Ton und Untertitel").to_owned(),
         "fullscreen" if c.p.fullscreen => swiftly_l10n::tr("Vollbild verlassen").to_owned(),
         "fullscreen" => swiftly_l10n::tr("Vollbild").to_owned(),
@@ -2119,8 +2122,24 @@ fn key_hints(c: &Ctx<'_>) -> Node {
     fill_frame(row.padding(ins(60.0, 0.0, 0.0, 0.0)), Alignment::CENTER).key("key-hints")
 }
 
+/// Gap kept between the lowest subtitle line and the top of the controls (`swiftly_rules::subtitle_lift` spacing).
+const SUBTITLE_SPACING: f32 = 10.0;
+
+/// Where the lowest subtitle line stands above the picture's bottom edge: the look's own `base` margin, and while the
+/// controls are up at least `SUBTITLE_SPACING` above the top of the real bar (`bar_hit`), by the one rule every platform
+/// shares (`swiftly_rules::subtitle_lift`; this was a flat 7 % of the height, which covered the bar on short windows).
+fn subtitle_margin(base: f32, env: &Env, controls_visible: bool) -> f32 {
+    let top = controls_visible.then(|| f64::from(bar_hit(env).0));
+    swiftly_rules::subtitle_lift::subtitle_bottom_margin(
+        f64::from(base),
+        f64::from(env.size.h),
+        top,
+        f64::from(SUBTITLE_SPACING),
+    ) as f32
+}
+
 /// App-drawn cue (`SubtitleOverlay.swift:112-193`): size = picture height * 0.0625 * 0.78, white semibold, black
-/// shadow .63 with no blur, margin 16 (+7 % of the height while the controls are up), no box.
+/// shadow .63 with no blur, margin 16 (above the controls' top while they are up, `subtitle_margin`), no box.
 fn subtitle_desktop(c: &Ctx<'_>, s: &str) -> Node {
     let h = c.env.size.h;
     // The stored look (`utAussehen`): size, colour, outline, shadow, box and the raised position; without one the
@@ -2140,7 +2159,7 @@ fn subtitle_desktop(c: &Ctx<'_>, s: &str) -> Node {
     };
     let picture = look.as_ref().map_or(h, |l| (l.picture_pt as f32).max(1.0));
     let size = (picture * share as f32).round().max(6.0);
-    let margin = margin_px + raise * picture + if c.p.c.visible { h * 0.07 } else { 0.0 };
+    let margin = subtitle_margin(margin_px + raise * picture, c.env, c.p.c.visible);
     let style = swiftly_text::TextStyle::from(swiftly_design::TextStyle {
         size,
         weight: 600,
@@ -2224,6 +2243,31 @@ fn subtitle(c: &Ctx<'_>) -> Option<Node> {
         Alignment::CENTER,
     );
     Some(fill_frame(t.padding(ins(0.0, m.edge, lift, m.edge)), Alignment::BOTTOM).key("subtitle"))
+}
+
+/// The small "2×" label at the top while a hold on the picture runs the engine at 2x (the iPhone's capsule: the fast-forward
+/// glyph and the figure on the base surface at 82 %). Nothing to hit: the pointer is still on the picture.
+fn hold_label(c: &Ctx<'_>) -> Option<Node> {
+    if !c.p.t.holding {
+        return None;
+    }
+    let glyph = c.g.icons().node("fast-forward.fill", 12.0, false, white());
+    let figure = time_label(c, "2×", 14.0, 600, color::TEXT_PRIMARY);
+    let capsule = Node::hstack(Align::Center, Some(5.0), vec![glyph, figure])
+        .padding(ins(6.0, 12.0, 6.0, 12.0))
+        .background(
+            Node::rect(rgba(color::SURFACE_BASE, 0.82), 20.0),
+            Alignment::CENTER,
+        );
+    let motion = swiftly_ui::feel::of(swiftly_motion::catalogue::Id::Select);
+    Some(
+        fill_frame(capsule.padding(ins(8.0, 0.0, 0.0, 0.0)), Alignment::TOP)
+            .appear_from(1.0, 0.0)
+            .appear_after_first_build()
+            .exit_to(1.0, 0.0)
+            .opacity(1.0, motion)
+            .key("hold-label"),
+    )
 }
 
 fn jump_mark(c: &Ctx<'_>) -> Option<Node> {
@@ -2838,6 +2882,13 @@ fn layer_desktop(c: &Ctx<'_>, which: PlayerLayer) -> Node {
                 &format!("{mins} Min."),
                 p.c.sleep_minutes == Some(mins),
             ));
+        }
+        // "noch 14 Min.": the core's deadline against the clock, worded by the core; shown on every frame, no timer here.
+        if let Some(text) =
+            p.c.sleep_deadline_ms
+                .and_then(|d| swiftly_vm::sleep_remaining_text(d, now_unix_ms()))
+        {
+            sleep.push(label(c, &text, 13.0, 400, color::TEXT_SECONDARY));
         }
         let shield = vec![
             row_desktop(c, "tech:0", "tech:0", swiftly_l10n::tr("Aus"), !p.tech),
@@ -3548,6 +3599,13 @@ fn layer_panel(c: &Ctx<'_>, which: PlayerLayer) -> Node {
                     p.c.sleep_minutes == Some(mins),
                 ));
             }
+            // "noch 14 Min.": the core's deadline against the clock, worded by the core; shown on every frame, no timer here.
+            if let Some(text) =
+                p.c.sleep_deadline_ms
+                    .and_then(|d| swiftly_vm::sleep_remaining_text(d, now_unix_ms()))
+            {
+                sleep.push(label(c, &text, 13.0, 400, color::TEXT_SECONDARY));
+            }
             let shield = vec![
                 row(c, "tech:0", "tech:0", swiftly_l10n::tr("Aus"), !p.tech),
                 row(c, "tech:1", "tech:1", swiftly_l10n::tr("An"), p.tech),
@@ -4163,6 +4221,7 @@ fn view(p: &Params, env: &Env, cx: &Cx, g: &Glyphs, surface: &dyn VideoSurface) 
     if let Some(j) = jump_mark(&c) {
         kids.push(j);
     }
+    kids.extend(hold_label(&c));
     if let Some(layer) = p.c.layer {
         // The Tracks and Settings layers of the desktop are the menu box (below); only the subtitle search keeps its panel.
         let boxed = p.pm.is_some() && !(layer == PlayerLayer::Tracks && p.search.is_some());
@@ -4292,6 +4351,11 @@ pub struct PlayerScreen {
     cx: Cx,
     seen_visible: bool,
     down: Option<(f32, f32)>,
+    /// The press on the bare picture that may become a hold: the second (frame clock) at which it does. Cleared by a
+    /// move past the slop, the release, a cancel and the start itself.
+    hold_arm: Option<f64>,
+    /// A hold began with the press that is down: its release is no click (no controls, no double click).
+    held: bool,
     /// A drag of the bare background asks the host to move the window (see `take_window_drag`).
     window_drag: bool,
     moved: bool,
@@ -4347,6 +4411,9 @@ pub struct PlayerScreen {
     planner: Option<Arc<dyn Planner>>,
     /// The subtitle search of the Tracks layer.
     search: SearchState,
+    /// A downloaded subtitle waiting for a switch that was in flight when the download ended: `(title, track)`.
+    /// Loaded once the switch is over, and only when it is still the same title.
+    search_track_waiting: Option<(String, Option<i64>)>,
     /// The plan of a switch on its way.
     switch: SwitchState,
     /// A rating or Discord prompt the core asked for; the host shows it once the player is closed.
@@ -4655,6 +4722,8 @@ impl PlayerScreen {
             cx: cx_keep,
             seen_visible: false,
             down: None,
+            hold_arm: None,
+            held: false,
             window_drag: false,
             moved: false,
             external_clock: false,
@@ -4686,6 +4755,7 @@ impl PlayerScreen {
             sub_look: None,
             planner: None,
             search: SearchState::Closed,
+            search_track_waiting: None,
             switch: SwitchState::Idle,
             nudge: None,
             downloaded: false,
@@ -5071,6 +5141,13 @@ impl PlayerScreen {
     /// A finished download: the server has the track, so the title loads again at the position with that track switched
     /// on (the same path as a quality change), once.
     fn poll_search(&mut self, now: f64) {
+        if self.search_track_waiting.is_some()
+            && !self.switch.busy()
+            && let Some((item, track)) = self.search_track_waiting.take()
+            && self.vm.spec().item_id == item
+        {
+            self.reload_with_subtitle(track);
+        }
         let SearchState::Open { vm, reported } = &mut self.search else {
             return;
         };
@@ -5081,7 +5158,12 @@ impl PlayerScreen {
         *reported = true;
         self.search = SearchState::Closed;
         self.send(PlayerIntent::Layer(None), now);
-        self.reload_with_subtitle(part.selected_track);
+        if self.switch.busy() {
+            // Another switch is in flight: the track is loaded when it is over (if it is still this title).
+            self.search_track_waiting = Some((self.vm.spec().item_id.clone(), part.selected_track));
+        } else {
+            self.reload_with_subtitle(part.selected_track);
+        }
     }
 
     fn reload_with_subtitle(&mut self, subtitle: Option<i64>) {
@@ -5637,6 +5719,7 @@ impl PlayerScreen {
 
     /// One frame at `now` ms. Returns the draw list and whether another frame is wanted.
     pub fn frame(&mut self, now: f64) -> (DrawList, bool) {
+        self.hold_tick(now);
         self.follow_subtitle_look(now);
         self.episodes_tick();
         self.advance(now);
@@ -5700,6 +5783,9 @@ impl PlayerScreen {
         }
         if self.cur_s - self.bounce_at.0.max(self.bounce_at.1) < 0.5 {
             return Some("bounce");
+        }
+        if self.hold_arm.is_some() {
+            return Some("hold-armed");
         }
         if matches!(&self.search, SearchState::Open { vm, .. }
             if !matches!(vm.part().phase, SubtitleSearchPhase::Results | SubtitleSearchPhase::Empty
@@ -6055,8 +6141,37 @@ impl PlayerScreen {
         self.sync();
         self.down = Some((x, y));
         self.moved = false;
+        self.held = false;
+        self.hold_arm = None;
         self.ui.touch_down(x, y, now);
         let _ = self.drain(now);
+        // A press that lands on nothing (no control, no panel) may become a hold: the picture is under it.
+        if self.ui.touch_is_bare() && self.vm.controls().layer.is_none() {
+            self.hold_arm = Some(now / 1000.0 + HOLD_AFTER);
+        }
+    }
+
+    /// The hold's start: the press has stayed on the bare picture for [`HOLD_AFTER`]. The core decides whether it runs
+    /// (playing, below 2x, no panel); when it refuses, the release is a normal click.
+    fn hold_tick(&mut self, now: f64) {
+        let Some(at) = self.hold_arm else { return };
+        if now / 1000.0 < at {
+            return;
+        }
+        self.hold_arm = None;
+        self.send(PlayerIntent::Hold(true), now);
+        if self.vm.transport().holding {
+            self.held = true;
+            self.click_at = None;
+        }
+    }
+
+    /// The press ends or is taken away: a running hold goes back to the chosen speed.
+    fn hold_end(&mut self, now: f64) {
+        self.hold_arm = None;
+        if std::mem::take(&mut self.held) {
+            self.send(PlayerIntent::Hold(false), now);
+        }
     }
 
     /// The finger moves.
@@ -6078,7 +6193,16 @@ impl PlayerScreen {
             self.send(PlayerIntent::ScrubMove(at), now);
             return;
         }
+        if self.held {
+            // The hold runs: the pointer may wander (no window drag, no tap); the release ends it.
+            self.ui.touch_move(x, y, now);
+            let _ = self.drain(now);
+            return;
+        }
         if let Some((dx, dy)) = self.down {
+            if (x - dx).hypot(y - dy) > WINDOW_DRAG_SLOP {
+                self.hold_arm = None;
+            }
             self.moved |= (x - dx).abs() > 10.0 || (y - dy).abs() > 10.0;
             // The window moves by its background, like the Mac's: a drag that started on nothing (no control, no layer
             // card) hands the press to the window manager. It is no tap any more.
@@ -6116,8 +6240,16 @@ impl PlayerScreen {
             self.send(PlayerIntent::ScrubEnd(at), now);
             return;
         }
+        let held = self.held;
+        self.hold_end(now);
         self.ui.touch_up(x, y, now);
         let taken = self.drain(now);
+        if held {
+            // The release of a hold is no click: no controls, and it does not count toward a double click.
+            self.down = None;
+            self.click_at = None;
+            return;
+        }
         if taken == 0 && !self.moved && self.down.take().is_some() {
             self.bare_tap(x, y, now);
         }
@@ -6206,6 +6338,7 @@ impl PlayerScreen {
 
     /// The touch is cancelled.
     pub fn touch_cancel(&mut self, now: f64) {
+        self.hold_end(now);
         if self.scrub.take().is_some() {
             let pos = self.vm.transport().position;
             self.send(PlayerIntent::ScrubEnd(pos), now);
@@ -6283,6 +6416,7 @@ impl PlayerScreen {
     fn card_tile(card: &EpisodeCardData) -> swiftly_vm::Tile {
         swiftly_vm::Tile {
             id: card.id.clone(),
+            row_key: card.id.clone(),
             title: card.title.clone(),
             subtitle: None,
             progress: card.progress,
@@ -6804,7 +6938,18 @@ impl PlayerScreen {
             chapters: &self.vm.chapters(),
             time: play_time,
         };
-        let page = crate::player_menu_box::page(&menus, pm.level, pm.from, offered, &panel);
+        let mut page = crate::player_menu_box::page(&menus, pm.level, pm.from, offered, &panel);
+        // u1-9: "noch 14 Min." under the minutes. The core's deadline against the clock, worded by the core; the box is
+        // built on every frame, so there is no timer of its own here.
+        if pm.level == swiftly_vm::MenuLevel::Sleep
+            && let Some(text) = self
+                .vm
+                .controls()
+                .sleep_deadline_ms
+                .and_then(|d| swiftly_vm::sleep_remaining_text(d, now_unix_ms()))
+        {
+            page.items.push(crate::player_menu_box::Item::Note(text));
+        }
         Some((pm, page))
     }
 
@@ -7519,5 +7664,54 @@ mod reused_frame_video_tests {
                 "a reused frame must take the newest picture"
             );
         }
+    }
+}
+
+/// The wall clock in unix ms, read per frame for the sleep countdown text (display only).
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod subtitle_lift_tests {
+    use super::*;
+    use swiftly_layout::Size;
+
+    fn env(w: f32, h: f32) -> Env {
+        Env::new(Size::new(w, h), 1.0, swiftly_ui::Idiom::Desktop)
+    }
+
+    /// The flat 7 % of the height left the lowest line on the bar of a normal window (r12-r8): now it stands the rule's
+    /// spacing above the top of the real bar, measured by the same `bar_hit` the scrubber uses.
+    #[test]
+    fn the_subtitles_stand_above_the_bar_not_at_seven_percent() {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (800.0, 450.0)] {
+            let e = env(w, h);
+            let bar_top = bar_hit(&e).0;
+            let margin = subtitle_margin(16.0, &e, true);
+            assert_eq!(margin, h - bar_top + SUBTITLE_SPACING, "{w}x{h}");
+            assert!(
+                h - margin <= bar_top - SUBTITLE_SPACING + 0.01,
+                "the line clears the bar at {w}x{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_controls_or_with_a_higher_look_the_look_wins() {
+        let e = env(1280.0, 720.0);
+        assert_eq!(subtitle_margin(16.0, &e, false), 16.0);
+        assert_eq!(subtitle_margin(300.0, &e, true), 300.0);
+    }
+
+    /// The same numbers as the core rule's own table (`subtitle_lift`): 1080 high, controls from 960, spacing 8.
+    #[test]
+    fn it_is_the_core_rule() {
+        assert_eq!(
+            swiftly_rules::subtitle_lift::subtitle_bottom_margin(16.0, 1080.0, Some(960.0), 8.0),
+            128.0
+        );
     }
 }

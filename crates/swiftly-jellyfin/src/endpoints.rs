@@ -178,8 +178,9 @@ impl<T: HttpTransport> JellyfinClient<T> {
         self.set_session(None);
     }
 
-    /// `GET Users/{userId}` (:430). `false` only for 401 or 403; a network error means
-    /// "unknown", so `true`.
+    /// `GET Users/{userId}` (:430). `false` only for 401: the token is gone. A 403 (remote access
+    /// off, access schedule, a proxy in front) says the token is still valid, and a network
+    /// error means "unknown"; both are `true`, so the account is not signed out.
     pub async fn session_applies_still(&self) -> bool {
         let Some(s) = self.current_session() else {
             return true;
@@ -188,7 +189,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             return true;
         };
         match self.execute(req).await {
-            Ok(r) => r.status != 401 && r.status != 403,
+            Ok(r) => r.status != 401,
             Err(_) => true,
         }
     }
@@ -619,8 +620,18 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// Full-text search over movies and series (:773). Raw: the Swift client merges to one hit
     /// per work and sorts by natural order afterwards.
     pub async fn search(&self, term: &str, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        self.search_in(term, limit, None).await
+    }
+
+    /// [`Self::search`] inside one library (`parentId`), or everywhere with `None`.
+    pub async fn search_in(
+        &self,
+        term: &str,
+        limit: i64,
+        parent_id: Option<&str>,
+    ) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
-        let q = Query::new()
+        let mut q = Query::new()
             .add("userId", &s.user_id)
             .add("searchTerm", term)
             .add("Recursive", "true")
@@ -635,6 +646,9 @@ impl<T: HttpTransport> JellyfinClient<T> {
                     "Overview,PrimaryImageAspectRatio,ProviderIds,SortName,DateCreated,ChildCount"
                 }),
             );
+        if let Some(parent) = parent_id {
+            q = q.add("parentId", parent);
+        }
         Ok(self
             .send::<ItemsResponse>(self.get("Items", &q)?)
             .await?
@@ -838,23 +852,15 @@ impl<T: HttpTransport> JellyfinClient<T> {
         Ok(r.items.into_iter().next())
     }
 
-    /// The episode after this one, via `adjacentTo` (:996); `None` for the last of a season.
+    /// The episode after this one, by the one core rule ([`swiftly_model::next_episode`]): the series' episode
+    /// list, ordered by season and number; `None` for the last one.
     pub async fn episode_post(
         &self,
         item_id: &str,
         series_id: &str,
     ) -> Result<Option<Item>, ErrorKind> {
-        let s = self.require_session()?;
-        let q = Query::new()
-            .add("userId", &s.user_id)
-            .add("isMissing", "false")
-            .add("adjacentTo", item_id)
-            .add("Fields", "Overview");
-        let r: ItemsResponse = self
-            .send(self.get(&format!("Shows/{series_id}/Episodes"), &q)?)
-            .await?;
-        let now = r.items.iter().position(|i| i.id == item_id);
-        Ok(now.and_then(|n| r.items.into_iter().nth(n + 1)))
+        let all = self.episodes(series_id, None).await?;
+        Ok(swiftly_model::next_episode(&all, item_id).cloned())
     }
 
     // ---- Home rows ------------------------------------------------------------------------
@@ -883,12 +889,24 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// `GET UserItems/Resume`: "Continue Watching" (:1009). Raw (the Swift client merges to one
     /// entry per work afterwards).
     pub async fn resume_items(&self, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        self.resume_items_in(limit, None).await
+    }
+
+    /// [`resume_items`](Self::resume_items) inside one library (`ParentId`); `None` is the plain request.
+    pub async fn resume_items_in(
+        &self,
+        limit: i64,
+        parent_id: Option<&str>,
+    ) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
         let mut q = Query::new()
             .add("userId", &s.user_id)
             .add("Limit", limit)
             .add("Fields", self.row_fields())
             .add("MediaTypes", "Video");
+        if let Some(p) = parent_id {
+            q.push("ParentId", p);
+        }
         // The landscape row walks several picture types: keep them, one of each.
         self.lean_row(&mut q, false);
         Ok(self
@@ -899,11 +917,47 @@ impl<T: HttpTransport> JellyfinClient<T> {
 
     /// `GET Shows/NextUp` (:1024). Raw, like [`resume_items`](Self::resume_items).
     pub async fn next_up(&self, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        self.next_up_with(limit, false, None).await
+    }
+
+    /// `Shows/NextUp` as Jellyfin Web asks it: `rewatching` lets a series whose last episode was
+    /// watched again in (`EnableRewatching`), `cutoff` drops series not watched since then
+    /// (`NextUpDateCutoff`); with either, an episode in progress stays to Continue Watching
+    /// (`EnableResumable=false`).
+    pub async fn next_up_with(
+        &self,
+        limit: i64,
+        rewatching: bool,
+        cutoff: Option<&str>,
+    ) -> Result<Vec<Item>, ErrorKind> {
+        self.next_up_in(limit, rewatching, cutoff, None).await
+    }
+
+    /// [`next_up_with`](Self::next_up_with) inside one library (`ParentId`); `None` is the plain request.
+    pub async fn next_up_in(
+        &self,
+        limit: i64,
+        rewatching: bool,
+        cutoff: Option<&str>,
+        parent_id: Option<&str>,
+    ) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
         let mut q = Query::new()
             .add("userId", &s.user_id)
             .add("Limit", limit)
             .add("Fields", self.row_fields());
+        if let Some(p) = parent_id {
+            q.push("ParentId", p);
+        }
+        if rewatching {
+            q.push("EnableRewatching", "true");
+        }
+        if let Some(c) = cutoff {
+            q.push("NextUpDateCutoff", c);
+        }
+        if rewatching || cutoff.is_some() {
+            q.push("EnableResumable", "false");
+        }
         self.lean_row(&mut q, true);
         Ok(self
             .send::<ItemsResponse>(self.get("Shows/NextUp", &q)?)

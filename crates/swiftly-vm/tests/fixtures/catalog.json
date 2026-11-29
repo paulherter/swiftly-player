@@ -7,6 +7,8 @@
   "UserData":{"PlaybackPositionTicks":6750000000,"PlayedPercentage":25.0,"Played":false}},
  {"Id":"e2","Name":"Stille","Type":"Episode","SeriesId":"s1","SeriesName":"Dark Matter","ParentIndexNumber":1,"IndexNumber":4,
   "RunTimeTicks":27000000000,"ImageTags":{"Primary":"p-e2"},"BackdropImageTags":["b-e2"],"UserData":{"Played":false}},
+ {"Id":"e3","Name":"Wiege","Type":"Episode","SeriesId":"s2","SeriesName":"Nachtwache","ParentIndexNumber":1,"IndexNumber":2,
+  "RunTimeTicks":27000000000,"ImageTags":{"Primary":"p-e3"},"BackdropImageTags":["b-e3"],"UserData":{"Played":false}},
  {"Id":"s1","Name":"Dark Matter","Type":"Series","ProductionYear":2022,"ProviderIds":{"Tvdb":"100"},"ChildCount":3,
   "ImageTags":{"Primary":"p-s1"},"UserData":{"UnplayedItemCount":5,"Played":false}},
  {"Id":"m1","Name":"Nordlicht","Type":"Movie","ProductionYear":2021,"ImageTags":{"Primary":"p-m1"},"UserData":{"Played":false}},

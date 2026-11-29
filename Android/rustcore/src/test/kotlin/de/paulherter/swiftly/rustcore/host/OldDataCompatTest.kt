@@ -43,7 +43,7 @@ class OldDataCompatTest {
     private fun facts() = SettingsFacts(
         platform = SettingsPlatform.PHONE, seerr = false, settingsSync = true, downloads = true, server = "", canConvert = true,
         watchersPlugin = false, landscapeLockPossible = true, seerrConnected = false, ownHeaders = 0u, subtitleLookSummary = "",
-        storedDownloads = 0u, storedBytes = 0L, accountNextAuto = null,
+        storedDownloads = 0u, storedBytes = 0L, accountNextAuto = null, libraries = emptyList(),
     )
 
     @Test fun oldDownloadIndexListsInTheCore() {

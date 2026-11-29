@@ -463,51 +463,7 @@ public enum Seerr {
         return shell
     }
 
-    /// Tidy the address before it is stored.
-    ///
-    /// The same care as for the Jellyfin server: the user types `seerr.example.de`,
-    /// `https://seerr.example.de/` or with `/api/v1` at the end; the same thing is meant.
-    public static func address(from typedInput: String) -> URL? {
-        var text = typedInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        // **The same rule as for the media server, not a second one.** Whoever types
-        // `192.168.1.9:5055` does not mean `https`: there is practically never a certificate,
-        // and the sign-in would fail on something unrelated to Seerr.
-        // `AppModelURLNormalizer.isHomeNetwork` answers that for the Jellyfin server;
-        // writing it again here would be the copy that drifts apart.
-        if !text.lowercased().hasPrefix("http") {
-            text = (AppModelURLNormalizer.isHomeNetwork(text) ? "http://" : "https://") + text
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        for attachment in ["/api/v1", "/api"] where text.lowercased().hasSuffix(attachment) {
-            text.removeLast(attachment.count)
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        return URL(string: text)
-    }
-
-    /// The addresses that are tried, in this order.
-    ///
-    /// **Because guessing sometimes misses.** `address(aus:)` picks the scheme by the same
-    /// rule as for the media server, which hits most cases. If it misses, sign-in ran into
-    /// a timeout and the user had to type `https://` themselves.
-    ///
-    /// The media server has long had the second attempt
-    /// (``AppModelURLNormalizer.reversed``); Seerr now gets it too.
-    ///
-    /// **Only if the scheme was guessed.** Whoever writes the scheme has decided, and then
-    /// there is no fallback. That is also why the list is built here and not at the call
-    /// site: only this function knows whether it guessed.
-    public static func addresses(from typedInput: String) -> [URL] {
-        guard let first = address(from: typedInput) else { return [] }
-        let wasTapped = typedInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased().hasPrefix("http")
-        guard !wasTapped else { return [first] }
-        var parts = URLComponents(url: first, resolvingAgainstBaseURL: false)
-        parts?.scheme = first.scheme == "https" ? "http" : "https"
-        guard let second = parts?.url else { return [first] }
-        return [first, second]
-    }
+    // The typed address is read by the core (`typedSeerrAddresses`): scheme, `/api/v1`, second attempt.
 }
 
 /// What a check of the stored session found.

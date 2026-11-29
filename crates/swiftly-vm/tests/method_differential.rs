@@ -405,13 +405,6 @@ fn every_client_method_equals_the_swift_golden() {
         );
         put("next_s0", opt_item(c.next_episode_series("s0").await));
         put("next_s1", opt_item(c.next_episode_series("s1").await));
-        put("post_mid", opt_item(c.episode_post("s1-2-3", "s1").await));
-        put(
-            "post_s2e10",
-            opt_item(c.episode_post("s1-2-10", "s1").await),
-        );
-        put("post_last", opt_item(c.episode_post("s1-2-11", "s1").await));
-        put("post_unknown", opt_item(c.episode_post("zz", "s1").await));
         put(
             "state_s0",
             opt_item(state_in_series_checked(&c, "s0").await),

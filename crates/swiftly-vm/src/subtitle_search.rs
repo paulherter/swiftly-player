@@ -202,7 +202,7 @@ struct Inner<T: HttpTransport + 'static> {
     client: Arc<Client<T>>,
     item_id: String,
     translator: Translator,
-    separator: &'static str,
+    language: String,
     bell: Arc<Bell>,
     live: Mutex<Live>,
 }
@@ -247,11 +247,6 @@ impl<T: HttpTransport + 'static> SubtitleSearchVm<T> {
                 languages.push(extra.to_owned());
             }
         }
-        let separator = if matches!(ui.as_str(), "en") {
-            "."
-        } else {
-            ","
-        };
         let translator = Translator::new(host.locale.clone());
         let part = SubtitleSearchPart {
             version: 1,
@@ -271,7 +266,7 @@ impl<T: HttpTransport + 'static> SubtitleSearchVm<T> {
                 client,
                 item_id: item_id.to_owned(),
                 translator,
-                separator,
+                language: ui.clone(),
                 bell: Bell::new(),
                 live: Mutex::new(Live {
                     generation: 0,
@@ -366,7 +361,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let rating = hit
             .community_rating
             .filter(|r| *r > 0.0)
-            .map(|r| format!("{r:.1}").replace('.', self.separator));
+            .map(|r| crate::rating_text(r, &self.language));
         let downloads = hit.download_count.filter(|d| *d > 0);
         let mut meta = Vec::new();
         if let Some(r) = &rating {
@@ -376,7 +371,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             );
         }
         if let Some(d) = downloads {
-            meta.push(self.translator.t_args("%lld Downloads", &[Arg::Int(d)]));
+            meta.push(self.translator.plural("%lld Downloads", d, &[]));
         }
         if hit.hearing_impaired {
             meta.push(self.translator.t("Für Hörgeschädigte"));
@@ -460,7 +455,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         }
         match answer {
             Err(error) => {
-                let text = swiftly_l10n::error_text::readable_error(&self.translator, &error);
+                let text = swiftly_l10n::error_text::page_error(&self.translator, &error);
                 self.put(
                     &mut live,
                     SubtitleSearchPhase::Failed,
@@ -471,15 +466,16 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 );
             }
             Ok(hits) if hits.is_empty() => {
-                // The server answers an empty list both for "no provider" and for "nothing found". A plugin that
-                // looks like a provider makes it "nothing found"; anything else reads as "no provider".
-                let (phase, key) = if provider_known == Some(true) {
-                    (SubtitleSearchPhase::Empty, "Keine Untertitel gefunden.")
-                } else {
+                // The server answers an empty list both for "no provider" and for "nothing found". Only a server that
+                // listed its plugins and has none that looks like a provider makes it "no provider"; a server that
+                // cannot say (Emby, a refused plugin list) gets the neutral "nothing found", never a guess.
+                let (phase, key) = if provider_known == Some(false) {
                     (
                         SubtitleSearchPhase::NoProvider,
                         "Auf dem Server ist kein Untertitel-Anbieter eingerichtet.",
                     )
+                } else {
+                    (SubtitleSearchPhase::Empty, "Keine Untertitel gefunden.")
                 };
                 let text = self.translator.t(key);
                 self.put(&mut live, phase, Vec::new(), Some(text), Vec::new(), 0);
@@ -549,11 +545,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
 
     /// Downloads and waits until the track shows in the title's streams.
     async fn fetch(&self, id: &str) -> Result<(Vec<SubtitleTrackRow>, Option<i64>), ErrorKind> {
-        let before: Vec<i64> = self
+        // When the look before the download failed, nothing is known about what was there: no track is taken for the
+        // new one (a title that lists the track later is reloaded by the host without a pick).
+        let before: Option<Vec<i64>> = self
             .tracks()
             .await
-            .map(|t| t.iter().map(|t| t.index).collect())
-            .unwrap_or_default();
+            .ok()
+            .map(|t| t.iter().map(|t| t.index).collect());
         self.client.subtitle_download(&self.item_id, id).await?;
         let mut latest = Vec::new();
         let mut new_track = None;
@@ -561,10 +559,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             self.sleeper.sleep(POLL_SECONDS).await;
             if let Ok(tracks) = self.tracks().await {
                 // The new track is the one the title did not list before the download.
-                new_track = tracks
-                    .iter()
-                    .find(|t| !before.contains(&t.index))
-                    .map(|t| t.index);
+                new_track = before.as_ref().and_then(|before| {
+                    tracks
+                        .iter()
+                        .find(|t| !before.contains(&t.index))
+                        .map(|t| t.index)
+                });
                 latest = tracks;
                 if new_track.is_some() {
                     break;
@@ -592,7 +592,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let rows: Vec<SubtitleHitRow> = live.hits.iter().map(|h| self.row(h, false)).collect();
         match outcome {
             Err(error) => {
-                let text = swiftly_l10n::error_text::readable_error(&self.translator, &error);
+                let text = swiftly_l10n::error_text::page_error(&self.translator, &error);
                 self.put(
                     &mut live,
                     SubtitleSearchPhase::Failed,

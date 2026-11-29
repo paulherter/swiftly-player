@@ -108,6 +108,11 @@ impl ViewCache {
         self.cache.lists_changed(&Self::scope(account));
     }
 
+    /// The account's watchlist was written on the server: every page that shows it loads again at once.
+    pub fn watchlist_changed(&self, scope: &Scope) {
+        self.cache.watchlist_changed(scope);
+    }
+
     /// Deletes everything kept for the account (sign-out, removed account), the short-term memory of its pages too.
     pub fn drop_account(&self, account: &AccountRef) {
         crate::offered::forget(&account.key());

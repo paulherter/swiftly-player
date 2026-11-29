@@ -237,10 +237,14 @@ struct DetailView: View {
 
     @State private var prepares = false
     @State private var moreOpen = false
+    /// See `PageEntry`: the fade of what is new, and whether the header fades too (not when it continues Home's hero).
+    @State private var revealed = false
+    @State private var entersWhole: Bool
 
     @MainActor init(model: AppModel, item: Item) {
         self.model = model
         self.item = item
+        _entersWhole = State(initialValue: !PageEntry.fromHomeRoot)
         _page = State(initialValue: DetailWarm.take(item.id) ?? DetailCore(app: model, item: item))
     }
 
@@ -262,51 +266,58 @@ struct DetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
+                    .entersWhole(entersWhole, revealed: revealed)
 
                 // **Everything below the header arrives at once**, as on the iPhone: the core
                 // answers cast, extras, similar, collections and watchers together
-                // (`bottom.ready`) and the page shows them in place, together.
-                if bottom?.ready == true {
-                    VStack(alignment: .leading, spacing: 0) {
-                        WatchersStrip(model: model, item: item,
-                                      fromCore: (bottom?.watchers ?? []).map(Watcher.init(core:)))
+                // (`bottom.ready`) and the page shows them in place, together. It fades in as one piece:
+                // on opening (`revealed`) and when the core's answer comes later (the transition).
+                Group {
+                    if bottom?.ready == true {
+                        VStack(alignment: .leading, spacing: 0) {
+                            WatchersStrip(model: model, item: item,
+                                          fromCore: (bottom?.watchers ?? []).map(Watcher.init(core:)))
 
-                        // Above "Ähnliche Filme": the collection is the closer relation. Only for
-                        // titles that belong to one.
-                        CollectionRail(model: model, title: item, rails: collectionRails)
+                            // Above "Ähnliche Filme": the collection is the closer relation. Only for
+                            // titles that belong to one.
+                            CollectionRail(model: model, title: item, rails: collectionRails)
 
-                        if !similar.isEmpty {
-                            railsSection {
-                                RailTitle(text: "Ähnliche Filme")
-                            } content: {
-                                TitleStrip(model: model, items: similar)
+                            if !similar.isEmpty {
+                                railsSection {
+                                    RailTitle(text: "Ähnliche Filme")
+                                } content: {
+                                    TitleStrip(model: model, items: similar)
+                                }
                             }
-                        }
-                        if !extras.isEmpty {
-                            // **The trailer lives here**, not as a sixth pill: a trailer is something
-                            // to play, and the shelf is the place for it.
-                            railsSection {
-                                RailTitle(text: "Extras")
-                            } content: {
-                                TitleStrip(model: model, items: extras) { extra in
-                                    launchExtra(extra)
+                            if !extras.isEmpty {
+                                // **The trailer lives here**, not as a sixth pill: a trailer is something
+                                // to play, and the shelf is the place for it.
+                                railsSection {
+                                    RailTitle(text: "Extras")
+                                } content: {
+                                    TitleStrip(model: model, items: extras) { extra in
+                                        launchExtra(extra)
+                                    }
+                                }
+                            }
+                            if !actors.isEmpty {
+                                railsSection {
+                                    RailTitle(text: "Besetzung")
+                                } content: {
+                                    CastStrip(model: model, folks: actors, origin: item.name)
                                 }
                             }
                         }
-                        if !actors.isEmpty {
-                            railsSection {
-                                RailTitle(text: "Besetzung")
-                            } content: {
-                                CastStrip(model: model, folks: actors, origin: item.name)
-                            }
-                        }
+                        .entersAfterHeader(revealed: revealed)
+                        .transition(.opacity)
                     }
                 }
+                .animation(Theme.reveal, value: bottom?.ready)
             }
             .padding(.bottom, Theme.completionPadding)
         }
         .scrollIndicators(.hidden)
-        // Nothing inside the page animates in: pictures and rows appear in place.
+        // Nothing inside the page animates in on its own: pictures and rows appear in place.
         .arrivesStill()
         // **The side margin is granted once, not twice.** tvOS keeps 80 pt free left and right by
         // itself, and the page adds `Theme.edgePage` (also 80). On each page individually, not on the
@@ -316,6 +327,9 @@ struct DetailView: View {
         // `ImageReason`).
         .imageReason(url: model.landscapeImageURL(for: current, width: 1600)
                         ?? model.headerImageURL(for: current))
+        // The tint belongs to the header: it enters with it, or stays when Home's hero already drew it.
+        .entersWhole(entersWhole, revealed: revealed)
+        .revealsOnAppear($revealed)
         .defaultFocus($atPrimaryButton, true, priority: .userInitiated)
         .onChange(of: moreOpen) { _, opened in if !opened { atMoreButton = true } }
         .onChange(of: atPrimaryButton) { _, an in if an { lastFocus = .primaryButton } }

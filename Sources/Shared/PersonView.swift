@@ -207,7 +207,7 @@ struct PersonView: View {
             if !title.isEmpty {
                 Segment(title: "Auf deinem Server") {
                     LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
-                        ForEach(title, id: \.id) { tile in
+                        ForEach(title, id: \.rowKey) { tile in
                             let item = Item(rust: tile)
                             NavigationLink(value: item) {
                                 PosterTile(model: model, item: item, coreLook: RustTileLook(tile))

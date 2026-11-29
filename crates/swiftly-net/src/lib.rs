@@ -17,10 +17,12 @@ mod mock;
 pub mod redact;
 #[cfg(feature = "reqwest")]
 mod reqwest_transport;
+mod scheme_policy;
 mod transport;
 
 pub use error::{
-    CertificateReason, ErrorKind, ErrorTopic, TransportReason, certificate_reason, url_error,
+    CertificateReason, ErrorKind, ErrorTopic, NOT_TLS_ERRSSL_CODES, TransportReason,
+    certificate_reason, peer_is_not_tls, url_error,
 };
 pub use http::{HttpRequest, HttpResponse, Method};
 #[cfg(feature = "reqwest")]
@@ -33,6 +35,9 @@ pub use mock::{MockTransport, Recorded};
 #[cfg(feature = "reqwest")]
 pub use reqwest_transport::{
     ReqwestTransport, TlsOptions, TransportConfig, map_error as map_reqwest_error,
+};
+pub use scheme_policy::{
+    HostKind, InsecureChoice, SchemeFallback, host_kind, scheme_fallback, starts_on_http,
 };
 pub use transport::HttpTransport;
 pub use url::Url;

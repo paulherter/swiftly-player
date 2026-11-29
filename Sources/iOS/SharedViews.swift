@@ -109,7 +109,7 @@ struct OfferingBadge: View {
         return "person.2.fill"
     }
 
-    /// Our filled Phosphor device symbols (`Icons.xcassets`); people stay as before.
+    /// Our filled Lucide device symbols (`Icons.xcassets`); people stay as before.
     @ViewBuilder private var headerSymbol: some View {
         switch symbol {
         case "laptopcomputer": Image("icon.monitor.fill")

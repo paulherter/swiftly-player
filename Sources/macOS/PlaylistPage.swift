@@ -26,6 +26,8 @@ struct PlaylistPage: View {
     private var shown: [SwiftlyCore.Tile] { page?.shown ?? [] }
     private var loads: Bool { page?.loading ?? true }
     private var disrupted: Bool { page?.disrupted ?? false }
+    /// Why the load failed: the core page call threw it with its cause.
+    @State private var trouble = Trouble.unreachable
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: Theme.tileWidth, maximum: Theme.tileWidth),
@@ -60,7 +62,7 @@ struct PlaylistPage: View {
                 }
 
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
-                    ForEach(shown, id: \.id) { tile in
+                    ForEach(shown, id: \.rowKey) { tile in
                         let item = Item(rust: tile)
                         Button { navigator.openIt(.title(item), in: section) } label: {
                             PosterCell(title: tile.title,
@@ -82,11 +84,7 @@ struct PlaylistPage: View {
 
                 if shown.isEmpty, !loads {
                     if disrupted {
-                        EmptyState(
-                            symbol: "externaldrive.badge.xmark",
-                            headerLine: "Server ist abgetaucht",
-                            text: "\(model.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                            primaryButton: ("Erneut versuchen", { Task { await load() } }))
+                        EmptyState.serverDived(model, trouble: trouble, retry: { Task { await load() } })
                             .padding(.top, 80)
                     } else {
                         EmptyState(
@@ -115,7 +113,12 @@ struct PlaylistPage: View {
 
     private func load() async {
         if core == nil { core = try? AppCore.shared.playlist(session: model.session, playlist: playlist, art: art) }
-        try? await core?.load()
+        do {
+            try await core?.load()
+            trouble = .unreachable
+        } catch {
+            trouble = Trouble(error)
+        }
     }
 
     /// From the first entry on; the rest follows through the player's "next episode".

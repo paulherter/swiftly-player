@@ -68,7 +68,7 @@ final class RustScreens {
 
     /// The search result as `Item` stand-ins (movies, series), or `nil` when the core cannot answer
     /// (no Jellyfin/Emby session, error, cancelled): the caller then asks the old way.
-    func hits(_ term: String, session: Session?, looks: inout [String: RustTileLook]) async -> [Item]? {
+    func hits(_ term: String, session: Session?, librariesOff: [String] = [], looks: inout [String: RustTileLook]) async -> [Item]? {
         guard let session, let account = AccountRef(session) else { return nil }
         let model: SwiftlyCore.SearchModel
         if let search, search.account == account {
@@ -79,6 +79,7 @@ final class RustScreens {
             search = (account, model)
         }
         searchTrouble = .unreachable
+        model.setLibrariesOff(librariesOff)
         guard let status = await model.search(term) else { return nil }
         switch status {
         case .done, .empty:
@@ -221,7 +222,7 @@ extension AppModel {
     /// Search through the core; `nil` means: ask the old way.
     func searchRust(_ term: String) async -> [Item]? {
         var looks: [String: RustTileLook] = [:]
-        guard let items = await rustScreens.hits(term, session: session, looks: &looks) else { return nil }
+        guard let items = await rustScreens.hits(term, session: session, librariesOff: effectiveLibrariesOff, looks: &looks) else { return nil }
         rustLooks.merge(looks) { _, new in new }
         return items
     }
@@ -343,6 +344,9 @@ func coreDefaultPageSorting() -> JellyfinKit.Sorting {
     JellyfinKit.Sorting(rawValue: legacyDefaultPageSorting()) ?? .latest
 }
 
+/// How many titles a list needs for the alphabet strip (`AlphabetIndex::MINIMUM_TITLES` in the core).
+let coreAlphabetRailMinimumTitles: Int = Int(legacyAlphabetRailMinimumTitles())
+
 /// The core's start order of a collection page (`legacy_collection_page_sorting`, premiere year).
 func coreCollectionPageSorting() -> JellyfinKit.Sorting {
     JellyfinKit.Sorting(rawValue: legacyCollectionPageSorting()) ?? .erscheinung
@@ -350,4 +354,5 @@ func coreCollectionPageSorting() -> JellyfinKit.Sorting {
 #else
 func coreDefaultPageSorting() -> JellyfinKit.Sorting { .latest }
 func coreCollectionPageSorting() -> JellyfinKit.Sorting { .erscheinung }
+let coreAlphabetRailMinimumTitles = 40
 #endif

@@ -54,11 +54,32 @@ class TvActivity : ComponentActivity() {
             (application as SwiftlyApplication).settings.introOutroAutomatic = intent.getBooleanExtra("introOutroAutomatic", false)
         if (de.paulherter.swiftly.BuildConfig.DEBUG && intent?.hasExtra("techBadge") == true)
             (application as SwiftlyApplication).settings.techBadge = intent.getBooleanExtra("techBadge", false)
+        // Debug builds only (u7-9), like `MainActivity`: hosts the core treats as public although they are local
+        // (`am start -n de.paulherter.swiftly/.tv.TvActivity --es testPublicHosts 10.0.2.2`). Only a `test-hooks` core honours it.
+        // Debug only (a live-profile core reads it; a release core ignores the variable): plex.tv's hosts answered by the fixture at this address.
+        if (de.paulherter.swiftly.BuildConfig.DEBUG) intent?.getStringExtra("testPlexFixture")?.let { runCatching { android.system.Os.setenv("SWIFTLY_PLEX_FIXTURE", it, true) } }
+        if (de.paulherter.swiftly.BuildConfig.DEBUG) intent?.getStringExtra("testPublicHosts")?.let { runCatching { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) } }
         val app = application as SwiftlyApplication
         app.deepLink.value = intent?.data
         setContent {
-            var phase by remember { mutableStateOf<Phase>(if (app.sessionAgainFromSet()) Phase.Start else Phase.Server) }
-            LaunchedEffect(app.signedOut.intValue) { if (app.signedOut.intValue > 0) phase = Phase.Server }
+            var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { de.paulherter.swiftly.StartPhase.Main -> Phase.Start; de.paulherter.swiftly.StartPhase.SignInAgain -> Phase.SignInAgain; de.paulherter.swiftly.StartPhase.FirstRun -> Phase.Server }) }
+            // Signed out: the core's start state decides, as on the phone (a refused sign-in leads to the sign-in-again page).
+            LaunchedEffect(app.signedOut.intValue) {
+                if (app.signedOut.intValue > 0) {
+                    val again = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.rk.startNeedsSignIn() } }.getOrDefault(false)
+                    app.signedOutAgain(again)
+                    phase = if (again) Phase.SignInAgain else Phase.Server
+                }
+            }
+            // After "sign in again": the new account makes the app start.
+            (phase as? Phase.SignInKind)?.let {
+                LaunchedEffect(it) {
+                    // The stored accounts of a refused sign-in may still name the old account: wait for the bundle to change (a new token), not just to be non-empty.
+                    val before = app.store.accounts
+                    while (app.accountId().isEmpty() || app.store.accounts == before) delay(500)
+                    phase = Phase.Start
+                }
+            }
             // Debug builds only: sign in to a test Emby by launch extras (`testServer`, `testUser`, `testPassword`), as in `MainActivity`.
             LaunchedEffect(Unit) {
                 val address = intent?.getStringExtra("testServer")
@@ -124,6 +145,9 @@ class TvActivity : ComponentActivity() {
                 when (val p = phase) {
                     // Mirrors `RootView` on tvOS: real TV pages instead of the phone pages that stood here before
                     // (`ServerPage`, `LoginPage`, `QuickConnectLogin`). See `TvLogin.kt`.
+                    // The phone's revoked-start phases (`SignInAgainStart`): the same state, the same rows, the form with address and user name.
+                    Phase.SignInAgain -> TvSignInAgainStart(app) { kind, address, user -> phase = Phase.SignInKind(kind, address, user) }
+                    is Phase.SignInKind -> TvAddServerFlow(app, p.kind, p.address, { phase = Phase.SignInAgain }, presetUser = p.user, finished = {}) // success: the effect above starts the app
                     Phase.Server -> TvFirstStartFlow(app, connected = { name, version -> phase = Phase.Login(name, version) },
                         finished = { phase = Phase.Start })
                     is Phase.Login -> TvLoginPage(app, p.serverName, p.version,

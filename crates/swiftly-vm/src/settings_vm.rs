@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use swiftly_l10n::{Arg, Locale, Translator};
 use swiftly_library::StartRail;
 use swiftly_rules::playback_selection::{BITRATE_LEVELS, SPAN_LEVELS, audio_language_selection};
+
+/// Days offered for "Nächste Folge: max. Tage" (Jellyfin Web takes any number from 0 to 1000).
+const NEXT_UP_DAY_LEVELS: [i64; 6] = [30, 90, 180, 365, 730, 1000];
+const NEXT_UP_MAX_DAYS: i64 = 1000;
 use swiftly_settings::options::BufferLevel;
 use swiftly_settings::{Key, KeyValueStore, SettingValue, Settings, keys};
 
@@ -70,6 +74,9 @@ pub struct SettingsContext {
     pub capabilities: Capabilities,
     /// Per-server key suffix (`Session.serverSuffix`); empty without a session.
     pub server: String,
+    /// The signed-in profile (`Session.accountKey`); empty without a session. The libraries chosen for the Start page
+    /// and the ones switched off are this profile's, see `scope_profile_slots`.
+    pub account: String,
     /// The account may have the server convert video (`convertAllowed`).
     pub can_convert: bool,
     /// The "Gesehen von" plugin answered on this server.
@@ -91,6 +98,13 @@ pub struct SettingsContext {
     /// Desktop shell only: "Server und Dienste" also gets the server line, "Verbindung prüfen" and Discord (the
     /// Apple apps draw the first two themselves and hide Discord in the sandbox; they never set this).
     pub server_rows: bool,
+    /// The engine on this host starts titles with the saved buffer level (`pufferstufe`). A host whose engine ignores it
+    /// leaves this off: a setting that does nothing is not offered. Apple, Android and the Rust desktop (mpv) read it;
+    /// the desktop demo plays nothing real and leaves it off.
+    pub buffer_level_honoured: bool,
+    /// The title page can draw the title as its logo (`titelAlsLogo`). A host whose title page has no logo picture
+    /// leaves this off: the Rust desktop does not draw one yet.
+    pub title_logo_honoured: bool,
     /// The host can show what is playing on Discord. Without it the "Discord" row stays hidden, so no switch does
     /// nothing (the Mac hides it where its presence cannot work). The desktop shell has no presence client yet.
     pub discord_presence: bool,
@@ -102,6 +116,8 @@ pub struct SettingsContext {
     pub checking: bool,
     /// The answer of the last check, shown as the second line.
     pub check_result: Option<String>,
+    /// The account's libraries (the views), for the libraries switches; empty while unknown.
+    pub libraries: Vec<swiftly_model::Item>,
 }
 
 impl SettingsContext {
@@ -123,6 +139,7 @@ impl Default for SettingsContext {
             platform: Platform::Phone,
             capabilities: Capabilities::ALL,
             server: String::new(),
+            account: String::new(),
             can_convert: true,
             watchers_plugin: false,
             landscape_lock_possible: true,
@@ -133,11 +150,14 @@ impl Default for SettingsContext {
             stored_bytes: 0,
             account_next_auto: None,
             server_rows: false,
+            buffer_level_honoured: true,
+            title_logo_honoured: true,
             discord_presence: false,
             server_name: None,
             server_version: None,
             checking: false,
             check_result: None,
+            libraries: Vec::new(),
         }
     }
 }
@@ -271,6 +291,20 @@ pub enum SettingsIntent {
     },
     /// An edit of the Home rows or the genres of the Appearance page (libraries, genres, drag and drop).
     Home(HomeEdit),
+    /// Switch one library on or off (`bibliothekenAus`). Switching off the last library that is on is `Rejected`.
+    SetLibrary {
+        /// The view id.
+        id: String,
+        /// Shown.
+        on: bool,
+    },
+    /// "Alle aus" / "Alle ein" of one group of the libraries page. Refused when it would leave no library on.
+    SetLibraryGroup {
+        /// The group.
+        kind: swiftly_library::ScopeKind,
+        /// Shown.
+        on: bool,
+    },
 }
 
 /// What the Home group and the Genres group of the Appearance page can do besides the switches.
@@ -424,6 +458,7 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
     pub fn home(&self) -> crate::home_rows::HomeView {
         let (server, seerr, form) = {
             let live = self.inner.live();
+            self.inner.scope_profile(&live.context);
             (
                 live.context.server.clone(),
                 live.context.seerr_connected,
@@ -441,6 +476,11 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
     /// Resolves when the version moves past `seen`.
     pub fn changed(&self, seen: u64) -> Changed {
         self.inner.bell.changed(seen)
+    }
+
+    /// The libraries page: one switch per eligible library in groups (Movies, Shows, Mixed), for the current store.
+    pub fn library_toggles(&self) -> Vec<swiftly_library::library_scope::ToggleSection> {
+        self.inner.library_toggles()
     }
 
     /// An intent from the view. Returns at once; a refused intent changes nothing.
@@ -476,6 +516,16 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
                     inner.move_row(&live, &key, delta, &mut effects)
                 }
                 SettingsIntent::Home(edit) => inner.edit_home(&live, &edit, &mut effects),
+                SettingsIntent::SetLibrary { id, on } => {
+                    inner.set_libraries(&live, &mut effects, |views, off| {
+                        swiftly_library::library_scope::set_off(views, off, &id, on)
+                    })
+                }
+                SettingsIntent::SetLibraryGroup { kind, on } => {
+                    inner.set_libraries(&live, &mut effects, |views, off| {
+                        swiftly_library::library_scope::set_group_off(views, off, kind, on)
+                    })
+                }
             };
             inner.publish(&mut live);
             result
@@ -682,10 +732,79 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         Ok(())
     }
 
+    fn library_toggles(&self) -> Vec<swiftly_library::library_scope::ToggleSection> {
+        let live = self.live();
+        let c = &live.context;
+        swiftly_library::library_scope::toggle_sections(&c.libraries, &self.libraries_off(c))
+    }
+
+    /// Makes the server's profile slots those of the signed-in profile before they are read or written.
+    fn scope_profile(&self, c: &SettingsContext) {
+        if !c.account.is_empty() && !c.server.is_empty() {
+            crate::scope_profile_slots(self.settings.store(), &c.server, &c.account);
+        }
+    }
+
+    /// The libraries that are switched off, of this server and profile.
+    fn libraries_off(&self, c: &SettingsContext) -> Vec<String> {
+        self.scope_profile(c);
+        self.settings
+            .get_for_server_only(&keys::BIBLIOTHEKEN_AUS, &c.server)
+    }
+
+    /// The row that opens the libraries page: "Alle", or how many are on.
+    fn libraries_row(&self, c: &SettingsContext) -> Row {
+        let all = swiftly_library::library_scope::eligible(&c.libraries);
+        let value =
+            match swiftly_library::LibraryScope::from_off(&c.libraries, &self.libraries_off(c)) {
+                swiftly_library::LibraryScope::All => self.t("Alle"),
+                swiftly_library::LibraryScope::Only { on, .. } => self.translator.t_args(
+                    "%lld von %lld",
+                    &[Arg::Int(on.len() as i64), Arg::Int(all.len() as i64)],
+                ),
+            };
+        Row {
+            key: "bibliotheken",
+            title_key: "Bibliotheken",
+            title: self.t("Bibliotheken"),
+            under: None,
+            control: RowControl::Link { value: Some(value) },
+            enabled: true,
+        }
+    }
+
+    /// One change of the off list; refused (`NotAllowed`) when `change` returns `None`.
+    fn set_libraries(
+        &self,
+        live: &Live,
+        fx: &mut Vec<SettingsEffect>,
+        change: impl FnOnce(&[swiftly_model::Item], &[String]) -> Option<Vec<String>>,
+    ) -> Result<(), Rejected> {
+        let c = &live.context;
+        let off = self.libraries_off(c);
+        let next = change(&c.libraries, &off).ok_or(Rejected::NotAllowed)?;
+        if next != off {
+            self.scope_profile(c);
+            self.settings
+                .set_for_server(&keys::BIBLIOTHEKEN_AUS, &c.server, next)
+                .map_err(|e| store_error(&e))?;
+            fx.push(SettingsEffect::Changed {
+                key: "bibliothekenAus".to_owned(),
+                synced: true,
+            });
+        }
+        Ok(())
+    }
+
     /// The combined order of the Home rows as the core heals it (`home_rows::order`: the fixed rows that fit now, the
     /// chosen libraries and, with Seerr connected, its two sections).
     fn home_order(&self, c: &SettingsContext) -> Vec<String> {
+        let scope = swiftly_library::LibraryScope::from_off(&c.libraries, &self.libraries_off(c));
         crate::home_rows::order(&self.settings, &c.server, c.seerr_connected, c.home_form())
+            .into_iter()
+            // A pinned library that is switched off is not listed; it stays stored and comes back when switched on.
+            .filter(|id| id.strip_prefix("library:").is_none_or(|l| scope.shows(l)))
+            .collect()
     }
 
     /// The edits of the Home rows and genres; each one that changes something reports the keys it wrote.
@@ -699,6 +818,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         let server = live.context.server.clone();
         let seerr = live.context.seerr_connected;
         let form = live.context.home_form();
+        self.scope_profile(&live.context);
         let settings = &self.settings;
         let (moved, names): (bool, &[&str]) = match edit {
             HomeEdit::Shift { id, delta } => (
@@ -816,6 +936,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             }
             "pufferstufe" => self.put(&keys::PUFFERSTUFE, value.to_owned(), fx),
             "genreChips" => self.put(&keys::GENRE_CHIPS, value == "chips", fx),
+            "naechsteMaxTage" => self.put(&keys::NAECHSTE_MAX_TAGE, number()?, fx),
             _ => Err(Rejected::UnknownKey),
         }
     }
@@ -875,6 +996,52 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             .collect()
     }
 
+    /// The label of one "Ausblenden nach" value; a stored value that is not on the list reads as days.
+    fn next_up_days_label(&self, days: i64) -> String {
+        match days {
+            0 => self.t("Heute"),
+            30 => self.t("30 Tage"),
+            90 => self.t("90 Tage"),
+            180 => self.t("6 Monate"),
+            365 => self.t("1 Jahr"),
+            730 => self.t("2 Jahre"),
+            1000 => self.t("Maximal"),
+            n => self.translator.plural("%lld Tage", n, &[]),
+        }
+    }
+
+    /// The two "next episode" settings of the Home page (like Jellyfin Web's Next Up options).
+    fn next_up_rows(&self) -> Vec<Row> {
+        let days = self
+            .get(&keys::NAECHSTE_MAX_TAGE)
+            .clamp(0, NEXT_UP_MAX_DAYS);
+        let mut levels: Vec<i64> = NEXT_UP_DAY_LEVELS.to_vec();
+        if !levels.contains(&days) {
+            levels.push(days);
+            levels.sort_unstable();
+        }
+        let options = levels
+            .iter()
+            .map(|v| ChoiceOption {
+                value: v.to_string(),
+                label: self.next_up_days_label(*v),
+            })
+            .collect();
+        let rewatch = self.switch(
+            "naechsteWiederschauen",
+            "Wiederholungen",
+            None,
+            self.get(&keys::NAECHSTE_WIEDERSCHAUEN),
+        );
+        let max = self.choice(
+            "naechsteMaxTage",
+            "Ausblenden nach",
+            options,
+            &days.to_string(),
+        );
+        vec![rewatch, max]
+    }
+
     fn bitrate_options(&self) -> Vec<ChoiceOption> {
         BITRATE_LEVELS
             .iter()
@@ -900,9 +1067,9 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             .collect()
     }
 
-    /// The audio languages: like the file, "Original" (the title's original language), then every language.
+    /// The audio languages: "Automatisch" (the device language, else the original, else the file), "Original" (the title's original language), then every language.
     fn audio_language_options(&self) -> Vec<ChoiceOption> {
-        audio_language_selection(&self.t("Wie die Datei"), &self.t("Originalsprache"))
+        audio_language_selection(&self.t("Automatisch"), &self.t("Originalsprache"))
             .into_iter()
             .map(|l| ChoiceOption {
                 value: l.value,
@@ -958,7 +1125,8 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             bitrate.enabled = false;
         }
         let mut quality = vec![direct, bitrate];
-        if tv {
+        // Only where the engine reads the level (`buffer_level_honoured`).
+        if c.buffer_level_honoured {
             let level = self.settings.buffer_level();
             quality.push(
                 self.choice(
@@ -978,6 +1146,8 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                     level.raw(),
                 ),
             );
+        }
+        if tv {
             quality.push(self.switch(
                 "bildrateAnpassen",
                 "Bildrate an den Film anpassen",
@@ -1126,11 +1296,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             self.switch(
                 "merklisteAn",
                 "Merkliste",
-                Some(if desk {
-                    "Seite, Filter und Knopf auf Film- und Serienseiten"
-                } else {
-                    "Auf Film- und Serienseiten"
-                }),
+                None,
                 self.get(&keys::MERKLISTE_AN),
             ),
         ];
@@ -1138,7 +1304,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             look_rows.push(self.switch(
                 "gesehenVonAn",
                 "Gesehen von",
-                Some("Zeigt auf Titelseiten, wer einen Titel gesehen hat"),
+                None,
                 self.get(&keys::GESEHEN_VON_AN),
             ));
         }
@@ -1152,22 +1318,24 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             None,
             self.get(&keys::ALPHABET_AN),
         ));
-        look_rows.push(self.switch(
-            "titelAlsLogo",
-            "Titel als Logo",
-            Some(if desk {
-                "Auf Film- und Serienseiten, wenn dein Server eins hat"
-            } else {
-                "Wenn dein Server eins hat"
-            }),
-            self.get(&keys::TITEL_ALS_LOGO),
-        ));
+        if c.title_logo_honoured {
+            look_rows.push(self.switch(
+                "titelAlsLogo",
+                "Titel als Logo",
+                None,
+                self.get(&keys::TITEL_ALS_LOGO),
+            ));
+        }
         look_rows.push(self.switch(
             "leereSerienAusblenden",
             "Leere Serien ausblenden",
-            Some("Serien ohne Folgen bleiben weg"),
+            None,
             self.get(&keys::LEERE_SERIEN_AUSBLENDEN),
         ));
+        // "Bibliotheken: Alle" opens the page with one switch per library; only with two or more to switch.
+        if swiftly_library::library_scope::offers_toggles(&c.libraries) {
+            look_rows.insert(0, self.libraries_row(c));
+        }
         out.push(self.section(
             if desk {
                 "Allgemein"
@@ -1180,12 +1348,8 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         let chips = self.get(&keys::GENRE_CHIPS);
         let separate = self.switch(
             "neuGetrennt",
-            "Neuzugänge getrennt",
-            Some(if desk {
-                "Neue Filme und neue Serien als eigene Reihen"
-            } else {
-                "Als eigene Reihen"
-            }),
+            "Neuzugänge trennen",
+            None,
             self.get(&keys::NEU_GETRENNT),
         );
         let form = self.choice(
@@ -1230,12 +1394,15 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                     ))
                 })
                 .collect();
+            let mut rows = rows;
+            rows.push(separate);
             out.push(self.section("Startseite", rows));
-            out.push(self.section("Neuzugänge", vec![separate]));
             out.push(self.section("Genres", vec![form]));
         } else {
             out.push(self.section("Startseite", vec![separate, form]));
         }
+
+        out.push(self.section("Nächste Folge", self.next_up_rows()));
 
         if tv {
             out.push(self.section(
@@ -1286,7 +1453,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                     key: "downloadsSpeicher",
                     title_key: "Speicher",
                     title: self.t("Speicher"),
-                    under: Some(self.translator.t_args(place, &[Arg::Int(count)])),
+                    under: Some(self.translator.plural(place, count, &[])),
                     control: RowControl::Info {
                         value: size_text(
                             c.stored_bytes,
@@ -1397,6 +1564,7 @@ fn bool_key(name: &str) -> Option<&'static Key<bool>> {
         "alphabetAn" => &keys::ALPHABET_AN,
         "gesehenVonAn" => &keys::GESEHEN_VON_AN,
         "neuGetrennt" => &keys::NEU_GETRENNT,
+        "naechsteWiederschauen" => &keys::NAECHSTE_WIEDERSCHAUEN,
         "seerrArrivalHint" => &keys::SEERR_ARRIVAL_HINT,
         "seerrRequestsRail" => &keys::SEERR_REQUESTS_RAIL,
         "askProfileAtLaunch" => &keys::ASK_PROFILE_AT_LAUNCH,
@@ -1424,6 +1592,7 @@ fn known_key(name: &str) -> bool {
                 | "utSprache"
                 | "pufferstufe"
                 | "genreChips"
+                | "naechsteMaxTage"
         )
 }
 
@@ -1496,6 +1665,7 @@ mod tests {
                 "Im Player",
                 "Filme und Serien",
                 "Startseite",
+                "Nächste Folge",
                 "Offline",
                 "Server und Dienste",
                 "Synchronisierung"
@@ -1519,6 +1689,105 @@ mod tests {
             }
         );
         assert_eq!(row(&vm, "Nope"), None);
+    }
+
+    fn lib(id: &str, name: &str, kind: &str) -> swiftly_model::Item {
+        swiftly_model::Item {
+            id: id.into(),
+            name: name.into(),
+            collection_type: Some(kind.into()),
+            ..swiftly_model::Item::default()
+        }
+    }
+
+    #[test]
+    fn the_days_picker_has_six_levels_and_no_description() {
+        let (vm, _seen, _store) = vm_with(SettingsContext::default());
+        let r = row(&vm, "naechsteMaxTage").unwrap();
+        assert_eq!(r.under, None);
+        assert_eq!(r.title, "Ausblenden nach");
+        let RowControl::Choice { options, shown, .. } = r.control else {
+            panic!("not a choice")
+        };
+        let values: Vec<_> = options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, ["30", "90", "180", "365", "730", "1000"]);
+        assert_eq!(shown, "1 Jahr");
+        assert_eq!(
+            row(&vm, "naechsteWiederschauen").unwrap().title,
+            "Wiederholungen"
+        );
+    }
+
+    #[test]
+    fn the_libraries_row_and_switches_follow_the_rules() {
+        let few = SettingsContext {
+            libraries: vec![lib("f1", "Filme", "movies"), lib("m", "Musik", "music")],
+            ..SettingsContext::default()
+        };
+        let (vm, _, _) = vm_with(few);
+        assert!(
+            row(&vm, "bibliotheken").is_none(),
+            "fewer than two libraries: no row"
+        );
+        let ctx = SettingsContext {
+            libraries: vec![lib("f1", "Filme", "movies"), lib("s1", "Serien", "tvshows")],
+            ..SettingsContext::default()
+        };
+        let (vm, seen, _store) = vm_with(ctx);
+        let RowControl::Link { value } = row(&vm, "bibliotheken").unwrap().control else {
+            panic!()
+        };
+        assert_eq!(value.as_deref(), Some("Alle"));
+        vm.send(SettingsIntent::SetLibrary {
+            id: "f1".into(),
+            on: false,
+        })
+        .unwrap();
+        let RowControl::Link { value } = row(&vm, "bibliotheken").unwrap().control else {
+            panic!()
+        };
+        assert_eq!(value.as_deref(), Some("1 von 2"));
+        assert_eq!(
+            vm.send(SettingsIntent::SetLibrary {
+                id: "s1".into(),
+                on: false
+            }),
+            Err(Rejected::NotAllowed)
+        );
+        assert!(seen.lock().unwrap().iter().any(|e| matches!(e,
+            SettingsEffect::Changed { key, synced: true } if key == "bibliothekenAus")));
+    }
+
+    #[test]
+    fn next_up_rows_write_the_synced_keys() {
+        let (vm, _seen, store) = vm_with(SettingsContext::default());
+        assert!(
+            !on(&vm, "naechsteWiederschauen"),
+            "rewatching is off by default, like Jellyfin Web"
+        );
+        let RowControl::Choice { selected, .. } = row(&vm, "naechsteMaxTage").unwrap().control
+        else {
+            panic!("not a choice");
+        };
+        assert_eq!(selected, "365");
+        let _ = vm.send(SettingsIntent::SetSwitch {
+            key: "naechsteWiederschauen".to_owned(),
+            on: true,
+        });
+        let _ = vm.send(SettingsIntent::SetChoice {
+            key: "naechsteMaxTage".to_owned(),
+            value: "90".to_owned(),
+        });
+        assert!(on(&vm, "naechsteWiederschauen"));
+        let RowControl::Choice {
+            selected, options, ..
+        } = row(&vm, "naechsteMaxTage").unwrap().control
+        else {
+            panic!("not a choice");
+        };
+        assert_eq!(selected, "90");
+        assert!(options.iter().any(|o| o.value == "1000"));
+        let _ = store;
     }
 
     #[test]
@@ -1625,7 +1894,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("", "Wie die Datei"),
+                ("", "Automatisch"),
                 ("Original", "Originalsprache"),
                 ("Deutsch", "Deutsch")
             ]
@@ -1888,11 +2157,13 @@ mod tests {
                 .iter()
                 .any(|(t, r)| *t == "Allgemein" && r.contains(&"titelAlsLogo"))
         );
+        // "Neuzugänge trennen" sits at the end of the Start page group; there is no section of its own.
         assert!(
             groups
                 .iter()
-                .any(|(t, r)| *t == "Neuzugänge" && *r == ["neuGetrennt"])
+                .any(|(t, r)| *t == "Startseite" && r.last() == Some(&"neuGetrennt"))
         );
+        assert!(groups.iter().all(|(t, _)| *t != "Neuzugänge"));
         assert!(
             groups
                 .iter()
@@ -1980,6 +2251,35 @@ mod tests {
         assert!(row(&vm, "seerr").is_some());
         next = next.max(vm.sections().sections.len());
         assert!(next >= 9);
+    }
+
+    #[test]
+    fn buffer_row_on_every_host_default_normal() {
+        // A host whose engine ignores the level does not offer the row.
+        let (vm, _, _) = vm_with(SettingsContext {
+            buffer_level_honoured: false,
+            ..Default::default()
+        });
+        assert!(row(&vm, "pufferstufe").is_none());
+        for platform in [
+            Platform::Phone,
+            Platform::Tablet,
+            Platform::Desktop,
+            Platform::Tv,
+        ] {
+            let (vm, _, _) = vm_with(SettingsContext {
+                platform,
+                ..Default::default()
+            });
+            let RowControl::Choice {
+                selected, options, ..
+            } = row(&vm, "pufferstufe").unwrap().control
+            else {
+                panic!("the buffer row is a choice");
+            };
+            assert_eq!(selected, "normal", "{platform:?}");
+            assert_eq!(options.len(), 2);
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -74,9 +75,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
-data class WithAct(val id: String, val name: String, val role: String?, val image: String?)
+data class WithAct(val id: String, val name: String, val role: String?, val image: String?, val rowKey: String = id)
 data class FileInfo(val container: String?, val video: String?, val audio: List<String>, val subtitle: String, val hasSubtitle: Boolean)
-data class Extra(val id: String, val name: String, val image: String?, val runtime: String?)
+data class Extra(val id: String, val name: String, val image: String?, val runtime: String?, val rowKey: String = id)
 
 /** Response of `Kern.title`; the lines are already formatted there. */
 data class Title(
@@ -160,7 +161,7 @@ internal fun titleRead(json: String): Title = JSONObject(json).let { o ->
           o.fieldText("methode") ?: o.optJSONObject("beleg")?.fieldText("methode"),
           o.fieldNumber("fortsetzenAb"), o.fieldText("fortsetzenText"),
           o.fieldText("beschreibung"), o.fieldTexts("regie"),
-          o.fieldList("darsteller") { WithAct(it.getString("id"), it.getString("name"), it.fieldText("rolle"), it.fieldText("bild")) },
+          o.fieldList("darsteller") { WithAct(it.getString("id"), it.getString("name"), it.fieldText("rolle"), it.fieldText("bild"), it.optString("row_key").ifEmpty { it.getString("id") }) },
           o.optBoolean("gemerkt"), o.optBoolean("gesehen"),
           o.optJSONObject("datei")?.let { d ->
               FileInfo(d.fieldText("container"), d.fieldText("video"), d.fieldTexts("ton"), d.optString("untertitel"), d.optBoolean("hatUntertitel"))
@@ -246,7 +247,7 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
     suspend fun fieldFetch(): Pair<List<GridTile>, List<Extra>>? = try {
         val o = JSONObject(withContext(Dispatchers.IO) { app.rk.titleField(target.id).await() })
         o.fieldList("aehnliche") { gridTileRead(it) } to
-            o.fieldList("extras") { Extra(it.getString("id"), it.getString("name"), it.fieldText("bild"), it.fieldText("laufzeit")) }
+            o.fieldList("extras") { Extra(it.getString("id"), it.getString("name"), it.fieldText("bild"), it.fieldText("laufzeit"), it.optString("row_key").ifEmpty { it.getString("id") }) }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     fun fieldAccept(surroundings: Pair<List<GridTile>, List<Extra>>?) {
@@ -402,8 +403,8 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
             val cast = t?.actors.orEmpty()
             if (cast.isNotEmpty() || !bottomPresent) Segment(translated("Besetzung"), 14.dp) {
                 if (cast.isNotEmpty()) {
-                    // The same person can appear twice in the cast; `tilesWithKey` counts them through.
-                    tilesWithKey(cast, { it.id }) { p -> CastTile(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
+                    // The core merges a person with two roles into one row and hands every row a unique `rowKey`.
+                    items(cast, key = { it.rowKey }) { p -> CastTile(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
                 } else items(4) { CastTile(WithAct("", " ", " ", null)) }
             }
             // Everything below fades in together once `load` is done (see there).
@@ -411,12 +412,12 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
             Column {
             WatchedBy(watchers)
             if (extras.isNotEmpty()) Segment(translated("Extras"), 12.dp) {
-                tilesWithKey(extras, { it.id }) { e -> ExtraTile(e) { jerk(Jerk.Medium); app.play.value = PlayRequest(e.id, null) } }
+                items(extras, key = { it.rowKey }) { e -> ExtraTile(e) { jerk(Jerk.Medium); app.play.value = PlayRequest(e.id, null) } }
             }
             // Above "Similar titles": the collection is the closer relation. Only for titles that belong to one (`Sammlungsreihe`).
             CollectionRail(collections, open)
             if (similar.isNotEmpty()) Segment(translated("Ähnliche Titel"), Theme.tileSpacing) {
-                tilesWithKey(similar, { it.id }) { k -> GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) } }
+                items(similar, key = { it.rowKey }) { k -> GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) } }
             } else if (similarDisturbed) {
                 // Only this section did not answer; the server formula for it alone.
                 Column(Modifier.padding(top = Theme.railsSpacing), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -518,7 +519,7 @@ internal fun ProofRow(loaded: Boolean, planPresent: Boolean, lossless: Boolean, 
         // Same capsule as direct play: the rating used to be the only bare item in the row. Star in
         // semibold in `schriftLeise`.
         rating?.let { b ->
-            ProofMark(Glyph.StarFilled, String.format(Locale.ROOT, "%.1f", b).replace('.', ','), Theme.fontQuiet, Strength.Semibold)
+            ProofMark(Glyph.StarFilled, de.paulherter.swiftly.rustcore.ratingText(b, de.paulherter.swiftly.shared.Texts.language), Theme.fontQuiet, Strength.Semibold)
         }
         sharing?.takeIf { it.isNotBlank() }?.let {
             // `Badge`: 13 medium `schriftLeise` on 15 % of the same colour, 10/4 inside, corner 8.
@@ -671,10 +672,8 @@ internal fun Segment(title: String, spacing: Dp, content: LazyListScope.() -> Un
 }
 
 /**
- * `items` with a stable key even if an identifier occurs twice. The same person can be in the
- * cast twice, the same title recommended twice, and a duplicate key throws in Compose. The repeat
- * therefore gets `#2`, `#3`. With a key, a tile keeps its state (loaded image) on reload instead of
- * being rebuilt by position.
+ * Only for the Seerr (TMDB) rows, whose items carry no core `row_key`: `items` with a stable key even if an identifier
+ * occurs twice (the repeat gets `#2`, `#3`). Every list from the core keys on `rowKey` instead (Werkzeuge/lint-list-keys.py).
  */
 internal fun <T> LazyListScope.tilesWithKey(list: List<T>, identifier: (T) -> String,
                                                     content: @Composable LazyItemScope.(T) -> Unit) {

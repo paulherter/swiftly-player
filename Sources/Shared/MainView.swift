@@ -211,6 +211,7 @@ struct MainView: View {
                         .ignoresSafeArea()
                 }
             }
+            .environment(\.hiddenRegions, model.hiddenRegions)
             .environment(\.downloadBar,
                          DownloadBar(an: model.downloadsAn,
                                         runningCount: model.downloads.entries
@@ -268,6 +269,8 @@ struct MainView: View {
             else if let a = takeover.offering { hereContinueWatching(a) }
         }
         .task { takeover.start(model) }
+        // u1-4: another account is active: the takeover flow follows (core `rebind`).
+        .onChange(of: model.session?.accountKey) { _, _ in takeover.accountChanged(model) }
         // **The gift sheet and "What's new" wait for a bare Start** (`GiftFlow.pagesAboveStart`): a page the person opened
         // (profile, settings, a title) is not covered by a sheet that came on a timer.
         .onChange(of: paths[Region.start.rawValue].count, initial: true) { _, depth in
@@ -290,6 +293,14 @@ struct MainView: View {
             section = target
         }
         #if DEBUG
+        .task {
+            // Proof hook (r12-r8): `-SwiftlyLiveSignInAgainMs 12000` presses "Neu anmelden" of the failed page after that long
+            // (the same call the button makes), so a shot after it shows the sign-in form.
+            let args = ProcessInfo.processInfo.arguments
+            guard let at = args.firstIndex(of: "-SwiftlyLiveSignInAgainMs"), at + 1 < args.count, let ms = Int(args[at + 1]) else { return }
+            try? await Task.sleep(for: .milliseconds(ms))
+            model.signInAgainFromPage()
+        }
         .task {
             // Proof hook: `-SwiftlyLiveSection 1` starts on that bar area (0 start, 1 movies, 2 series ...).
             let args = ProcessInfo.processInfo.arguments
@@ -436,6 +447,7 @@ struct MainView: View {
         // of a view that is not in a window), so a second title never opened.
         .task {
             LiveRun.showRegion = { name in section = Region.allCases.first { String(describing: $0) == name } ?? .start }
+            LiveRun.showDetail = { item in paths[section.rawValue].append(item) }
             LiveRun.start(model, open: { takeoverRequest = $0 },
                           close: { if let frame = PlayerFrame.active { frame.close() } else { takeoverRequest = nil } },
                           look: { show in
@@ -475,6 +487,9 @@ struct MainView: View {
             guard PlayerFrame.active == nil else { return }
             Task { await model.remoteControlEnd() }
             gemeinsam.finish()
+        }
+        .onChange(of: model.hiddenRegions) { _, hidden in
+            if hidden.contains(section) { section = .start }
         }
         .onChange(of: section) { alt, new in
             visited.insert(new)
@@ -997,11 +1012,12 @@ struct LibraryView: View {
                         .padding(.top, 20)
                 }
             }
-            // **iPhone: Apple's own scroll indicator instead of a strip**.
-            // It can be grabbed and dragged, sticks to the finger and is as smooth as the
-            // scroll itself; three tries at an own grip trembled against the jump logic.
+            // **iPhone: Apple's own scroll indicator where the letter strip is not shown**
+            // (switched off, or an order without one). It can be grabbed and dragged and is as
+            // smooth as the scroll itself. Never both: with the strip on, the indicator stays hidden.
             // Only for long lists: on a short one iOS draws a huge bar that cannot be grabbed.
-            .scrollIndicators(phoneIndicator && (state.alphabet?.count ?? state.items.count) >= 40
+            .scrollIndicators(phoneIndicator && shownAlphabet == nil
+                              && (state.alphabet?.count ?? state.items.count) >= coreAlphabetRailMinimumTitles
                               ? .visible : .hidden)
             .animation(Theme.reveal, value: state.items.isEmpty)
             // On account switch like the home page: old content disappears at once,
@@ -1027,7 +1043,7 @@ struct LibraryView: View {
                 }
             }
             .overlay(alignment: .trailing) {
-                if let alphabet = shownAlphabet, !phoneIndicator {
+                if let alphabet = shownAlphabet {
                     // **Appears at once, with the margin and the columns.** An animated relayout
                     // of a long grid is what pushed it sideways.
                     AlphabetRail(index: alphabet, current: topLetter, jump: { letter in
@@ -1281,12 +1297,12 @@ struct LibraryView: View {
     private var listChoice: Bool { choice == .collections || choice == .playlists }
 
     /// The strip only where it means something: switched on, a grid of titles, and more
-    /// than one entry for the order on screen (letters, years or ratings).
+    /// than one entry for the order on screen (only the name order has an A-Z strip).
     private var shownAlphabet: AlphabetIndex? {
         guard model.alphabetShown, !listChoice,
               let alphabet = state.currentAlphabet,
               // Long lists only, as on the Mac: a strip for eight titles is noise.
-              alphabet.count >= 40 else { return nil }
+              alphabet.count >= coreAlphabetRailMinimumTitles else { return nil }
         return alphabet
     }
 
@@ -1302,7 +1318,7 @@ struct LibraryView: View {
     /// screen edge and the gap to the posters are the same. On iPhone the margin grows
     /// from 18 to the strip's width; on iPad the wide margin already fits it. Without the
     /// strip (not "By name", or switched off) the margin is the usual one again.
-    /// Narrow iPhone: no strip, the system scroll indicator does the fast scrolling.
+    /// Narrow iPhone without the strip: the system scroll indicator does the fast scrolling.
     private var phoneIndicator: Bool {
         #if os(iOS)
         return !wide
@@ -1313,7 +1329,7 @@ struct LibraryView: View {
 
     private var trailingLane: CGFloat {
         let margin = Theme.margin(wide: wide)
-        return shownAlphabet == nil || phoneIndicator ? margin : max(margin, AlphabetRail.width)
+        return shownAlphabet == nil ? margin : max(margin, AlphabetRail.width)
     }
 
     /// The letter of the first loaded title on screen (the grid keeps a row or so beyond

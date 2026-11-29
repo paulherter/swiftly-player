@@ -414,7 +414,13 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                 }
                                 SeparatorLine()
                             }
-                            TvToggleRow(translated("Neuzugänge getrennt"), e.newAccessDisconnected, Glyph.Shared) { e.newAccessDisconnected = !e.newAccessDisconnected }
+                            // New arrivals and "next episode": wording, picker and labels from the core rows.
+                            val core = remember(e.newAccessDisconnected, e.nextUpRewatching, e.nextUpMaxDays) { de.paulherter.swiftly.StartRowsFromCore.of(app) }
+                            core?.separate?.let { row -> TvToggleRow(row.title, core.on(row), Glyph.Shared) { e.newAccessDisconnected = !e.newAccessDisconnected } }
+                            core?.rewatch?.let { row -> TvToggleRow(row.title, core.on(row), Glyph.Rewind) { e.nextUpRewatching = !e.nextUpRewatching } }
+                            core?.picker(core.maxDays)?.let { p ->
+                                TvValueRow(p.title, Glyph.FastForward, p.value, opened, setOpened, reportRow, p.entries, p.selected) { e.nextUpMaxDays = it.toInt() }
+                            }
                             }
                             TvGroup(translated("Bibliotheken und Sammlungen")) {
                             TvValueRow(translated("Bibliothek hinzufügen"), Glyph.Plus, if (freeLibraries.isEmpty()) translated("Keins offen") else "",
@@ -498,6 +504,8 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                 open(Destination("serveraufnahme", translated("Server hinzufügen"), "ServerAufnahme"))
                             }
                             SeparatorLine()
+                            // u7-1b: accounts the core could not read: focusable rows below "Server hinzufügen", a press signs in again.
+                            TvUnreadableAccountRows(app, open)
                             // The way back from "off" in the cold-start picker.
                             AskAtLaunchRow(app)
                             SeparatorLine()
@@ -860,4 +868,17 @@ internal fun AccountCircle(name: String, image: String?, size: Dp) {
                      style = TextStyle(fontSize = (size.value * 0.38f).sp, fontWeight = FontWeight.SemiBold))
             }
         })
+}
+
+/** u7-1b: the notice once, then one focusable row per server the core could not read ("Emby · Neu anmelden nötig"). */
+@androidx.compose.runtime.Composable
+internal fun TvUnreadableAccountRows(app: de.paulherter.swiftly.SwiftlyApplication, open: (de.paulherter.swiftly.Destination) -> Unit) {
+    val found = de.paulherter.swiftly.rememberUnreadableAccounts(app) ?: return
+    found.kinds.forEach { raw ->
+        val kind = de.paulherter.swiftly.ServerKind.from(raw)
+        TvAction(name = kind.displayName, glyph = Glyph.Server, value = found.label) {
+            open(de.paulherter.swiftly.signInAgainDestination(kind, found.addressFor(raw), found.userNameFor(raw)))
+        }
+        SeparatorLine()
+    }
 }

@@ -263,9 +263,9 @@ impl PlayValues {
 pub struct MeasuredBadge;
 
 impl MeasuredBadge {
-    /// `1.5` -> "1,5" (TechBadge.swift:284).
-    pub fn comma(value: f64) -> String {
-        format!("{value:.1}").replace('.', ",")
+    /// `1.5` -> "1,5" with the decimal mark of the interface language (TechBadge.swift:284).
+    pub fn comma(value: f64, mark: &str) -> String {
+        format!("{value:.1}").replace('.', mark)
     }
 
     /// `m:ss` or `h:mm:ss` (TechBadge.swift:326).
@@ -440,7 +440,7 @@ impl MeasuredBadge {
     fn buffer_row(values: &PlayValues, measure: bool, l: &dyn Localizer) -> BadgeLine {
         let mut parts: Vec<String> = Vec::new();
         if let Some(seconds) = values.reserve_seconds {
-            parts.push(format!("{} s", Self::comma(seconds)));
+            parts.push(format!("{} s", Self::comma(seconds, l.decimal_mark())));
         }
         if measure {
             parts.push(format!("{} KiB", values.pre_advice_bytes / 1024));
@@ -450,8 +450,8 @@ impl MeasuredBadge {
         BadgeLine::detail(l.text("Puffer", &[]), parts.join(" · "), conspicuous)
     }
 
-    fn rate_text(value: Option<f64>) -> String {
-        value.map_or_else(|| "—".to_owned(), Self::comma)
+    fn rate_text(value: Option<f64>, l: &dyn Localizer) -> String {
+        value.map_or_else(|| "—".to_owned(), |v| Self::comma(v, l.decimal_mark()))
     }
 
     /// Lags when more than two frames below the file's rate (window edge noise otherwise).
@@ -465,7 +465,7 @@ impl MeasuredBadge {
             format!(
                 "{} {} fps · {} {}",
                 l.text("Zeigt Ø", &[]),
-                Self::rate_text(values.shows_per_second),
+                Self::rate_text(values.shows_per_second, l),
                 l.text("Gezeigt", &[]),
                 values.shown
             ),
@@ -491,7 +491,7 @@ impl MeasuredBadge {
             format!(
                 "{} {} fps",
                 l.text("Dekodiert Ø", &[]),
-                Self::rate_text(values.decoded_per_second)
+                Self::rate_text(values.decoded_per_second, l)
             ),
             Self::lags(values.decoded_per_second, should),
         )

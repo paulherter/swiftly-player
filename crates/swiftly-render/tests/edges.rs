@@ -174,8 +174,7 @@ fn a_slow_ramp_is_dithered_and_keeps_its_mean() {
 #[test]
 fn the_gpu_agrees_with_software_on_clamped_images_and_dither() {
     let Ok(ctx) = GpuContext::headless() else {
-        println!("SKIP: no GPU adapter");
-        return;
+        swiftly_test_support::skip!("no GPU adapter");
     };
     let (page, uv) = page_with_neighbours();
     let mut list = DrawList::new(60.0, 40.0, 1.5);
@@ -215,8 +214,7 @@ fn the_gpu_agrees_with_software_on_clamped_images_and_dither() {
 #[test]
 fn the_gpu_agrees_with_software_on_a_rounded_clip() {
     let Ok(ctx) = GpuContext::headless() else {
-        println!("SKIP: no GPU adapter");
-        return;
+        swiftly_test_support::skip!("no GPU adapter");
     };
     let mut list = DrawList::new(60.0, 50.0, 1.5);
     list.push_round_clip(Rect::new(5.3, 4.1, 50.0, 40.0), 12.0);
@@ -245,8 +243,7 @@ fn the_gpu_agrees_with_software_on_a_rounded_clip() {
 #[test]
 fn the_gpu_agrees_with_software_on_a_radial_gradient() {
     let Ok(ctx) = GpuContext::headless() else {
-        println!("SKIP: no GPU adapter");
-        return;
+        swiftly_test_support::skip!("no GPU adapter");
     };
     let mut list = DrawList::new(80.0, 40.0, 1.5);
     let w = |a: f32| Color::new(0.4, 0.6, 1.0, a);
@@ -292,8 +289,7 @@ impl Atlas for GlyphsWithColor {
 #[test]
 fn the_gpu_agrees_with_software_on_colour_glyphs() {
     let Ok(ctx) = GpuContext::headless() else {
-        println!("SKIP: no GPU adapter");
-        return;
+        swiftly_test_support::skip!("no GPU adapter");
     };
     // A 12 x 12 premultiplied picture: a red disc with a half-transparent blue rim on a clear ground.
     let mut texels = Vec::new();
@@ -355,8 +351,7 @@ fn the_gpu_agrees_with_software_on_colour_glyphs() {
 #[test]
 fn a_rounded_window_is_opaque_ground_where_nothing_is_painted_and_clear_only_in_the_corners() {
     let Ok(ctx) = GpuContext::headless() else {
-        println!("SKIP: no GPU adapter");
-        return;
+        swiftly_test_support::skip!("no GPU adapter");
     };
     let ground = Color::rgb(0.5, 0.25, 0.75);
     let list = DrawList::new(80.0, 60.0, 1.5);
@@ -383,8 +378,7 @@ fn a_rounded_window_is_opaque_ground_where_nothing_is_painted_and_clear_only_in_
 #[test]
 fn a_film_that_fills_a_rounded_window_leaves_its_corners_clear() {
     let Ok(ctx) = GpuContext::headless() else {
-        println!("SKIP: no GPU adapter");
-        return;
+        swiftly_test_support::skip!("no GPU adapter");
     };
     let list = DrawList::new(160.0, 90.0, 1.0);
     let mut renderer = WgpuRenderer::new(&ctx, wgpu::TextureFormat::Rgba8Unorm).unwrap();

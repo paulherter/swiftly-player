@@ -20,6 +20,8 @@ enum MenuRowSpec: Identifiable {
     case action(id: String, label: String, symbol: String?, destructive: Bool = false)
     case section(String)
     case hint(String)
+    /// "noch 14 Min." from the core's sleep deadline; display-only (`SleepRemainingLabel`).
+    case sleepRemaining(deadlineMs: Int64)
     case divider
 
     var id: String {
@@ -29,6 +31,7 @@ enum MenuRowSpec: Identifiable {
         case let .section(text): "section:" + text
         case let .person(name, _): "person:" + name
         case let .hint(text): "hint:" + text
+        case .sleepRemaining: "sleepRemaining"
         case .divider: "divider"
         }
     }

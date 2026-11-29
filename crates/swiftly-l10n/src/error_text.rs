@@ -10,6 +10,19 @@ use swiftly_net::{CertificateReason, ErrorKind, TransportReason, url_error};
 
 use crate::Translator;
 
+/// The sentence for a failed request on a screen that is open (a page, a title, playback, the server pages).
+/// A 401 there means the token was revoked (there is no password field to blame): the one "sign in again" sentence,
+/// the same as after the start check drops an account. Everything else reads as [`readable_error`]; the sign-in
+/// forms keep calling that one, where a 401 really is a wrong password.
+pub fn page_error(tr: &Translator, error: &ErrorKind) -> String {
+    match error {
+        ErrorKind::Http { status: 401, .. } => {
+            tr.t("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.")
+        }
+        _ => readable_error(tr, error),
+    }
+}
+
 /// The sentence for an error (`readableError`).
 pub fn readable_error(tr: &Translator, error: &ErrorKind) -> String {
     match error {
@@ -74,6 +87,7 @@ pub fn readable_url_error_system(tr: &Translator, code: i32, description: &str) 
             | url_error::TIMED_OUT
             | url_error::CANNOT_FIND_HOST
             | url_error::CANNOT_CONNECT_TO_HOST
+            | url_error::NO_TLS_LISTENER
             | url_error::NETWORK_CONNECTION_LOST
     ) {
         return network_text(tr, code);
@@ -97,9 +111,9 @@ fn network_text(tr: &Translator, code: i32) -> String {
     match code {
         url_error::NOT_CONNECTED_TO_INTERNET => tr.t("Keine Verbindung."),
         url_error::TIMED_OUT => tr.t("Der Server hat nicht geantwortet."),
-        url_error::CANNOT_FIND_HOST | url_error::CANNOT_CONNECT_TO_HOST => {
-            tr.t("Unter dieser Adresse ist kein Server erreichbar.")
-        }
+        url_error::CANNOT_FIND_HOST
+        | url_error::CANNOT_CONNECT_TO_HOST
+        | url_error::NO_TLS_LISTENER => tr.t("Unter dieser Adresse ist kein Server erreichbar."),
         url_error::NETWORK_CONNECTION_LOST => tr.t("Die Verbindung zum Server ist abgebrochen."),
         // Unknown: claim nothing (this used to say "cancelled", which was wrong).
         _ => tr.t("Die Verbindung zum Server hat nicht geklappt."),
@@ -161,6 +175,34 @@ fn certificate_text(tr: &Translator, reason: CertificateReason) -> String {
         }
         CertificateReason::Otherwise => tr.t("Die verschlüsselte Verbindung kam nicht zustande."),
     }
+}
+
+/// The one-time notice when saved accounts of a server could not be read at the start (u7-1b): names
+/// the server so the user knows where to sign in again. `server` is the kind's name ("Emby").
+pub fn unreadable_account_text(tr: &Translator, server: &str) -> String {
+    tr.t_args(
+        "Dein Konto bei %@ konnte nicht gelesen werden. Melde dich neu an.",
+        &[crate::Arg::Str(server.to_owned())],
+    )
+}
+
+/// The one notice for servers that need a new sign-in (u7-5, u7-1b), the same on every shell: the sentence for a
+/// refused token (`revoked`), then the one for unreadable entries naming `unreadable` servers. `None` when both are empty.
+pub fn needs_sign_in_notice(tr: &Translator, revoked: bool, unreadable: &[&str]) -> Option<String> {
+    let revoked_text = revoked.then(|| tr.t("Die Anmeldung gilt nicht mehr. Bitte neu anmelden."));
+    if unreadable.is_empty() {
+        return revoked_text;
+    }
+    let text = unreadable_account_text(tr, &unreadable.join(", "));
+    Some(match revoked_text {
+        Some(r) => format!("{r} {text}"),
+        None => text,
+    })
+}
+
+/// The short label on an account row that cannot be used until the user signs in again.
+pub fn needs_sign_in_label(tr: &Translator) -> String {
+    tr.t("Neu anmelden nötig")
 }
 
 #[cfg(test)]
@@ -340,6 +382,27 @@ mod tests {
             ),
             "The server answered with 418."
         );
+    }
+
+    /// u7-5: on a screen that is open, a 401 means the token was revoked, never "wrong password" (there is no field).
+    #[test]
+    fn a_401_on_an_open_page_asks_to_sign_in_again_not_for_the_password() {
+        let e = ErrorKind::Http {
+            status: 401,
+            body: None,
+        };
+        let said = page_error(&de(), &e);
+        assert_eq!(said, "Die Anmeldung gilt nicht mehr. Bitte neu anmelden.");
+        // The sign-in form keeps its own sentence for the same status.
+        assert_eq!(
+            readable_error(&de(), &e),
+            "Benutzername oder Passwort stimmt nicht."
+        );
+        let other = ErrorKind::Http {
+            status: 404,
+            body: None,
+        };
+        assert_eq!(page_error(&de(), &other), readable_error(&de(), &other));
     }
 
     #[test]

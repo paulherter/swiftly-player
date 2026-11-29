@@ -167,3 +167,14 @@ fn server_keys_join_with_a_bar_and_empty_server_stays_plain() {
     assert_eq!(jellyfin_server("https://h:8096/"), "https://h:8096/");
     assert_eq!(plex_server(""), "plex:");
 }
+
+#[test]
+fn a_server_suffix_with_its_leading_bar_gives_the_same_key_as_the_bare_address() {
+    // `Session.serverSuffix` already starts with `|`; the key must not carry two.
+    assert_eq!(
+        server_key("bibliothekenAus", "|https://h:8096"),
+        "bibliothekenAus|https://h:8096"
+    );
+    assert_eq!(server_key("k", "|plex:M1"), "k|plex:M1");
+    assert_eq!(server_key("k", "|"), "k");
+}

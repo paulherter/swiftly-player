@@ -44,7 +44,12 @@ fn stored_plex_account() -> Account {
 }
 
 fn seen(core: &Core) -> Vec<swiftly_net::HttpRequest> {
-    match &*core.net {
+    // u7-5b wraps the transport in `Watched` (401 watch); the scripted server sits inside it.
+    let mut net = &*core.net;
+    while let swiftly_desktop::net::AppTransport::Watched(inner, _) = net {
+        net = inner;
+    }
+    match net {
         swiftly_desktop::net::AppTransport::Mock(m) => m.requests(),
         _ => Vec::new(),
     }

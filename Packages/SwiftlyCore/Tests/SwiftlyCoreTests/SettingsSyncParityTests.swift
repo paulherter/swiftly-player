@@ -76,7 +76,7 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
             Scenario(description: "other account: apply whatever the times say", prefs: remote(theirs, at: b - 5000),
                      local: mine, localChanged: b, other: true),
             Scenario(description: "never changed here: apply", prefs: remote(theirs, at: b), local: mine),
-            Scenario(description: "clock behind the server: stamp after the server's", local: mine,
+            Scenario(description: "empty server, a copy seen before, no stamp of its own: nothing (u4-12, u4-2)", local: mine,
                      now: b - 10_000, remoteSeen: b),
             Scenario(description: "seerr: server newer is adopted", prefs: remote(theirs, at: b, seerr: json(accessA), seerrAt: b + 9000),
                      local: theirs, localChanged: b, seerr: accessB, seerrChanged: b),
@@ -116,6 +116,14 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
             remote: remote, localChanged: s.localChanged.map(date), otherAccount: s.other)
         let step = SettingsSync.seerrStep(
             remote: s.prefs, localChanged: s.seerrChanged.map(date), hasLocal: s.seerr != nil)
+        // Intended deviation (u4-12, u4-2): an empty server copy, no change stamp of its own, but a server copy
+        // seen before means the stamp was lost in an account switch. Those values belong to the account that
+        // left and are never pushed into the new one. The old rules pushed here.
+        if decision == .push, s.localChanged == nil, s.remoteSeen != nil,
+            remote.changed == nil || remote.values.isEmpty
+        {
+            decision = .nothing
+        }
         var out = Expected(settings: "nothing", seerr: "nothing")
         var seerrFields: [String: String] = [:]
         switch step {

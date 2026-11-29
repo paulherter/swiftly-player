@@ -404,8 +404,8 @@ impl SectionLogic {
         !covered && duration - position <= COUNTDOWN
     }
 
-    /// [`Self::offering`], and "Next episode" in the closing seconds ([`Self::tail_due`]) unless a
-    /// skip button applies there.
+    /// [`Self::offering`], and "Next episode" in the closing seconds ([`Self::tail_due`]), also
+    /// where a skip button would otherwise apply.
     pub fn offering_with_tail(
         position: f64,
         duration: f64,
@@ -413,7 +413,9 @@ impl SectionLogic {
         has_next_episode: bool,
     ) -> ButtonOffering {
         let base = Self::offering(position, duration, sections, has_next_episode);
-        if base == ButtonOffering::Nobody
+        // The closing seconds win over a skip button (an end-of-file preview or recap, an outro that
+        // stops just short of the end): skipping there leaves nothing to watch, the card is the offer.
+        if matches!(base, ButtonOffering::Nobody | ButtonOffering::Skip { .. })
             && Self::tail_due(position, duration, sections, has_next_episode)
         {
             return ButtonOffering::NextEpisode;
@@ -966,18 +968,60 @@ mod tests {
             true
         ));
         assert_eq!(SectionLogic::countdown(1493.5, 1500.0), 6.5);
-        // A skip button inside the outro wins over the closing card.
+        // Before the closing seconds a skip button inside the outro stays; inside them the card wins.
         let late = Segment::new(Art::Credits, 1400.0, 1495.0);
         assert!(!SectionLogic::card_due_with_tail(
-            1493.0,
+            1450.0,
             1500.0,
             &[late],
             true
         ));
         assert_eq!(
-            SectionLogic::offering_with_tail(1493.0, 1500.0, &[late], true),
-            SectionLogic::offering(1493.0, 1500.0, &[late], true)
+            SectionLogic::offering_with_tail(1450.0, 1500.0, &[late], true),
+            SectionLogic::offering(1450.0, 1500.0, &[late], true)
         );
+        assert!(SectionLogic::card_due_with_tail(
+            1493.0,
+            1500.0,
+            &[late],
+            true
+        ));
+    }
+
+    #[test]
+    fn tail_card_shows_although_an_end_of_file_preview_is_offered() {
+        for art in [Art::Preview, Art::LookBack] {
+            let seg = Segment::new(art, 1470.0, 1500.0);
+            // Before the tail the skip button stays.
+            assert!(matches!(
+                SectionLogic::offering_with_tail(1480.0, 1500.0, &[seg], true),
+                ButtonOffering::Skip { .. }
+            ));
+            assert!(!SectionLogic::card_due_with_tail(
+                1480.0,
+                1500.0,
+                &[seg],
+                true
+            ));
+            // In the closing seconds the card opens.
+            assert_eq!(
+                SectionLogic::offering_with_tail(1493.0, 1500.0, &[seg], true),
+                ButtonOffering::NextEpisode
+            );
+            assert!(SectionLogic::card_due_with_tail(
+                1493.0,
+                1500.0,
+                &[seg],
+                true
+            ));
+            // Without a next episode nothing changes.
+            assert!(!SectionLogic::card_due_with_tail(
+                1493.0,
+                1500.0,
+                &[seg],
+                false
+            ));
+        }
     }
 
     #[test]

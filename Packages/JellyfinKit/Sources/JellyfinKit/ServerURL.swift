@@ -1,27 +1,13 @@
 import Foundation
 
-/// Turns user input such as "tv.example.de" or "192.168.1.5:8096" into a usable
-/// base URL.
+/// Address helpers that decide nothing about a typed address.
+///
+/// Which scheme a typed address starts on, whether a host is on the home network and whether plain
+/// `http` may be tried at all is decided by the Rust core alone (`typedServerAddresses`,
+/// `LegacyLogin.linkUp`, `swiftly_net::scheme_fallback`). The Swift copy of that rule that lived
+/// here took every IP literal for the home network and sent a password over plain http for a public
+/// IP (u7-2b). `Werkzeuge/lint-no-shell-scheme.py` keeps a copy from coming back.
 public enum AppModelURLNormalizer {
-
-    public static func normalize(_ raw: String) -> URL? {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if !text.contains("://") {
-            // No scheme given: guess, and the right way round.
-            //
-            // It used to assume `https` always. But most self-hosted Jellyfin servers run
-            // on the home network under an IP without a certificate; anyone typing the
-            // address without a scheme got an error whose cause could not be guessed.
-            // A bare IPv6 address needs brackets, otherwise `URL` reads its colons as a
-            // port and finds no host.
-            if isIPv6(text) { text = "[" + text + "]" }
-            text = (isHomeNetwork(text) ? "http://" : "https://") + text
-        }
-        while text.hasSuffix("/") { text.removeLast() }
-        guard let url = URL(string: text), url.host() != nil else { return nil }
-        return url
-    }
 
     /// **Append a server-relative path to the server address, keeping its path.**
     ///
@@ -49,60 +35,5 @@ public enum AppModelURLNormalizer {
         parts.percentEncodedQuery = rel.percentEncodedQuery
         parts.fragment = nil
         return parts.url
-    }
-
-    /// The same address with the other scheme, for the second attempt when the first
-    /// fails at the connection.
-    ///
-    /// `nil` if it is already `http`: switching there would be no fallback, and a
-    /// step back to unencrypted must never happen automatically if the user asked
-    /// for `https`.
-    public static func reversed(_ url: URL) -> URL? {
-        guard url.scheme == "https" else { return nil }
-        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        parts?.scheme = "http"
-        return parts?.url
-    }
-
-    /// Addresses where a certificate is unlikely: IP literals, `.local`, `.lan`,
-    /// `.home`, `.internal` and bare host names without a dot.
-    public static func isHomeNetwork(_ text: String) -> Bool {
-        // Cut off before any port and path.
-        let name = text.split(separator: "/").first.map(String.init) ?? text
-        // **IPv6 literal**, with brackets ("[fd00::5]:8096") or without, as
-        // `URL.host()` returns it. Counts as home network like any IP literal; before,
-        // that only happened by accident: cutting at the first colon left "fd00",
-        // and a name without a dot is a host name.
-        if name.hasPrefix("["), let toward = name.firstIndex(of: "]") {
-            return isIPv6(String(name[name.index(after: name.startIndex) ..< toward]))
-        }
-        if isIPv6(name) { return true }
-        let withoutPort = name.split(separator: ":").first.map(String.init) ?? name
-        let small = withoutPort.lowercased()
-
-        if small.hasSuffix(".local") || small.hasSuffix(".lan")
-            || small.hasSuffix(".home") || small.hasSuffix(".internal")
-            || small == "localhost" {
-            return true
-        }
-        // A name without a dot is a host name on the own network.
-        if !small.contains(".") { return true }
-        // IPv4 literal.
-        let parts = small.split(separator: ".", omittingEmptySubsequences: false)
-        if parts.count == 4, parts.allSatisfy({ piece in
-            !piece.isEmpty && piece.allSatisfy(\.isNumber) && (Int(piece) ?? 256) < 256
-        }) {
-            return true
-        }
-        return false
-    }
-
-    /// Does the text look like an IPv6 address? At least two colons, otherwise only
-    /// hex digits and dots (for "::ffff:1.2.3.4"); a zone ("fe80::1%en0") is cut
-    /// off first.
-    static func isIPv6(_ text: String) -> Bool {
-        let withoutZone = text.split(separator: "%", maxSplits: 1).first.map(String.init) ?? text
-        guard withoutZone.filter({ $0 == ":" }).count >= 2 else { return false }
-        return withoutZone.allSatisfy { $0 == ":" || $0 == "." || $0.isHexDigit }
     }
 }

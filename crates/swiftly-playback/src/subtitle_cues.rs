@@ -237,6 +237,53 @@ fn clock(seconds: f64, comma: bool) -> String {
     )
 }
 
+/// **Text of a subtitle file as UTF-8, whatever it was saved as** (one rule for every renderer that reads the bytes
+/// itself): UTF-8 (a BOM is dropped) stays as it is, UTF-16 with a BOM is converted, anything else is read as
+/// Windows-1252 (a superset of Latin-1, what Western subtitle files are in). Never lossy for those encodings.
+pub fn decode_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    let utf16 = |rest: &[u8], big: bool| {
+        let (pairs, _) = rest.as_chunks::<2>();
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|c| {
+                if big {
+                    u16::from_be_bytes(*c)
+                } else {
+                    u16::from_le_bytes(*c)
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, false);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, true);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    // Windows-1252: 0x80..=0x9F differ from Latin-1; the five unassigned bytes map to the same code point.
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}',
+        '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}',
+        '\u{2014}', '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}',
+        '\u{178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+            _ => char::from(b),
+        })
+        .collect()
+}
+
 /// **The same SRT or WebVTT text with every cue held until the next one starts when the gap is under
 /// [`CHAIN_GAP_MS`]** (see [`chain_ends`]): only the end times change, markup, styling and cue settings stay. For a
 /// player that draws the file itself and so cannot be told the chained ends (libass in mpv). Text that holds no
@@ -342,6 +389,18 @@ fn strip_between(text: &str, open: char, close: char) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decode_text_reads_latin1_utf8_and_utf16() {
+        assert_eq!(
+            decode_text(b"f\xFCr Stra\xDFe \x93x\x94"),
+            "für Straße \u{201C}x\u{201D}"
+        );
+        assert_eq!(decode_text("für".as_bytes()), "für");
+        assert_eq!(decode_text(b"\xEF\xBB\xBFab"), "ab");
+        assert_eq!(decode_text(&[0xFF, 0xFE, b'f', 0, 0xFC, 0]), "fü");
+        assert_eq!(decode_text(&[0xFE, 0xFF, 0, b'f', 0, 0xFC]), "fü");
+    }
+
     use super::*;
 
     #[test]

@@ -613,8 +613,18 @@ impl<T: HttpTransport> HomePageSource for JellyfinClient<T> {
         let raw = JellyfinClient::resume_items(self, limit).await?;
         Ok(items_in_times(self, &raw, false, None).await)
     }
-    async fn next_up(&self, limit: i64) -> Result<Vec<Item>, ErrorKind> {
-        let raw = JellyfinClient::next_up(self, limit).await?;
+    async fn next_up_with(
+        &self,
+        limit: i64,
+        options: &crate::home::NextUpOptions,
+    ) -> Result<Vec<Item>, ErrorKind> {
+        let raw = JellyfinClient::next_up_with(
+            self,
+            limit,
+            options.rewatching,
+            options.cutoff.as_deref(),
+        )
+        .await?;
         Ok(items_in_times(self, &raw, false, None).await)
     }
     async fn last_added(
@@ -627,6 +637,51 @@ impl<T: HttpTransport> HomePageSource for JellyfinClient<T> {
     }
     async fn title(&self, genre: &str, limit: i64) -> Option<Vec<Item>> {
         title_genre(self, genre, limit).await
+    }
+    async fn resume_items_in(&self, library: &str, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+        let raw = JellyfinClient::resume_items_in(self, limit, Some(library)).await?;
+        Ok(items_in_times(self, &raw, false, None).await)
+    }
+    async fn next_up_in(
+        &self,
+        library: &str,
+        limit: i64,
+        options: &crate::home::NextUpOptions,
+    ) -> Result<Vec<Item>, ErrorKind> {
+        let raw = JellyfinClient::next_up_in(
+            self,
+            limit,
+            options.rewatching,
+            options.cutoff.as_deref(),
+            Some(library),
+        )
+        .await?;
+        Ok(items_in_times(self, &raw, false, None).await)
+    }
+    async fn title_in(&self, genre: &str, library: &str, limit: i64) -> Option<Vec<Item>> {
+        let answer = self
+            .items(&ItemsQuery {
+                parent_id: Some(library.into()),
+                limit,
+                sort_by: "DateCreated".into(),
+                sort_order: "Descending".into(),
+                recursive: true,
+                include_item_types: vec!["Movie".into(), "Series".into()],
+                genres: vec![genre.into()],
+                ..ItemsQuery::default()
+            })
+            .await
+            .ok()?;
+        Some(ListRules::without_double(&answer.items))
+    }
+    async fn new_arrivals_in(
+        &self,
+        genre: &str,
+        library: &str,
+        fetch: i64,
+        show_item: i64,
+    ) -> Option<Vec<Item>> {
+        last_added(self, Some(library), fetch, show_item, genre).await
     }
     async fn libraries(&self) -> Option<Vec<Item>> {
         self.user_views(false).await.ok()

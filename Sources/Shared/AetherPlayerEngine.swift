@@ -3,6 +3,7 @@ import AVKit
 import Combine
 import CoreMedia
 import JellyfinKit
+import SwiftUI
 import SwiftlyAether
 import SwiftlyCore
 #if canImport(UIKit)
@@ -73,6 +74,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// The start position or an outstanding seek; shown instead of the engine's clock until the
     /// seek has landed.
     private(set) var seekTarget: Double?
+    /// The lead (seconds) of the last "Puffer" line while paused; the next line follows a growth of 2 s.
+    private var loggedPausedLead = 0.0
     private var lastPosition: Double = 0
     private var ended = false
     private(set) var pictureShown = false
@@ -90,9 +93,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// The engine's own flag misses a producer that iOS closed under a paused title (a long background, also with Picture in Picture).
     private var health = PipelineHealth()
     /// The pause the app puts on a playing title when it leaves the foreground (iOS only), and its end on the return.
-    /// Only ONE state: inactive does nothing, the background pauses what plays unless PiP or AirPlay carry it, the return
-    /// plays again what the app paused itself, a press of the user cancels it.
-    private var lifecycle = LifecyclePause()
+    /// The decision lives in the core (`swiftly_vm::lifecycle_gate`): this class only forwards events and does what the
+    /// answer says. Locked or away too long: stays paused; a press cancels it. Time is the wall clock (counts sleep).
+    private let lifecycle = AppLifecycle()
     private var backgroundObserver: NSObjectProtocol?
     private var inactiveObserver: NSObjectProtocol?
     #endif
@@ -108,7 +111,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         didSet { if audioDelay != oldValue { engine.setAudioDelay(Double(audioDelay.milliseconds) / 1000) } }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     private var pip: AVPictureInPictureController?
     private var pipWatch: NSKeyValueObservation?
     /// Identity of the layer the controller was built for; a reload gives the engine a new one.
@@ -199,8 +202,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     private func enteredBackground() {
         guard !stopped else { return }
         let route = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
-        let action = lifecycle.enteredBackground(playing: engine.state == .playing,
-                                                 pictureInPicture: engine.pictureInPictureActive, externalPlayback: route)
+        // `running` is the core-side report: the muted frame step of a paused seek sets engine.state to playing, never this.
+        let action = lifecycle.enteredBackground(playing: running && nudge == nil, locked: !UIApplication.shared.isProtectedDataAvailable,
+                                                 keptAlive: engine.pictureInPictureActive || route, now: lifecycleWallNow())
         health.enteredBackground(at: Date(), playing: engine.state == .playing,
                                  pictureInPicture: engine.pictureInPictureActive, externalPlayback: route)
         AppLog.writeOut("[Lebenslage] Hintergrund · Engine \(engine.state) · PiP \(engine.pictureInPictureActive) · AirPlay \(route) → \(action)")
@@ -220,10 +224,15 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// A title that was only inactive (Notification Center) never reaches the rebuild: the engine did not release anything,
     /// and `restoreAfterBackground` asks the engine's own flag first.
     private func becameActive() {
-        let action = lifecycle.becameActive()
+        let action = lifecycle.returned(now: lifecycleWallNow())
         health.returned(at: Date())
         AppLog.writeOut("[Lebenslage] aktiv · Engine \(engine.state) · PiP \(engine.pictureInPictureActive) · Wiederaufnahme \(action) · Neuaufbau nötig \(needsRebuild) (Engine \(engine.needsForegroundVideoRestore) · veraltet \(health.stale))")
-        if action == .resume { resume() } else { restoreAfterBackground(thenPlay: false) }
+        if case .play(let jumpBack) = action {
+            if jumpBack > 0 { move(to: max(0, lastPosition - jumpBack)) }
+            resume()
+        } else {
+            restoreAfterBackground(thenPlay: false)
+        }
     }
 
     /// **Back from the background: rebuild the picture the engine let go of.**
@@ -292,7 +301,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         if restore.isRestoring { return true }   // the running rebuild decides how it ends
         guard health.errorArrived() else { return false }
         AppLog.writeOut("[Lebenslage] Fehler nach dem Laden (\(message)) · ein Neuaufbau ab \(Int(lastPosition)) s, bevor jemand es sieht")
-        restoreAfterBackground(thenPlay: running || lifecycle.phase == .autoPaused, force: true)
+        restoreAfterBackground(thenPlay: running || lifecycle.appPaused(), force: true)
         return restore.isRestoring
     }
 
@@ -345,6 +354,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             // (tags intact) and the header with the styles, and the overlay draws what the file says.
             self.markupPreserved = self.overlay.keepsFileStyle
             options.preserveASSMarkup = self.markupPreserved
+            // The buffer level ("Puffer" in the settings) is the engine's forward window: it fills it from the network
+            // ahead of the playhead, a pause included, so a longer window is a longer lead after a pause.
+            options.forwardBufferSegments = (self.host?.buffer ?? .normal).forwardBufferSegments
             if self.declaresRuntime, self.runtime > 0 { options.declaredDurationSeconds = self.runtime }
             #if os(iOS)
             // Picture in Picture on the native route: the window shows only the video, so the subtitles travel as the
@@ -476,6 +488,17 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
                 self.emit(.clock(position: self.position, sourceTime: self.engine.clock.sourceTime))
             }
         }.store(in: &bag)
+        // The lead grows on while the title is paused (the window fills up to the level's limit): one line per growth.
+        engine.clock.$bufferedPosition.sink { [weak self] buffered in
+            guard let self, !self.stopped, buffered.isFinite else { return }
+            guard self.engine.state == .paused else { self.loggedPausedLead = 0; return }
+            let lead = buffered - self.engine.clock.currentTime
+            guard lead >= self.loggedPausedLead + 2 else { return }
+            self.loggedPausedLead = lead
+            let level = self.host?.buffer ?? .normal
+            AppLog.writeOut("[Puffer] pausiert · \(Int(lead)) s voraus · Stufe \(level.rawValue) "
+                + "· Fenster \(level.forwardBufferSegments.map { "\($0) Segmente" } ?? "Standard")")
+        }.store(in: &bag)
         engine.$audioTracks.sink { [weak self] _ in self?.checkTracks() }.store(in: &bag)
         engine.$subtitleTracks.sink { [weak self] _ in self?.checkTracks() }.store(in: &bag)
         engine.$subtitleCues.sink { [weak self] cues in
@@ -490,7 +513,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             if self.events != nil { self.emit(.audioDelivery(dropped: true)); return }
             self.failed("Ton nicht lieferbar")
         }.store(in: &bag)
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         engine.$videoRoute.sink { [weak self] _ in self?.rebuildPiP() }.store(in: &bag)
         engine.$softwarePiPSource.sink { [weak self] _ in self?.rebuildPiP() }.store(in: &bag)
         engine.$currentAVPlayer.sink { [weak self] _ in self?.rebuildPiP() }.store(in: &bag)
@@ -531,7 +554,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         #if canImport(UIKit)
         if UIApplication.shared.isIdleTimerDisabled != go { UIApplication.shared.isIdleTimerDisabled = go }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         pip?.invalidatePlaybackState()
         #endif
     }
@@ -672,7 +695,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             self.showFrameWhilePaused(at: target)
         }
         refreshSubtitle()
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         pip?.invalidatePlaybackState()
         #endif
     }
@@ -811,6 +834,17 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     }
 
     // MARK: Layout
+
+    /// The raise the subtitles need now: the lowest line against the top of the bottom controls the host reported.
+    func subtitleLiftChanged(spring: Spring?) { applyLift(spring: spring) }
+
+    private func applyLift(spring: Spring?) {
+        var value: CGFloat = 0
+        if let wish = host?.subtitleLift, let bottom = overlay.contentBottom {
+            value = SubtitleOverlay.lift(contentBottom: bottom, controlsTop: wish.controlsTop, spacing: wish.spacing)
+        }
+        overlay.setLift(value, spring: spring)
+    }
 
     func place(in bounds: CGRect) {
         surface.frame = bounds
@@ -992,6 +1026,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         overlay.displayScale = hostScale
         overlay.show(images: images, in: surface.bounds, picture: pictureRect)
         overlay.show(line, styled: styled, in: surface.bounds, picture: pictureRect)
+        // A new line under the controls goes up with them at once; the move itself belongs to `subtitleLiftChanged`.
+        applyLift(spring: nil)
         #if DEBUG
         overlayLine = line
         Self.subtitleProbe?(engine.clock.sourceTime, line)
@@ -1058,7 +1094,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     // MARK: Picture in picture
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     /// PiP is built from whatever the engine shows now: its AVPlayer layer on the native route,
     /// the sample-buffer layer on the software route. A reload swaps both, so the controller is
     /// rebuilt when the source changed.
@@ -1070,7 +1106,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             source = ObjectIdentifier(layer)
             guard source != pipSource else { return }
             controller = AVPictureInPictureController(playerLayer: layer)
+            #if os(iOS)
             controller?.canStartPictureInPictureAutomaticallyFromInline = true
+            #endif
         } else if let software = engine.softwarePiPSource {
             source = ObjectIdentifier(software)
             guard source != pipSource else { return }
@@ -1116,6 +1154,26 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     // MARK: End
 
+    #if os(iOS) || os(tvOS)
+    /// **A video app must not wake the audio of another app when it closes.** The engine's final teardown
+    /// deactivates the shared session with `.notifyOthersOnDeactivation`, which tells whatever we interrupted
+    /// (another app's player) that it may resume. Deactivating first, without that option, leaves the engine's
+    /// later call with nothing to notify. Started before the engine's own release; waits a short moment at most,
+    /// because on an HDMI passthrough route the call can take half a second and must not freeze the dismiss.
+    private static func releaseSessionQuietly() {
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do { try AVAudioSession.sharedInstance().setActive(false) } catch {
+                // `.isBusy` still deactivates; anything else is only logged.
+                AppLog.writeOut("[Ton] Sitzung beim Schliessen: \(error.localizedDescription)")
+            }
+            AppLog.writeOut("[Ton] Sitzung beim Schliessen ohne Benachrichtigung freigegeben")
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + .milliseconds(150))
+    }
+    #endif
+
     /// `resetDisplay: false` keeps the panel in its mode across a hand-off to the next episode.
     func stop(resetDisplay: Bool = true) {
         guard !stopped else { return }
@@ -1128,13 +1186,16 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         if let o = backgroundObserver { NotificationCenter.default.removeObserver(o); backgroundObserver = nil }
         if let o = inactiveObserver { NotificationCenter.default.removeObserver(o); inactiveObserver = nil }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         pipWatch = nil
         pip?.delegate = nil
         pip = nil
         engine.pictureInPictureActive = false
         #endif
         engine.unbind(view: surface)
+        #if os(iOS) || os(tvOS)
+        if resetDisplay { Self.releaseSessionQuietly() }
+        #endif
         engine.stop(resetDisplayCriteria: resetDisplay)
         #if canImport(UIKit)
         if UIApplication.shared.isIdleTimerDisabled { UIApplication.shared.isIdleTimerDisabled = false }
@@ -1161,13 +1222,15 @@ final class SubtitleHostView: NSView {
 }
 #endif
 
-#if os(iOS)
+#if os(iOS) || os(macOS)
 extension AetherPlayerEngine: @MainActor AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         // Keeps the engine's pipeline alive while the app is in the background.
         pictureInPictureSubtitles(true)
         // The system may open the window only after the app left: a pause made on leaving ends, the title plays on in it.
-        if lifecycle.pictureStarted() == .resume { engine.play() }
+        #if os(iOS)
+        if case .play = lifecycle.pictureStarted() { engine.play() }
+        #endif
         host?.onPiPStateChanged?(true)
         emit(.pipActive(on: true))
     }
@@ -1177,7 +1240,9 @@ extension AetherPlayerEngine: @MainActor AVPictureInPictureControllerDelegate {
         host?.onPiPStateChanged?(false)
         emit(.pipActive(on: false))
         // A stale pipeline waited for the end of the window (it is never rebuilt under it): the app is in front again, so now.
+        #if os(iOS)
         if health.stale, UIApplication.shared.applicationState == .active { restoreAfterBackground(thenPlay: false) }
+        #endif
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,

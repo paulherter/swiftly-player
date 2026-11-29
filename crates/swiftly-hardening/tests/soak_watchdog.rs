@@ -295,6 +295,7 @@ fn settings_scenario(hook: &str) -> Outcome {
         stored_downloads: 0,
         stored_bytes: 0,
         account_next_auto: None,
+        libraries: Vec::new(),
     };
     let vm = r.core.settings_vm("de".into(), facts);
     let (v1, v2) = (Arc::clone(&vm), Arc::clone(&vm));

@@ -1,4 +1,5 @@
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import SwiftUI
 
 /// **All titles of one genre**, reached from the chips on the home screen.
@@ -19,6 +20,7 @@ struct GenreView: View {
     /// collapsing them with `?? []` would turn a network error into
     /// "nothing in this genre".
     @State private var disrupted = false
+    @State private var trouble = Trouble.unreachable
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: Theme.tileWidth, maximum: Theme.tileWidth),
@@ -61,11 +63,7 @@ struct GenreView: View {
                 .padding(.top, 20)
 
                 if !loads, disrupted, items.isEmpty {
-                    EmptyState(
-                        symbol: "externaldrive.badge.xmark",
-                        headerLine: "Server ist abgetaucht",
-                        text: "\(model.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                        primaryButton: ("Erneut versuchen", { Task { await fetch() } }))
+                    EmptyState.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
                         .padding(.top, 80)
                 } else if !loads, items.isEmpty {
                     // **No button, on purpose.** An empty state only gets one when there is something
@@ -89,6 +87,7 @@ struct GenreView: View {
         loads = items.isEmpty
         let result = await model.title(genre: name, limit: 200)
         disrupted = result == nil
+        trouble = disrupted ? model.lastTrouble : .unreachable
         items = result ?? []
         loads = false
     }

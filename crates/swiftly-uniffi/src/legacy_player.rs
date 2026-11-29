@@ -21,7 +21,7 @@ fn loc(locale: &str) -> Locale {
 // ---- Delay ----------------------------------------------------------------------------------------------------
 
 /// `Kern.delayState`: `{"millisekunden","text","istNull","amAnfang","amEnde"}`; the decimal separator follows `language`
-/// (the device language), the unit text follows `locale` (the app language).
+/// and the unit text follows `locale`; hosts pass the app (UI) language for both, like every other number.
 #[uniffi::export]
 pub fn legacy_delay_state(milliseconds: i64, language: String, locale: String) -> String {
     let d = Delay::from_milliseconds(milliseconds);
@@ -186,6 +186,24 @@ pub fn legacy_stream_watch_rat(
 pub fn legacy_stream_watch_images_state(before: i64, now: i64) -> bool {
     stream_watch::images_state((before >= 0).then_some(before as u64), now.max(0) as u64)
         == Some(true)
+}
+
+/// `Kern.streamErrorIsDeadStream`: does a player error mean a dropped connection? Never for a decoder failure.
+#[uniffi::export]
+pub fn legacy_stream_error_is_dead_stream(
+    decoder_failure: bool,
+    position: f64,
+    duration: f64,
+    pictures_ever: bool,
+    fresh_network_change: bool,
+) -> bool {
+    stream_watch::error_is_dead_stream(
+        decoder_failure,
+        position,
+        duration,
+        pictures_ever,
+        fresh_network_change,
+    )
 }
 
 /// `Kern.streamWatchNetworkChangeDeadline`.

@@ -391,6 +391,7 @@ final class HandoffStage {
         base = full.width
         let card = CALayer()
         card.bounds = CGRect(origin: .zero, size: cardsSize)
+        card.cornerCurve = .continuous
         card.masksToBounds = true
         card.opacity = 0
         card.contentsGravity = .resizeAspectFill
@@ -432,7 +433,7 @@ final class HandoffStage {
         line.opacity = 0
         let stripe = CALayer()
         stripe.frame = CGRect(x: 0, y: 0, width: idle.width * 0.3, height: 2)
-        stripe.cornerRadius = 1
+        stripe.cornerRadius = 1  // half height: a capsule
         stripe.backgroundColor = HandoffStyle.color(Theme.accent)
         line.addSublayer(stripe)
         rows.addSublayer(line)
@@ -911,6 +912,7 @@ enum HandoffExit {
         kl.position = CGPoint(x: full.x, y: full.y)
         kl.contents = image
         kl.contentsGravity = .resizeAspect
+        kl.cornerCurve = .continuous
         kl.masksToBounds = true
         h.root.addSublayer(kl)
         CATransaction.commit()

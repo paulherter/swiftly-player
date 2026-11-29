@@ -368,11 +368,14 @@ impl PlaylistModel {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn load(&self) -> Result<PlaylistPage, CoreError> {
         let id = lock(&self.vm).playlist_id().to_owned();
-        let found: Option<Vec<Item>> = client_ext::playlist_entries_video(&self.client, &id, true)
-            .await
-            .ok();
-        lock(&self.vm).loaded(found);
-        Ok(self.part_of())
+        let found = client_ext::playlist_entries_video(&self.client, &id, true).await;
+        let failure = found.as_ref().err().map(CoreError::page);
+        lock(&self.vm).loaded(found.ok());
+        // The page keeps its own state (`disrupted`); the error tells the shell why, so a refused token is not "the server went dark".
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(self.part_of()),
+        }
     }
 
     /// "Play": the first shown entry.

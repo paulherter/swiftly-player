@@ -17,7 +17,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
@@ -31,6 +30,8 @@ import javax.crypto.spec.SecretKeySpec
  * `SWIFTLY_GOLDEN_DIR`; skipped otherwise). Times (`angelegt`) are normalised: the two sides ran at different moments.
  */
 class DownloadsFlowParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -55,6 +56,10 @@ class DownloadsFlowParityTest {
     private fun norm(s: String) = s.replace(Regex("\"angelegt\":[-0-9.eE+]+"), "\"angelegt\":0")
     private fun old(name: String) = File(golden!!, "$name.json").readText()
     private fun items() = String(vm.itemsJson())
+
+    private fun sameExtendedList(name: String, new: String, failures: MutableList<String>) {
+        JsonParity.diffExtendedList(norm(old(name)), norm(new))?.let { failures += "$name: $it" }
+    }
 
     private fun same(name: String, new: String, failures: MutableList<String>) {
         File("/tmp/andscr-new-$name.json").writeText(norm(new))
@@ -226,8 +231,8 @@ class DownloadsFlowParityTest {
         same("watchers-m0", det.watchers("m0"), failures)
         same("lists-bitrate", de.paulherter.swiftly.rustcore.legacyBitrateLevels("en"), failures)
         same("lists-span", de.paulherter.swiftly.rustcore.legacySpan(), failures)
-        same("lists-languages-file", de.paulherter.swiftly.rustcore.legacyLanguages("", "en"), failures)
-        same("lists-languages-off", de.paulherter.swiftly.rustcore.legacyLanguages("Off", "en"), failures)
+        sameExtendedList("lists-languages-file", de.paulherter.swiftly.rustcore.legacyLanguages("", "en"), failures)
+        sameExtendedList("lists-languages-off", de.paulherter.swiftly.rustcore.legacyLanguages("Off", "en"), failures)
         same("lists-buffer", de.paulherter.swiftly.rustcore.legacyBufferLevels("en"), failures)
         same("pending-submit", det.pendingSubmit(s3), failures)
         same("pending-submit-empty", det.pendingSubmit("[]"), failures)

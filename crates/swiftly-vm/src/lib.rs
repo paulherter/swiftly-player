@@ -20,6 +20,9 @@ mod cache;
 pub mod core_words;
 mod detail;
 pub use detail::{account_directory, fetch_plan_for, replan_for_subtitle};
+mod autoplay_chain;
+pub mod lifecycle_gate;
+pub use autoplay_chain::{LIMIT, run_after_automatic};
 mod detail_more;
 mod downloads_vm;
 mod history;
@@ -40,6 +43,9 @@ mod legacy_lists;
 mod legacy_playback;
 mod legacy_playback_run;
 mod legacy_search;
+mod offline_spec;
+pub use offline_spec::{offline_next, offline_player_spec, offline_spec_json};
+mod insecure;
 mod legacy_section;
 mod library;
 mod library_list;
@@ -101,6 +107,7 @@ pub use account::AccountRef;
 pub use admin_words::{ADMIN_KEYS, AdminWords};
 pub use bell::{Change, Changed, part};
 pub use cache::{CachedPage, ViewCache};
+pub use detail::cast_tiles;
 pub use detail::{
     ActionsPart, BottomPart, CastTile, DetailEffect, DetailIntent, DetailOptions, DetailVm,
     HeroPart, PlayAction, PlayButton, PlayReadiness, VersionOption, head_picture_ahead,
@@ -112,11 +119,13 @@ pub use detail_more::{
 };
 pub use downloads_vm::{
     DownloadRow, DownloadServices, DownloadsIntent, DownloadsRejected, DownloadsVm, ItemRow,
-    ListPart, RowState, StoragePart, decimal_separator, downloads_part,
+    ListPart, OrphanOffer, OrphansPart, RowState, StoragePart, decimal_separator, downloads_part,
+    rating_text,
 };
 pub use history::{Bearing, NavHistory};
 pub use home::{HomePrefs, HomeVm, INITIAL_WINDOW, account_client};
 pub use host::{Clock, Host, Shared, Sleeper, Spawner, SystemClock};
+pub use insecure::{choice_get, choice_put, insecure_host, insecure_key};
 pub use language_names::{
     LabelWords, NameSource, host_calls, knows_code, language_name, set_name_source, table_knows,
     table_name,
@@ -127,8 +136,9 @@ pub use legacy_downloads_server::FollowFetch;
 pub use legacy_downloads_server::{pending_done, pending_report_record, stops_process};
 pub use legacy_home::{LegacyHome, LegacyHomeArgs, LegacyRail, LegacyTile, legacy_home_json};
 pub use legacy_library::{
-    LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_labels_json, legacy_library_json,
-    legacy_saved_genres_json,
+    LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_failure_message,
+    legacy_failure_word, legacy_labels_json, legacy_library_json, legacy_saved_genres_json,
+    unique_keys,
 };
 pub use legacy_lists::{audio_languages, bitrate_levels, buffer_levels, languages, span};
 pub use legacy_playback::LegacyPlayback;
@@ -144,8 +154,9 @@ pub use library::{
 pub use library_list::{LibraryList, ListEntry, selection_label};
 pub use load_state::{FailKind, Load, LoadEvent, LoadFailure};
 pub use login::{
-    LoginEffect, LoginIntent, LoginPart, LoginScreen, LoginVm, PlexLink, ServerReminder,
-    connection_error_text, plex_link, quick_countdown, revoked_message,
+    InsecurePrompt, LoginEffect, LoginIntent, LoginPart, LoginScreen, LoginVm, PlexLink,
+    ServerReminder, connection_error_text, insecure_prompt_text, plex_link, quick_countdown,
+    revoked_message,
 };
 pub use next_card::{NextCard, NextCardEvent};
 pub use parts::{
@@ -161,14 +172,15 @@ pub use play_display::{DisplayNext, PlayDisplay, play_display};
 pub use player::{
     AirPlayStart, CONTROLS_HIDE, ChapterRow, ChaptersPart, ControlsPart, GroupHook, JUMP_DISPLAY,
     NextEpisode, OfferPart, OfferView, Phase, PlayerEffect, PlayerIntent, PlayerLayer, PlayerPrefs,
-    PlayerSpec, PlayerVm, TrackRow, TracksPart, TransportPart, middle_up, top_bar_up, veil_up,
+    PlayerSpec, PlayerVm, TrackRow, TracksPart, TransportPart, middle_up, sleep_remaining_text,
+    top_bar_up, veil_up,
 };
 pub use player_controls::{ChainEvent, Controls, ControlsEvent, SeekChain, Side};
 pub use player_extra::{
     AfterPlay, CLOSE_WAIT, CloseStep, DISCORD_THRESHOLD, Failure, HINT_SECONDS, MIN_DURATION,
     MemoryTrackStore, Nudge, ORIGINAL_QUALITY_HINT, Quality, RATING_THRESHOLD, READY_SHARE,
-    RELOAD_FAILED_HINT, RemoteOrders, ReplaceRunning, START_TIMEOUT_SECONDS, SWITCH_FAILED_HINT,
-    StartVeil, StartVeilEvent, TrackMemoryStore, counts_as_ready, kickoff,
+    RELOAD_FAILED_HINT, RemoteOrders, ReplaceRunning, START_TIMEOUT_SECONDS, STILL_WATCHING_HINT,
+    SWITCH_FAILED_HINT, StartVeil, StartVeilEvent, TrackMemoryStore, counts_as_ready, kickoff,
 };
 pub use player_menu::{
     ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
@@ -260,8 +272,10 @@ pub use server_admin::{
 };
 pub use server_probe::{ProbeBoard, ProbeEvent, ServerProbe};
 pub use settings_sync_run::{
-    Ran as SyncRan, SeerrOutcome, SettingsSyncCore, StoreSync, SyncOutcome, SyncRound,
-    keys as sync_keys, seerr_key, stamp_change, store_seerr, stored_seerr, synced_values,
+    Ran as SyncRan, SeerrOutcome, SettingsSyncCore, Settle, Settled, StoreSync, SyncOutcome,
+    SyncRound, account_switched, keys as sync_keys, profile_slot_plan, scope_profile_slots,
+    scope_seerr, seerr_key, settle, stamp_change, stamp_change_for, store_seerr, stored_seerr,
+    synced_values,
 };
 pub use settings_vm::{
     Capabilities, ChoiceOption, Confirm, HomeEdit, Platform, Rejected, Row, RowControl, Section,
@@ -279,7 +293,10 @@ pub use subtitle_search::{
     SubtitleSearchPart, SubtitleSearchPhase, SubtitleSearchVm, SubtitleTrackRow,
     subtitle_search_offered, subtitle_tracks,
 };
-pub use tile::{banner_of, poster_tiles, section_cards, set_tile_image_sizes, tile_image_sizes};
+pub use tile::{
+    append_keyed_tiles, banner_of, keyed_tiles, poster_tiles, section_cards, set_tile_image_sizes,
+    tile_image_sizes,
+};
 pub use tile_details::TileDetails;
 pub use title_text::{episode_code, minutes_text, player_head};
 pub use track_names::TrackNames;

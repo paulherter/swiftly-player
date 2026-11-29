@@ -5,16 +5,17 @@
 //! the Detail screen.
 
 use crate::detail_screen::{
-    Art, Kit, Pushed, UiState, fill_frame, ground, ins, look, menu_key, rgba, tile_rail, top_bar,
-    txt, txt_center, weight, wide,
+    Art, Kit, Pushed, UiState, capped, fill_frame, ground, ins, look, menu_key, rgba, tile_rail,
+    top_bar, txt, txt_center, weight, wide,
 };
 use crate::home_data::Scenario;
 use std::rc::Rc;
 
 pub(crate) mod seerr_views;
+use std::sync::Arc;
 use swiftly_design::tokens_generated::color;
 use swiftly_l10n::Locale;
-use swiftly_layout::{Align, Alignment, Axis, Point, Rect};
+use swiftly_layout::{Align, Alignment, Axis, Point, Rect, Size};
 use swiftly_library::library_filter::Sorting;
 use swiftly_library::{LibraryFilter, ShelfSource};
 use swiftly_model::{Item, Person};
@@ -114,7 +115,7 @@ struct Pills {
 /// The empty state of a grid page: heading, text, and the way out as (label, action).
 type EmptyNote = (String, String, Option<(String, String)>);
 
-/// The symbol of a sorting (`Sorting.symbol`, `LibraryView.swift`): the Mac's SF symbols as their Phosphor twins.
+/// The symbol of a sorting (`Sorting.symbol`, `LibraryView.swift`): the Mac's SF symbols as their Lucide twins.
 fn sorting_icon(s: Sorting) -> &'static str {
     match s {
         Sorting::Name => "text-aa",
@@ -182,6 +183,7 @@ struct Data {
 fn tile_of(i: &Item) -> Tile {
     Tile {
         id: i.id.clone(),
+        row_key: i.id.clone(),
         title: i.name.clone(),
         subtitle: i.production_year.map(|y| y.to_string()),
         progress: None,
@@ -217,28 +219,32 @@ fn header(k: &Kit, title: &str, right: Option<Node>) -> Node {
 fn grid(k: &Kit, tiles: &[Tile], prefix: &str) -> Node {
     let per = (((k.env.size.w - 2.0 * k.lk.edge + 16.0) / (k.lk.poster.w + 16.0)).floor() as usize)
         .max(1);
-    let rows: Vec<Node> = tiles
-        .chunks(per)
-        .enumerate()
-        .map(|(r, c)| {
-            Node::hstack(
-                Align::Start,
-                Some(16.0),
-                c.iter()
-                    .enumerate()
-                    .map(|(i, t)| {
-                        crate::detail_screen::poster_tile(
-                            k,
-                            t,
-                            &format!("{prefix}:{}", r * per + i),
-                            false,
-                        )
-                    })
-                    .collect(),
-            )
-        })
-        .collect();
-    Node::vstack(Align::Start, Some(20.0), rows).padding(ins(0.0, k.lk.edge, 0.0, 0.0))
+    let row = Size::new(
+        per as f32 * k.lk.poster.w + (per - 1) as f32 * 16.0,
+        k.lk.poster.h + 8.0 + crate::browse::two_lines_height(k.cx, k.lk.tile, k.lk.small, 2.0),
+    );
+    let (cx, env, icons, art) = (k.cx.clone(), *k.env, k.icons.clone(), k.art.clone());
+    let (tiles, prefix) = (Arc::new(tiles.to_vec()), prefix.to_owned());
+    crate::browse::lazy_rows(
+        k.lk.form != crate::home::Form::Tv,
+        tiles.len(),
+        per,
+        16.0,
+        20.0,
+        row,
+        move |i| {
+            let k = Kit {
+                cx: &cx,
+                env: &env,
+                lk: look(&env),
+                art: &art,
+                icons: &icons,
+                mood: (false, None),
+            };
+            crate::detail_screen::poster_tile(&k, &tiles[i], &format!("{prefix}:{i}"), false)
+        },
+    )
+    .padding(ins(0.0, k.lk.edge, 0.0, 0.0))
 }
 
 /// `GridPlaceholder`: 6 x 2 rects.
@@ -405,7 +411,12 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt) -> Node {
             Some(1),
             swiftly_text::Align::Start,
         )
-        .frame(Some(700.0), None, Alignment::LEADING),
+        .frame(
+            // 700 pt, but never past the page: the portrait (88) and its gap (16) sit left of it.
+            Some(capped(700.0, w - 88.0 - 16.0, edge)),
+            None,
+            Alignment::LEADING,
+        ),
     ];
     // Birthday and place keep two lines from the start (`PersonView`: the height stands, the text fades in), so the
     // block does not jump when the person arrives.
@@ -485,6 +496,7 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt) -> Node {
     }
     if let Some(bio) = &p.biography {
         let lines = if p.biography_expanded { None } else { Some(4) };
+        let bio_w = capped(700.0, w, edge);
         let bio_style = swiftly_text::TextStyle {
             line_height: swiftly_text::LineHeight::Points(15.0 * 1.21 + 3.0),
             ..swiftly_text::TextStyle::from(weight(k.lk.body, 15.0, 400))
@@ -496,7 +508,7 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt) -> Node {
                 .layout(
                     bio,
                     &bio_style,
-                    Some(700.0),
+                    Some(bio_w),
                     lines,
                     swiftly_text::Align::Start,
                 )
@@ -510,7 +522,7 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt) -> Node {
             swiftly_text::Align::Start,
         )
         .animated_frame(
-            Some(700.0),
+            Some(bio_w),
             Some(height),
             Alignment::TOP_LEADING,
             swiftly_ui::feel::leap(),
@@ -565,6 +577,7 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt) -> Node {
             .iter()
             .map(|t| Tile {
                 id: t.clone(),
+                row_key: t.clone(),
                 title: t.clone(),
                 subtitle: None,
                 progress: None,
@@ -595,11 +608,13 @@ fn person_page(k: &Kit, p: &PersonPart, art: &PersonArt) -> Node {
         );
     }
     if p.disrupted && p.titles.is_empty() {
+        let (title, text) =
+            crate::net::page_trouble(swiftly_l10n::tr("Die Titel kommen gerade nicht an."));
         body.push(empty_state(
             k,
             "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
-            swiftly_l10n::tr("Die Titel kommen gerade nicht an."),
+            &title,
+            &text,
             Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
         ));
     }
@@ -659,11 +674,14 @@ fn playlist_page(k: &Kit, p: &PlaylistPart) -> Node {
             .padding(ins(22.0, 0.0, 0.0, 0.0))
             .reveal_as("page.loading")
     } else if p.disrupted {
+        let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
+            "Der Server antwortet nicht. Läuft er noch, oder hängt das WLAN?",
+        ));
         empty_state(
             k,
             "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
-            swiftly_l10n::tr("Der Server antwortet nicht. Läuft er noch, oder hängt das WLAN?"),
+            &title,
+            &text,
             Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
         )
     } else if let Some(e) = &p.empty {
@@ -740,11 +758,14 @@ fn grid_page(
             .padding(ins(20.0, 0.0, 0.0, 0.0))
             .reveal_as("page.loading")
     } else if failed {
+        let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
+            "Der Server antwortet nicht. Läuft er noch, oder hängt das WLAN?",
+        ));
         empty_state(
             k,
             "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
-            swiftly_l10n::tr("Der Server antwortet nicht. Läuft er noch, oder hängt das WLAN?"),
+            &title,
+            &text,
             Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
         )
     } else if tiles.is_empty() {
@@ -798,21 +819,43 @@ fn remote(
 /// The Seerr tiles in rows of `per`, keys `{prefix}:{index}` (the search block and the person page use it).
 pub(crate) fn seerr_grid(k: &Kit, tiles: &[SeerrTile], per: usize, prefix: &str) -> Node {
     let per = per.max(1);
-    let rows: Vec<Node> = tiles
-        .chunks(per)
-        .enumerate()
-        .map(|(r, c)| {
-            Node::hstack(
-                Align::Start,
-                Some(16.0),
-                c.iter()
-                    .enumerate()
-                    .map(|(i, t)| seerr_tile(k, t, &format!("{prefix}:{}", r * per + i)))
-                    .collect(),
-            )
-        })
-        .collect();
-    Node::vstack(Align::Start, Some(20.0), rows)
+    let style = |size: f32, w: u16, base: swiftly_design::TextStyle| swiftly_design::TextStyle {
+        size,
+        weight: w,
+        ..base
+    };
+    let row = Size::new(
+        per as f32 * 150.0 + (per - 1) as f32 * 16.0,
+        225.0
+            + 8.0
+            + crate::browse::two_lines_height(
+                k.cx,
+                style(13.0, 500, k.lk.tile),
+                style(12.0, 400, k.lk.small),
+                1.0,
+            ),
+    );
+    let (cx, env, icons, art) = (k.cx.clone(), *k.env, k.icons.clone(), k.art.clone());
+    let (tiles, prefix) = (Arc::new(tiles.to_vec()), prefix.to_owned());
+    crate::browse::lazy_rows(
+        k.lk.form != crate::home::Form::Tv,
+        tiles.len(),
+        per,
+        16.0,
+        20.0,
+        row,
+        move |i| {
+            let k = Kit {
+                cx: &cx,
+                env: &env,
+                lk: look(&env),
+                art: &art,
+                icons: &icons,
+                mood: (false, None),
+            };
+            seerr_tile(&k, &tiles[i], &format!("{prefix}:{i}"))
+        },
+    )
 }
 
 fn state_colour(s: SeerrState) -> swiftly_design::Colour {
@@ -1046,6 +1089,8 @@ const _: () = assert!(HERO_HEIGHT >= 380.0);
 
 fn seerr_page(k: &Kit, p: &SeerrPart, address: &str) -> Node {
     let (w, edge) = (k.env.size.w, k.lk.edge);
+    // The header's 640 pt column never outgrows the page.
+    let col_w = capped(640.0, w, edge);
     let c = state_colour(p.state);
     let mut details = vec![txt(
         k.cx,
@@ -1063,7 +1108,7 @@ fn seerr_page(k: &Kit, p: &SeerrPart, address: &str) -> Node {
                     .node("star.fill", 11.0, false, color(color::TEXT_PRIMARY)),
                 txt(
                     k.cx,
-                    &format!("{r:.1}"),
+                    &swiftly_vm::rating_text(r, swiftly_l10n::current_locale().language()),
                     weight(k.lk.small, 13.0, 500),
                     color::TEXT_PRIMARY,
                     Some(1),
@@ -1113,9 +1158,9 @@ fn seerr_page(k: &Kit, p: &SeerrPart, address: &str) -> Node {
                 color::TEXT_PRIMARY,
                 Some(1),
             )
-            .frame(Some(640.0), Some(42.0), Alignment::LEADING),
+            .frame(Some(col_w), Some(42.0), Alignment::LEADING),
             Node::hstack(Align::Center, Some(14.0), details)
-                .frame(Some(640.0), Some(20.0), Alignment::LEADING)
+                .frame(Some(col_w), Some(20.0), Alignment::LEADING)
                 .padding(ins(12.0, 0.0, 0.0, 0.0)),
             txt(
                 k.cx,
@@ -1124,10 +1169,10 @@ fn seerr_page(k: &Kit, p: &SeerrPart, address: &str) -> Node {
                 color::TEXT_SECONDARY,
                 Some(3),
             )
-            .frame(Some(640.0), Some(66.0), Alignment::TOP_LEADING)
+            .frame(Some(col_w), Some(66.0), Alignment::TOP_LEADING)
             .padding(ins(18.0, 0.0, 0.0, 0.0)),
             Node::hstack(Align::Center, Some(12.0), btn)
-                .frame(Some(640.0), Some(48.0), Alignment::LEADING)
+                .frame(Some(col_w), Some(48.0), Alignment::LEADING)
                 .padding(ins(24.0, 0.0, 0.0, 0.0)),
         ],
     )
@@ -1171,14 +1216,19 @@ fn seerr_page(k: &Kit, p: &SeerrPart, address: &str) -> Node {
         );
     }
     if p.disturbed {
-        kids.push(empty_state(
-            k,
-            "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
+        let (title, text) = crate::net::trouble_words(
+            crate::net::page_failure(),
             &swiftly_l10n::t_args(
                 "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
                 &[address.to_owned().into()],
             ),
+            address,
+        );
+        kids.push(empty_state(
+            k,
+            "hard-drive-x",
+            &title,
+            &text,
             Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
         ));
     }
@@ -1190,6 +1240,7 @@ fn seerr_page(k: &Kit, p: &SeerrPart, address: &str) -> Node {
             .enumerate()
             .map(|(i, c)| swiftly_vm::CastTile {
                 id: format!("c{i}"),
+                row_key: format!("c{i}"),
                 name: c.name.clone(),
                 role: c.role.clone(),
                 image: remote(c.image.as_deref(), swiftly_vm::ImageKind::Poster, 185, 185),
@@ -1224,6 +1275,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         lk: look(env),
         art,
         icons,
+        mood: (false, None),
     };
     let mut sheet: Option<Node> = None;
     let (content, title) = match &d.body {
@@ -1394,6 +1446,12 @@ pub struct PageScreen {
     /// The live collection page's shelf (filter, sort, paging).
     shelf: Option<Shelf>,
     tapped: Option<Tile>,
+    /// The title the open tile menu (right click on a tile of a genre, collection or playlist) belongs to.
+    menu_tile: Option<Tile>,
+    /// "Abspielen auf \u{2026}" and "Gemeinsam schauen" of that menu, for the host (`take_requests`).
+    requests: Vec<swiftly_vm::TileRequest>,
+    /// The server writes of the menu that are still out ("Merken", "Als gesehen markieren").
+    writers: Vec<swiftly_vm::DetailVm<crate::net::AppTransport>>,
     /// The Seerr flow of a live page (search block, title page, the person's request rail); none without a session.
     flow: Option<crate::seerr_flow::Flow>,
     /// The Seerr title that was tapped, once.
@@ -1564,6 +1622,9 @@ impl PageScreen {
             grid_live: None,
             shelf: None,
             tapped: None,
+            menu_tile: None,
+            requests: Vec::new(),
+            writers: Vec::new(),
             flow: None,
             seerr_tapped: None,
             person_tapped: None,
@@ -2235,6 +2296,119 @@ impl PageScreen {
             .map(|r| r.number)
     }
 
+    /// The tile menu of a genre, collection or playlist (the Mac's `.tileMenu` on those grids; its person page has none): a
+    /// right click on a tile (`menu:<id>`) opens the title page's entries at the pointer, a row (`tmenu:<i>`) or a device
+    /// (`tdev:<i>`) of it carries one out through `tile_menu::run`. True when the action was one of these.
+    fn tile_menu_tap(&mut self, a: &Action) -> bool {
+        use crate::tile_menu::Entry;
+        let form = crate::home::Form::of(self.host.ui().env().idiom);
+        if form != crate::home::Form::Desktop
+            || !matches!(self.kind, Kind::Genre | Kind::Collection | Kind::Playlist)
+        {
+            return false;
+        }
+        // The grids draw `detail_screen::poster_tile`, whose right click is `tilemenu:<id>` (the library's `menu:` is another
+        // tile). A playlist's entries are its model's items (the demo has no loaded tiles).
+        let shown: Vec<Tile> = self
+            .playlist
+            .as_ref()
+            .map(|v| v.part().shown.iter().map(tile_of).collect())
+            .unwrap_or_default();
+        let opened = self
+            .art
+            .tiles
+            .iter()
+            .chain(self.grid.1.iter())
+            .chain(shown.iter())
+            .find(|t| *a == Action::from(format!("tilemenu:{}", t.row_key).as_str()))
+            .cloned();
+        if let Some(tile) = opened {
+            let mcx = crate::tile_menu::context_for(Some(&tile));
+            let items = crate::tile_menu::pop_items(form, &mcx, Some(&tile));
+            if !items.is_empty() {
+                let p = self.host.pointer;
+                self.host
+                    .sx
+                    .menu
+                    .open(items, Anchor::Pointer(Point::new(p.0, p.1)), 0.0, false);
+                self.menu_tile = Some(tile);
+            }
+            return true;
+        }
+        let Some(tile) = self.menu_tile.clone() else {
+            return false;
+        };
+        let mcx = crate::tile_menu::context_for(Some(&tile));
+        for (i, (device, _)) in mcx.host.play_on.iter().enumerate() {
+            if *a == Action::from(format!("tdev:{i}").as_str()) {
+                self.host.sx.menu.close();
+                self.requests.push(swiftly_vm::TileRequest::PlayOn {
+                    id: tile.id.clone(),
+                    device: device.clone(),
+                });
+                return true;
+            }
+        }
+        for (i, e) in crate::tile_menu::entries(form, &mcx, Some(&tile))
+            .into_iter()
+            .enumerate()
+        {
+            if *a != Action::from(format!("tmenu:{i}").as_str()) {
+                continue;
+            }
+            self.host.sx.menu.close();
+            match e {
+                Entry::Load if crate::live::current().is_some() => {
+                    crate::desk::request_download(&tile.id);
+                }
+                Entry::PlayOn => {
+                    // The devices as the next list at the same spot.
+                    let rows = mcx
+                        .host
+                        .play_on
+                        .iter()
+                        .enumerate()
+                        .map(|(n, (_, name))| {
+                            MenuEntry::Item(MenuItem::new(
+                                Action::from(format!("tdev:{n}").as_str()),
+                                name.clone(),
+                            ))
+                        })
+                        .collect();
+                    let p = self.host.pointer;
+                    self.host
+                        .sx
+                        .menu
+                        .open(rows, Anchor::Pointer(Point::new(p.0, p.1)), 0.0, false);
+                }
+                Entry::Together => self.requests.push(swiftly_vm::TileRequest::Together {
+                    id: tile.id.clone(),
+                }),
+                other => match crate::tile_menu::run(&other, &tile, &mcx, &mut self.writers) {
+                    crate::tile_menu::Outcome::Play(req) => {
+                        self.log.push(format!("play {}", tile.id));
+                        self.play_req = Some(req);
+                    }
+                    crate::tile_menu::Outcome::Open => {
+                        self.log.push(format!("open {}", tile.id));
+                        self.tapped = Some(tile.clone());
+                    }
+                    crate::tile_menu::Outcome::Wrote => {
+                        self.log.push(format!("menu {other:?} {}", tile.id));
+                    }
+                    crate::tile_menu::Outcome::Nothing => {}
+                },
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Host requests of the tile menu ("Abspielen auf \u{2026}", "Gemeinsam schauen") since the last call.
+    pub fn take_requests(&mut self) -> Vec<swiftly_vm::TileRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
     fn drain(&mut self, now: f64) {
         for a in self.host.drain(now) {
             let is = |s: &str| a == Action::from(s);
@@ -2253,7 +2427,7 @@ impl PageScreen {
                     });
                     self.log.push(format!("play {}", first.id));
                 }
-            } else if self.side_tap(&a) {
+            } else if self.tile_menu_tap(&a) || self.side_tap(&a) {
             } else if is("seasons-close") {
                 // A click beside the floating season list closes it (the Mac's catcher layer).
                 if let Some(f) = self.flow.as_mut() {
@@ -2377,7 +2551,7 @@ impl PageScreen {
                 .art
                 .tiles
                 .iter()
-                .find(|t| is(&format!("tile:{}", t.id)))
+                .find(|t| is(&format!("tile:{}", t.row_key)))
             {
                 self.tapped = Some(t.clone());
             } else if (is("retry") || is("refresh")) && self.shelf.is_some() {
@@ -2526,7 +2700,6 @@ impl PageScreen {
         (
             r.0,
             r.1 || self.loading()
-                || self.wants_text()
                 || self.flow.as_ref().is_some_and(|f| f.busy())
                 || self.side_busy(),
         )
@@ -2534,10 +2707,12 @@ impl PageScreen {
 
     /// An animation needs another frame.
     pub fn wants_frame(&self) -> bool {
-        self.host.wants_frame()
-            || self.wants_text()
-            || self.flow.as_ref().is_some_and(|f| f.busy())
-            || self.side_busy()
+        self.host.wants_frame() || self.flow.as_ref().is_some_and(|f| f.busy()) || self.side_busy()
+    }
+
+    /// The next moment (ms, app clock) the page changes without an event: the reply field's caret toggles.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        self.side.as_ref().and_then(|s| s.admin.next_wake(now))
     }
 
     /// Whether typed text goes into a field of this page (the reply under an open problem).

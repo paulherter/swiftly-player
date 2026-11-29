@@ -116,7 +116,10 @@ fn the_page_appears_whole_with_counts_tasks_streams_and_drives() {
     );
     assert_eq!(vm.part().title, "lysnet");
     assert_eq!(p.counts[0].text, "1.204");
-    // No plugin: the filters answer 5 for every bucket -> 4K 5, HD 0, SD 5.
+    // No plugin: the filters answer 5 for every bucket -> 4K 5, HD 0, SD 5. They come after the
+    // page (their own read), so wait for them.
+    wait_for("the resolution counts", || !page(&vm).resolutions_loading);
+    let p = page(&vm);
     assert_eq!(
         p.resolutions.iter().map(|n| n.value).collect::<Vec<_>>(),
         [5, 0, 5]
@@ -300,4 +303,63 @@ fn only_a_jellyfin_administrator_gets_the_server_row_and_plex_none() {
     let mut plex = account("TOKEN");
     plex.server_kind = ServerKind::Plex;
     assert!(ServerAdminVm::new(server(), host(), Arc::new(Ticks), &plex).is_err());
+}
+
+/// The scripted server, but the resolution count of a cold server (the plugin's first count of a big library) holds
+/// until the test lets it go.
+struct ColdResolutions {
+    inner: Arc<Script>,
+    release: Arc<common::Gate>,
+}
+
+impl swiftly_net::HttpTransport for ColdResolutions {
+    fn send(
+        &self,
+        request: swiftly_net::HttpRequest,
+    ) -> impl Future<Output = Result<swiftly_net::HttpResponse, swiftly_net::ErrorKind>> + Send
+    {
+        // The plugin answers 404 here (no plugin), so the page falls back to the filter counts: `/Items` with `Limit=0`.
+        let cold = request.url.path().contains("Resolution")
+            || request.url.query().is_some_and(|q| q.contains("Limit=0"));
+        let held = cold.then(|| self.release.wait());
+        let answer = self.inner.send(request);
+        async move {
+            if let Some(h) = held {
+                h.await;
+            }
+            answer.await
+        }
+    }
+}
+
+#[test]
+fn the_page_does_not_wait_for_the_cold_resolution_count() {
+    let release = Arc::new(common::Gate::default());
+    let net = Arc::new(ColdResolutions {
+        inner: server(),
+        release: release.clone(),
+    });
+    let vm = ServerAdminVm::new(net.clone(), host(), Arc::new(Ticks), &account("TOKEN")).unwrap();
+    vm.send(ServerAdminIntent::Start);
+    wait_for("the page", || {
+        matches!(vm.part().state, ServerAdminState::Ready { .. })
+    });
+    let early = match &vm.part().state {
+        ServerAdminState::Ready { page } => page.clone(),
+        other => panic!("not ready: {other:?}"),
+    };
+    assert!(early.resolutions_loading, "the section still loads");
+    assert!(early.resolutions.is_empty());
+    assert_eq!(early.counts[0].text, "1.204", "the rest is already there");
+    release.open();
+    wait_for(
+        "the resolution counts",
+        || matches!(&vm.part().state, ServerAdminState::Ready { page } if !page.resolutions_loading),
+    );
+    let late = match &vm.part().state {
+        ServerAdminState::Ready { page } => page.clone(),
+        other => panic!("not ready: {other:?}"),
+    };
+    assert_eq!(late.resolutions.len(), 3);
+    vm.send(ServerAdminIntent::Stop);
 }

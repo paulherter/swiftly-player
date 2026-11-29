@@ -18,6 +18,19 @@ use crate::store::KeyValue;
 /// appears quickly (`AppModel.pagesSize`, `AppModel.swift:2082`).
 pub const PAGES_SIZE: usize = 60;
 
+/// The most titles one load more may ask for when a letter jump needs far more than a page.
+pub const JUMP_MAX: usize = 50_000;
+
+/// How many titles the next load more asks for: a page, or (a letter jump wants `want` titles loaded and `loaded` are)
+/// as many as reach the jump's target plus one page, in one request. The one place that sizes a jump, for every shell.
+pub fn jump_page_count(want: usize, loaded: usize) -> usize {
+    if want > loaded {
+        (want - loaded + PAGES_SIZE).min(JUMP_MAX)
+    } else {
+        PAGES_SIZE
+    }
+}
+
 /// One answered page: its titles and the server total (`(title:, total:)`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
@@ -126,6 +139,8 @@ pub struct LibraryState {
     loaded_for: Option<String>,
     fill: Option<Fill>,
     more: Option<Option<String>>,
+    /// The run a plain load more was asked in; only an answer of that run counts (see `more_page_arrived`).
+    more_run: u64,
 }
 
 fn len64(n: usize) -> i64 {
@@ -169,6 +184,7 @@ impl LibraryState {
             loaded_for: None,
             fill: None,
             more: None,
+            more_run: 0,
         };
         if let Some(name) = remember_name {
             if let Some(v) = store
@@ -245,13 +261,13 @@ impl LibraryState {
         self.for_account != account_switch
     }
 
-    /// Drops a running fill. A load more that held the guard never answers then, so it frees it.
+    /// Drops a running fill and a running plain load more. A load more that held the guard never answers
+    /// then (its page is ignored), so it frees it. A plain one counts too: a language picked while it ran turns
+    /// the list into a sifted one, and the late page is then routed to a fill that does not exist.
     fn drop_fill(&mut self) {
-        if let Some(fill) = self.fill.take()
-            && matches!(fill.purpose, Purpose::More { .. })
-        {
+        self.fill = None;
+        if self.more.take().is_some() {
             self.loads_post = false;
-            self.more = None;
         }
     }
 
@@ -437,6 +453,7 @@ impl LibraryState {
         let before = self.loaded_for.clone();
         self.load_more_failed = false;
         self.more = Some(before.clone());
+        self.more_run = self.run;
         if self.sifts(source)
             && let Some(filter) = self.filter_ref.clone()
         {
@@ -454,6 +471,14 @@ impl LibraryState {
         }
         self.plain_raw = self.plain_raw.max(self.items.len());
         Some(self.page_command(self.run, self.plain_raw, count))
+    }
+
+    /// The page of a plain load more arrived, with the run it was asked in. A page of an older run (a new order or
+    /// filter started meanwhile) is dropped, even when a newer load more is waiting for its own answer.
+    pub fn more_page_arrived(&mut self, run: u64, page: Option<Page>, cancelled: bool) {
+        if self.more.is_some() && run == self.more_run {
+            self.more_page_loaded(page, cancelled);
+        }
     }
 
     /// The page of a plain (non-filtering) load more arrived (:276-290).
@@ -921,5 +946,18 @@ mod tests {
         loaded(&mut s, 100, 1);
         assert!(s.solves_load_more_out("i59", 5));
         assert!(!s.solves_load_more_out("i0", 5));
+    }
+}
+
+#[cfg(test)]
+mod jump_page_count_tests {
+    use super::*;
+
+    #[test]
+    fn a_jump_is_sized_to_its_target_in_one_request() {
+        assert_eq!(jump_page_count(0, 60), PAGES_SIZE);
+        assert_eq!(jump_page_count(60, 60), PAGES_SIZE);
+        assert_eq!(jump_page_count(19_232, 60), 19_232 - 60 + PAGES_SIZE);
+        assert_eq!(jump_page_count(1_000_000, 60), JUMP_MAX);
     }
 }

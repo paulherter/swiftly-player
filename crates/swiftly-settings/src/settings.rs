@@ -88,6 +88,34 @@ impl<S: KeyValueStore> Settings<S> {
         self.set(&keys::PUFFERSTUFE, level.raw().to_owned())
     }
 
+    /// Moves per-server values stored as `name||server` to `name|server`. Apple hosts once handed the whole
+    /// `Session.serverSuffix` (with its `|`) to the settings page, and the key builder added a second bar; the app's own
+    /// readers use one. A value moves only where `name|server` is still unset; the double-bar copy is removed either way.
+    /// Idempotent. Returns how many values moved.
+    pub fn migrate_double_bar_keys(&self) -> Result<usize, StoreError> {
+        let mut moved = 0;
+        for old in self.store.keys() {
+            let Some((name, server)) = old.split_once("||") else {
+                continue;
+            };
+            let known = keys::ALL
+                .iter()
+                .any(|k| k.name == name && k.scope.is_per_server());
+            if !known || server.is_empty() {
+                continue;
+            }
+            let target = server_key(name, server);
+            if !self.store.contains(&target)
+                && let Some(v) = self.store.get(&old)
+            {
+                self.store.set(&target, v)?;
+                moved += 1;
+            }
+            self.store.remove(&old)?;
+        }
+        Ok(moved)
+    }
+
     /// The one-time `utAuto` migration (`AppModel.swift:683-688`): a subtitle language chosen
     /// before the "automatic" switch existed never took effect, so switch it on once. Returns
     /// the resulting `utAuto`.
@@ -95,11 +123,13 @@ impl<S: KeyValueStore> Settings<S> {
         let language: String = self.get(&keys::UT_SPRACHE);
         let mut auto = self.get(&keys::UT_AUTO);
         if !self.get(&keys::UT_AUTO_NACHGEZOGEN) {
-            self.set(&keys::UT_AUTO_NACHGEZOGEN, true)?;
+            // The value first, the done flag last: a write that does not land leaves the flag unset, so the
+            // next start migrates again instead of keeping subtitles off for good.
             if !language.is_empty() && !auto {
                 auto = true;
                 self.set(&keys::UT_AUTO, true)?;
             }
+            self.set(&keys::UT_AUTO_NACHGEZOGEN, true)?;
         }
         Ok(auto)
     }

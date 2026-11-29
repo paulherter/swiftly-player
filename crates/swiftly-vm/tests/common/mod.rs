@@ -151,7 +151,7 @@ impl Net {
             ));
         }
         if path.ends_with("Shows/NextUp") {
-            return list(&items_of(catalog, if b { &[] } else { &["e1", "e2"] }));
+            return list(&items_of(catalog, if b { &[] } else { &["e1", "e3"] }));
         }
         if path.ends_with("/Items") {
             if let Some(ids) = param(r, "Ids") {

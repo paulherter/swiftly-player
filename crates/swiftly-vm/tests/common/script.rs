@@ -19,6 +19,8 @@ pub struct Script {
     pub offline: AtomicBool,
     /// Answer every request with this status and body instead (`401`: refused, `200` + junk: unreadable).
     pub force: Mutex<Option<(u16, String)>>,
+    /// Answers the requests this picks out with its status and an empty body (a 404 for one route, not for all).
+    pub refuse: Mutex<Option<fn(&HttpRequest) -> Option<u16>>>,
     pub gate: Arc<Gate>,
     pub seen: Mutex<Vec<HttpRequest>>,
 }
@@ -33,6 +35,7 @@ impl Script {
             handler: Box::new(handler),
             offline: AtomicBool::new(false),
             force: Mutex::new(None),
+            refuse: Mutex::new(None),
             gate,
             seen: Mutex::new(Vec::new()),
         })
@@ -60,6 +63,8 @@ impl HttpTransport for Script {
             Err(ErrorKind::Network { code: -1009 })
         } else if let Some((status, body)) = self.force.lock().unwrap().clone() {
             Ok(HttpResponse::new(status, body))
+        } else if let Some(status) = (*self.refuse.lock().unwrap()).and_then(|f| f(&request)) {
+            Ok(HttpResponse::new(status, ""))
         } else {
             match (self.handler)(&request) {
                 Some(body) => Ok(HttpResponse::new(200, body)),

@@ -211,6 +211,15 @@ impl LegacyPlayback {
     pub fn offering_pressed(&self) {
         self.inner.offering_pressed();
     }
+    /// Someone is there (a touch or press): the chain of automatic episodes starts again.
+    pub fn playback_present(&self) {
+        self.inner.playback_present();
+    }
+    /// The app lost the screen (restored after process death, background, sleep): no automatic episode until
+    /// `playback_present`.
+    pub fn playback_screen_lost(&self) {
+        self.inner.playback_screen_lost();
+    }
     /// `Kern.nextAutomaticSet`.
     pub fn next_automatic_set(&self, on: bool) {
         self.inner.next_automatic_set(on);
@@ -251,6 +260,30 @@ impl LegacyPlayback {
             at_push,
             auto_skip,
         )
+    }
+    /// The sleep timer in minutes (`None` off): the shell only forwards the choice.
+    pub fn sleep_set(&self, minutes: Option<u32>) {
+        self.inner.sleep_set(minutes);
+    }
+    /// The sleep timer at the end of the episode, at the current speed.
+    pub fn sleep_end_of_episode(&self, tempo: f32) {
+        self.inner.sleep_end_of_episode(tempo);
+    }
+    /// The minutes the timer was set to, `None` when off.
+    pub fn sleep_minutes(&self) -> Option<u32> {
+        self.inner.sleep_minutes()
+    }
+    /// The timer is set to the end of the episode.
+    pub fn sleep_is_end(&self) -> bool {
+        self.inner.sleep_is_end()
+    }
+    /// The deadline as a fixed point in time (unix ms), `None` when off.
+    pub fn sleep_deadline_ms(&self) -> Option<i64> {
+        self.inner.sleep_deadline_ms()
+    }
+    /// Seconds left on the timer, `0` when off.
+    pub fn sleep_left(&self) -> f64 {
+        self.inner.sleep_left()
     }
     /// `Kern.runStateReported`.
     pub fn run_state_reported(&self, running: bool, position: f64) {

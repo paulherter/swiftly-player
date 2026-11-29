@@ -23,6 +23,7 @@ unicode-segmentation = "1"
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }
 futures-executor = "0.3"
 tokio = { version = "1", features = ["rt"] }
 

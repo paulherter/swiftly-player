@@ -242,3 +242,17 @@ fn write_replaces_only_the_own_account() {
     let all = merge_for_write(vec![other.clone(), old_own], "u1", vec![new_own.clone()]);
     assert_eq!(all, vec![other, new_own]);
 }
+
+#[test]
+fn one_unreadable_entry_keeps_the_others() {
+    let good = DownloadItem::new("a", "u1", Art::Film, "A", 1, 0.0);
+    let mut doc: Vec<serde_json::Value> = vec![serde_json::to_value(&good).expect("v")];
+    doc.push(serde_json::json!({"id": "z", "stand": "from-a-newer-build"}));
+    let bytes = serde_json::to_vec(&doc).expect("b");
+    let loaded = load_list(Some(&bytes));
+    assert_eq!(loaded.items, vec![good]);
+    assert!(
+        loaded.broken.is_some(),
+        "the platform must keep the raw file"
+    );
+}

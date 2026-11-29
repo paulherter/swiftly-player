@@ -3,6 +3,18 @@
 /// Seconds between two reports.
 pub const REPORT_EVERY_MS: f64 = 5000.0;
 
+/// The length of one window: [`REPORT_EVERY_MS`], or `SWIFTLY_STATS_MS` when a finer timeline is wanted.
+fn report_every_ms() -> f64 {
+    static EVERY: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("SWIFTLY_STATS_MS")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| *v >= 100.0)
+            .unwrap_or(REPORT_EVERY_MS)
+    })
+}
+
 /// A frame is counted as dropped when it comes later than this many refresh periods after the previous one.
 const LATE_FACTOR: f64 = 1.5;
 
@@ -35,6 +47,8 @@ pub struct FrameStats {
     total_dropped: u64,
     window_start: f64,
     last_start: Option<f64>,
+    /// The slowest frame of the window with its phases: (cpu, layout, draw prelude, render, present).
+    worst: Option<(f64, [f64; 4])>,
 }
 
 impl FrameStats {
@@ -52,6 +66,7 @@ impl FrameStats {
             total_dropped: 0,
             window_start: now,
             last_start: None,
+            worst: None,
         }
     }
 
@@ -72,13 +87,35 @@ impl FrameStats {
         self.last_start = Some(start_ms);
     }
 
+    /// Where the frame just recorded spent its time: building and painting the interface, the draw prelude (video, uploads of
+    /// the pictures that arrived), the render pass and the hand-over to the presenter.
+    pub fn record_phases(
+        &mut self,
+        cpu_ms: f64,
+        layout: f64,
+        prelude: f64,
+        render: f64,
+        present: f64,
+    ) {
+        if self.worst.is_none_or(|(c, _)| cpu_ms > c) {
+            self.worst = Some((cpu_ms, [layout, prelude, render, present]));
+        }
+    }
+
     /// The line to print when [`REPORT_EVERY_MS`] have passed since the last one, and the new window starts.
     pub fn report(&mut self, now: f64) -> Option<String> {
         let span = now - self.window_start;
-        if span < REPORT_EVERY_MS {
+        if span < report_every_ms() {
             return None;
         }
-        let line = self.line(span);
+        let mut line = self.line(span);
+        let p = swiftly_ui::probe::take();
+        if p.rebuilds > 0 {
+            line.push_str(&format!(
+                " | tree rebuilds={} (view {:.1} reconcile {:.1} layout {:.1} apply {:.1} rest {:.1} ms) paint {:.1} ms",
+                p.rebuilds, p.rebuild_ms[0], p.rebuild_ms[1], p.rebuild_ms[2], p.rebuild_ms[3], p.rebuild_ms[4], p.paint_ms
+            ));
+        }
         self.wakes_seen = VIDEO_WAKES.load(std::sync::atomic::Ordering::Relaxed);
         self.builds_seen = UI_BUILDS.load(std::sync::atomic::Ordering::Relaxed);
         self.cpu.clear();
@@ -86,6 +123,7 @@ impl FrameStats {
         self.dropped = 0;
         self.window_start = now;
         self.reasons.clear();
+        self.worst = None;
         Some(line)
     }
 
@@ -99,7 +137,7 @@ impl FrameStats {
 
     /// When the next report is due.
     pub fn next_report_ms(&self) -> f64 {
-        self.window_start + REPORT_EVERY_MS
+        self.window_start + report_every_ms()
     }
 
     /// Totals since the start, for the line printed on exit.
@@ -141,6 +179,11 @@ impl FrameStats {
                 iv.last().copied().unwrap_or(0.0),
                 self.period_ms,
                 self.dropped,
+            ));
+        }
+        if let Some((cpu, [layout, prelude, render, present])) = self.worst {
+            s.push_str(&format!(
+                " | worst {cpu:.2}: layout {layout:.2} prelude {prelude:.2} render {render:.2} present {present:.2}"
             ));
         }
         if !self.reasons.is_empty() {
@@ -198,5 +241,85 @@ mod tests {
         let line = s.report(5000.0).unwrap_or_default();
         assert!(line.contains("no continuous frames"), "{line}");
         assert!(!line.contains("dropped"));
+    }
+}
+
+/// A timer for one named step of a frame (`SWIFTLY_FRAME_TRACE=1`): prints `spantrace <name> ms=..` when it drops, with
+/// the nesting depth, so the frame trace can say which function the milliseconds of a frame went to. Free without the trace.
+pub struct Span {
+    name: &'static str,
+    at: std::time::Instant,
+}
+
+thread_local! {
+    static SPAN_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Starts the timer of the step `name` (`None` without `SWIFTLY_FRAME_TRACE`).
+pub fn span(name: &'static str) -> Option<Span> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(FrameTrace::wanted) {
+        return None;
+    }
+    SPAN_DEPTH.with(|d| d.set(d.get() + 1));
+    Some(Span {
+        name,
+        at: std::time::Instant::now(),
+    })
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        let depth = SPAN_DEPTH.with(|d| {
+            let v = d.get();
+            d.set(v.saturating_sub(1));
+            v
+        });
+        let ms = self.at.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 0.2 {
+            eprintln!(
+                "spantrace {:indent$}{} ms={ms:.2}",
+                "",
+                self.name,
+                indent = depth.saturating_sub(1) * 2
+            );
+        }
+    }
+}
+
+/// One line per presented frame (`SWIFTLY_FRAME_TRACE=1`): what the frame spent on the interface build (rebuilds of the
+/// view and their time), on texture uploads (count, bytes, time), on the draw and on the hand-over to the presenter, and
+/// the time since the previous frame. For finding the frames that make a gap while a page opens.
+#[derive(Debug, Default)]
+pub struct FrameTrace {
+    prev_at: Option<f64>,
+    rebuilds: (u64, f64),
+    uploads: (u64, u64, f64),
+}
+
+impl FrameTrace {
+    /// Whether the trace was asked for.
+    pub fn wanted() -> bool {
+        std::env::var_os("SWIFTLY_FRAME_TRACE").is_some()
+    }
+
+    /// The line of the frame drawn at `now` ms (app clock): `ui` is the whole interface step of the frame (build, layout and
+    /// paint of the tree), `prelude`, `render` and `present` the phases of the draw.
+    pub fn line(&mut self, now: f64, ui: f64, prelude: f64, render: f64, present: f64) -> String {
+        let rb = swiftly_ui::probe::totals();
+        let up = swiftly_render::upload_totals();
+        let gap = self.prev_at.map_or(0.0, |p| now - p);
+        let line = format!(
+            "frametrace t={now:.1} gap={gap:.1} ui={ui:.2} rebuilds={} rebuild_ms={:.2} uploads={} upload_bytes={} upload_ms={:.2} prelude={prelude:.2} render={render:.2} present={present:.2}",
+            rb.0 - self.rebuilds.0,
+            rb.1 - self.rebuilds.1,
+            up.0 - self.uploads.0,
+            up.1 - self.uploads.1,
+            up.2 - self.uploads.2,
+        );
+        self.prev_at = Some(now);
+        self.rebuilds = rb;
+        self.uploads = up;
+        line
     }
 }

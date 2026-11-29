@@ -56,8 +56,8 @@ struct SeriesView: View {
     private var seasonsOffered: Bool { page?.model.seasons.chevron ?? false }
     private var selectedSeasonID: String? { page?.model.seasons.selected }
     private var more: MorePart? { page?.model.more }
-    private var extras: [Item] { (more?.extras ?? []).map(Item.init(rust:)) }
-    private var similar: [Item] { (more?.similar ?? []).map(Item.init(rust:)) }
+    private var extras: [SwiftlyCore.Tile] { more?.extras ?? [] }
+    private var similar: [SwiftlyCore.Tile] { more?.similar ?? [] }
 
     /// The seasons as `Item`s for the picker and the download selection.
     private var seasons: [Item] {
@@ -272,7 +272,7 @@ struct SeriesView: View {
             }
 
         case .cast:
-            let folks = (more?.cast ?? []).map(Person.init(core:))
+            let folks = more?.cast ?? []
             if folks.isEmpty {
                 if more?.similarLoads == true {
                     // The row's final shape (round pictures, name lines), not a blank gap.
@@ -318,7 +318,8 @@ struct SeriesView: View {
                                              spacing: Theme.tileSpacing,
                                              alignment: .topLeading)],
                           alignment: .leading, spacing: 20) {
-                    ForEach(similar, id: \.id) { entryRecord in
+                    ForEach(similar, id: \.rowKey) { tile in
+                        let entryRecord = Item(rust: tile)
                         let look = looks[entryRecord.id]
                         Button { navigator.openIt(.title(entryRecord), in: section) } label: {
                             PosterCell(title: look?.title ?? entryRecord.name,

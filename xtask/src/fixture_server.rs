@@ -75,8 +75,53 @@ fn clip_ticks() -> i64 {
 /// Rich mode (`SWIFTLY_FIXTURE_RICH` set): titles carry BlurHashes for their pictures, the series has text, genres, a
 /// backdrop and a second season, so a page-opening proof sees what a real library sends. Without it nothing changes.
 fn rich() -> bool {
+    #[cfg(test)]
+    if FORCE_RICH.with(std::cell::Cell::get) {
+        return true;
+    }
     std::env::var_os("SWIFTLY_FIXTURE_RICH").is_some()
 }
+/// Heavy mode (`SWIFTLY_FIXTURE_HEAVY` set, with RICH): a title page as a real library fills it. The series has six seasons of
+/// ten episodes with a description each, a two-paragraph description and twelve actors with pictures; a film has the same
+/// description and cast. For the page-opening frame budget (`tests/page_transition_budget.rs`). Without it nothing changes.
+fn heavy() -> bool {
+    std::env::var_os("SWIFTLY_FIXTURE_HEAVY").is_some()
+}
+
+const HEAVY_SEASONS: usize = 6;
+const HEAVY_PER_SEASON: usize = 10;
+
+const HEAVY_OVERVIEW: &str = "Im Hafen einer kleinen Stadt verschwindet an einem Herbstabend ein Fischkutter, und mit ihm die gesamte Besatzung. Die junge Kommissarin Anna Test ermittelt gegen den Widerstand der Gemeinde, die lieber schweigt als redet. Je tiefer sie gräbt, desto enger verflechten sich alte Familienfehden, ein stillgelegter Leuchtturm und ein Geheimnis, das seit Jahrzehnten unter dem Nebel liegt. Staffel zwei folgt den Spuren bis auf die Nachbarinsel, wo nicht jeder Gast willkommen ist und manche Wahrheit besser im Wasser geblieben wäre. Als im Winter das Eis die Fähre festhält, bleiben die Ermittler mit den Verdächtigen allein, und jeder Abend am Ofen der Hafenkneipe bringt eine neue Version der Geschichte ans Licht. Am Ende steht die Frage, wer von den Erzählern schon immer wusste, wohin das Boot gefahren war.";
+
+/// Twelve actors with pictures, as the `People` array of a title.
+fn heavy_people() -> String {
+    let names = [
+        "Anna Test",
+        "Carl Beispiel",
+        "Dora Muster",
+        "Emil Probe",
+        "Frida Vorlage",
+        "Gustav Platz",
+        "Hanna Entwurf",
+        "Ivo Schein",
+        "Jana Beleg",
+        "Karl Muster",
+        "Lena Fund",
+        "Max Zeichen",
+    ];
+    let mut out: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            format!(
+                r#"{{"Id":"hp{i}","Name":"{n}","Type":"Actor","Role":"Rolle {i}","PrimaryImageTag":"php{i}"}}"#
+            )
+        })
+        .collect();
+    out.push(r#"{"Id":"p2","Name":"Ben Regie","Type":"Director"}"#.into());
+    out.join(",")
+}
+
 const HASH_BACKDROP: &str = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
 const HASH_POSTER: &str = "L6PZfSi_.AyE_3t7t7R**0o#DgR4";
 
@@ -88,9 +133,18 @@ fn blur_hashes(primary_tag: &str, backdrop_tag: Option<&str>) -> String {
 }
 
 pub(crate) fn movie(i: usize) -> String {
-    let plain = movie_plain(i);
+    let mut plain = movie_plain(i);
     if !rich() {
         return plain;
+    }
+    if heavy() {
+        plain = plain
+            .replacen("Ein ruhiger Testfilm vom Fixture-Server.", HEAVY_OVERVIEW, 1)
+            .replacen(
+                r#""People":[{"Id":"p1","Name":"Anna Test","Type":"Actor","Role":"Hauptrolle","PrimaryImageTag":"pp1"},{"Id":"p2","Name":"Ben Regie","Type":"Director"}]"#,
+                &format!(r#""People":[{}]"#, heavy_people()),
+                1,
+            );
     }
     let old = format!(r#""BackdropImageTags":["b{i}"]"#);
     let new = format!(
@@ -126,9 +180,24 @@ fn movie_plain(i: usize) -> String {
 
 pub(crate) fn series() -> String {
     if rich() {
+        // `SWIFTLY_FIXTURE_LONG_OVERVIEW=1` (with RICH): a description of about six lines, so the "Mehr" fold shows.
+        let long = std::env::var_os("SWIFTLY_FIXTURE_LONG_OVERVIEW").is_some();
+        let text = if heavy() {
+            HEAVY_OVERVIEW
+        } else if long {
+            "Im Hafen einer kleinen Stadt verschwindet an einem Herbstabend ein Fischkutter, und mit ihm die gesamte Besatzung. Die junge Kommissarin Anna Test ermittelt gegen den Widerstand der Gemeinde, die lieber schweigt als redet. Je tiefer sie gräbt, desto enger verflechten sich alte Familienfehden, ein stillgelegter Leuchtturm und ein Geheimnis, das seit Jahrzehnten unter dem Nebel liegt. Staffel zwei folgt den Spuren bis auf die Nachbarinsel, wo nicht jeder Gast willkommen ist und manche Wahrheit besser im Wasser geblieben wäre."
+        } else {
+            "Eine ruhige Serie vom Fixture-Server mit zwei Staffeln, damit die Detailseite ihre Hoehe zeigt."
+        };
         return format!(
-            r#"{{"Id":"s1","Name":"Hafenlichter","Type":"Series","ProductionYear":2020,"ChildCount":2,"Overview":"Eine ruhige Serie vom Fixture-Server mit zwei Staffeln, damit die Detailseite ihre Hoehe zeigt.","Genres":["Drama","Krimi"],"ImageTags":{{"Primary":"ps1"}},"BackdropImageTags":["bs1"],{},"UserData":{{"UnplayedItemCount":2,"Played":false}}}}"#,
-            blur_hashes("ps1", Some("bs1"))
+            r#"{{"Id":"s1","Name":"Hafenlichter","Type":"Series","ProductionYear":2020,"ChildCount":{},"Overview":"{text}","Genres":["Drama","Krimi"],{people}"ImageTags":{{"Primary":"ps1"}},"BackdropImageTags":["bs1"],{},"UserData":{{"UnplayedItemCount":2,"Played":false}}}}"#,
+            if heavy() { HEAVY_SEASONS } else { 2 },
+            blur_hashes("ps1", Some("bs1")),
+            people = if heavy() {
+                format!(r#""People":[{}],"#, heavy_people())
+            } else {
+                String::new()
+            },
         );
     }
     r#"{"Id":"s1","Name":"Hafenlichter","Type":"Series","ProductionYear":2020,"ChildCount":1,"ImageTags":{"Primary":"ps1"},"UserData":{"UnplayedItemCount":2,"Played":false}}"#.into()
@@ -138,7 +207,13 @@ fn seasons() -> Vec<String> {
     let mut out: Vec<String> = vec![
         r#"{"Id":"se1","Name":"Staffel 1","Type":"Season","IndexNumber":1,"SeriesId":"s1"}"#.into(),
     ];
-    if rich() {
+    if heavy() && rich() {
+        for k in 2..=HEAVY_SEASONS {
+            out.push(format!(
+                r#"{{"Id":"se{k}","Name":"Staffel {k}","Type":"Season","IndexNumber":{k},"SeriesId":"s1"}}"#
+            ));
+        }
+    } else if rich() {
         out.push(
             r#"{"Id":"se2","Name":"Staffel 2","Type":"Season","IndexNumber":2,"SeriesId":"s1"}"#
                 .into(),
@@ -148,29 +223,73 @@ fn seasons() -> Vec<String> {
 }
 
 /// Which episodes `Shows/s1/Episodes` returns: one season (plain mode) keeps three; rich mode splits them over two seasons.
-fn episode_numbers(rich: bool, season: Option<&str>) -> &'static [usize] {
-    match (rich, season) {
+fn episode_numbers(rich: bool, season: Option<&str>) -> std::borrow::Cow<'static, [usize]> {
+    if rich && heavy() {
+        let all = 1..=HEAVY_SEASONS * HEAVY_PER_SEASON;
+        return match season {
+            None => all.collect::<Vec<_>>().into(),
+            Some(id) => match id.strip_prefix("se").and_then(|k| k.parse::<usize>().ok()) {
+                Some(k) if (1..=HEAVY_SEASONS).contains(&k) => ((k - 1) * HEAVY_PER_SEASON + 1
+                    ..=k * HEAVY_PER_SEASON)
+                    .collect::<Vec<_>>()
+                    .into(),
+                _ => Vec::new().into(),
+            },
+        };
+    }
+    std::borrow::Cow::Borrowed(match (rich, season) {
         (false, _) => &[1, 2, 3],
         (true, Some("se1")) => &[1, 2],
         (true, Some("se2")) => &[3, 4],
         (true, Some(_)) => &[],
         (true, None) => &[1, 2, 3, 4],
-    }
+    })
 }
 
 fn episode(n: usize) -> String {
-    let plain = episode_plain(n);
+    let mut plain = episode_plain(n);
     if !rich() {
         return plain;
+    }
+    if heavy() {
+        plain = plain.replacen(
+            r#""Type":"Episode""#,
+            &format!(
+                r#""Type":"Episode","Overview":"Folge {n}: Die Ermittlerin findet im Nebel einen Hinweis, der zwei Familien gegeneinander aufbringt, und muss entscheiden, wem sie am Hafen noch trauen kann.""#
+            ),
+            1,
+        );
     }
     let old = format!(r#""ImageTags":{{"Primary":"pe{n}"}}"#);
     let new = format!("{old},{}", blur_hashes(&format!("pe{n}"), None));
     plain.replacen(&old, &new, 1)
 }
 
+/// `SWIFTLY_FIXTURE_NEXTUP_DOUBLE=played|progress`: Continue Watching also lists episode 1 of the Next Up series. `played`:
+/// it is marked watched but still has progress; `progress`: it is unwatched and in progress. Home must show the series once.
+fn nextup_double_resume() -> Vec<String> {
+    let user_data = match std::env::var("SWIFTLY_FIXTURE_NEXTUP_DOUBLE").as_deref() {
+        Ok("played") => {
+            r#""UserData":{"PlaybackPositionTicks":3000000000,"PlayedPercentage":25.0,"Played":true}"#
+        }
+        Ok("progress") => {
+            r#""UserData":{"PlaybackPositionTicks":3000000000,"PlayedPercentage":25.0,"Played":false}"#
+        }
+        _ => return Vec::new(),
+    };
+    vec![episode_plain(1).replace(r#""UserData":{"Played":false}"#, user_data)]
+}
+
+/// Episodes 3 and above belong to season 2, which only exists in rich mode.
+fn episode_season(n: usize) -> usize {
+    if rich() && heavy() {
+        return (n - 1) / HEAVY_PER_SEASON + 1;
+    }
+    if rich() && n >= 3 { 2 } else { 1 }
+}
+
 fn episode_plain(n: usize) -> String {
-    // Episodes 3 and above belong to season 2, which only exists in rich mode.
-    let season = if rich() && n >= 3 { 2 } else { 1 };
+    let season = episode_season(n);
     // `SWIFTLY_FIXTURE_VERSIONS=1`: every episode has a second version, so the version sheet of a series' Play button can be proven.
     let second = if std::env::var_os("SWIFTLY_FIXTURE_VERSIONS").is_some() {
         format!(
@@ -520,7 +639,8 @@ pub(crate) fn find(id: &str) -> Option<String> {
         }),
         b'g' if n == 1 => Some(extras_movie()),
         b'p' if n == 1 => Some(r#"{"Id":"p1","Name":"Anna Test","Type":"Person","Overview":"Schauspielerin aus dem Fixture.","PremiereDate":"1980-05-01T00:00:00.0000000Z","ProductionLocations":["Berlin"],"ProviderIds":{"Tmdb":"1234"},"ImageTags":{"Primary":"pp1"}}"#.into()),
-        b'e' if (1..=3).contains(&n) => Some(episode(n)),
+        // Rich mode lists a fourth episode (season 2); every listed episode must answer its own item.
+        b'e' if (1..=3).contains(&n) || (n == 4 && rich()) => Some(episode(n)),
         _ => None,
     }
 }
@@ -707,12 +827,23 @@ static REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// Every request target in arrival order, read back with `GET /fixture/seen` (what a client really asked).
 static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// The synced settings: the body of `/DisplayPreferences/swiftly` (what the apps' settings sync reads and writes), kept in memory.
-/// `None` until a client writes it; then the same body comes back, like on a real server.
-static DISPLAY_PREFS: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+/// Empty until a client writes it; then the same body comes back for that user, like on a real server.
+/// Kept per user (the `userId` query value, like a real server keeps them per user and client), so one profile's
+/// settings never show up for another.
+static DISPLAY_PREFS: std::sync::Mutex<Vec<(String, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
 
 /// `POST /Sessions/Playing*` with the arrival time (ms since the epoch) and the body's `PositionTicks`/`IsPaused`, read
 /// back with `GET /fixture/reportlog` (the proof of the progress schedule of a real-app run).
 static REPORT_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The key of one user's settings document: the document id of the path plus the `userId` of the request.
+fn prefs_key(path: &str, user: Option<String>) -> String {
+    format!(
+        "{}|{}",
+        user.unwrap_or_default(),
+        path.rsplit('/').next().unwrap_or("")
+    )
+}
 
 fn record_timed(path: &str, body: &str) {
     let ms = std::time::SystemTime::now()
@@ -741,6 +872,56 @@ fn record_timed(path: &str, body: &str) {
 /// back, which looked like a menu entry that does nothing. `POST /fixture/resume/reset` forgets them.
 static HIDDEN_FROM_RESUME: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// The `Id` of a fixture item's JSON (every item starts its fields with it).
+fn item_id(json: &str) -> String {
+    json.split(r#""Id":""#)
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Ids of the items a library (`ParentId`) holds, or `None` when the fixture does not know that parent.
+fn library_member_ids(parent: &str) -> Option<Vec<String>> {
+    match parent {
+        "c1" => Some((0..3).map(|n| format!("m{n}")).collect()),
+        "c2" => Some((3..5).map(|n| format!("m{n}")).collect()),
+        _ => real_children(parent, true).map(|rows| rows.iter().map(|r| item_id(r)).collect()),
+    }
+}
+
+/// Keeps the rows that belong to library `parent`; no `ParentId` (or an unknown one) leaves them as they are.
+fn in_parent(rows: Vec<String>, parent: Option<&str>) -> Vec<String> {
+    match parent.and_then(library_member_ids) {
+        Some(members) => rows
+            .into_iter()
+            .filter(|r| members.contains(&item_id(r)))
+            .collect(),
+        None => rows,
+    }
+}
+
+/// The Continue Watching rows. With a `ParentId` in real-shapes mode the real library titles that are in progress
+/// (the film `ra0`, the Next Up episode) join the list, then the rows are narrowed to that library.
+fn resume_rows(parent: Option<&str>) -> Vec<String> {
+    let mut rows: Vec<String> = [0, 2]
+        .map(|n| (n, format!("m{n}")))
+        .iter()
+        .filter(|(_, id)| !hidden_from_resume(id))
+        .map(|(n, _)| movie(*n))
+        .collect();
+    rows.extend(nextup_double_resume());
+    if parent.is_some() && real_enabled() {
+        rows.extend(real_find("ra0"));
+        rows.push(real_episode(crate::fixture_push::next_up_episode()));
+    }
+    in_parent(rows, parent)
+}
+
+fn resume_ids(parent: Option<&str>) -> Vec<String> {
+    resume_rows(parent).iter().map(|r| item_id(r)).collect()
+}
+
 fn hidden_from_resume(id: &str) -> bool {
     HIDDEN_FROM_RESUME
         .lock()
@@ -752,6 +933,31 @@ fn record(path: &str) {
     if let Ok(mut r) = REPORTS.lock() {
         r.push(path.to_owned());
     }
+}
+
+/// `SWIFTLY_FIXTURE_REFUSE_TOGGLES=<id>,<id>` (or `1` = item `m1` only): a favourite (500) or played (401) POST/DELETE
+/// for a listed item id is refused; every other item keeps working, so a tester compares a refused item with a good one.
+/// Both the path the clients call (`/UserFavoriteItems/{id}`, `/UserPlayedItems/{id}`) and the classic
+/// `/Users/{u}/FavoriteItems/{id}` form match. Returns the status to answer with.
+fn refused_toggle(method: &str, path: &str, ids: &str) -> Option<u16> {
+    if method != "POST" && method != "DELETE" {
+        return None;
+    }
+    let rest = match path.strip_prefix("/Users/") {
+        Some(r) => r.split_once('/')?.1,
+        None => path.trim_start_matches('/'),
+    };
+    let (kind, id) = rest.split_once('/')?;
+    let status = match kind {
+        "UserFavoriteItems" | "FavoriteItems" => 500,
+        "UserPlayedItems" | "PlayedItems" => 401,
+        _ => return None,
+    };
+    let listed = if ids == "1" { "m1" } else { ids };
+    listed
+        .split(',')
+        .any(|x| !x.is_empty() && x == id)
+        .then_some(status)
 }
 
 pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
@@ -767,6 +973,12 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     };
     if let Ok(mut seen) = SEEN.lock() {
         seen.push(target.to_owned());
+    }
+    // The opt-in refusing toggles (`SWIFTLY_FIXTURE_REFUSE_TOGGLES`): favourite and played calls of chosen items fail.
+    if let Ok(ids) = std::env::var("SWIFTLY_FIXTURE_REFUSE_TOGGLES")
+        && let Some(status) = refused_toggle(method, path, &ids)
+    {
+        return Reply(status, "text/plain", b"refused by the fixture".to_vec());
     }
     // The second client (`/__push/...`): changes the catalogue and tells every open socket.
     if let Some(reply) = crate::fixture_push::answer(method, path, query) {
@@ -800,6 +1012,10 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     if let Some(reply) = crate::fixture_plex::account(method, path) {
         return reply;
     }
+    // plex.tv's watchlist (discover and metadata provider hosts) and its "down" switch.
+    if let Some(reply) = crate::fixture_plex::watchlist(method, path, query) {
+        return reply;
+    }
     // The Plex fixture: paths no Jellyfin route uses.
     // Plex timeline reports: recorded as `/:/timeline/<state>` beside the Jellyfin ones.
     if path == "/:/timeline" {
@@ -824,7 +1040,7 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         };
     }
     if crate::fixture_plex::handles(path) {
-        return match crate::fixture_plex::answer(path) {
+        return match crate::fixture_plex::answer(path, query) {
             Some(b) => json(b),
             None => Reply(404, "text/plain", b"unknown in the plex fixture".to_vec()),
         };
@@ -832,20 +1048,26 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     match (method, path) {
         (m, p) if p.starts_with("/DisplayPreferences/") => {
             if m == "POST" {
+                let key = prefs_key(path, param("userId"));
                 if let Ok(mut stored) = DISPLAY_PREFS.lock() {
-                    *stored = Some(body.as_bytes().to_vec());
+                    stored.retain(|(k, _)| *k != key);
+                    stored.push((key, body.as_bytes().to_vec()));
                 }
                 Reply(204, "text/plain", Vec::new())
             } else {
                 // `SWIFTLY_FIXTURE_DISPLAY_PREFS` seeds the document another device would already have written (a run
                 // where the phone's Seerr session waits on the server).
-                let stored = DISPLAY_PREFS.lock().ok().and_then(|s| s.clone()).or_else(|| {
+                let key = prefs_key(path, param("userId"));
+                let stored = DISPLAY_PREFS.lock().ok().and_then(|s| s.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())).or_else(|| {
                     std::env::var("SWIFTLY_FIXTURE_DISPLAY_PREFS").ok().map(String::into_bytes)
                 });
                 Reply(200, "application/json", stored.unwrap_or_else(|| br#"{"Id":"swiftly","CustomPrefs":{}}"#.to_vec()))
             }
         }
         (_, "/fixture/seen") => json(format!("[{}]", SEEN.lock().map(|r| r.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(",")).unwrap_or_default())),
+        // Emby has these two WITHOUT `Users/{id}` (emby_endpoint_allow_list.rs); they must not fall into the `Items/<id>` 404.
+        (_, "/Items/Filters") => json(r#"{"Years":[],"Genres":[],"Tags":[],"OfficialRatings":[]}"#.into()),
+        (_, "/Items/Counts") => json(r#"{"MovieCount":0,"SeriesCount":0,"EpisodeCount":0,"SongCount":0,"AlbumCount":0,"ItemCount":0}"#.into()),
         (_, "/System/Info/Public") => json(format!(r#"{{"ServerName":"Fixture","Version":"10.10.0","Id":"{}","ProductName":"{}"}}"#, server_id(), std::env::var("SWIFTLY_FIXTURE_PRODUCT").unwrap_or_else(|_| "Jellyfin Server".into()))),
         ("POST", "/Users/AuthenticateByName") => {
             let user = if crate::fixture_big::enabled() { crate::fixture_big::ACCOUNTS.iter().find(|n| body.contains(&format!(r#""Username":"{n}""#))) } else { body.contains(r#""Username":"demo""#).then_some(&"demo") };
@@ -863,14 +1085,14 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
             r#"{"Id":"lib-movies","Name":"Filme","Type":"CollectionFolder","CollectionType":"movies"}"#.into(),
             r#"{"Id":"lib-shows","Name":"Serien","Type":"CollectionFolder","CollectionType":"tvshows"}"#.into(),
         ])),
-        (_, p) if p.ends_with("/UserItems/Resume") || p.ends_with("/Items/Resume") => json(list(&[0, 2].map(|n| (n, format!("m{n}"))).iter().filter(|(_, id)| !hidden_from_resume(id)).map(|(n, _)| movie(*n)).collect::<Vec<_>>())),
+        (_, p) if p.ends_with("/UserItems/Resume") || p.ends_with("/Items/Resume") => json(list(&resume_rows(param("ParentId").as_deref()))),
         ("POST", "/fixture/resume/reset") => {
             if let Ok(mut h) = HIDDEN_FROM_RESUME.lock() {
                 h.clear();
             }
             Reply(204, "text/plain", Vec::new())
         }
-        (_, "/Shows/NextUp") => json(list(&[episode(2)])),
+        (_, "/Shows/NextUp") => json(list(&in_parent(vec![episode(2)], param("ParentId").as_deref()))),
         (_, p) if p.ends_with("/Shows/s1/Seasons") || p == "/Shows/s1/Seasons" => json(list(&seasons())),
         // Rich mode has two seasons: season 1 holds episodes 1/2, season 2 holds 3/4 (like bm-ep3/bm-ep4), so a season
         // switch changes the list. Without rich mode (one season) every request keeps its three episodes.
@@ -881,7 +1103,7 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         (_, p) if p.ends_with("/Items/Latest") => json(format!("[{}]", all_items().join(","))),
         // Real shapes: pictures resized like Jellyfin does (see `jellyfin_picture`), with fine detail, so a soft or
         // stretched cover shows.
-        (_, p) if p.contains("/Images/") && real_enabled() && !p.starts_with("/Users/") => jellyfin_picture(p, query),
+        (_, p) if p.contains("/Images/") && (real_enabled() || heavy()) && !p.starts_with("/Users/") => jellyfin_picture(p, query),
         (_, p) if p.contains("/Images/") => {
             let id = p.split('/').rev().nth(2).unwrap_or("x");
             let seed = id.bytes().fold(7_u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
@@ -903,12 +1125,16 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         }
         // Player extras (`g1` only; every other id keeps its old answer below).
         (_, "/MediaSegments/g1") => json(extras_segments()),
+        // A 12 min title with a long intro (2 s to 60 s): the countdown of "skip intro automatically" can run out inside it.
+        (_, "/MediaSegments/bm-soak-mkv") => json(r#"{"Items":[{"Type":"Intro","StartTicks":20000000,"EndTicks":600000000}],"TotalRecordCount":1}"#.into()),
         // The first bench episode (10 s) has an outro from 6 s to the end, so the next-episode card opens (desktop check).
         // A long intro (2 s to 30 s) for the skip button's countdown and its X (`desktop-live/l-skip.txt`).
         (_, "/MediaSegments/bm-l-testsrc") => json(r#"{"Items":[{"Type":"Intro","StartTicks":20000000,"EndTicks":300000000}],"TotalRecordCount":1}"#.into()),
         // `SWIFTLY_FIXTURE_NO_MARKERS=1`: the first bench episode carries no marker at all (the card of an episode no outro
         // reaches the end of: a long first episode made by `Werkzeuge/pruefstand-medien.py` variants, resumed near its end).
         (_, "/MediaSegments/bm-ep1") if std::env::var_os("SWIFTLY_FIXTURE_NO_MARKERS").is_some() => json(r#"{"Items":[],"TotalRecordCount":0}"#.into()),
+        // Long bench episodes (`--episode-seconds`): an intro from 2 s to 60 s on a title that has a next episode, the series case of "skip intro automatically".
+        (_, "/MediaSegments/bm-ep1") if std::env::var_os("SWIFTLY_FIXTURE_EPISODE_INTRO").is_some() => json(r#"{"Items":[{"Id":"fx-seg","ItemId":"bm-ep1","Type":"Intro","StartTicks":20000000,"EndTicks":600000000}],"TotalRecordCount":1}"#.into()),
         (_, "/MediaSegments/bm-ep1") => json(r#"{"Items":[{"Type":"Outro","StartTicks":60000000,"EndTicks":100000000}],"TotalRecordCount":1}"#.into()),
         (_, "/Videos/g1/Trickplay/320/tiles.m3u8") => extras_trickplay_playlist(),
         (_, "/Videos/g1/Trickplay/320/0.jpg") => Reply(200, "image/jpeg", extras_trickplay_sheet()),
@@ -999,6 +1225,8 @@ static REAL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 thread_local! {
     /// Lets one test thread switch the mode on without touching the other tests (they run in parallel).
     static FORCE_REAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_RICH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FORCE_LONG_SERIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn enable_real() {
@@ -1225,7 +1453,10 @@ fn real_episode(n: usize) -> String {
     }
     base.replacen(&format!(r#""Id":"e{n}""#), &format!(r#""Id":"re{n}""#), 1)
         .replacen(
-            r#""SeriesId":"s1","SeriesName":"Hafenlichter","SeasonId":"se1","ParentIndexNumber":1"#,
+            &format!(
+                r#""SeriesId":"s1","SeriesName":"Hafenlichter","SeasonId":"se{s}","ParentIndexNumber":{s}"#,
+                s = episode_season(n)
+            ),
             &format!(
                 r#""SeriesId":"{REAL_SERIES}","SeriesName":"Küstenwache","SeasonId":"{REAL_SEASON}","SeasonName":"Staffel 2","ParentIndexNumber":2"#
             ),
@@ -1236,6 +1467,40 @@ fn real_episode(n: usize) -> String {
             &format!(r#""Type":"Episode","DateCreated":"2026-11-0{n}T20:00:00.0000000Z","#),
             1,
         )
+}
+
+/// `SWIFTLY_FIXTURE_LONG_SERIES=1` (with the real shapes): a second show "Lange Serie" with ONE season of six playable
+/// episodes (`le1..le6`), listed in the shows library, so a chain of three autoplays plus "Schaust du noch?" can run.
+const LONG_SERIES: &str = "ls1";
+const LONG_SEASON: &str = "lse1";
+const LONG_EPISODES: usize = 6;
+
+fn long_series() -> bool {
+    #[cfg(test)]
+    if FORCE_LONG_SERIES.with(std::cell::Cell::get) {
+        return true;
+    }
+    std::env::var_os("SWIFTLY_FIXTURE_LONG_SERIES").is_some()
+}
+
+fn long_series_json() -> String {
+    format!(
+        r#"{{"Id":"{LONG_SERIES}","Name":"Lange Serie","Type":"Series","ProductionYear":2025,"ChildCount":1,"ImageTags":{{"Primary":"pls1"}},"UserData":{{"UnplayedItemCount":{LONG_EPISODES},"Played":false}}}}"#
+    )
+}
+
+fn long_season() -> String {
+    format!(
+        r#"{{"Id":"{LONG_SEASON}","Name":"Staffel 1","Type":"Season","IndexNumber":1,"SeriesId":"{LONG_SERIES}","SeriesName":"Lange Serie","ParentId":"{LONG_SERIES}","ChildCount":{LONG_EPISODES},"ImageTags":{{"Primary":"plse1"}},"UserData":{{"Played":false}}}}"#
+    )
+}
+
+/// Episode `n` (1..=6) of the long series; the clip is the same one every episode streams.
+fn long_episode(n: usize) -> String {
+    format!(
+        r#"{{"Id":"le{n}","Name":"Lange Folge {n}","Type":"Episode","SeriesId":"{LONG_SERIES}","SeriesName":"Lange Serie","SeasonId":"{LONG_SEASON}","SeasonName":"Staffel 1","ParentId":"{LONG_SEASON}","ParentIndexNumber":1,"IndexNumber":{n},"RunTimeTicks":{ticks},"DateCreated":"2026-10-0{n}T20:00:00.0000000Z","ImageTags":{{"Primary":"ple{n}"}},"MediaSources":[{{"Id":"srcle{n}","Name":"Test","Container":"wav","SupportsDirectPlay":true,"RunTimeTicks":{ticks},"MediaStreams":[]}}],"UserData":{{"Played":false}}}}"#,
+        ticks = clip_ticks()
+    )
 }
 
 /// Newest first, as `Items/Latest` and `SortBy=DateCreated` (descending) answer.
@@ -1299,6 +1564,20 @@ fn real_find(id: &str) -> Option<String> {
     if let Some(n) = numbered("re", 5).filter(|n| *n >= 1 && real_series_listed()) {
         return Some(real_episode(n));
     }
+    if long_series() {
+        if let Some(n) = id
+            .strip_prefix("le")
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| (1..=LONG_EPISODES).contains(n))
+        {
+            return Some(long_episode(n));
+        }
+        match id {
+            LONG_SERIES => return Some(long_series_json()),
+            LONG_SEASON => return Some(long_season()),
+            _ => {}
+        }
+    }
     match id {
         REAL_PLAYLIST => Some(real_playlist()),
         REAL_BOX_PICTURE | REAL_BOX_TWO | REAL_BOX_FOUR => real_boxsets()
@@ -1342,7 +1621,15 @@ fn real_children(parent: &str, recursive: bool) -> Option<Vec<String>> {
         REAL_LIB_B => real_library_movies("rb"),
         REAL_LIB_HOME => real_home(),
         REAL_LIB_SHOWS if !real_series_listed() => Vec::new(),
-        REAL_LIB_SHOWS => vec![real_series()],
+        REAL_LIB_SHOWS => {
+            let mut shows = vec![real_series()];
+            if long_series() {
+                shows.push(long_series_json());
+            }
+            shows
+        }
+        LONG_SERIES if long_series() => vec![long_season()],
+        LONG_SEASON if long_series() => (1..=LONG_EPISODES).map(long_episode).collect(),
         REAL_BOX_PICTURE | REAL_BOX_TWO | REAL_BOX_FOUR => return real_box_members(parent),
         REAL_SERIES | REAL_SEASON if !real_series_listed() => return None,
         REAL_SERIES => vec![real_season()],
@@ -1354,6 +1641,10 @@ fn real_children(parent: &str, recursive: bool) -> Option<Vec<String>> {
         items.extend((1..=4).map(real_episode));
     } else if recursive && parent == REAL_SERIES && real_series_listed() {
         items.extend((1..=4).map(real_episode));
+    }
+    if recursive && long_series() && (parent == REAL_LIB_SHOWS || parent == LONG_SERIES) {
+        items.push(long_season());
+        items.extend((1..=LONG_EPISODES).map(long_episode));
     }
     Some(items)
 }
@@ -1440,6 +1731,16 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
             };
             Some(real_json_list(&all))
         }
+        ["Shows", id, "Seasons"] if *id == LONG_SERIES && long_series() => {
+            Some(real_json_list(&[long_season()]))
+        }
+        ["Shows", id, "Episodes"] if *id == LONG_SERIES && long_series() => {
+            let all = match param("SeasonId") {
+                Some(s) if s != LONG_SEASON => Vec::new(),
+                _ => (1..=LONG_EPISODES).map(long_episode).collect(),
+            };
+            Some(real_json_list(&all))
+        }
         ["Playlists", id, "Items"] if *id == REAL_PLAYLIST => Some(real_json_list(&[
             real_find("ra0").unwrap_or_default(),
             real_find("ra1").unwrap_or_default(),
@@ -1464,9 +1765,10 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
         // "Hafenlichter" showed on Home although no library holds it.
         // The series' episode leaves it with the series once the library was rescanned after a delete.
         ["Shows", "NextUp"] if !real_series_listed() => Some(real_json_list(&[])),
-        ["Shows", "NextUp"] => Some(real_json_list(&[real_episode(
-            crate::fixture_push::next_up_episode(),
-        )])),
+        ["Shows", "NextUp"] => Some(real_json_list(&in_parent(
+            vec![real_episode(crate::fixture_push::next_up_episode())],
+            param("ParentId").as_deref(),
+        ))),
         [.., "Items", "Latest"] => {
             let items = param("ParentId")
                 .and_then(|p| real_children(&p, false))
@@ -1503,6 +1805,15 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 let boxed = param("ParentId").is_some_and(|p| real_box_members(&p).is_some());
                 if narrowed && boxed {
                     return Some(real_json_list(&[]));
+                }
+                // `Filters=IsResumable` inside a library: only what the library's Continue Watching list holds.
+                if param("Filters").is_some_and(|f| f.contains("IsResumable")) {
+                    let resumable = resume_ids(param("ParentId").as_deref());
+                    let items: Vec<String> = items
+                        .into_iter()
+                        .filter(|i| resumable.contains(&item_id(i)))
+                        .collect();
+                    return Some(real_json_list(&of_types(items, types.as_deref())));
                 }
                 return Some(real_json_list(&of_types(items, types.as_deref())));
             }
@@ -1548,14 +1859,37 @@ fn item_name(json: &str) -> &str {
 }
 
 /// The items whose name contains `term`, in any case; all of them without a term.
+/// Query text as a server reads it: `+` is a space and `%XX` bytes are UTF-8 (the app sends "Küsten" as `K%C3%BCsten`).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hex = bytes
+                    .get(i + 1..i + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok())
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn named(items: Vec<String>, term: Option<&str>) -> Vec<String> {
     let Some(term) = term
-        .map(|t| {
-            t.replace('+', " ")
-                .replace("%20", " ")
-                .trim()
-                .to_lowercase()
-        })
+        .map(|t| percent_decoded(t).trim().to_lowercase())
         .filter(|t| !t.is_empty())
     else {
         return items;
@@ -1793,6 +2127,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn refused_toggles_fail_only_the_listed_items() {
+        use super::refused_toggle as r;
+        assert_eq!(r("POST", "/UserFavoriteItems/m1", "m1,m3"), Some(500));
+        assert_eq!(
+            r("DELETE", "/Users/u1/FavoriteItems/m3", "m1,m3"),
+            Some(500)
+        );
+        assert_eq!(r("POST", "/UserPlayedItems/m1", "m1"), Some(401));
+        assert_eq!(r("DELETE", "/Users/u1/PlayedItems/m1", "m1"), Some(401));
+        assert_eq!(
+            r("POST", "/UserFavoriteItems/m2", "m1,m3"),
+            None,
+            "an unlisted item works"
+        );
+        assert_eq!(r("GET", "/UserFavoriteItems/m1", "m1"), None);
+        assert_eq!(
+            r("POST", "/UserFavoriteItems/m1", "1"),
+            Some(500),
+            "1 = the default item m1"
+        );
+        assert_eq!(r("POST", "/UserFavoriteItems/m2", "1"), None);
+        assert_eq!(r("POST", "/Items/m1/PlaybackInfo", "m1"), None);
+    }
+
+    #[test]
+    fn search_term_is_percent_decoded() {
+        assert_eq!(super::percent_decoded("K%C3%BCsten+x%20y%"), "Küsten x y%");
+        assert_eq!(super::percent_decoded("%zz"), "%zz");
+    }
+
+    #[test]
     fn a_search_term_keeps_only_the_items_named_with_it() {
         let count = |query: &str| -> usize {
             let reply = super::real_answer_on("GET", "/Users/u1/Items", query).expect("answered");
@@ -1976,6 +2341,43 @@ mod tests {
     /// needed the real filter (see `ids_filter_answers_exactly_the_known_ones`); every other answer is unchanged
     /// (checked by re-running the old routing: the old hash 13_088_136_916_963_034_929 came back with that one request).
     const OLD_ANSWERS_HASH: u64 = 17_122_911_487_198_912_136;
+
+    /// Emby mode: every path of the Emby allow-list (`crates/swiftly-jellyfin/tests/emby_endpoint_allow_list.rs`,
+    /// the paths as Emby has them) answers 200.
+    #[test]
+    fn every_emby_allow_list_path_answers_200() {
+        let paths = [
+            "/Users/u1/Views",
+            "/Users/u1/Items",
+            "/Users/u1/Items/m0",
+            "/Users/u1/Items/m0/SpecialFeatures",
+            "/Users/u1/Items/m0/LocalTrailers",
+            "/Users/u1/Items/Resume",
+            "/Users/u1/Items/m0/UserData",
+            "/Items/Filters",
+            "/Items/Counts",
+            "/Items/m0/Ancestors",
+            "/Items/m0/Similar",
+            "/Items/m0/Images/Primary",
+            "/Shows/NextUp",
+            "/System/Info/Public",
+        ];
+        for path in paths {
+            let Reply(status, _, _) = get(path);
+            assert_eq!(status, 200, "{path}");
+        }
+        for (method, path) in [
+            ("POST", "/Items/m0/PlaybackInfo"),
+            ("POST", "/Sessions/Playing"),
+            ("POST", "/Items/m0/Refresh"),
+        ] {
+            let Reply(status, _, _) = route(method, path, "{}");
+            assert!(
+                status == 200 || status == 204,
+                "{method} {path} -> {status}"
+            );
+        }
+    }
 
     #[test]
     fn display_preferences_keep_what_a_client_wrote() {
@@ -2379,6 +2781,53 @@ mod tests {
     }
 
     #[test]
+    fn resume_honours_parent_id() {
+        let all = real_get("/Users/u1/Items/Resume?userId=u1");
+        assert!(
+            all.contains(r#""Id":"m0""#),
+            "without ParentId nothing changes: {all}"
+        );
+        let shows = real_get("/Users/u1/Items/Resume?userId=u1&ParentId=rl-shows");
+        assert!(
+            shows.contains(r#""Type":"Episode""#) && !shows.contains(r#""Id":"m0""#),
+            "{shows}"
+        );
+        let movies = real_get("/Users/u1/Items/Resume?userId=u1&ParentId=rl-movies-a");
+        assert!(
+            movies.contains(r#""Id":"ra0""#) && !movies.contains(r#""Type":"Episode""#),
+            "{movies}"
+        );
+    }
+
+    #[test]
+    fn next_up_honours_parent_id() {
+        assert!(real_get("/Shows/NextUp?userId=u1").contains(r#""Type":"Episode""#));
+        assert!(
+            real_get("/Shows/NextUp?userId=u1&ParentId=rl-shows").contains(r#""Type":"Episode""#)
+        );
+        assert!(
+            !real_get("/Shows/NextUp?userId=u1&ParentId=rl-movies-a")
+                .contains(r#""Type":"Episode""#)
+        );
+    }
+
+    #[test]
+    fn items_resumable_honours_parent_id() {
+        let shows =
+            real_get("/Users/u1/Items?ParentId=rl-shows&Recursive=true&Filters=IsResumable");
+        assert!(
+            shows.contains(r#""Type":"Episode""#) && !shows.contains(r#""Type":"Series""#),
+            "{shows}"
+        );
+        let movies = real_get("/Users/u1/Items?ParentId=rl-movies-a&Filters=IsResumable");
+        assert!(
+            movies.contains(r#""Id":"ra0""#) && !movies.contains(r#""Id":"ra1""#),
+            "{movies}"
+        );
+        assert!(real_get("/Users/u1/Items?ParentId=rl-shows").contains(r#""Type":"Series""#));
+    }
+
+    #[test]
     fn real_next_up_names_a_series_of_the_series_library() {
         let next = real_get("/Shows/NextUp?userId=u1");
         assert!(next.contains(r#""SeriesName":"Küstenwache""#), "{next}");
@@ -2389,10 +2838,10 @@ mod tests {
 
     #[test]
     fn rich_seasons_have_their_own_episodes() {
-        assert_eq!(episode_numbers(true, Some("se1")), [1, 2]);
-        assert_eq!(episode_numbers(true, Some("se2")), [3, 4]);
-        assert_eq!(episode_numbers(false, Some("se1")), [1, 2, 3]);
-        assert_eq!(episode_numbers(false, None), [1, 2, 3]);
+        assert_eq!(&*episode_numbers(true, Some("se1")), [1, 2]);
+        assert_eq!(&*episode_numbers(true, Some("se2")), [3, 4]);
+        assert_eq!(&*episode_numbers(false, Some("se1")), [1, 2, 3]);
+        assert_eq!(&*episode_numbers(false, None), [1, 2, 3]);
     }
 
     #[test]
@@ -2440,6 +2889,114 @@ mod tests {
                     && body.contains(r#""DateCreated":"2026-11-04"#)
             );
         }
+    }
+
+    fn flagged<T>(
+        flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        flag.with(|c| c.set(true));
+        let out = f();
+        flag.with(|c| c.set(false));
+        out
+    }
+
+    /// Every episode a series lists answers as an item, and that item names the series and the season it is listed under.
+    fn assert_listed_episodes_are_items(series: &str, series_name_part: &str) {
+        let seasons = text(&get(&format!("/Shows/{series}/Seasons?userId=u1"))).to_owned();
+        let season_ids: Vec<String> = seasons
+            .split(r#"{"Id":""#)
+            .skip(1)
+            .filter_map(|p| p.split('"').next().map(str::to_owned))
+            .collect();
+        assert!(!season_ids.is_empty(), "{series}: no seasons: {seasons}");
+        let mut checked = 0;
+        for season in &season_ids {
+            let listed = text(&get(&format!(
+                "/Shows/{series}/Episodes?userId=u1&SeasonId={season}"
+            )))
+            .to_owned();
+            // Only the entries that are episodes themselves (a media source has an `Id` too).
+            for part in listed
+                .split(r#"{"Id":""#)
+                .skip(1)
+                .filter(|p| p.contains(r#""Type":"Episode""#))
+            {
+                let id = part.split('"').next().expect("id");
+                for path in [format!("/Items/{id}"), format!("/Users/u1/Items/{id}")] {
+                    let item = get(&path);
+                    assert_eq!(
+                        item.0, 200,
+                        "{series}: listed episode {id} has no item ({path})"
+                    );
+                    let body = text(&item);
+                    assert!(
+                        body.contains(&format!(r#""SeriesId":"{series}""#)),
+                        "{series}: {id} reports another series: {body}"
+                    );
+                    assert!(
+                        body.contains(&format!(r#""SeasonId":"{season}""#)),
+                        "{series}: {id} reports another season than {season}: {body}"
+                    );
+                    assert!(body.contains(series_name_part), "{series}: {id}: {body}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "{series}: only {checked} episodes listed");
+    }
+
+    #[test]
+    fn every_listed_episode_of_every_series_is_an_item_of_that_series() {
+        assert_listed_episodes_are_items("s1", "Hafenlichter");
+        flagged(&FORCE_RICH, || {
+            assert_listed_episodes_are_items("s1", "Hafenlichter")
+        });
+        real(|| assert_listed_episodes_are_items("rs1", "Küstenwache"));
+        flagged(&FORCE_RICH, || {
+            real(|| assert_listed_episodes_are_items("rs1", "Küstenwache"))
+        });
+        flagged(&FORCE_LONG_SERIES, || {
+            real(|| assert_listed_episodes_are_items("ls1", "Lange Serie"))
+        });
+    }
+
+    #[test]
+    fn the_long_series_has_six_playable_episodes_in_one_season() {
+        flagged(&FORCE_LONG_SERIES, || {
+            let shows = real_get("/Users/u1/Items?ParentId=rl-shows");
+            assert!(shows.contains(r#""Id":"ls1""#), "{shows}");
+            let eps = real_get("/Shows/ls1/Episodes?userId=u1&SeasonId=lse1");
+            assert_eq!(eps.matches(r#""Type":"Episode""#).count(), 6, "{eps}");
+            for n in 1..=6 {
+                let info = real(|| route("POST", &format!("/Items/le{n}/PlaybackInfo"), "{}"));
+                assert_eq!(info.0, 200, "le{n}");
+                assert!(text(&info).contains(&format!("srcle{n}")), "le{n}");
+                let stream = real(|| get(&format!("/Videos/le{n}/stream?static=true")));
+                assert_eq!(stream.0, 200, "le{n}");
+            }
+        });
+        // Off by default: the plain real shows library holds only the one series.
+        assert!(!real_get("/Users/u1/Items?ParentId=rl-shows").contains("ls1"));
+    }
+
+    #[test]
+    fn display_preferences_of_one_user_never_show_for_another() {
+        let doc = |u: &str| format!("/DisplayPreferences/swiftly?userId={u}&client=Swiftly");
+        let a = r#"{"Id":"swiftly","CustomPrefs":{"swiftly.owner":"A"}}"#;
+        let b = r#"{"Id":"swiftly","CustomPrefs":{"swiftly.owner":"B"}}"#;
+        assert_eq!(route("POST", &doc("pref-a"), a).0, 204);
+        // B has written nothing: B gets the empty default, never A's document.
+        let Reply(_, _, first_b) = get(&doc("pref-b"));
+        assert_eq!(first_b, br#"{"Id":"swiftly","CustomPrefs":{}}"#);
+        assert_eq!(route("POST", &doc("pref-b"), b).0, 204);
+        assert_eq!(get(&doc("pref-a")).2, a.as_bytes());
+        assert_eq!(get(&doc("pref-b")).2, b.as_bytes());
+        // A write by A again replaces only A's document.
+        let a2 = r#"{"Id":"swiftly","CustomPrefs":{"swiftly.owner":"A2"}}"#;
+        route("POST", &doc("pref-a"), a2);
+        assert_eq!(get(&doc("pref-a")).2, a2.as_bytes());
+        assert_eq!(get(&doc("pref-b")).2, b.as_bytes());
     }
 
     #[test]

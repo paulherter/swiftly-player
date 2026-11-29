@@ -105,8 +105,8 @@ enum AppLog {
         // A debugging tool does not belong in the shipped version: the file lives in
         // `Documents`, is backed up to iCloud and grows to 256 KB at runtime.
         // `Logger` stays, it is made for this.
-        // `DEVLOG` is set by `Werkzeuge/to-iphone.sh` for a fast (Release) test build.
-        // **The Mac writes the file in every build** (it has no `-DDEVLOG` build step like `to-iphone.sh`, and the
+        // `DEVLOG` is set for a fast (Release) test build.
+        // **The Mac writes the file in every build** (it has no `-DDEVLOG` build step, and the
         // candidate had no log at all, so a failed subtitle test could not be read). Its container's `Documents` is not
         // backed up to iCloud; the file stays capped at 256 KB.
         #if !DEBUG && !DEVLOG && !os(macOS)
@@ -205,7 +205,7 @@ final class VLCPlayerView: BaseView {
     /// A player is open: the subtitle look read at its start stays until the next title.
     static var playersOpen: Bool { liveViews.allObjects.contains { !$0.finallyStopped } }
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     var onPiPAvailable: ((Bool) -> Void)?
     var onPiPStateChanged: ((Bool) -> Void)?
     #endif
@@ -290,7 +290,7 @@ final class VLCPlayerView: BaseView {
 
     // MARK: Picture in picture
 
-    #if os(iOS)
+    #if os(iOS) || os(macOS)
     var isPiPPossible: Bool { avEngine?.pipPossible ?? false }
 
     var pipUnavailableReason: String? {
@@ -304,7 +304,7 @@ final class VLCPlayerView: BaseView {
     #endif
 
     func refreshPiPState() {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         guard !Self.pipDisabled else { return }
         avEngine?.refreshPiP()
         #endif
@@ -312,8 +312,19 @@ final class VLCPlayerView: BaseView {
 
     // MARK: Start
 
-    /// How much buffer the next start keeps; Aether manages its own, kept for the callers.
+    /// How much buffer the next start keeps: the engine's forward window (`BufferLevel.forwardBufferSegments`).
     var buffer: BufferLevel = .normal
+
+    /// Where the bottom controls start (top edge, in this view's coordinates) and the gap the subtitles keep above them;
+    /// `nil` while the controls are hidden. The engine raises the subtitles by what the lowest line needs.
+    private(set) var subtitleLift: (controlsTop: CGFloat, spacing: CGFloat)?
+
+    /// The screen reports the controls: shown (with their top edge) or hidden (`nil`). `spring` is the controls' own motion,
+    /// `nil` moves at once (rotation, new measure, reduced motion).
+    func setSubtitleLift(controlsTop: CGFloat?, spacing: CGFloat, spring: Spring?) {
+        subtitleLift = controlsTop.map { ($0, spacing) }
+        avEngine?.subtitleLiftChanged(spring: spring)
+    }
 
     /// Which tracks the next start wants; set before `play(url:)`.
     var trackRequest: TrackRequest?
@@ -445,7 +456,7 @@ final class VLCPlayerView: BaseView {
         startErrorReported = nil
         fileFailed = nil
         tracksReported = nil
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         onPiPAvailable = nil
         onPiPStateChanged = nil
         #endif
@@ -536,6 +547,11 @@ final class VLCPlayerView: BaseView {
         }
     }
 
+    /// Hold on the picture: 2x while the finger is down, then the chosen speed again (iPhone). `false` when
+    /// nothing changed (old engine without the core, or the chosen speed is already 2x or more).
+    @discardableResult
+    func holdBoost(_ on: Bool) -> Bool { (avEngine as? CorePlaybackBackend)?.holdBoost(on) ?? false }
+
     // MARK: Player menu (rows from the core)
 
     /// `nil` when the old way plays (no core).
@@ -581,6 +597,7 @@ final class VLCPlayerView: BaseView {
             AppLog.writeOut("[Player] Sprungziel ohne Zahl verworfen")
             return
         }
+        // lint-allow: engine-move absolute seek (timeline/remote), not a Forward/Back skip
         avEngine?.move(to: seconds)
         jumpReported?(seconds)
     }
@@ -602,6 +619,11 @@ final class VLCPlayerView: BaseView {
     func jump(seconds: Int32) {
         guard let avEngine else { return }
         let target = max(avEngine.position + Double(seconds), 0)
+        // A configured skip is the core's Forward/Back intent (it ignores Forward on an ended title, p5-fwd1).
+        if let core = avEngine as? CorePlaybackBackend, core.skip(seconds: seconds) {
+            return  // the core reports its own jump, and reports nothing when it ignored the skip
+        }
+        // lint-allow: engine-move fallback: the old engine, or an amount that is not a configured skip
         avEngine.move(to: target)
         jumpReported?(target)
     }

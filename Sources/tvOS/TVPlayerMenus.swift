@@ -287,6 +287,8 @@ struct TVMenuBox: View {
         case let .hint(text):
             tvText(text, Theme.fontVeryQuiet, size: TVMenuMetric.detail, weight: .regular, lines: 3)
                 .padding(.horizontal, TVMenuMetric.pad).padding(.vertical, 12)
+        case .sleepRemaining:
+            EmptyView()  // tvOS never showed a remaining time; its builder gets no deadline
         case .divider:
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 2)
                 .padding(.horizontal, TVMenuMetric.pad).padding(.vertical, 8)

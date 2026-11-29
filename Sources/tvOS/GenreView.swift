@@ -1,4 +1,5 @@
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import SwiftUI
 
 /// All titles of a genre, from the chips on the home page. Same grid and column count as the library. Most recently added first: opening a genre usually means looking for what is new.
@@ -10,6 +11,7 @@ struct GenreView: View {
     @State private var loads = true
     /// The server did not answer, as opposed to "nothing in this genre".
     @State private var disrupted = false
+    @State private var trouble = Trouble.unreachable
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: Theme.gridColumn),
@@ -62,11 +64,7 @@ struct GenreView: View {
                     .transition(.opacity)
             } else if disrupted {
                 // Disturbed is not empty: `title(genre:)` returns `nil` when the server does not answer; `?? []` turned that into an empty list and the page claimed the genre was empty. Same text as the library.
-                EmptyState(
-                    symbol: "externaldrive.badge.xmark",
-                    title: "Server ist abgetaucht",
-                    hint: "\(model.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                    button: ("Erneut versuchen", { Task { await load() } }))
+                EmptyState.serverDived(model, trouble: trouble, retry: { Task { await load() } })
             } else if items.isEmpty {
                 // A way out, not a dead-end sign.
                 EmptyState(symbol: "tag", title: "Nichts in diesem Genre",
@@ -86,6 +84,7 @@ struct GenreView: View {
         // Reloaded quietly and failed: the old state stays.
         if still, answer == nil { return }
         disrupted = answer == nil
+        trouble = disrupted ? model.lastTrouble : .unreachable
         items = ListRules.withoutDouble(answer ?? [])
         loads = false
     }

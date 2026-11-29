@@ -140,13 +140,14 @@ impl SoakSecrets {
 }
 
 impl SecretStore for SoakSecrets {
-    fn get(&self, name: String) -> Option<String> {
+    fn get(&self, name: String) -> Result<Option<String>, swiftly_uniffi::SecretError> {
         self.0.hit("secret.get");
-        lock(&self.1).get(&name).cloned()
+        Ok(lock(&self.1).get(&name).cloned())
     }
-    fn set(&self, name: String, value: String) {
+    fn set(&self, name: String, value: String) -> Result<(), swiftly_uniffi::SecretError> {
         self.0.hit("secret.set");
         lock(&self.1).insert(name, value);
+        Ok(())
     }
     fn remove(&self, name: String) {
         self.0.hit("secret.remove");

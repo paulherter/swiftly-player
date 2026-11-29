@@ -79,6 +79,9 @@ class PlaybackService : Service() {
             }.onFailure { AppLog.writeOut("[Dienst] Wiedergabe nicht gestartet: ${it.javaClass.simpleName}") }
         }
 
+        /** The player currently wants the service (it may have ended after the core's idle timeout). */
+        fun wanted(): Boolean = wished
+
         fun from(k: Context) {
             if (!wished) return
             wished = false

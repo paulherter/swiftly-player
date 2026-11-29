@@ -187,8 +187,8 @@ struct HomeView: View {
             ?? state.genreRails.lazy.compactMap(\.items.first).first
     }
 
-    /// What the Rust core says for the tiles of a row (`AppModel.coreServes`); `nil` for rows that
-    /// still come from the Swift loader (the chosen libraries).
+    /// What the Rust core says for the tiles of a row (`AppModel.coreServes`); `nil` when the Swift loader
+    /// serves the page.
     private func looks(_ rail: RailsId) -> [String: RustTileLook]? {
         let key: String
         switch rail {
@@ -198,7 +198,7 @@ struct HomeView: View {
         case .newMovies: key = StartRail.newMovies.rawValue
         case .newSeries: key = StartRail.newSeries.rawValue
         case let .genre(name): key = "genre:\(name)"
-        case .library: return nil
+        case let .library(id): key = "library:\(id)"
         }
         return state.rustTileLooks(rail: key, on: model.coreServes)
     }
@@ -447,7 +447,8 @@ struct HomeView: View {
                         } content: {
                             Strip(model: model, items: bib.items,
                                      rail: .library(bib.id),
-                                     atTitle: $atTitle, frontmost: frontmost)
+                                     atTitle: $atTitle, frontmost: frontmost,
+                                     looks: looks(.library(bib.id)))
                         }
                         .railEntrance(i + 2, present: showItem)
                     }

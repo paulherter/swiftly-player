@@ -132,15 +132,52 @@ impl LiveSeerr {
                 ..SeerrConn::default()
             };
         }
-        let (net, out) = (Arc::clone(&self.core.net), Arc::clone(&self.now));
+        let (net, out, core) = (
+            Arc::clone(&self.core.net),
+            Arc::clone(&self.now),
+            Arc::clone(&self.core),
+        );
         self.core.spawn(async move {
-            let word = session_word(
-                SeerrClient::with_jar(access, Shared(net), NoCookies)
-                    .applies()
-                    .await,
-            );
+            // The stored session is checked; when it ran out, Seerr signs in by itself with the account's stored
+            // password (read only now). A refused password is deleted and the form asks once by hand.
+            let account = core
+                .active_entry()
+                .filter(|e| e.kind != swiftly_jellyfin::ServerKind::Plex);
+            let end = swiftly_seerr::auto_sign_in(
+                &Shared(Arc::clone(&net)),
+                &NoCookies,
+                &access.address,
+                account.as_ref().map_or("", |e| e.name.as_str()),
+                Some(access.clone()),
+                || {
+                    account
+                        .as_ref()
+                        .and_then(|e| core.seerr_password(&e.server, &e.name))
+                },
+                &[],
+            )
+            .await;
+            let (word, shown) = match end {
+                swiftly_seerr::AutoSignIn::SignedIn(a) => {
+                    if core.seerr_stored().as_ref() != Some(&a) {
+                        core.seerr_set(Some(&a));
+                    }
+                    (swiftly_l10n::tr("Aktiv"), a.address)
+                }
+                swiftly_seerr::AutoSignIn::Refused => {
+                    if let Some(e) = &account {
+                        core.seerr_password_forget(&e.server, &e.name);
+                    }
+                    (session_word(SeerrSessionState::Invalid), access.address)
+                }
+                swiftly_seerr::AutoSignIn::Unreachable => {
+                    (session_word(SeerrSessionState::Unreachable), access.address)
+                }
+                _ => (session_word(SeerrSessionState::Invalid), access.address),
+            };
             if let Ok(mut s) = out.lock() {
                 s.session = word.into();
+                s.address = shown;
             }
         });
     }
@@ -180,6 +217,12 @@ impl SeerrLink for LiveSeerr {
             s.busy = false;
             match result {
                 Ok(access) => {
+                    // Signed in with the media server account: keep its password for the silent sign-in later.
+                    if let (SignInKind::Jellyfin { user, password }, Some(e)) =
+                        (&kind, core.active_entry())
+                    {
+                        core.seerr_password_remember(&e.server, user, password);
+                    }
                     core.seerr_set(Some(&access));
                     *s = SeerrConn {
                         connected: true,
@@ -201,6 +244,9 @@ impl SeerrLink for LiveSeerr {
         }
     }
     fn disconnect(&self) {
+        if let Some(e) = self.core.active_entry() {
+            self.core.seerr_password_forget(&e.server, &e.name);
+        }
         self.core.seerr_set(None);
         if let Ok(mut s) = self.now.lock() {
             *s = SeerrConn::default();

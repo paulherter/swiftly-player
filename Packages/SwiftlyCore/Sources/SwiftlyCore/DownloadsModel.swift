@@ -8,6 +8,8 @@ import Observation
 public final class DownloadsModel {
     public private(set) var list: ListPart
     public private(set) var storage: StoragePart
+    /// Finished files no entry claims: offered again, or listed for "Unbekannte Dateien entfernen".
+    public private(set) var orphans: DownloadOrphans
 
     @ObservationIgnored private let vm: DownloadsVm
     @ObservationIgnored private let seen: UInt64
@@ -20,6 +22,7 @@ public final class DownloadsModel {
         self.seen = vm.version()
         self.list = vm.list()
         self.storage = vm.storage()
+        self.orphans = vm.orphans()
     }
 
     /// Throws when the title is unknown or in a state the intent does not fit.
@@ -41,10 +44,12 @@ public final class DownloadsModel {
     public func observe() async {
         let listBit = partDownloadsList()
         let storageBit = partDownloadsStorage()
+        let orphansBit = partDownloadsOrphans()
         let vm = vm
         await observeChanges(from: seen, changed: { try await vm.changed(seen: $0) }) { change in
             if change.parts & listBit != 0 { list = vm.list() }
             if change.parts & storageBit != 0 { storage = vm.storage() }
+            if change.parts & orphansBit != 0 { orphans = vm.orphans() }
             onChange?()
         }
     }

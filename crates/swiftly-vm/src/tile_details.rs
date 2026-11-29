@@ -5,7 +5,8 @@
 use swiftly_l10n::Locale;
 use swiftly_model::Item;
 
-use crate::detail_more::{age_rating_text, rating_text};
+use crate::detail_more::age_rating_text;
+use crate::rating_text;
 use crate::title_text::TitleText;
 
 /// What the header under the focused tile shows.
@@ -43,7 +44,9 @@ pub(crate) fn details_of(text: &TitleText, item: &Item) -> TileDetails {
         id: item.id.clone(),
         details_line: text.secondary_line(item),
         overview: item.overview.clone().filter(|o| !o.is_empty()),
-        rating: item.community_rating.map(rating_text),
+        rating: item
+            .community_rating
+            .map(|r| rating_text(r, text.locale().language())),
         age_rating: age_rating_text(text, item.official_rating.clone()),
         remaining: text.remaining(item),
         episode_name: (item.type_.as_deref() == Some("Episode"))

@@ -85,8 +85,7 @@ impl Drop for Rig {
 fn rig() -> Option<Rig> {
     let xtask = common::manifest_dir().join("../../target/debug/xtask");
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return None;
+        swiftly_test_support::skip!(None; "build xtask first (cargo build -p xtask)");
     }
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -142,7 +141,9 @@ fn rig() -> Option<Rig> {
 #[test]
 fn two_clients_stay_in_step() {
     let Some(rig) = rig() else {
-        return;
+        swiftly_test_support::skip!(
+            "rig() returned nothing: the machine lacks what this test needs"
+        );
     };
     let (a, b) = (&rig.a, &rig.b);
     // Both players open on the title and tell the group how they stand, twice a second like the screen does.
@@ -232,7 +233,9 @@ fn the_player_screen_follows_the_group() {
     use swiftly_vm::PlayerIntent;
 
     let Some(rig) = rig() else {
-        return;
+        swiftly_test_support::skip!(
+            "rig() returned nothing: the machine lacks what this test needs"
+        );
     };
     let (a, b) = (&rig.a, &rig.b);
     let env = Env::new(Size::new(1280.0, 800.0), 1.0, Idiom::Desktop);

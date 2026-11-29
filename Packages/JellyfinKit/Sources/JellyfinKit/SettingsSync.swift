@@ -62,7 +62,6 @@ public enum SettingsSync {
         .init(name: "utAussehen", kind: .json, perServer: false),
         .init(name: "naechsteAuto", kind: .bool, perServer: false),
         .init(name: "introAbspannAuto", kind: .bool, perServer: false),
-        .init(name: "restzeitAlsEnde", kind: .bool, perServer: false),
         .init(name: "vorSek", kind: .int, perServer: false),
         .init(name: "zurueckSek", kind: .int, perServer: false),
         // Display
@@ -81,6 +80,11 @@ public enum SettingsSync {
         .init(name: "startBibliotheken", kind: .json, perServer: true),
         // Seerr: where it is (address, gateway headers; no session). Set up once by the admin of a server.
         .init(name: "seerrServer", kind: .json, perServer: true),
+        // The player setting "end time"; was missing, so it never travelled between devices.
+        .init(name: "endzeitImPlayer", kind: .bool, perServer: false),
+        .init(name: "naechsteWiederschauen", kind: .bool, perServer: false),
+        .init(name: "naechsteMaxTage", kind: .int, perServer: false),
+        .init(name: "bibliothekenAus", kind: .list, perServer: true),
     ]
 
     /// The entry for a name as `UserDefaults` knows it. A server suffix is ignored.

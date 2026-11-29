@@ -5,7 +5,7 @@
 //! - `Item.id` is the `ratingKey`.
 //! - `MediaStream.index` is the **Plex stream id**, not a running number: it is unique per item
 //!   and exactly what `PUT /library/parts/{id}?audioStreamID=` takes.
-//! - A *favourite* is a user rating of 10 (Plex has no favourite flag).
+//! - A *favourite* is a title on the account's Plex Watchlist (plex.tv), never a rating.
 //! - `image_tags` hold the **relative image path** the server gave, which already contains the
 //!   version stamp; [`crate::PlexPlayback::image_url`] turns it into an address.
 
@@ -154,7 +154,9 @@ impl PlexMapper {
         let data = UserItemData {
             playback_position_ticks: Self::ticks(m.view_offset),
             played,
-            is_favorite: Some(m.user_rating.unwrap_or(0.0) >= 10.0),
+            // A heart is the account's Plex Watchlist, not the star rating; `PlexClient::detail`
+            // and the Merkliste fill it in.
+            is_favorite: None,
             played_percentage: percentage,
             unplayed_item_count: if is_container {
                 m.leaf_count

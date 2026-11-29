@@ -1,0 +1,184 @@
+# Puts one released version into the apt, dnf and pacman repositories on the `gh-pages` branch.
+#
+# The packages are not built here: they are the assets of the published release `v<version>`
+# (`swiftly-jellyfin_<version>_amd64.deb`, `swiftly-jellyfin-<version>-1.x86_64.rpm`,
+# `swiftly-player-<version>-linux-x64.tar.gz`). The pacman package is packed from the tarball. The package name
+# stays `swiftly-jellyfin`, so apt, dnf and pacman treat the new version as the update of the installed one.
+#
+# The repositories hold only this version afterwards: `deb/`, `rpm/` and `arch/` are replaced as a whole, then
+# indexes and signatures are rebuilt with the repository key (secret SIGNIERSCHLUESSEL). The run stops if that
+# key is not the one already published as `swiftly.gpg`, so a wrong key can never lock out existing users.
+
+name: Linux-Quellen
+
+on:
+  workflow_dispatch:
+    inputs:
+      fassung:
+        description: 'Fassung, z. B. 1.1.0 (die Veroeffentlichung v<Fassung> muss die drei Linux-Dateien enthalten)'
+        required: true
+        default: '1.1.1'
+
+permissions:
+  contents: write
+
+jobs:
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    env:
+      FASSUNG: ${{ github.event.inputs.fassung }}
+      SCHLUESSEL: ${{ secrets.SIGNIERSCHLUESSEL }}
+    steps:
+      - name: Werkzeuge
+        run: |
+          pacman -Syu --noconfirm --needed git curl gnupg
+          useradd -m bauer
+
+      - name: Fassung pruefen
+        run: |
+          printf '%s' "$FASSUNG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::Fassung muss x.y.z sein"; exit 1; }
+          [ -n "$SCHLUESSEL" ] || { echo "::error::Kein SIGNIERSCHLUESSEL hinterlegt."; exit 1; }
+
+      # The package is packed from the release tarball with the layout of the .deb and .rpm.
+      - name: Paket schnueren
+        run: |
+          mkdir -p /work/pb /work/aus
+          cd /work/pb
+          base="https://github.com/paulherter/swiftly-player/releases/download/v${FASSUNG}"
+          curl -fsSL -o "swiftly-player-${FASSUNG}-linux-x64.tar.gz" "$base/swiftly-player-${FASSUNG}-linux-x64.tar.gz"
+          curl -fsSL -o LICENSE "https://raw.githubusercontent.com/paulherter/swiftly-player/v${FASSUNG}/LICENSE"
+          curl -fsSL -o THIRD-PARTY-NOTICES.md "https://raw.githubusercontent.com/paulherter/swiftly-player/v${FASSUNG}/THIRD-PARTY-NOTICES.md"
+          s1=$(sha256sum "swiftly-player-${FASSUNG}-linux-x64.tar.gz" | cut -d' ' -f1)
+          s2=$(sha256sum LICENSE | cut -d' ' -f1)
+          s3=$(sha256sum THIRD-PARTY-NOTICES.md | cut -d' ' -f1)
+          cat > PKGBUILD <<EOT
+          pkgname=swiftly-jellyfin
+          pkgver=${FASSUNG}
+          pkgrel=1
+          pkgdesc="Swiftly Player, Jellyfin client that never transcodes"
+          arch=('x86_64')
+          url="https://github.com/paulherter/swiftly-player"
+          license=('MPL-2.0')
+          depends=('glibc' 'gcc-libs' 'mpv' 'vulkan-icd-loader' 'fontconfig' 'freetype2'
+                   'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'ca-certificates')
+          optdepends=('vulkan-radeon: Vulkan driver for AMD GPUs'
+                      'vulkan-intel: Vulkan driver for Intel GPUs'
+                      'nvidia-utils: Vulkan driver for NVIDIA GPUs'
+                      'vulkan-swrast: software Vulkan fallback')
+          provides=('swiftly-player')
+          options=('!strip' '!debug')
+          source=("swiftly-player-\${pkgver}-linux-x64.tar.gz" "LICENSE" "THIRD-PARTY-NOTICES.md")
+          sha256sums=('$s1' '$s2' '$s3')
+          package() {
+              local d="\$srcdir/swiftly-player-\${pkgver}-linux-x64"
+              install -Dm755 "\$d/swiftly-player" "\$pkgdir/usr/bin/swiftly-player"
+              install -Dm644 "\$d/de.paulherter.swiftly.player.desktop" "\$pkgdir/usr/share/applications/de.paulherter.swiftly.player.desktop"
+              local s
+              for s in 32 48 64 128 256; do
+                  install -Dm644 "\$d/icons/swiftly-player-\$s.png" "\$pkgdir/usr/share/icons/hicolor/\${s}x\${s}/apps/swiftly-player.png"
+              done
+              install -Dm644 "\$srcdir/LICENSE" "\$pkgdir/usr/share/licenses/\$pkgname/LICENSE"
+              install -Dm644 "\$srcdir/THIRD-PARTY-NOTICES.md" "\$pkgdir/usr/share/licenses/\$pkgname/THIRD-PARTY-NOTICES.md"
+          }
+          EOT
+          chown -R bauer /work/pb
+          su bauer -c 'cd /work/pb && makepkg --nodeps --noconfirm'
+          cp /work/pb/*.pkg.tar.zst /work/aus/
+
+      # pacman verifies a .sig per package; `repo-add -s` signs the database on top.
+      - name: Signieren und Datenbank bauen
+        run: |
+          cd /work/aus
+          echo "$SCHLUESSEL" | gpg --batch --import
+          kennung=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+          for p in *.pkg.tar.zst; do gpg --batch --yes --detach-sign --no-armor -u "$kennung" "$p"; done
+          repo-add -s -v -k "$kennung" swiftly.db.tar.gz *.pkg.tar.zst
+          # Pages does not serve symlinks reliably: real copies, signatures included.
+          for d in db files; do
+            rm -f "swiftly.$d" "swiftly.$d.sig"
+            cp "swiftly.$d.tar.gz" "swiftly.$d"
+            cp "swiftly.$d.tar.gz.sig" "swiftly.$d.sig"
+          done
+          gpg --batch --yes --armor --export "$kennung" > /work/swiftly.gpg
+          ls -la
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: |
+            /work/aus
+            /work/swiftly.gpg
+
+  quellen:
+    runs-on: ubuntu-24.04
+    needs: arch
+    env:
+      FASSUNG: ${{ github.event.inputs.fassung }}
+      SCHLUESSEL: ${{ secrets.SIGNIERSCHLUESSEL }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c rpm gnupg
+
+      - name: Fassung pruefen
+        run: |
+          printf '%s' "$FASSUNG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::Fassung muss x.y.z sein"; exit 1; }
+          [ -n "$SCHLUESSEL" ] || { echo "::error::Kein SIGNIERSCHLUESSEL hinterlegt."; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: seite
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch
+          path: arch-paket
+
+      - name: Pakete von der Veroeffentlichung holen
+        run: |
+          mkdir -p neu
+          gh release download "v${FASSUNG}" -R "$GITHUB_REPOSITORY" -D neu \
+            -p "swiftly-jellyfin_${FASSUNG}_amd64.deb" -p "swiftly-jellyfin-${FASSUNG}-1.x86_64.rpm"
+          ls -la neu
+
+      - name: Schluessel einlesen und mit dem veroeffentlichten vergleichen
+        run: |
+          echo "$SCHLUESSEL" | gpg --batch --import
+          kennung=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+          echo "KENNUNG=$kennung" >> "$GITHUB_ENV"
+          alt=$(gpg --show-keys --with-colons seite/swiftly.gpg | awk -F: '/^fpr/{print $10; exit}')
+          [ "$alt" = "$kennung" ] || { echo "::error::Der Schluessel ist nicht der veroeffentlichte (swiftly.gpg)."; exit 1; }
+          cmp -s seite/swiftly.gpg arch-paket/swiftly.gpg || echo "swiftly.gpg: gleicher Schluessel, andere Darstellung - die veroeffentlichte Datei bleibt"
+
+      # Old versions go; the repositories hold only this one.
+      - name: Quellen neu aufbauen
+        run: |
+          cd seite
+          git rm -rq deb rpm arch
+          rm -rf deb rpm arch
+          mkdir -p deb rpm arch
+          cp ../neu/*.deb deb/
+          cp ../neu/*.rpm rpm/
+          cp ../arch-paket/aus/* arch/
+          ( cd deb && dpkg-scanpackages . /dev/null > Packages && gzip -9kf Packages && apt-ftparchive release . > Release )
+          gpg --batch --yes --armor --detach-sign -u "$KENNUNG" -o deb/Release.gpg deb/Release
+          gpg --batch --yes --clearsign -u "$KENNUNG" -o deb/InRelease deb/Release
+          # Sign the rpm first, then build the index: signing changes the file and its checksum.
+          for r in rpm/*.rpm; do rpm --define "__gpg $(command -v gpg)" --define "_gpg_name $KENNUNG" --addsign "$r"; done
+          createrepo_c rpm
+          gpg --batch --yes --armor --detach-sign -u "$KENNUNG" -o rpm/repodata/repomd.xml.asc rpm/repodata/repomd.xml
+          touch .nojekyll
+          find deb rpm arch -type f | sort
+
+      - name: Auf gh-pages stellen
+        run: |
+          cd seite
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Linux repositories ${FASSUNG}"
+          git push origin HEAD:gh-pages

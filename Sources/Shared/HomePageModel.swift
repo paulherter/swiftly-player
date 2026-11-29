@@ -464,7 +464,10 @@ extension HomeModel {
         rustFeed = feed
         let prefs = HomePrefs(
             disconnected: model.newAccessDisconnected, genreChips: model.genreChips,
-            startGenres: model.startGenres)
+            startGenres: model.startGenres,
+            // The two "Next Up" settings (synced, `UserDefaults` like every setting the core also reads).
+            nextUpSkipRewatched: UserDefaults.standard.object(forKey: "naechsteWiederschauen") as? Bool != true,
+            nextUpMaxDays: (UserDefaults.standard.object(forKey: "naechsteMaxTage") as? NSNumber)?.int64Value)
         guard let home = try? feed.model(for: account, prefs: prefs) else {
             disrupted = true
             loaded = true
@@ -476,6 +479,8 @@ extension HomeModel {
             HomeLibraryChoice(id: $0.id, name: $0.name, collection: $0.collection)
         })
         home.setRowOrder(model.startOrder.isEmpty ? [] : model.rowOrder)
+        model.refreshLibrariesOff()
+        home.setLibrariesOff(model.effectiveLibrariesOff)
         await home.loadSettled {
             if applies() { adoptRust(home, itAccount) }
         }

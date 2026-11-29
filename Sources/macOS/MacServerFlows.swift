@@ -32,6 +32,7 @@ struct MacFlowPage<Content: View>: View {
                 .padding(.bottom, 40)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.never)
         }
         .frame(maxWidth: Theme.formWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
@@ -51,28 +52,36 @@ struct MacFlowPage<Content: View>: View {
 /// The first page of the app, before any server is known.
 struct MacFirstStart: View {
     let model: AppModel
-    @State private var chosen: ServerKind?
-    /// An address Emby recognised as Jellyfin: the Jellyfin page starts with it.
-    @State private var carried: String?
+    @State private var state = FirstStartState()
 
     var body: some View {
-        switch chosen {
+        switch state.chosen {
         case nil:
-            MacKindPicker(purpose: .firstStart) { chosen = $0 }
+            MacKindPicker(purpose: .firstStart) { state.pick($0) }
+                // Accounts the core marked "needs sign-in" (after "Neu anmelden" on an error page): one click to the form.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    UnreadableAccountsSection { state.reopen($0, address: UnreadableAccounts.route(for: $0).preset) }
+                        .frame(maxWidth: 420)
+                        .padding(.bottom, 24)
+                }
+                #if DEBUG
+                .onReceive(NotificationCenter.default.publisher(for: .proofTapFirstRow)) { _ in
+                    if let kind = UnreadableAccounts.shared.kinds.first { state.reopen(kind, address: UnreadableAccounts.route(for: kind).preset) }
+                }
+                #endif
         case .jellyfin:
-            ServerView(model: model, back: { leaveJellyfin() }, presetAddress: carried)
+            ServerView(model: model, back: { leaveJellyfin() }, presetAddress: state.address)
         case .emby:
-            MacEmbyFlowPage(app: model, centered: true, finished: {}, back: { chosen = nil },
-                            useJellyfin: { carried = $0; chosen = .jellyfin })
+            MacEmbyFlowPage(app: model, address: state.address, centered: true, finished: {}, back: { state.back() },
+                            useJellyfin: { state.useJellyfin(at: $0) })
         case .plex:
-            MacPlexFlowPage(app: model, centered: true, finished: {}, back: { chosen = nil })
+            MacPlexFlowPage(app: model, centered: true, finished: {}, back: { state.back() })
         }
     }
 
     private func leaveJellyfin() {
-        carried = nil
         model.errorMessage = nil
-        chosen = nil
+        state.back()
     }
 }
 

@@ -36,6 +36,20 @@ pub const END_FAILURE_WINDOW: f64 = 3.0;
 /// Starts at or below this many seconds count as "from the beginning" (`:126`).
 pub const START_THRESHOLD: f64 = 0.5;
 
+/// The speed while a hold on the picture runs (the "hold for 2x" gesture of every host).
+pub const HOLD_RATE: f32 = 2.0;
+
+/// The hold on the picture, one explicit state. While it is `On` the engine runs at [`HOLD_RATE`] and the chosen
+/// speed ([`PlayerState::tempo`]) stays what the person picked (menu mark, memory); `Off` plays at the chosen speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HoldBoost {
+    /// No hold: the engine runs at the chosen speed.
+    #[default]
+    Off,
+    /// A hold is down: the engine runs at [`HOLD_RATE`].
+    On,
+}
+
 /// What the engine opens (`EngineRequest`, AetherPlayerEngine.swift:31).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineRequest {
@@ -163,6 +177,9 @@ pub enum Intent {
     Resume,
     /// Playback speed (`tempo`, `:341`).
     SetTempo(f32),
+    /// The hold on the picture starts (`true`) or ends (`false`). Starting does nothing unless the title plays and
+    /// the chosen speed is below [`HOLD_RATE`]; ending does nothing without a hold. Never changes the chosen speed.
+    Hold(bool),
     /// Volume in percent (`:349`).
     SetVolume(i32),
     /// Fill the frame (`:353`).
@@ -203,6 +220,9 @@ pub struct PlayerState {
     subtitle_applied: Option<i64>,
     /// The subtitle index already handed over because the engine lacked it (reported once).
     handed_over_subtitle: Option<i64>,
+    /// The track drawn before a pick was already cleared for this pick: the engine has not echoed it yet, so a
+    /// second list must not send the same clear again.
+    pick_cleared: bool,
     /// A hand-pick whose external file the engine may still be adding: the next track list decides, not this one.
     pick_grace: bool,
     external_track_ids: HashMap<i64, i64>,
@@ -219,6 +239,7 @@ pub struct PlayerState {
     running: bool,
     failure_reported: bool,
     tempo: f32,
+    hold: HoldBoost,
     fill_on: bool,
     subtitle_delay: Delay,
     audio_delay: Delay,
@@ -247,6 +268,7 @@ impl PlayerState {
             audio_applied: None,
             subtitle_applied: None,
             handed_over_subtitle: None,
+            pick_cleared: false,
             pick_grace: false,
             external_track_ids: HashMap::new(),
             attempt: 0,
@@ -262,6 +284,7 @@ impl PlayerState {
             running: false,
             failure_reported: false,
             tempo: 1.0,
+            hold: HoldBoost::Off,
             fill_on: false,
             subtitle_delay: Delay::from_milliseconds(0),
             audio_delay: Delay::from_milliseconds(0),
@@ -347,6 +370,19 @@ impl PlayerState {
     /// The playback speed.
     pub fn tempo(&self) -> f32 {
         self.tempo
+    }
+
+    /// Whether a hold on the picture runs the engine at [`HOLD_RATE`] right now.
+    pub fn hold(&self) -> HoldBoost {
+        self.hold
+    }
+
+    /// The speed the engine should run at: [`HOLD_RATE`] during a hold, else the chosen speed.
+    pub fn engine_rate(&self) -> f32 {
+        match self.hold {
+            HoldBoost::On => HOLD_RATE,
+            HoldBoost::Off => self.tempo,
+        }
     }
 
     /// The streams the panels work from; for a file on the device they are taken from the
@@ -453,7 +489,13 @@ impl PlayerState {
             }
             EngineEvent::Route(r) => self.route = r,
             EngineEvent::PipPossible(p) => self.pip_possible = p,
-            EngineEvent::PipActive(p) => self.pip_active = p,
+            EngineEvent::PipActive(p) => {
+                self.pip_active = p;
+                // The picture moved to the small window: the hold on it is over.
+                if p {
+                    self.end_hold(&mut out);
+                }
+            }
             EngineEvent::PipRestoreUi | EngineEvent::DisplayModeSwitch => {}
             EngineEvent::LoadFinished { attempt } => {
                 if attempt == self.attempt {
@@ -493,6 +535,41 @@ impl PlayerState {
         }
         self.running = go;
         out.push(Command::Running(go));
+        // A pause (or the end) takes the picture away from the finger: the hold is over, and the engine is back at
+        // the chosen speed before it plays again.
+        if !go {
+            self.end_hold(out);
+        }
+    }
+
+    /// Ends a running hold: the engine goes back to the chosen speed. Nothing happens without a hold.
+    fn end_hold(&mut self, out: &mut Vec<Command>) {
+        if self.hold == HoldBoost::Off {
+            return;
+        }
+        self.hold = HoldBoost::Off;
+        out.push(Command::SetRate(self.tempo));
+        out.push(Command::Log(format!(
+            "[Player] Halten: aus, zurück auf {}x",
+            self.tempo
+        )));
+    }
+
+    /// The `Hold` intent. Starts only while the title plays and the chosen speed is below [`HOLD_RATE`].
+    fn hold_intent(&mut self, on: bool, out: &mut Vec<Command>) {
+        if !on {
+            self.end_hold(out);
+            return;
+        }
+        if self.hold == HoldBoost::On || !self.running || self.stopped || self.tempo >= HOLD_RATE {
+            return;
+        }
+        self.hold = HoldBoost::On;
+        out.push(Command::SetRate(HOLD_RATE));
+        out.push(Command::Log(format!(
+            "[Player] Halten: {HOLD_RATE}x an (gewählt {}x)",
+            self.tempo
+        )));
     }
 
     /// Fill mode and speed after the start landed (`:170-171`, `:212-214`).
@@ -586,12 +663,16 @@ impl PlayerState {
             } else if self.pick_grace && self.external_track_ids.contains_key(&self.subtitle_index)
             {
                 self.pick_grace = false;
+                // The wanted file is not there (yet): the track drawn before must not stay on screen meanwhile.
+                self.clear_drawn_subtitle(out);
             } else if self.picture_shown && self.handed_over_subtitle != Some(self.subtitle_index) {
                 // Only once the first picture is up: an engine adds external files after its first track list
                 // (libmpv: sub-add after file-loaded), so a missing track before that is not yet a missing track.
                 // Not latched as applied: an engine adds external tracks after the first track
                 // list, and the later list must still select the wanted one.
                 self.handed_over_subtitle = Some(self.subtitle_index);
+                // Same as above: a pick without a track in the engine leaves nothing drawn.
+                self.clear_drawn_subtitle(out);
                 out.push(Command::HandOver {
                     subtitle: self.subtitle_index,
                     reason: format!("Untertitel {} nicht in der Engine", self.subtitle_index),
@@ -602,6 +683,14 @@ impl PlayerState {
             if self.active_subtitle.is_some() {
                 out.push(Command::ClearSubtitle);
             }
+        }
+    }
+
+    /// Clears the track drawn before a pick, once per pick (the engine's echo of the clear may still be on its way).
+    fn clear_drawn_subtitle(&mut self, out: &mut Vec<Command>) {
+        if self.active_subtitle.is_some() && !self.pick_cleared {
+            self.pick_cleared = true;
+            out.push(Command::ClearSubtitle);
         }
     }
 
@@ -702,7 +791,10 @@ impl PlayerState {
                     out.push(Command::Seek(target));
                 }
             }
-            Intent::Pause => out.push(Command::Pause),
+            Intent::Pause => {
+                self.end_hold(&mut out);
+                out.push(Command::Pause);
+            }
             Intent::Resume => {
                 if self.ended {
                     self.load(0.0, &mut out);
@@ -710,7 +802,10 @@ impl PlayerState {
                     out.push(Command::Play);
                 }
             }
+            Intent::Hold(on) => self.hold_intent(on, &mut out),
             Intent::SetTempo(t) => {
+                // A new chosen speed replaces the hold's temporary one.
+                self.hold = HoldBoost::Off;
                 self.tempo = t;
                 if self.running || self.engine_state == EngineState::Paused {
                     out.push(Command::SetRate(t));
@@ -744,6 +839,7 @@ impl PlayerState {
                 }
             }
             Intent::Stop { reset_display } => {
+                self.hold = HoldBoost::Off;
                 self.stopped = true;
                 out.push(Command::Stop { reset_display });
             }
@@ -763,8 +859,10 @@ impl PlayerState {
     pub fn select_subtitle(&mut self, index: i64, out: &mut Vec<Command>) -> bool {
         if index < 0 {
             self.subtitle_index = -1;
+            // A pick that was sent and not yet echoed back counts too: "Aus" right after it must clear the engine.
+            let sent = self.subtitle_applied.is_some_and(|i| i >= 0);
             self.subtitle_applied = None;
-            if self.active_subtitle.is_some() {
+            if self.active_subtitle.is_some() || sent {
                 out.push(Command::ClearSubtitle);
             }
             self.subtitle_applied = Some(-1);
@@ -780,6 +878,7 @@ impl PlayerState {
         }
         self.subtitle_index = index;
         self.subtitle_applied = None;
+        self.pick_cleared = false;
         self.pick_grace = true;
         self.check_tracks(out);
         self.pick_grace = false;
@@ -800,6 +899,7 @@ impl PlayerState {
         self.audio_applied = None;
         self.subtitle_applied = None;
         self.handed_over_subtitle = None;
+        self.pick_cleared = false;
         self.failure_reported = false;
         self.seek_target = (start > START_THRESHOLD).then_some(start);
         out.push(Command::ArmStartWatchdog {
@@ -1369,5 +1469,101 @@ mod tests {
         );
         assert!(s.apply(EngineEvent::State(EngineState::Paused)).is_empty());
         assert!(s.intent(Intent::Start(5.0)).is_empty());
+    }
+
+    /// A playing state at the given chosen speed.
+    fn playing_at(tempo: f32) -> PlayerState {
+        let mut s = state();
+        s.apply(EngineEvent::State(EngineState::Playing));
+        s.intent(Intent::SetTempo(tempo));
+        s
+    }
+
+    fn rates(cmds: &[Command]) -> Vec<f32> {
+        cmds.iter()
+            .filter_map(|c| match c {
+                Command::SetRate(r) => Some(*r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The hold runs the engine at 2x, the release goes back to the chosen speed, and the chosen speed never moves.
+    #[test]
+    fn hold_runs_at_2x_and_restores_the_chosen_speed() {
+        for chosen in [1.0, 0.75, 1.25, 1.5] {
+            let mut s = playing_at(chosen);
+            assert_eq!(s.hold(), HoldBoost::Off);
+            assert_eq!(rates(&s.intent(Intent::Hold(true))), vec![HOLD_RATE]);
+            assert_eq!(s.hold(), HoldBoost::On);
+            assert_eq!(s.engine_rate(), HOLD_RATE);
+            assert_eq!(s.tempo(), chosen, "the chosen speed is untouched");
+            assert_eq!(rates(&s.intent(Intent::Hold(false))), vec![chosen]);
+            assert_eq!(s.hold(), HoldBoost::Off);
+            assert_eq!(s.engine_rate(), chosen);
+            assert_eq!(s.tempo(), chosen);
+        }
+    }
+
+    /// Nothing to do at 2x already, while paused or loading, twice in a row, or on a release without a hold.
+    #[test]
+    fn hold_is_a_no_op_where_it_would_change_nothing() {
+        let mut fast = playing_at(2.0);
+        assert!(fast.intent(Intent::Hold(true)).is_empty());
+        assert_eq!(fast.hold(), HoldBoost::Off);
+        assert!(fast.intent(Intent::Hold(false)).is_empty());
+
+        let mut idle = state();
+        assert!(idle.intent(Intent::Hold(true)).is_empty(), "nothing plays");
+        assert_eq!(idle.hold(), HoldBoost::Off);
+
+        let mut s = playing_at(1.0);
+        s.intent(Intent::Hold(true));
+        assert!(s.intent(Intent::Hold(true)).is_empty(), "a second press");
+        assert_eq!(rates(&s.intent(Intent::Hold(false))), vec![1.0]);
+        assert!(s.intent(Intent::Hold(false)).is_empty(), "a second release");
+    }
+
+    /// A pause (by intent or by the engine's report), the end, a stop, the small window and a new chosen speed end
+    /// the hold; the engine is back at the chosen speed when it does.
+    #[test]
+    fn hold_ends_with_what_takes_the_picture_away() {
+        let mut s = playing_at(1.25);
+        s.intent(Intent::Hold(true));
+        let cmds = s.intent(Intent::Pause);
+        assert_eq!(rates(&cmds), vec![1.25]);
+        assert!(cmds.contains(&Command::Pause));
+        assert_eq!(s.hold(), HoldBoost::Off);
+
+        let mut s = playing_at(1.0);
+        s.intent(Intent::Hold(true));
+        let cmds = s.apply(EngineEvent::State(EngineState::Paused));
+        assert_eq!(rates(&cmds), vec![1.0], "the engine paused by itself");
+        assert_eq!(s.hold(), HoldBoost::Off);
+
+        let mut s = playing_at(1.0);
+        s.intent(Intent::Hold(true));
+        let cmds = s.apply(EngineEvent::State(EngineState::Ended));
+        assert_eq!(rates(&cmds), vec![1.0]);
+        assert_eq!(s.hold(), HoldBoost::Off);
+
+        let mut s = playing_at(1.0);
+        s.intent(Intent::Hold(true));
+        assert_eq!(rates(&s.apply(EngineEvent::PipActive(true))), vec![1.0]);
+        assert_eq!(s.hold(), HoldBoost::Off);
+
+        let mut s = playing_at(1.0);
+        s.intent(Intent::Hold(true));
+        s.intent(Intent::Stop {
+            reset_display: true,
+        });
+        assert_eq!(s.hold(), HoldBoost::Off);
+
+        // A speed picked while the hold runs replaces the temporary one and is what the engine gets.
+        let mut s = playing_at(1.0);
+        s.intent(Intent::Hold(true));
+        assert_eq!(rates(&s.intent(Intent::SetTempo(1.5))), vec![1.5]);
+        assert_eq!((s.hold(), s.tempo()), (HoldBoost::Off, 1.5));
+        assert!(s.intent(Intent::Hold(false)).is_empty());
     }
 }

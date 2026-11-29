@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.rustcore.DownloadFollow
 import de.paulherter.swiftly.rustcore.DownloadImage
+import de.paulherter.swiftly.rustcore.DownloadOrphans
 import de.paulherter.swiftly.rustcore.DownloadRequest
 import de.paulherter.swiftly.rustcore.DownloadWatchState
 import de.paulherter.swiftly.rustcore.DownloadsIntent
@@ -147,6 +148,8 @@ class DownloadManager(private val app: SwiftlyApplication) {
 
     /** The items of the current account. */
     val entries = mutableStateOf<List<DownloadItem>>(emptyList())
+    /** Finished files no entry claims (u2-1b): offered again, or listed for "Unbekannte Dateien entfernen". */
+    val orphans = mutableStateOf(DownloadOrphans(0uL, emptyList(), emptyList()))
     /** Any network at all, for "Waiting for network" and "No network". */
     val network = mutableStateOf(true)
     /**
@@ -218,6 +221,7 @@ class DownloadManager(private val app: SwiftlyApplication) {
     // ---- the list the screens read ----------------------------------------------------------------------------------
 
     private fun refresh(vm: DownloadsVm) {
+        runCatching { vm.orphans() }.getOrNull()?.let { found -> run.launch { if (found != orphans.value) orphans.value = found } }
         val list = runCatching {
             val a = JSONArray(String(vm.itemsJson()))
             // What waits, is paused or failed has exactly what is in its `.teil` file (the old manager read it the same way);
@@ -348,6 +352,26 @@ class DownloadManager(private val app: SwiftlyApplication) {
     fun remove(ids: Collection<String>) = send(DownloadsIntent.Delete(ids.toList()))
 
     fun allRemove() = send(DownloadsIntent.DeleteAll)
+
+    /** Fetch the offered titles from the server and hand them back as finished downloads. */
+    fun offerAgain() {
+        val offers = orphans.value.offers
+        if (offers.isEmpty()) return
+        run.launch(io) {
+            val detail = app.rk.detail() ?: return@launch
+            val answer = runCatching { JSONArray(detail.downloadItem(offers.map { it.id })) }.getOrNull() ?: return@launch
+            val requests = (0 until answer.length()).mapNotNull { i ->
+                val post = answer.getJSONObject(i).optJSONObject("posten") ?: return@mapNotNull null
+                val item = runCatching { DownloadItem.read(post) }.getOrNull() ?: return@mapNotNull null
+                val container = offers.firstOrNull { it.id == item.id }?.container ?: return@mapNotNull null
+                item.copy(container = container).request()
+            }
+            if (requests.isNotEmpty()) send(DownloadsIntent.Reclaim(requests))
+        }
+    }
+
+    /** Only ever called after the user confirmed in the dialog. */
+    fun removeUnknownFiles() = send(DownloadsIntent.RemoveUnknownFiles)
 
     /** The two settings the core needs, when they changed since the last time it was told. */
     private fun syncSettings(): Array<DownloadsIntent> {

@@ -115,7 +115,9 @@ struct MainView: View {
         #endif
     }
 
-    var body: some View {
+    // The window's modifier chain is split in three computed views: one chain of this length no
+    // longer type-checked in time (Release, after the merge of the takeover and PiP work).
+    private var layout: some View {
         HStack(spacing: 0) {
             Sidebar(model: model, section: $section,
                          continueWatching: takeover.offerings,
@@ -232,6 +234,8 @@ struct MainView: View {
         // downloads, and "no longer on the server" would be the wrong answer for every title.
         .task { await model.downloadsCatchUp() }
         .onDisappear { Task { await model.remoteControlEnd() } }
+        // u1-4: another account is active: the takeover flow follows (core `rebind`).
+        .onChange(of: model.session?.accountKey) { _, _ in takeover.accountChanged(model) }
         // **Only while no player is running:** the bar is gone in the player, and the server
         // would get a request every ten seconds on top.
         .task(id: controls.wish == nil) {
@@ -246,6 +250,7 @@ struct MainView: View {
         #if DEBUG
         .task {
             LiveRun.showRegion = { name in section = Region.allCases.first { String(describing: $0) == name } ?? .start }
+            LiveRun.showDetail = { item in navigator.openIt(.title(item), in: section) }
             LiveRun.start(model, open: { controls.wish = $0 }, close: { controls.close() })
         }
         #endif
@@ -288,6 +293,10 @@ struct MainView: View {
             model.playArrival = nil
             Task { await PlayRequest.received(arrival.order, model: model) { controls.wish = $0 } }
         }
+    }
+
+    private var windowed: some View {
+        layout
         .environment(navigator)
         .environment(\.section, section)
         // **the page stack belongs to the account.** After a switch, whatever lies on it
@@ -351,6 +360,10 @@ struct MainView: View {
                     .transition(.opacity)
             }
         }
+    }
+
+    var body: some View {
+        windowed
         // **The light strip was not paint but an inset.**
         //
         // The overlay is laid out in the safe area, i.e. below the title bar: the image started
@@ -370,8 +383,7 @@ struct MainView: View {
         .focusedSceneValue(\.downloadsAn, model.downloadsAn)
         .focusedSceneValue(\.watchlistShown, model.watchlistShown)
         .onReceive(NotificationCenter.default.publisher(for: CommandPost.name)) { post in
-            guard let command = CommandPost.receive(post) else { return }
-            execute(command)
+            executePosted(post)
         }
         .focusedSceneValue(\.canBack, navigator.canBack(section))
         .focusedSceneValue(\.canForward, navigator.canForward(section))
@@ -380,13 +392,20 @@ struct MainView: View {
         }
     }
 
+    /// The main menu commands; kept out of `body` so the type checker stays quick (the merge of the
+    /// takeover and Picture in Picture modifiers made the inline closure exceed its time limit).
+    private func executePosted(_ post: Notification) {
+        guard let command = CommandPost.receive(post) else { return }
+        execute(command)
+    }
+
     /// The extra menu commands; kept out of `body` so the type checker stays quick.
     private func executeMore(_ post: Notification) {
         guard controls.wish == nil, let command = CommandPost.receiveMore(post) else { return }
         switch command {
         case .forward: goForward()
         case .switchProfile: toProfile()
-        case .playTracks, .pickVersion: break   // the player / the page in front listen themselves
+        case .playTracks, .pickVersion, .pictureInPicture: break   // the player / the page in front listen themselves
         }
     }
 
@@ -646,8 +665,15 @@ struct MainView: View {
     private func deep(_ s: Region) -> Int { shownDeep[s] ?? 0 }
 
 
-    @ViewBuilder
+    /// The destination as one AX element that still exposes its children: `screen-start`, `screen-movies`, ...
     private func sectionRoot(_ s: Region) -> some View {
+        sectionContent(s)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("screen-\(s)")
+    }
+
+    @ViewBuilder
+    private func sectionContent(_ s: Region) -> some View {
         switch s {
         case .start:  HomeView(model: model, state: home, shown: section == .start)
         case .movies:  LibraryView(model: model, art: "movies", title: "Filme",
@@ -685,10 +711,12 @@ struct MainView: View {
         // does not break.
         case .library: Color.clear.onAppear { close(target) }
         case .profile:           ProfileView(model: model) { close(target) }
+                                    .accessibilityElement(children: .contain).accessibilityIdentifier("screen-profile")
         // No longer reachable: the watchlist is a section. The case stays so a restored old
         // stack does not break; it simply closes.
         case .watchlist:        Color.clear.onAppear { close(target) }
         case .settings:    SettingsView(model: model) { close(target) }
+                                    .accessibilityElement(children: .contain).accessibilityIdentifier("screen-settings")
         case .playback:       PlaybackSettingsView(model: model) { close(target) }
         case .subtitleLook:   SubtitleLookView(model: model) { close(target) }
         case .presentation:      PresentationView(model: model) { close(target) }
@@ -791,6 +819,11 @@ struct MainView: View {
         case "suche": section = .search
         case "merkliste": section = .watchlist
         case "profil": toProfile()
+        case "support":
+            // The sheet behind the profile's "Swiftly unterstützen" row, opened the way the row opens it.
+            toProfile()
+            try? await Task.sleep(for: .milliseconds(800))
+            SupportModel.shared.open()
         case "allgemein":
             // The profile has to land before the next page goes on top of it.
             toProfile()
@@ -819,7 +852,10 @@ struct MainView: View {
     private func openForProof() async {
         let arguments = ProcessInfo.processInfo.arguments
         let hub = arguments.firstIndex(of: "-SwiftlyOpenManagement")
-        let presentation = arguments.contains("-SwiftlyOpenPresentation")
+        // `-SwiftlyOpenSettings settings|playback|presentation|subtitles`: the same flag as on the other Apple targets
+        // (`-SwiftlyOpenPresentation` stays as the short form of `presentation`).
+        let settingsPage = arguments.firstIndex(of: "-SwiftlyOpenSettings").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        let presentation = arguments.contains("-SwiftlyOpenPresentation") || settingsPage == "presentation"
         // `-SwiftlyProofSearch <term>`: the search page (`-SwiftlyOpenPage suche`) starts with that term.
         if let i = arguments.firstIndex(of: "-SwiftlyProofSearch"), arguments.indices.contains(i + 1) {
             WindowOffPull.searchTerm = arguments[i + 1]
@@ -843,7 +879,28 @@ struct MainView: View {
         // `-SwiftlyOpenPage filme|serien|film|serie|...`: the same page names as the snapshot script (`play`).
         if let i = arguments.firstIndex(of: "-SwiftlyOpenPage"), arguments.indices.contains(i + 1) {
             await play(arguments[i + 1])
-            await proofShot(arguments)
+            let again = arguments.contains("-SwiftlyLiveSignInAgain")
+            await proofShot(arguments, leaves: !again)
+            // `-SwiftlyLiveSignInAgain <png path>` (r12-r8): then presses "Neu anmelden" of the failed page (the call the
+            // button makes) and takes a second shot into that file.
+            if let k = arguments.firstIndex(of: "-SwiftlyLiveSignInAgain"), arguments.indices.contains(k + 1),
+               let shot = arguments.firstIndex(of: "-SwiftlyProofShot") {
+                FileHandle.standardError.write(Data("[proof] Neu anmelden pressed\n".utf8))
+                model.signInAgainFromPage()
+                FileHandle.standardError.write(Data("[proof] signed out, session \(model.session == nil ? "gone" : "still there")\n".utf8))
+                var second = arguments
+                second[shot + 1] = arguments[k + 1]
+                // `-SwiftlyLiveTapRow <png path>` (r12-r8): then taps the first "needs sign-in" row of the first page and shoots the form.
+                let tap = arguments.firstIndex(of: "-SwiftlyLiveTapRow").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+                await proofShot(second, leaves: tap == nil)
+                if let tap {
+                    NotificationCenter.default.post(name: .proofTapFirstRow, object: nil)
+                    var third = arguments
+                    third[shot + 1] = tap
+                    third.append(contentsOf: ["-SwiftlyProofShotDelay", "2"])
+                    await proofShot(third)
+                }
+            }
             return
         }
         // `-SwiftlyOpenSeerrTitle tv:3001`: a Seerr title page (art:tmdb id), the way a search hit opens it.
@@ -857,8 +914,17 @@ struct MainView: View {
             await proofShot(arguments)
             return
         }
+        // `-SwiftlyLiveOpen resignin` (with `-SwiftlyLiveRevoked`): the profile, then the "sign in again" form of that kind.
+        if let route = LiveRun.resignInRoute {
+            try? await Task.sleep(for: .seconds(2))
+            toProfile()
+            try? await Task.sleep(for: .seconds(1.5))
+            navigator.openIt(.serverAdd(route), in: section)
+            await proofShot(arguments)
+            return
+        }
         // Only `-SwiftlyProofShot`: the Start page as it is.
-        guard hub != nil || presentation || arguments.contains("-SwiftlyOpenProfile") else {
+        guard hub != nil || presentation || settingsPage != nil || arguments.contains("-SwiftlyOpenProfile") else {
             await proofShot(arguments)
             return
         }
@@ -867,6 +933,19 @@ struct MainView: View {
         if presentation {
             // `-SwiftlyOpenPresentation`: Settings > Darstellung (the Startseite list with the Seerr rows).
             navigator.openIt(.presentation, in: section)
+            await proofShot(arguments)
+            return
+        }
+        if let settingsPage {
+            switch settingsPage {
+            case "settings": navigator.openIt(.settings, in: section)
+            case "playback": navigator.openIt(.playback, in: section)
+            case "subtitles":
+                navigator.openIt(.playback, in: section)
+                try? await Task.sleep(for: .seconds(1))
+                navigator.openIt(.subtitleLook, in: section)
+            default: break
+            }
             await proofShot(arguments)
             return
         }
@@ -886,7 +965,7 @@ struct MainView: View {
 
     /// `-SwiftlyProofShot <png path>`: the window draws itself into that file a few seconds after the page opened
     /// (`screencapture -l` needs the Screen Recording right, which a scripted run does not have).
-    private func proofShot(_ arguments: [String]) async {
+    private func proofShot(_ arguments: [String], leaves: Bool = true) async {
         guard let i = arguments.firstIndex(of: "-SwiftlyProofShot"), arguments.indices.contains(i + 1) else { return }
         // `-SwiftlyProofShotDelay <seconds>` (default 5) picks the moment, e.g. while Seerr is still answering.
         let delay = arguments.firstIndex(of: "-SwiftlyProofShotDelay").flatMap { arguments.indices.contains($0 + 1) ? Double(arguments[$0 + 1]) : nil } ?? 5
@@ -963,7 +1042,7 @@ struct MainView: View {
         }
         try? png?.write(to: URL(fileURLWithPath: arguments[i + 1]))
         // `exit`, not `terminate`: a terminate request can be held up, and `open -W` then waits for ever.
-        exit(0)
+        if leaves { exit(0) }
     }
     #endif
 
@@ -1085,7 +1164,8 @@ struct Sidebar: View {
                     SidebarRow(symbol: fall.symbol, filled: fall.tabAsset(selected: section == fall && !inAccount),
                                        label: fall.label,
                                        active: section == fall && !inAccount,
-                                       shortcut: shortcut(fall)) {
+                                       shortcut: shortcut(fall),
+                                       identifier: "sidebar-\(fall)") {
                         sectionSelect(fall)
                     }
                 }
@@ -1103,7 +1183,8 @@ struct Sidebar: View {
                     ForEach(mine, id: \.self) { fall in
                         SidebarRow(symbol: fall.symbol, filled: fall.tabAsset(selected: section == fall && !inAccount),
                                            label: fall.label,
-                                           active: section == fall && !inAccount) {
+                                           active: section == fall && !inAccount,
+                                           identifier: "sidebar-\(fall)") {
                             sectionSelect(fall)
                         }
                     }
@@ -1151,6 +1232,7 @@ struct Sidebar: View {
             // pushes the destination onto the visible section's stack itself.
             Button { toProfile() } label: { ProfileRow(model: model, active: inAccount) }
                 .buttonStyle(Theme.PressRow())
+                .accessibilityIdentifier("sidebar-profile")
                 .padding(10)
         }
         .frame(width: Theme.sidebarWidth)

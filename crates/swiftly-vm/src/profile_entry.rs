@@ -162,7 +162,7 @@ pub fn profile_entry(
             "Meine Meldungen"
         }),
         under: (has_requests && counts.my_running > 0)
-            .then(|| t.t_args("%lld laufen", &[Arg::Int(counts.my_running)])),
+            .then(|| t.plural("%lld laufen", counts.my_running, &[])),
         count: counts.my_running,
         sections,
     })

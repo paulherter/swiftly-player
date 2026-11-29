@@ -128,12 +128,10 @@ fun PlaylistPage(app: SwiftlyApplication, target: Destination, open: (Destinatio
                     verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
                     modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                     if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }) { TilePlaceholder() }
-                    items(state.items, key = { it.id }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
+                    items(state.items, key = { it.rowKey }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
                 }
                 if (state.disrupted) {
-                    EmptyState(Glyph.WlanDisruption, translated("Server ist abgetaucht"),
-                        translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()),
-                        primaryButton = translated("Erneut versuchen") to { section.launch { state.load(app.rk) } })
+                    PageDisruption(app, retry = { section.launch { state.load(app.rk) } })
                 } else if (state.items.isEmpty() && !state.loads) {
                     EmptyState(Glyph.Store, translated("Hier ist noch nichts"),
                         translated("Sobald in dieser Wiedergabeliste etwas liegt, taucht es hier auf."),

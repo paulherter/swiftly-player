@@ -519,6 +519,9 @@ extension EnvironmentValues {
     /// `progressOnTiles`: the button sits on pages that do not otherwise know the model's
     /// settings.
     @Entry var watchlistShown: Bool = true
+
+    /// Tabs without a library that is on (Movies or Shows, when every library of that kind is switched off).
+    @Entry var hiddenRegions: Set<Region> = []
 }
 
 // MARK: - Watched

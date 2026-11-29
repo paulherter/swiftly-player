@@ -24,6 +24,8 @@ struct PlaylistView: View {
     private var shown: [SwiftlyCore.Tile] { core?.page.shown ?? [] }
     private var loads: Bool { core?.page.loading ?? true }
     private var disrupted: Bool { core?.page.disrupted ?? false }
+    /// Why the load failed: the core page call threw it with its cause.
+    @State private var trouble = Trouble.unreachable
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: Theme.gridColumn),
@@ -87,7 +89,7 @@ struct PlaylistView: View {
 
     private var lattice: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.latticeRow) {
-            ForEach(shown, id: \.id) { tile in
+            ForEach(shown, id: \.rowKey) { tile in
                 let item = Item(rust: tile)
                 NavigationLink(value: item) {
                     TileContent(image: tile.image.flatMap { URL(string: $0.address) },
@@ -113,11 +115,7 @@ struct PlaylistView: View {
     @ViewBuilder
     private var empty: some View {
         if disrupted {
-            EmptyState(
-                symbol: "externaldrive.badge.xmark",
-                title: "Server ist abgetaucht",
-                hint: "\(model.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                button: ("Erneut versuchen", { Task { await load() } }))
+            EmptyState.serverDived(model, trouble: trouble, retry: { Task { await load() } })
             .frame(height: 500)
         } else {
             EmptyState(
@@ -131,7 +129,12 @@ struct PlaylistView: View {
 
     private func load() async {
         if core == nil { core = try? AppCore.shared.playlist(session: model.session, playlist: playlist, art: art) }
-        try? await core?.load()
+        do {
+            try await core?.load()
+            trouble = .unreachable
+        } catch {
+            trouble = Trouble(error)
+        }
     }
 
     /// From the first entry on; the rest follows through the player's "next episode".

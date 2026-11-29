@@ -26,6 +26,20 @@ public enum DownloadFiles {
         return folder
     }
 
+    /// The plain files directly in `folder` (no folders, no hidden entries) with their size on disk, sorted by name.
+    /// Empty when it cannot be read.
+    public static func files(in folder: URL) -> [DownloadFolderFile] {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let found = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        return (found ?? [])
+            .compactMap { url -> DownloadFolderFile? in
+                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { return nil }
+                return DownloadFolderFile(name: url.lastPathComponent, bytes: Int64(values.fileSize ?? 0))
+            }
+            .sorted { $0.name < $1.name }
+    }
+
     /// The folder of external subtitles of a media file. A separate folder, not next to the file: VLC loads
     /// subtitles named like the file by itself, so the same track would show twice.
     public static func subtitleFolder(to file: URL) -> URL {
@@ -178,13 +192,38 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
         }
     }
 
+    // MARK: What a stop means for the core
+    // `transferRejected` fails the title at once; `transferFailed` without resume data is temporary and the core
+    // waits and tries again (about eight minutes). The same split as the desktop transport.
+
+    /// A non-success status: a busy server (408, 429, 5xx) is temporary, any other status is a refusal.
+    static func statusIntent(_ parts: Parts, status: Int, reason: String) -> DownloadsIntent {
+        if status == 408 || status == 429 || (500...599).contains(status) {
+            return .transferFailed(id: parts.id, generation: parts.generation, file: parts.file, reason: reason, resume: nil)
+        }
+        return .transferRejected(id: parts.id, generation: parts.generation, file: parts.file, reason: reason)
+    }
+
+    /// An error of the task: a disk that cannot be written and an address that is no address are refusals, every
+    /// other error (the network) is temporary and keeps its resume data.
+    static func errorIntent(_ parts: Parts, error: NSError, reason: String, resume: Data?) -> DownloadsIntent {
+        let diskCodes = [NSFileWriteOutOfSpaceError, NSFileWriteNoPermissionError, NSFileWriteVolumeReadOnlyError]
+        let refusedAddress = [URLError.badURL.rawValue, URLError.unsupportedURL.rawValue]
+        let refused =
+            (error.domain == NSCocoaErrorDomain && diskCodes.contains(error.code))
+            || (error.domain == NSURLErrorDomain && refusedAddress.contains(error.code))
+        if refused {
+            return .transferRejected(id: parts.id, generation: parts.generation, file: parts.file, reason: reason)
+        }
+        return .transferFailed(id: parts.id, generation: parts.generation, file: parts.file, reason: reason, resume: resume)
+    }
+
     // MARK: DownloadHost
 
     public func startTransfer(id: String, generation: Int64, file: String, address: String, resume: Data?) {
         guard let url = URL(string: address) else {
-            emit(
-                .transferFailed(
-                    id: id, generation: generation, file: file, reason: hooks.failureText(.http(status: 0)), resume: nil))
+            let parts = Parts(id: id, generation: generation, file: file)
+            emit(Self.errorIntent(parts, error: URLError(.badURL) as NSError, reason: hooks.failureText(.http(status: 0)), resume: nil))
             return
         }
         let task: URLSessionDownloadTask
@@ -229,6 +268,9 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
     }
 
     public func runningTransfers() -> [RunningTransferInfo] {
+        #if DEBUG
+        dispatchPrecondition(condition: .notOnQueue(.main))  // waits for the session: never on the main thread
+        #endif
         // The answer is synchronous, the session's list is not: wait for it, briefly. The callback comes
         // on the session's queue, never the caller's.
         let done = DispatchSemaphore(value: 0)
@@ -285,6 +327,11 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
         }
     }
 
+    /// The core asks on sign-in which files lie in the folder; it sorts them and deletes nothing itself.
+    public func listFolder() {
+        emit(.folderListed(files: DownloadFiles.files(in: DownloadFiles.folder())))
+    }
+
     public func measureSpace() {
         emit(.spaceChanged(bytes: DownloadFiles.freeSpace()))
     }
@@ -337,10 +384,7 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
         // A status code is not success: an expired login answers 401 with a body, and that would land
         // here as a "finished file" of forty bytes.
         if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            emit(
-                .transferFailed(
-                    id: parts.id, generation: parts.generation, file: parts.file,
-                    reason: hooks.failureText(.http(status: http.statusCode)), resume: nil))
+            emit(Self.statusIntent(parts, status: http.statusCode, reason: hooks.failureText(.http(status: http.statusCode))))
             return
         }
         // **The file must be moved here, not later.** The system deletes it as soon as this returns.
@@ -359,10 +403,7 @@ public final class URLSessionDownloadHost: NSObject, DownloadHost, URLSessionDow
             lock.withLock { tasks[parts.id] = (tasks[parts.id] ?? []).filter { $0 !== task } }
             if let error = error as NSError? {
                 let data = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-                emit(
-                    .transferFailed(
-                        id: parts.id, generation: parts.generation, file: parts.file,
-                        reason: hooks.failureText(.error(error)), resume: data))
+                emit(Self.errorIntent(parts, error: error, reason: hooks.failureText(.error(error)), resume: data))
             }
         }
     }

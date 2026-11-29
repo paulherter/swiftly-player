@@ -4,7 +4,7 @@
 
 use crate::detail_screen::{
     Art, HERO_DESKTOP, Head, Kit, MoodFade, Pushed, UiState, VERSION_MENU_WIDTH, body_touch,
-    cast_rail, fill_frame, ground, hero, hero_buttons, ins, look, menu_key, mood_strips,
+    capped, cast_rail, fill_frame, ground, hero, hero_buttons, ins, look, menu_key, mood_strips,
     poster_tile, resume_info, rgba, sheet, status_card, tile_rail, top_bar, txt, txt_center,
     version_entries, weight, wide,
 };
@@ -40,7 +40,9 @@ struct Data {
     tones: bool,
     /// `ImageMood.reveal`: the tone arriving after the first build fades in place (1 when it was there); the held
     /// tone (still sliding in) is not drawn yet.
-    mood_alpha: f32,
+    mood_fading: bool,
+    /// How far that fade has come, read at draw time (the page is not built again for a step of it).
+    mood_fade: swiftly_ui::Fade,
     hold_mood: bool,
 }
 
@@ -48,6 +50,7 @@ struct Data {
 fn episode_tile(e: &EpisodeRow, series: &str) -> swiftly_vm::Tile {
     swiftly_vm::Tile {
         id: e.id.clone(),
+        row_key: e.id.clone(),
         title: e.title.clone(),
         subtitle: None,
         progress: e.progress,
@@ -283,6 +286,14 @@ fn episode_node(k: &Kit, e: &EpisodeRow, key: &str) -> Node {
         .on_tap(Action::from(format!("episode:{}", e.id).as_str()))
 }
 
+/// The Mac's episode list column (`maxWidth` 820) and the width it gets on this page: never wider than the page between
+/// its margins, so a narrow window does not push the rows past the right edge.
+const EPISODE_ROW_MAX: f32 = 820.0;
+
+fn episode_row_width(k: &Kit) -> f32 {
+    capped(EPISODE_ROW_MAX, k.env.size.w, k.lk.edge)
+}
+
 /// The body of the Mac `EpisodeRow`, shared by the library series page and the Seerr title page, so both list episodes
 /// the same way: the still (160 x 90, the caller adds its bars and marks), 16 apart, 10 around (the row is 110 high,
 /// 820 wide, radius 12); the title 15 semibold with the runtime (12 very quiet) and, when watched,
@@ -334,8 +345,9 @@ pub(crate) fn mac_episode_row(
         ));
     }
     let tools_w = tools.as_ref().map_or(0.0, |t| t.1);
+    let row_w = episode_row_width(k);
     let text = Node::vstack(Align::Start, Some(5.0), lines).frame(
-        Some(820.0 - 20.0 - w - 16.0 - tools_w),
+        Some((row_w - 20.0 - w - 16.0 - tools_w).max(0.0)),
         None,
         Alignment::TOP_LEADING,
     );
@@ -343,11 +355,12 @@ pub(crate) fn mac_episode_row(
     kids.extend(tools.map(|t| t.0));
     Node::hstack(Align::Start, Some(16.0), kids)
         .padding(ins(10.0, 10.0, 10.0, 10.0))
-        .frame(Some(820.0), Some(110.0), Alignment::TOP_LEADING)
+        .frame(Some(row_w), Some(110.0), Alignment::TOP_LEADING)
 }
 
 fn episodes_section(k: &Kit, d: &Data) -> Node {
     let lk = &k.lk;
+    let row_w = episode_row_width(k);
     let (w, h) = episode_size(lk.form);
     let ep = &d.episodes;
     match ep.status {
@@ -384,7 +397,7 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
                         ],
                     )
                     .padding(ins(10.0, 10.0, 10.0, 10.0))
-                    .frame(Some(820.0), Some(110.0), Alignment::TOP_LEADING)
+                    .frame(Some(row_w), Some(110.0), Alignment::TOP_LEADING)
                 })
                 .collect();
             Node::vstack(Align::Start, Some(6.0), rows).padding(ins(0.0, lk.edge - 10.0, 0.0, 0.0))
@@ -411,7 +424,7 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
             color::TEXT_TERTIARY,
             1,
         )
-        .frame(Some(820.0), Some(200.0), Alignment::TOP)
+        .frame(Some(row_w), Some(200.0), Alignment::TOP)
         .padding(ins(40.0, lk.edge, 0.0, 0.0)),
         EpisodesStatus::Empty => txt(
             k.cx,
@@ -424,6 +437,9 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
         EpisodesStatus::Disturbed if lk.form == Form::Desktop => {
             // `DisturbHint` (`MacComponents.swift`): the symbol, the 20 semibold title, the sentence in very quiet 15 (262
             // wide) and the accent retry 44 high, centred over the page, 40 below the tabs' gap.
+            let trouble = crate::net::page_trouble(swiftly_l10n::tr(
+                "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
+            ));
             let col = Node::vstack(
                 Align::Center,
                 Some(0.0),
@@ -431,25 +447,13 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
                     k.icons
                         .node("hard-drive-x", 30.0, true, color(color::TEXT_SECONDARY))
                         .padding(ins(0.0, 0.0, 14.0, 0.0)),
-                    txt_center(
-                        k.cx,
-                        swiftly_l10n::tr("Server ist abgetaucht"),
-                        lk.rail,
-                        color::TEXT_PRIMARY,
-                        1,
-                    )
-                    .padding(ins(0.0, 0.0, 6.0, 0.0)),
-                    txt_center(
-                        k.cx,
-                        &swiftly_l10n::t_args(
-                            "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                            &[crate::desk::card().server_name().to_owned().into()],
-                        ),
-                        lk.body,
-                        color::TEXT_TERTIARY,
-                        3,
-                    )
-                    .frame(Some(262.0), None, Alignment::CENTER),
+                    txt_center(k.cx, &trouble.0, lk.rail, color::TEXT_PRIMARY, 1)
+                        .padding(ins(0.0, 0.0, 6.0, 0.0)),
+                    txt_center(k.cx, &trouble.1, lk.body, color::TEXT_TERTIARY, 3).frame(
+                        Some(262.0),
+                        None,
+                        Alignment::CENTER,
+                    ),
                     txt_center(
                         k.cx,
                         swiftly_l10n::tr("Erneut versuchen"),
@@ -470,15 +474,19 @@ fn episodes_section(k: &Kit, d: &Data) -> Node {
             )
             .padding(ins(40.0, lk.edge, 0.0, 0.0))
         }
-        EpisodesStatus::Disturbed => status_card(
-            k,
-            "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
-            swiftly_l10n::tr("Die Folgen kommen gerade nicht an."),
-            swiftly_l10n::tr("Erneut versuchen"),
-            "retry-episodes",
-        )
-        .frame(None, Some(300.0), Alignment::CENTER),
+        EpisodesStatus::Disturbed => {
+            let (title, text) =
+                crate::net::page_trouble(swiftly_l10n::tr("Die Folgen kommen gerade nicht an."));
+            status_card(
+                k,
+                "hard-drive-x",
+                &title,
+                &text,
+                swiftly_l10n::tr("Erneut versuchen"),
+                "retry-episodes",
+            )
+            .frame(None, Some(300.0), Alignment::CENTER)
+        }
         EpisodesStatus::Ready => {
             if lk.form == Form::Tv {
                 let kids: Vec<Node> = ep
@@ -662,7 +670,7 @@ fn tabs(k: &Kit, d: &Data, sx: &UiState) -> Node {
             Some(0.0),
             vec![row, wide(line, Alignment::CENTER)],
         )
-        .frame(Some(820.0), None, Alignment::TOP_LEADING)
+        .frame(Some(episode_row_width(k)), None, Alignment::TOP_LEADING)
         .padding(ins(0.0, lk.edge, 0.0, 0.0));
     }
     row.padding(ins(0.0, lk.edge, 0.0, lk.edge))
@@ -675,6 +683,7 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
         lk: look(env),
         art,
         icons,
+        mood: (d.hold_mood, d.mood_fading.then(|| d.mood_fade.clone())),
     };
     let lk = &k.lk;
     let h = &d.head;
@@ -685,13 +694,10 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
     };
     let head = match lk.form {
         Form::Touch => vec![hero(&k, h, vec![]), body_touch(&k, h, sx.overview_open)],
-        // Mac `SeriesView`: the tabs stand at a fixed place under the button row (`railBottom + 8`), whatever the head
-        // holds, so the head has a fixed height too (the tab row's own inset is the 32 pt).
-        Form::Desktop => vec![hero(&k, h, hero_buttons(&k, h, sx.overview_open)).frame(
-            None,
-            Some(swiftly_design::tokens::desktop::DETAIL_RAIL_BOTTOM + 32.0),
-            Alignment::TOP_LEADING,
-        )],
+        // Mac `SeriesView`: a normal flow. The head is as tall as its content (title, buttons, description, directors) and
+        // the tab row follows it 34 pt below; a fixed head height let the tabs lie over the description and its "Mehr".
+        // The panels that open under the button row take their place from `DETAIL_RAIL_BOTTOM`, not from the head.
+        Form::Desktop => vec![hero(&k, h, hero_buttons(&k, h, sx.overview_open))],
         Form::Tv => vec![hero(&k, h, hero_buttons(&k, h, false))],
     };
     let section = match sx.tab {
@@ -824,24 +830,23 @@ fn page(d: &Data, sx: &UiState, env: &Env, cx: &Cx, art: &Art, icons: &Icons) ->
     let tones = if d.hold_mood {
         Vec::new()
     } else {
-        k.art.tones_for(h.image.as_ref(), &h.id)
+        k.art.tones_for_head(h)
     };
-    let mood_alpha = d.mood_alpha;
     if lk.form == Form::Touch && !tones.is_empty() {
         // The mood-colour backdrop of the title pages (`StretchedMood` over `since + 1300`), as on the Detail page.
         let since = if lk.pad { 420.0 } else { 350.0 };
         let total = since + swiftly_images::mood::RUN_OUT as f32;
         column = column.background(
-            mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| mood_alpha),
+            mood_strips(&tones, since, (0.0, total), 0.0, env.size.w, |_| 1.0)
+                .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
             Alignment::TOP_LEADING,
         );
     }
     if lk.form == Form::Desktop && !tones.is_empty() {
         let total = HERO_DESKTOP + swiftly_images::mood::RUN_OUT as f32;
         column = column.background(
-            mood_strips(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| {
-                mood_alpha
-            }),
+            mood_strips(&tones, HERO_DESKTOP, (0.0, total), 0.0, env.size.w, |_| 1.0)
+                .driven_by(std::rc::Rc::new(d.mood_fade.clone())),
             Alignment::TOP_LEADING,
         );
     }
@@ -910,6 +915,8 @@ pub struct SeriesScreen {
     /// What was there at the first refresh (the tone), the fade of a later one, and whether the push has settled once.
     first_tone: Option<bool>,
     mood: MoodFade,
+    /// The tone's fade, read at draw time.
+    fade: swiftly_ui::Fade,
     settled_once: bool,
 }
 
@@ -930,12 +937,20 @@ impl SeriesScreen {
     }
 
     fn with_root(env: Env, cx: Cx, scenario: Scenario, bare: bool) -> SeriesScreen {
+        let _all = crate::stats::span("series: with_root");
+        let t = crate::stats::span("series: series_vm");
         let vm = title_data::series_vm(scenario);
+        drop(t);
+        let t = crate::stats::span("series: Art+Icons");
         let art = Rc::new(Art::new(&cx));
         let icons = Icons::new(&cx, env.scale);
+        drop(t);
         let art2 = Rc::clone(&art);
         let art3 = Rc::clone(&art);
+        let t = crate::stats::span("series: data");
         let data = Self::data(&vm, &[], &art);
+        drop(t);
+        let t = crate::stats::span("series: Pushed::new");
         let host = Pushed::new(
             env,
             cx,
@@ -944,6 +959,7 @@ impl SeriesScreen {
             bare,
             move |d, sx, env, cx| page(d, sx, env, cx, &art2, &icons),
         );
+        drop(t);
         let mut s = SeriesScreen {
             host,
             vm,
@@ -966,30 +982,53 @@ impl SeriesScreen {
             art: art3,
             first_tone: None,
             mood: MoodFade::default(),
+            fade: swiftly_ui::Fade::default(),
             settled_once: false,
         };
+        let t = crate::stats::span("series: first refresh");
         s.refresh();
+        drop(t);
         s
     }
 
     fn data(vm: &SeriesVm<AppTransport>, menu: &[swiftly_vm::MenuEntry], art: &Art) -> Data {
+        let _all = crate::stats::span("series: Self::data");
+        let t = crate::stats::span("data: button+directors+head");
         let mut head = head_of(&vm.button(), vm.directors());
+        drop(t);
+        let t = crate::stats::span("data: versions_next");
         head.versions = vm.versions_next().len() >= 2;
-        let tones = !art.tones_for(head.image.as_ref(), &head.id).is_empty();
+        drop(t);
+        let t = crate::stats::span("data: tones_for_head");
+        let tones = !art.tones_for_head(&head).is_empty();
+        drop(t);
+        let t = crate::stats::span("data: seasons");
+        let seasons = vm.seasons();
+        drop(t);
+        let t = crate::stats::span("data: episodes");
+        let episodes = vm.episodes();
+        drop(t);
+        let t = crate::stats::span("data: more");
+        let more = vm.more();
+        drop(t);
         Data {
             head,
-            seasons: vm.seasons(),
-            episodes: vm.episodes(),
-            more: vm.more(),
+            seasons,
+            episodes,
+            more,
             menu: menu.iter().map(|e| e.text.clone()).collect(),
             tones,
-            mood_alpha: 1.0,
+            mood_fading: false,
+            mood_fade: swiftly_ui::Fade::default(),
             hold_mood: false,
         }
     }
 
     fn refresh(&mut self) {
+        let _all = crate::stats::span("series: refresh");
+        let t = crate::stats::span("refresh: more_menu");
         self.menu = self.vm.more_menu();
+        drop(t);
         let mut d = Self::data(&self.vm, &self.menu, &self.art);
         // `InTravel`: the tone that lands while the page still slides in waits for the push to settle, then fades in
         // place (`ImageMood.reveal`); it never changes the size of the backdrop.
@@ -1003,7 +1042,9 @@ impl SeriesScreen {
             .mood
             .step(d.tones, first, travelling, self.host.now, reduce);
         d.hold_mood = hold;
-        d.mood_alpha = alpha;
+        d.mood_fading = alpha < 1.0;
+        d.mood_fade = self.fade.clone();
+        self.fade.set(alpha);
         // The Extras tab goes away with the extras: back to the episodes (`SeriesView.swift:251`).
         if self.host.sx.tab == 3 && d.more.extras.is_empty() {
             self.host.sx.tab = 0;
@@ -1456,7 +1497,7 @@ impl SeriesScreen {
                 .more()
                 .extras
                 .iter()
-                .find(|t| is(&format!("tile:{}", t.id)))
+                .find(|t| is(&format!("tile:{}", t.row_key)))
                 .cloned()
             {
                 // `SeriesView.swift:292`: an extra plays from the start instead of opening a page.
@@ -1471,7 +1512,7 @@ impl SeriesScreen {
                 .more()
                 .similar
                 .iter()
-                .find(|t| is(&format!("tile:{}", t.id)))
+                .find(|t| is(&format!("tile:{}", t.row_key)))
                 .cloned()
             {
                 self.log.push(format!("open {}", tile.id));
@@ -1481,7 +1522,7 @@ impl SeriesScreen {
                 .more()
                 .cast
                 .iter()
-                .find(|c| is(&format!("person:{}", c.id)))
+                .find(|c| is(&format!("person:{}", c.row_key)))
                 .cloned()
             {
                 self.person_req = Some(crate::pages_screen::PersonTap {
@@ -1576,7 +1617,7 @@ impl SeriesScreen {
                                     // `listBackground`: the page's own tone under the rows (`ImageTone.color(tones,
                                     // (0.2, 0.55))`), so the list is not a foreign grey.
                                     let head = head_of(&self.vm.button(), self.vm.directors());
-                                    let tones = self.art.tones_for(head.image.as_ref(), &head.id);
+                                    let tones = self.art.tones_for_head(&head);
                                     if !tones.is_empty() {
                                         let total = crate::detail_screen::HERO_DESKTOP
                                             + swiftly_images::mood::RUN_OUT as f32;
@@ -1834,6 +1875,10 @@ impl SeriesScreen {
     /// Waits for every picture and applies it (headless goldens).
     pub fn settle_images(&mut self, now: f64) {
         crate::hub::HubSlotExt::settle(&self.host.hub, now);
+        // The hues that came with the pictures are read at the moment they arrived, so the mood fade starts then and a
+        // later frame finds it running, not just beginning.
+        self.host.now = now;
+        self.refresh();
     }
 
     /// An animation or a glide needs another frame.

@@ -211,7 +211,7 @@ class StreamNextLeaderTest {
         fun url(path: String) = "http://127.0.0.1:$port$path"
 
         private fun operate(v: Socket) {
-            val a = RequestHeader.read(java.io.BufferedInputStream(v.getInputStream())) ?: return
+            val a = RequestHeader.read(java.io.BufferedInputStream(v.getInputStream())) ?: return  // lint-silent-skip: ok socket helper of the fake server, not a test body
             val out: OutputStream = v.getOutputStream()
             if (a.headers["x-vorposten"] != "offen") {
                 out.write("HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: 5\r\nConnection: close\r\n\r\nnein!".toByteArray())

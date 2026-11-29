@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use swiftly_design::tokens::{touch, tv};
 use swiftly_design::tokens_generated::{color, desktop as dtok};
-use swiftly_layout::{Align, Alignment, Axis, EdgeInsets};
+use swiftly_layout::{Align, Alignment, Axis, EdgeInsets, Size};
 use swiftly_library::MemoryKeyValue;
 use swiftly_render::{Color, DrawList, RgbaImage};
 use swiftly_text::{Clipboard, TextEditor, TextInputEvent};
@@ -122,6 +122,7 @@ fn seerr_block(
         lk: crate::detail_screen::look(env),
         art: &ctx.seerr_art,
         icons: &ctx.icons,
+        mood: (false, None),
     };
     let per = browse::grid(m, env.size.w).columns;
     if typed {
@@ -251,37 +252,39 @@ fn group_node(
     } else {
         swiftly_l10n::tr("Filme")
     };
-    let rows: Vec<Node> = g
-        .tiles
-        .chunks(grid.columns)
-        .enumerate()
-        .map(|(r, chunk)| {
-            let cells = chunk
-                .iter()
-                .enumerate()
-                .map(|(c, t)| {
-                    browse::grid_tile(
-                        cx,
-                        &ctx.icons,
-                        m,
-                        &ctx.art,
-                        t,
-                        &grid,
-                        &format!("h:{}", first_key + r * grid.columns + c),
-                    )
-                })
-                .collect();
-            Node::hstack(Align::Start, Some(grid.gap), cells)
-        })
-        .collect();
+    let row = Size::new(
+        grid.columns as f32 * grid.w + (grid.columns - 1) as f32 * grid.gap,
+        grid.h + 8.0 + browse::text_height(cx, m),
+    );
+    let (cx2, icons2, art2, m2, g2) = (cx.clone(), ctx.icons.clone(), ctx.art.clone(), *m, grid);
+    let tiles = Arc::new(g.tiles.clone());
+    let (columns, gap) = (grid.columns, grid.gap);
+    let rows = browse::lazy_rows(
+        m.form != Form::Tv,
+        tiles.len(),
+        columns,
+        gap,
+        m.row_gap,
+        row,
+        move |i| {
+            browse::grid_tile(
+                &cx2,
+                &icons2,
+                &m2,
+                &art2,
+                &tiles[i],
+                &g2,
+                &format!("h:{}", first_key + i),
+            )
+        },
+    );
     let node = Node::vstack(
         Align::Start,
         Some(0.0),
         vec![
             // Mac group title: 30 above, 12 below (`SearchView.group`).
             section_title(cx, m, title, -0.2).padding(ins(30.0, m.edge, 12.0, m.edge)),
-            Node::vstack(Align::Start, Some(m.row_gap), rows)
-                .padding(ins(0.0, m.edge, 10.0, m.edge)),
+            rows.padding(ins(0.0, m.edge, 10.0, m.edge)),
         ]
         .into_iter()
         .skip(usize::from(!title_shown))
@@ -399,20 +402,22 @@ fn body(cx: &Cx, env: &Env, p: &Parts, ctx: &Ctx) -> Node {
                     .reveal_as("search.loading"),
             );
         }
-        SearchStatus::Offline => col.push(
-            empty_state(
-                cx,
-                &ctx.icons,
-                "hard-drive-x",
-                swiftly_l10n::tr("Server ist abgetaucht"),
-                &swiftly_l10n::t_args(
-                    "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                    &[crate::desk::card().server_name().to_owned().into()],
-                ),
-                swiftly_l10n::tr("Erneut versuchen"),
+        SearchStatus::Offline => {
+            let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
+                "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
+            ));
+            col.push(
+                empty_state(
+                    cx,
+                    &ctx.icons,
+                    "hard-drive-x",
+                    &title,
+                    &text,
+                    swiftly_l10n::tr("Erneut versuchen"),
+                )
+                .padding(ins(24.0, 0.0, 0.0, 0.0)),
             )
-            .padding(ins(24.0, 0.0, 0.0, 0.0)),
-        ),
+        }
         // With Seerr tiles to show the library's empty state stays away (the block below is what the search found).
         SearchStatus::Empty if p.seerr.as_ref().is_some_and(|v| v.has_tiles()) => {}
         SearchStatus::Empty => col.push(nothing(&p.recents)),
@@ -840,18 +845,20 @@ fn tv_body(cx: &Cx, m: &Metrics, p: &Parts, ctx: &Ctx) -> Node {
         SearchStatus::Searching if p.results.groups.is_empty() => {
             col.push(browse::grid_placeholder(&flat, &grid, 1))
         }
-        SearchStatus::Offline => col.push(tv_empty(
-            cx,
-            ctx,
-            w,
-            "hard-drive-x",
-            swiftly_l10n::tr("Server ist abgetaucht"),
-            &swiftly_l10n::t_args(
+        SearchStatus::Offline => {
+            let (title, text) = crate::net::page_trouble(swiftly_l10n::tr(
                 "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                &[crate::desk::card().server_name().to_owned().into()],
-            ),
-            Some(swiftly_l10n::tr("Erneut versuchen")),
-        )),
+            ));
+            col.push(tv_empty(
+                cx,
+                ctx,
+                w,
+                "hard-drive-x",
+                &title,
+                &text,
+                Some(swiftly_l10n::tr("Erneut versuchen")),
+            ))
+        }
         SearchStatus::Empty => {
             col.push(tv_empty(
                 cx,
@@ -983,7 +990,8 @@ impl SearchScreen {
                 w.core.sleeper(),
                 Arc::clone(&w.core.kv),
                 Some(w.account.clone()),
-            ),
+            )
+            .inspect(|vm| vm.set_libraries_off(crate::home_data::live_libraries_off(&w))),
             None => SearchVm::new(
                 Arc::new(AppTransport::Mock(browse::transport(scenario, 9, false))),
                 browse::host(),
@@ -1318,7 +1326,7 @@ impl SearchScreen {
                     .groups
                     .iter()
                     .flat_map(|g| g.tiles.iter())
-                    .find(|t| *action == Action::from(format!("menu:{}", t.id).as_str()))
+                    .find(|t| *action == Action::from(format!("menu:{}", t.row_key).as_str()))
                     .cloned();
                 if let Some(t) = tile {
                     self.menu_at = swiftly_layout::Point::new(*x, *y);
@@ -1408,7 +1416,7 @@ impl SearchScreen {
                 }
                 for g in &self.vm.results().groups {
                     for t in &g.tiles {
-                        if is(&format!("tile:{}", t.id)) {
+                        if is(&format!("tile:{}", t.row_key)) {
                             self.opened.push(t.id.clone());
                             self.vm.send(SearchIntent::Remember);
                         }
@@ -1656,14 +1664,21 @@ impl SearchScreen {
 
     /// Another frame is wanted (an animation, or the search is still running).
     pub fn wants_frame(&self) -> bool {
+        // A focused field no longer asks for every frame: its caret needs one only when it toggles (`next_wake`).
         self.hub.busy()
             || self.ui.needs_frame()
-            || self.field.focused
             || self
                 .desk
                 .as_ref()
                 .is_some_and(|d| d.busy() || d.changed() != self.seerr_seen)
             || matches!(self.vm.status().status, SearchStatus::Searching)
+    }
+
+    /// The next moment (ms, app clock) the page changes without any event: the caret of the focused field toggles.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        self.field
+            .focused
+            .then(|| swiftly_ui::field::next_blink_at(now, self.field.last_input_ms))
     }
     /// The services the renderers read.
     pub fn cx(&self) -> &Cx {

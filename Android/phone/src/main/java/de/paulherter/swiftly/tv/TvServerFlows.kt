@@ -59,7 +59,8 @@ fun TvFirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Uni
  * kind's sign-in. `close` leaves the whole flow.
  */
 @Composable
-fun TvAddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, close: () -> Unit) {
+fun TvAddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, close: () -> Unit, presetUser: String? = null,
+                     /** A sign-in went through; defaults to leaving the flow (`close`). */ finished: () -> Unit = close) {
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     var carried by rememberSaveable { mutableStateOf<String?>(null) }
     val current = kind ?: chosen?.let { ServerKind.from(it) }
@@ -67,10 +68,10 @@ fun TvAddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?,
     fun step() { if (kind == null) { carried = null; chosen = null } else close() }
     when (current) {
         null -> TvServerKindPicker(PickerPurpose.AddServer, { chosen = it.raw }, close)
-        ServerKind.Jellyfin -> TvServerOnboarding(app, preset ?: carried, kindPicked = true, back = { step() })
-        ServerKind.Emby -> TvEmbySignInPage(app, address = preset, finished = close, back = { step() },
+        ServerKind.Jellyfin -> TvServerOnboarding(app, preset ?: carried, kindPicked = true, back = { step() }, presetUser = presetUser, finished = finished)
+        ServerKind.Emby -> TvEmbySignInPage(app, address = preset, finished = finished, back = { step() }, userName = presetUser,
             useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
-        ServerKind.Plex -> TvPlexSignInPage(app, finished = close, back = { step() })
+        ServerKind.Plex -> TvPlexSignInPage(app, finished = finished, back = { step() })
     }
 }
 

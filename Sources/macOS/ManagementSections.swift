@@ -385,7 +385,13 @@ struct MacServerContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16).padding(.vertical, 14)
             if !page.counts.isEmpty { GroupLine(); MacServerNumbers(entries: page.counts) }
-            if !page.resolutions.isEmpty { GroupLine(); MacServerNumbers(entries: page.resolutions) }
+            if !page.resolutions.isEmpty {
+                GroupLine(); MacServerNumbers(entries: page.resolutions)
+            } else if page.resolutionsLoading {
+                // The counts come after the page itself (#69): a small spinner holds their place.
+                GroupLine()
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 44)
+            }
         }
     }
 

@@ -116,6 +116,7 @@ pub struct ActionsPart {
 #[uniffi::remote(Record)]
 pub struct CastTile {
     pub id: String,
+    pub row_key: String,
     pub name: String,
     pub role: Option<String>,
     pub image: Option<ImageRef>,

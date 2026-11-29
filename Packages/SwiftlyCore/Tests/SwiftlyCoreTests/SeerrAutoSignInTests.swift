@@ -11,9 +11,13 @@ import Testing
         let value: String?
         private let lock = NSLock()
         private var asked = 0
+        private var forgotten = 0
         init(_ value: String?) { self.value = value }
         var timesAsked: Int { lock.withLock { asked } }
         func password() -> String? { lock.withLock { asked += 1 }; return value }
+        func remember(password: String) {}
+        func forget() { lock.withLock { forgotten += 1 } }
+        var timesForgotten: Int { lock.withLock { forgotten } }
     }
 
     private static let stored = SeerrConnection(address: "http://seerr.test:5055", cookie: "connect.sid=abc", headers: [])
@@ -45,10 +49,11 @@ import Testing
         #expect(!http.requests.contains { $0.url.contains("/auth/jellyfin") })
     }
 
-    @Test func aRefusalIsReportedAndNotRetried() async throws {
+    @Test func aRefusedPasswordIsForgottenAndTheUserIsAsked() async throws {
         let secret = Secret("wrong")
         let (state, http) = try await run(me: 401, login: 401, secret: secret)
-        guard case .rejected = state else { Issue.record("expected rejected, got \(state)"); return }
+        #expect(state == .noPassword)
+        #expect(secret.timesForgotten == 1)
         #expect(secret.timesAsked == 1)
         #expect(http.requests.filter { $0.url.contains("/auth/jellyfin") }.count <= 2)
     }

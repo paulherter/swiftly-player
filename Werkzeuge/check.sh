@@ -11,6 +11,9 @@
 #   Werkzeuge/check.sh schnell  only tests and branches, no simulator build
 #
 # Exit code 0 means: everything green and nothing left behind.
+#
+# Apple per-tree builds (Xcode 27.1, DerivedData in <tree>/build): Werkzeuge/apple-tree-build.sh <tree> [schemes]
+# (--dry-run, --swift-test); regenerate Generated.swift on the host: Werkzeuge/apple-bindings.sh [<tree>].
 
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -27,6 +30,11 @@ report() { printf '%-34s %s\n' "$1" "$2"; }
 # (tvOS used to carry its own copy of `Picture`, so its detail pages never got the tile picture or the BlurHash).
 if copies=$(git grep -n -E "^(struct|final class|class) (Picture|BlurFill)\b" -- 'Sources/*.swift' ':!Sources/Shared/Picture.swift' 2>/dev/null | head -3) && [ -n "$copies" ]; then
     report "Eine Picture-Ansicht" "${red}KOPIE GEFUNDEN${reset}"; echo "$copies" | cut -c1-120 | sed 's/^/      /'; error=1
+fi
+
+# JNA below 5.18.1 kills the Android app at launch (field sort race, jna#1686): the pin in Android/rustcore must stay >= 5.18.1.
+if jnaGuard=$(python3 Werkzeuge/jna-version-guard.py 2>&1); then :; else
+    report "JNA-Version (Android)" "${red}ZU ALT${reset}"; echo "$jnaGuard" | sed 's/^/      /'; error=1
 fi
 
 # Every TV text field is `TvField` (TvStyle.kt): it keeps the system keyboard closed until OK and lets the arrows leave the
@@ -53,6 +61,26 @@ PY
     report "tvOS ohne Fokusrand" "${red}FOKUS-RING GEFUNDEN${reset}"; echo "$rings" | sed 's/^/      /' | head -8; error=1
 else
     report "tvOS ohne Fokusrand" "${green}ok${reset}"
+fi
+
+# **Every rounded rectangle has smoothed corners** (handwriting decision, 19.11.). SwiftUI shapes are `.continuous` by default,
+# a CALayer is not: a layer that sets `cornerRadius` needs `cornerCurve = .continuous` in the same file (the handoff card had
+# none). Capsules (`/ 2`, "capsule" or "circle" on the line) stay circular, and `style: .circular` is never written.
+if corners=$(python3 -I - <<'PY'
+import glob, re
+for f in sorted(glob.glob("Sources/**/*.swift", recursive=True)):
+    text = open(f).read()
+    for i, l in enumerate(text.splitlines()):
+        if "style: .circular" in l:
+            print(f"{f}:{i + 1}: {l.strip()[:90]}")
+        m = re.search(r"([\w.]+)\.cornerRadius\s*=", l)
+        if m and not re.search(r"/\s*2\b|capsule|circle", l, re.I) and f"{m.group(1)}.cornerCurve" not in text:
+            print(f"{f}:{i + 1}: {l.strip()[:90]}")
+PY
+) && [ -n "$corners" ]; then
+    report "Ecken geglaettet (Apple)" "${red}OHNE cornerCurve${reset}"; echo "$corners" | sed 's/^/      /' | head -8; error=1
+else
+    report "Ecken geglaettet (Apple)" "${green}ok${reset}"
 fi
 
 # The live harness' panel notification (`LiveRun.openLayer`: the chapters/menu scenarios) must be observed by every phone/TV player; tvOS did not
@@ -213,6 +241,11 @@ if [ "$fast" = false ]; then
     # supporter-key module in the bundle is a rejection waiting to happen, and no
     # build notices it. Reads the bundles just built.
     python3 "$(dirname "$0")/store-guard.py" || error=1
+    # No DEBUG test hook (launch argument, LiveRun scenario, test env variable) may be in a Release/store binary.
+    python3 -I "$(dirname "$0")/apple-debug-hook-guard-test.py" || error=1
+    for rel in $(ls -dt ~/Library/Developer/Xcode/DerivedData/*/Build/Products/Release*/*.app 2>/dev/null | head -3); do
+        python3 "$(dirname "$0")/apple-debug-hook-guard.py" --binary "$rel" || error=1
+    done
 fi
 
 echo
@@ -274,6 +307,15 @@ done
 echo
 echo "── Katalog ────────────────────────────────────────────"
 python3 "$(dirname "$0")/catalog-check.py" || error=1
+python3 "$(dirname "$0")/check-roadmap.py" || error=1
+echo
+
+echo "── Symbole ────────────────────────────────────────────"
+python3 -I "$(dirname "$0")/icon-map-check.py" || error=1
+echo
+
+echo "── Home-Reihen: Bilder des Kerns ──────────────────────"
+python3 -I "$(dirname "$0")/lint-rail-looks.py" || error=1
 echo
 
 echo "── Async-Exporte des Kerns ────────────────────────────"
@@ -312,8 +354,8 @@ if [ -d Android/phone ]; then
             # Kotlin writes %d/%s, the catalog %lld/%@ -- texts-to-android.py
             # converts that when generating. Both spellings count.
             swift=$(printf '%s' "$k" | sed -E 's/%([0-9]+\$)?d/%\1lld/g; s/%([0-9]+\$)?s/%\1@/g')
-            grep -qF "\"$k\"" Sources/Shared/Localizable.xcstrings \
-                || grep -qF "\"$swift\"" Sources/Shared/Localizable.xcstrings \
+            grep -qF "\"$k\"" Sources/Shared/Localizable.xcstrings crates/swiftly-l10n/direct-only.xcstrings \
+                || grep -qF "\"$swift\"" Sources/Shared/Localizable.xcstrings crates/swiftly-l10n/direct-only.xcstrings \
                 || printf '%s\n' "$k"
         done)
     if [ -z "$absent" ]; then

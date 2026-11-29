@@ -22,6 +22,7 @@ mod client;
 mod connections;
 mod decision;
 mod features;
+pub mod fixture;
 mod identity;
 mod loose;
 mod mapping;
@@ -31,12 +32,14 @@ pub mod notifications;
 mod playback;
 mod server;
 mod session;
+mod watchlist;
 pub mod wire;
 
 pub use account::{PlexAccount, PlexAccountService, PlexHomeUser, PlexPin, TokenState};
 pub use bif::{BifFrame, PlexBif};
 pub use client::{
     ImageKind, PlexClient, PlexDetail, PlexPage, PlexResolvedRoute, PlexServerInfo, Resolver,
+    WatchlistMemory,
 };
 pub use connections::{PlexChosenConnection, PlexConnector, Probe, Sleep};
 pub mod play_check;

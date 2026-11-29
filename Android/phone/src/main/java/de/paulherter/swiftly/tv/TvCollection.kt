@@ -117,7 +117,7 @@ fun TvCollectionRail(rails: List<CollectionRailsData>, open: (Destination) -> Un
             CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
                 LazyRow(contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
                         horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
-                    items(rail.title, key = { it.id }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
+                    items(rail.title, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
                 }
             }
         }

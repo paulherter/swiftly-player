@@ -47,7 +47,7 @@ enum PlexLocal {
 /// Runs only when the local server is up and its settings hold a token. Needs the test
 /// library of two films and a series (`Testserver/media`); changes nothing it does not
 /// put back.
-@Suite("Plex: gegen den lokalen Server", .serialized, .enabled(if: PlexLocal.available))
+@Suite("Plex: gegen den lokalen Server", .serialized, .enabled(if: PlexLocal.available || swiftlyRequire))
 struct PlexLiveTests {
 
     private let identity = PlexIdentity(clientID: "swiftly-live-test", platform: "macOS",
@@ -140,7 +140,6 @@ struct PlexLiveTests {
         let seasons = try await server.seasons(seriesID: series.id)
         let episodes = try await server.episodes(seriesID: series.id, seasonID: nil)
         #expect(!seasons.isEmpty && episodes.count >= seasons.count)
-        #expect(try await server.episodePost(itemID: episodes[0].id, seriesID: series.id)?.id == episodes[1].id)
         _ = try await server.stateInSeriesChecked(series.id)
 
         let film = try await movie(server)

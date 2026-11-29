@@ -4,16 +4,20 @@ import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.LegacyStopped
 import de.paulherter.swiftly.rustcore.ServerKind
+import de.paulherter.swiftly.rustcore.legacyOfflineSpec
 import de.paulherter.swiftly.rustcore.legacyStopsProcess
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import org.json.JSONObject
 import javax.crypto.spec.SecretKeySpec
 
 /** Old against new for stored-file playback and the stops: `slab-*` and `stops-*` of `Android/golden` against the core's. */
 class LegacySlabParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     /** Recorded answers of the old Swift core, kept in `src/test/resources/golden`. */
     private val golden = File(javaClass.getResource("/golden/stops-auto.json")!!.toURI()).parentFile.path
@@ -50,5 +54,13 @@ class LegacySlabParityTest {
         same("stops-auto", legacyStopsProcess("[]", list, true, listOf(stop("e1", 950, false), stop("e2", 500, true), stop("zz", 1, true))))
         same("stops-plain", legacyStopsProcess("[]", list, false, listOf(stop("e1", 950, true))))
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /** u1-8d-c: the core's one offline spec names the next finished episode (`""` after the last), the same answer the player's slab open uses. */
+    @Test fun offlineSpecNamesTheNextFinishedEpisode() {
+        val list = "[${item("e1", 1, true)},${item("e2", 2, true)},${item("e3", 3, false)}]"
+        fun next(id: String, n: Int) = JSONObject(legacyOfflineSpec(item(id, n, true), list, "/tmp/golden-dl/$id.mkv")).getString("next")
+        assertEquals("e2", next("e1", 1))
+        assertEquals("", next("e2", 2))
     }
 }

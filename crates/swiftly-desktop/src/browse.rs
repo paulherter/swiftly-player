@@ -340,6 +340,66 @@ pub fn grid(m: &Metrics, page_w: f32) -> Grid {
     }
 }
 
+/// Height of two single text lines, `gap` apart (the title and the line under a tile).
+pub fn two_lines_height(
+    cx: &Cx,
+    a: swiftly_design::TextStyle,
+    b: swiftly_design::TextStyle,
+    gap: f32,
+) -> f32 {
+    let line = |st: swiftly_design::TextStyle| {
+        cx.measure_text(
+            "Ag",
+            &swiftly_text::TextStyle::from(st),
+            Some(1),
+            swiftly_layout::Proposal::NIL,
+        )
+        .h
+    };
+    line(a) + gap + line(b)
+}
+
+/// A grid of `count` cells in rows of `columns`, built a row at a time when the row comes near the window. A cell asks
+/// for its picture when it is built, so a grid that builds every cell asks for far more pictures than the page holds
+/// and the rest stay grey. `row` is the size of one row; `cell(i)` builds cell `i`. With `lazy` false every row is
+/// built (the TV keeps its focus headroom per row).
+pub fn lazy_rows(
+    lazy: bool,
+    count: usize,
+    columns: usize,
+    gap: f32,
+    row_gap: f32,
+    row: Size,
+    cell: impl Fn(usize) -> Node + 'static,
+) -> Node {
+    let columns = columns.max(1);
+    if !lazy {
+        let rows = (0..count.div_ceil(columns))
+            .map(|r| {
+                let cells = (r * columns..count.min((r + 1) * columns))
+                    .map(&cell)
+                    .collect();
+                Node::hstack(Align::Start, Some(gap), cells)
+            })
+            .collect();
+        return Node::vstack(Align::Start, Some(row_gap), rows);
+    }
+    Node::lazy_stack(
+        swiftly_layout::Axis::Vertical,
+        row_gap,
+        count.div_ceil(columns),
+        row,
+        0.0,
+        0.0,
+        move |r| {
+            let cells = (r * columns..count.min((r + 1) * columns))
+                .map(&cell)
+                .collect();
+            Node::hstack(Align::Start, Some(gap), cells)
+        },
+    )
+}
+
 /// Height of the two text lines under a tile.
 pub fn text_height(cx: &Cx, m: &Metrics) -> f32 {
     let line = |st: swiftly_design::TextStyle| {
@@ -355,6 +415,7 @@ pub fn text_height(cx: &Cx, m: &Metrics) -> f32 {
 }
 
 /// The pictures standing in for server images.
+#[derive(Clone)]
 pub struct Art {
     posters: Vec<ImageId>,
     /// The image hub, attached by the screen's `with_images`; without one every picture is demo art.
@@ -555,7 +616,7 @@ pub fn grid_tile_with(
     // The focus ring sits on the picture, not around title and year (the Mac's focus outline).
     let image = if m.form == Form::Desktop {
         image
-            .on_tap(Action::from(format!("tile:{}", tile.id).as_str()))
+            .on_tap(Action::from(format!("tile:{}", tile.row_key).as_str()))
             .focusable(focus_id(key), None)
             .focus_ring(color(crate::look_glow::accent()), m.corner)
     } else {
@@ -567,13 +628,13 @@ pub fn grid_tile_with(
         vec![image, Node::vstack(Align::Start, Some(2.0), lines)],
     )
     .key(key)
-    .on_tap(Action::from(format!("tile:{}", tile.id).as_str()))
-    .on_long_press(Action::from(format!("menu:{}", tile.id).as_str()));
+    .on_tap(Action::from(format!("tile:{}", tile.row_key).as_str()))
+    .on_long_press(Action::from(format!("menu:{}", tile.row_key).as_str()));
     if m.form == Form::Tv {
         n = n.focusable(focus_id(key), Some(FocusLook::tile(m.corner)));
     }
     if m.form == Form::Desktop {
-        n = n.on_secondary(Action::from(format!("menu:{}", tile.id).as_str()));
+        n = n.on_secondary(Action::from(format!("menu:{}", tile.row_key).as_str()));
     }
     n
 }
@@ -1069,6 +1130,7 @@ mod no_demo_art_tests {
     fn bare(kind: &str) -> Tile {
         Tile {
             id: "t1".into(),
+            row_key: "t1".into(),
             title: "Ohne Bild".into(),
             subtitle: None,
             progress: None,

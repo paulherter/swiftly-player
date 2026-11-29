@@ -1,7 +1,7 @@
 [package]
 name = "swiftly-desktop"
 description = "Windows, Linux and Mac window shell of the shared Swiftly Rust UI, with the gate G1 demo"
-version = "1.1.0" # = MARKETING_VERSION in project.yml (tests/version_source.rs checks it)
+version = "1.1.1" # = MARKETING_VERSION in project.yml (tests/version_source.rs checks it)
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -85,6 +85,7 @@ rustls-pki-types = "1"
 # The wss tests make their certificates at run time (authority, signed leaf, self-signed); MIT OR Apache-2.0, aws-lc-rs
 # like rustls above.
 [dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 
 # The exe's icon and details resource, used when the TARGET is Windows (also when cross-compiling from Linux); MIT.
@@ -118,7 +119,7 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 ash = { version = "0.38", default-features = false }
 souvlaki = { version = "0.9", default-features = false }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_Security_Cryptography"] }
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 # The window icon through xdg-toplevel-icon-v1 (winit 0.30 has no icon on Wayland); the same versions winit uses; MIT.

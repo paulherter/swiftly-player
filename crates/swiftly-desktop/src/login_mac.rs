@@ -182,6 +182,8 @@ pub struct Mac {
     pub share_code: String,
     /// What became of the share.
     pub share: ShareState,
+    /// The open `InsecureServer` question (u7-9): the address step shows it instead of the connect button.
+    pub insecure: Option<swiftly_vm::InsecurePrompt>,
 }
 
 /// The approval of a code another device shows (`QuickConnectView`).
@@ -248,6 +250,7 @@ impl Mac {
             share: ShareState::Idle,
             copied: false,
             quick_offered: true,
+            insecure: None,
         }
     }
 }
@@ -381,7 +384,7 @@ pub fn input_row(
     forms::tappable(n, f, key, 12.0)
 }
 
-/// The server row's symbol: the Mac's `server.rack` (a stack of server units), nearest in the Phosphor set.
+/// The server row's symbol: the Mac's `server.rack` (a stack of server units), nearest in the Lucide set.
 const SERVER_SYMBOL: &str = "hard-drives";
 
 /// The symbol and placeholder of the address field. First start is `ServerView` (globe, "tv.beispiel.de",
@@ -943,24 +946,28 @@ fn address_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, p: &Parts, emby: bool
             // The Mac shows the plain `errorMessage` here; `DisturbHint` is Emby's only.
             b.push(warn(cx, e));
         }
-        b.push(
-            primary(
-                cx,
-                icons,
-                f,
-                "connect",
-                // First start is `ServerView` ("Verbinden", `RootView.swift:202`); "Server hinzuf\u{00FC}gen" is
-                // `ServerOnboardingView` ("Weiter", `ServerOnboardingView.swift:124`).
-                match (p.mac.add, p.checking) {
-                    (false, true) => swiftly_l10n::tr("Verbinden\u{2026}"),
-                    (false, false) => swiftly_l10n::tr("Verbinden"),
-                    (true, true) => swiftly_l10n::tr("Moment\u{2026}"),
-                    (true, false) => swiftly_l10n::tr("Weiter"),
-                },
-                !empty && !p.checking,
-            )
-            .padding(ins(24.0, 0.0, 0.0, 0.0)),
-        );
+        if let Some(q) = &p.mac.insecure {
+            b.extend(insecure_rows(cx, icons, f, q));
+        } else {
+            b.push(
+                primary(
+                    cx,
+                    icons,
+                    f,
+                    "connect",
+                    // First start is `ServerView` ("Verbinden", `RootView.swift:202`); "Server hinzuf\u{00FC}gen" is
+                    // `ServerOnboardingView` ("Weiter", `ServerOnboardingView.swift:124`).
+                    match (p.mac.add, p.checking) {
+                        (false, true) => swiftly_l10n::tr("Verbinden\u{2026}"),
+                        (false, false) => swiftly_l10n::tr("Verbinden"),
+                        (true, true) => swiftly_l10n::tr("Moment\u{2026}"),
+                        (true, false) => swiftly_l10n::tr("Weiter"),
+                    },
+                    !empty && !p.checking,
+                )
+                .padding(ins(24.0, 0.0, 0.0, 0.0)),
+            );
+        }
         if let Some(n) = found(cx, icons, f, p) {
             b.push(n);
         }
@@ -989,6 +996,43 @@ fn address_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, p: &Parts, emby: bool
         b,
         None,
     )
+}
+
+/// The `InsecureServer` question: the core's texts; the safe answer ("Abbrechen") is the primary button, the risky one
+/// the quiet button below it.
+fn insecure_rows(cx: &Cx, icons: &Icons, f: &Fm, q: &swiftly_vm::InsecurePrompt) -> Vec<Node> {
+    vec![
+        wide(
+            t(
+                cx,
+                &q.question,
+                17.0,
+                600,
+                color::TEXT_PRIMARY,
+                3,
+                swiftly_text::Align::Center,
+            ),
+            Alignment::CENTER,
+        )
+        .padding(ins(24.0, 0.0, 0.0, 0.0)),
+        wide(
+            t(
+                cx,
+                &q.detail,
+                13.0,
+                400,
+                color::TEXT_SECONDARY,
+                5,
+                swiftly_text::Align::Center,
+            ),
+            Alignment::CENTER,
+        )
+        .padding(ins(8.0, 0.0, 0.0, 0.0)),
+        primary(cx, icons, f, "insecure:decline", &q.decline_label, true)
+            .padding(ins(20.0, 0.0, 0.0, 0.0)),
+        outline(cx, icons, f, "insecure:allow", &q.allow_label, "lock-open")
+            .padding(ins(10.0, 0.0, 0.0, 0.0)),
+    ]
 }
 
 /// `DisturbHint`: "Server ist abgetaucht" with the address and a retry.

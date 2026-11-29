@@ -1,5 +1,6 @@
 import Foundation
 import JellyfinKit
+import enum SwiftlyCore.Trouble
 import Observation
 
 /// What is bookmarked, across all libraries.
@@ -63,6 +64,8 @@ final class WatchlistModel {
     /// that may be full. `HomeModel` and `LibraryModel` make the same
     /// distinction.
     private(set) var disrupted = false
+    /// Why it is disrupted (the error page words, icon and buttons).
+    private(set) var trouble = Trouble.unreachable
 
     /// Which account state `items` belongs to (`nil`: nothing loaded yet).
     private var forAccount: Int?
@@ -98,6 +101,7 @@ final class WatchlistModel {
                                            count: reach)
         guard myOwn == run, !Task.isCancelled else { return }
         disrupted = answer == nil
+        trouble = disrupted ? model.lastTrouble : .unreachable
         if let page = answer {
             // The same rule as on the home page; see `ListRules`.
             items = loadedFor == of

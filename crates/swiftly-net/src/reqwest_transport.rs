@@ -31,7 +31,7 @@ use url::Url;
 
 use crate::{
     CertificateReason, ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method,
-    TransportReason, certificate_reason, url_error,
+    TransportReason, certificate_reason, peer_is_not_tls, url_error,
 };
 
 /// Most redirects followed for one request.
@@ -320,7 +320,15 @@ pub fn map_error(e: reqwest::Error) -> ErrorKind {
         };
     }
     if let Some(reason) = tls_reason(&text) {
-        return ErrorKind::Certificate(reason);
+        // A peer that is not speaking TLS is no certificate problem (u7-2d).
+        return if peer_is_not_tls(-1, &text) {
+            ErrorKind::from_tls_failure(-1, &text)
+        } else {
+            ErrorKind::Certificate(reason)
+        };
+    }
+    if peer_is_not_tls(-1, &text) && (e.is_connect() || text.contains("tls")) {
+        return ErrorKind::from_tls_failure(-1, &text);
     }
     if e.is_redirect() {
         return ErrorKind::Network {
@@ -357,10 +365,19 @@ pub fn map_error(e: reqwest::Error) -> ErrorKind {
 /// A TLS verification failure, if the text is one. rustls words these as
 /// `invalid peer certificate: UnknownIssuer` and similar.
 fn tls_reason(text: &str) -> Option<CertificateReason> {
+    // The verifier refused the certificate itself. A reason without a sentence of its own (a self-signed
+    // leaf reads `CaUsedAsEndEntity`, `BadSignature`, `Other(..)`) still is "not trusted": the message has
+    // to name the certificate, not a failed connection (u7-2c).
     if text.contains("invalid peer certificate")
         || text.contains("certificate verif")
         || text.contains("invalid certificate")
-        || text.contains("tls handshake")
+    {
+        return Some(match certificate_reason(-1, text) {
+            Some(CertificateReason::Otherwise) | None => CertificateReason::NotTrusted,
+            Some(named) => named,
+        });
+    }
+    if text.contains("tls handshake")
         || text.contains("received fatal alert")
         || text.contains("peer is incompatible")
     {
@@ -440,5 +457,35 @@ mod tests {
             Some(CertificateReason::OtherAddress)
         );
         assert_eq!(tls_reason("connection refused"), None);
+    }
+
+    /// u7-2c: a certificate the verifier refuses for a reason without a sentence of its own (a
+    /// self-signed leaf reads `CaUsedAsEndEntity`, `BadSignature`, `Other(..)`) is still a certificate
+    /// problem, not "the encrypted connection failed".
+    #[test]
+    fn an_unnamed_certificate_refusal_still_names_the_certificate() {
+        for text in [
+            "invalid peer certificate: other(othererror(causedasendentity))",
+            "invalid peer certificate: badsignature",
+            "invalid peer certificate: badencoding",
+            "invalid peer certificate: unhandledcriticalextension",
+            "error sending request: invalid certificate",
+            "certificate verification failed",
+        ] {
+            assert_eq!(
+                tls_reason(text),
+                Some(CertificateReason::NotTrusted),
+                "{text}"
+            );
+        }
+        // A handshake that fails without a word about the certificate stays the general sentence.
+        assert_eq!(
+            tls_reason("tls handshake eof"),
+            Some(CertificateReason::Otherwise)
+        );
+        assert_eq!(
+            tls_reason("received fatal alert: handshakefailure"),
+            Some(CertificateReason::Otherwise)
+        );
     }
 }

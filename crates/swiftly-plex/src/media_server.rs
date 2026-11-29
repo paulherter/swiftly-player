@@ -39,7 +39,7 @@ use crate::merge;
 use crate::playback::TimelineState;
 use crate::wire::{PlexMetadata, PlexSection};
 
-enum Parent {
+pub(crate) enum Parent {
     Section(PlexSection),
     Collection(String),
     Children(String),
@@ -68,9 +68,6 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         if q.filters.iter().any(|f| f == "IsResumable") {
             query.push(("inProgress".into(), "1".into()));
         }
-        if q.filters.iter().any(|f| f == "IsFavorite") {
-            query.push(("userRating>>".into(), "9".into()));
-        }
         if let Some(watched) = q.is_watched {
             query.push(("unwatched".into(), if watched { "0" } else { "1" }.into()));
         }
@@ -78,6 +75,10 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             query.push(("actor".into(), q.person_ids.join(",")));
         }
 
+        // Merken: the same query (sort, filters, genres, parent), asked of the account's Watchlist.
+        if q.filters.iter().any(|f| f == "IsFavorite") {
+            return self.watchlist_items(q, &query).await;
+        }
         if let Some(parent_id) = &q.parent_id {
             return match self.parent(parent_id, q.recursive).await? {
                 Parent::Section(section) => {
@@ -131,7 +132,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
     /// What an id from the app names. Library numbers and `ratingKey`s are both small numbers,
     /// so a collection page (which never asks recursively) is checked on the server when the
     /// number is also a library's (:470).
-    async fn parent(&self, id: &str, recursive: bool) -> Result<Parent, PlexError> {
+    pub(crate) async fn parent(&self, id: &str, recursive: bool) -> Result<Parent, PlexError> {
         let known = self.sections().await?;
         let section = known.into_iter().find(|s| s.key == id);
         if let Some(section) = &section
@@ -240,17 +241,16 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             .map(|(_, v)| v.as_str());
         let page = merge::page(&runs, skipped, order, start, size);
         // The total stays the server's (paging offsets count its entries); hollow shows only leave the page.
-        Ok(ItemsResponse::new(
-            swiftly_model::switches::without_hollow_series(
-                page.iter().map(|m| self.mapper.item(m)).collect(),
-            ),
-            totals.iter().sum(),
-        ))
+        let mut items = swiftly_model::switches::without_hollow_series(
+            page.iter().map(|m| self.mapper.item(m)).collect(),
+        );
+        self.mark_known_hearts(&mut items);
+        Ok(ItemsResponse::new(items, totals.iter().sum()))
     }
 
     /// The query for one library, or `None` if nothing asked for can be in it (films in a
     /// series library, a genre it does not have) (:542).
-    async fn section_query(
+    pub(crate) async fn section_query(
         &self,
         section: &PlexSection,
         types: &[String],
@@ -303,16 +303,44 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
     /// Titles by id, in batches (the address holds the ids) (:569).
     async fn items_by_id(&self, ids: &[String]) -> Result<ItemsResponse, PlexError> {
         let mut all = Vec::new();
-        for batch in ids.chunks(100) {
-            let answer = self
+        // Single requests after a refused batch: a server that answers the first few all 404 has no such route at
+        // all, so the page stops there instead of asking every id (the titles asked for are left out).
+        const GIVE_UP_AFTER: usize = 3;
+        let (mut singles, mut singles_found) = (0usize, 0usize);
+        'batches: for batch in ids.chunks(100) {
+            let asked = self
                 .listing(
                     &format!("/library/metadata/{}", batch.join(",")),
                     &[],
                     None,
                     None,
                 )
-                .await?;
-            all.extend(self.items_of(&answer));
+                .await;
+            match asked {
+                Ok(answer) => all.extend(self.items_of(&answer)),
+                // A server that refuses the whole batch (one key it no longer has, or no batches at all) must not
+                // take the page down: ask key by key, the titles it does not have are left out.
+                Err(PlexError::Request(ErrorKind::Http { status: 404, .. })) if batch.len() > 1 => {
+                    for id in batch {
+                        if singles_found == 0 && singles >= GIVE_UP_AFTER {
+                            break 'batches;
+                        }
+                        singles += 1;
+                        match self
+                            .listing(&format!("/library/metadata/{id}"), &[], None, None)
+                            .await
+                        {
+                            Ok(answer) => {
+                                singles_found += 1;
+                                all.extend(self.items_of(&answer));
+                            }
+                            Err(PlexError::Request(ErrorKind::Http { status: 404, .. })) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+                Err(e) => return Err(e),
+            }
         }
         let total = all.len() as i64;
         Ok(ItemsResponse::new(all, total))
@@ -365,7 +393,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
         ))
     }
 
-    fn slice(all: &[Item], start: i64, size: i64, types: &[String]) -> ItemsResponse {
+    pub(crate) fn slice(all: &[Item], start: i64, size: i64, types: &[String]) -> ItemsResponse {
         let kept: Vec<&Item> = all
             .iter()
             .filter(|i| {
@@ -533,7 +561,11 @@ impl<T: HttpTransport + 'static> HomePageSource for PlexClient<T> {
         self.continue_watching(limit).await.map_err(kind)
     }
 
-    async fn next_up(&self, limit: i64) -> Result<Vec<Item>, ErrorKind> {
+    async fn next_up_with(
+        &self,
+        limit: i64,
+        _options: &swiftly_library::home::NextUpOptions,
+    ) -> Result<Vec<Item>, ErrorKind> {
         self.on_deck(limit).await.map_err(kind)
     }
 
@@ -765,7 +797,7 @@ impl<T: HttpTransport + 'static> MediaServer for PlexClient<T> {
         Ok(TitleFilter::new(&libraries))
     }
 
-    /// The watchlist: what is rated as a favourite, once per work, paged.
+    /// The Merkliste: the account's Plex Watchlist (not a rating), paged, with the sort asked for.
     async fn remembered_items(
         &self,
         types: &[String],
@@ -894,10 +926,7 @@ impl<T: HttpTransport + 'static> MediaServer for PlexClient<T> {
         series_id: &str,
     ) -> Result<Option<Item>, ErrorKind> {
         let all = self.episodes_of(series_id, None).await.map_err(kind)?;
-        let Some(now) = all.iter().position(|i| i.id == item_id) else {
-            return Ok(None);
-        };
-        Ok(all.get(now + 1).cloned())
+        Ok(swiftly_model::next_episode(&all, item_id).cloned())
     }
 
     async fn state_in_series(&self, series_id: &str) -> Option<Item> {

@@ -434,7 +434,9 @@ mod tests {
                 );
             }
         }
-        let Some(id) = gift_free else { return };
+        let Some(id) = gift_free else {
+            swiftly_test_support::skip!("the gift look list has no free gift to switch to");
+        };
         let arg = legacy_looks_switch(id.clone());
         let begun = parse(&legacy_looks_try_on(
             fresh.clone(),

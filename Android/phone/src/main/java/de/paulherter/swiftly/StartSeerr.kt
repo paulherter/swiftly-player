@@ -168,8 +168,9 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
 
     /** What the page draws now: the answer, or before it the blank reserve of the last start's shape (same size as the real cards). */
     fun block(): SeerrHomeInfo? {
+        if (!app.seerrConnected.value) return null
         info?.let { return it }
-        if (settled || !app.seerrConnected.value) return null
+        if (settled) return null
         return seerrHomePending(remembered())
     }
 
@@ -186,7 +187,11 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
     private val runner = CoalescedLoad(CoroutineScope(SupervisorJob() + Dispatchers.Main)) { read() }
 
     private suspend fun read() {
-        if (!app.seerrConnected.value) return
+        if (!app.seerrConnected.value) {
+            // Disconnected: what was there goes, and a later connection starts as a first read again.
+            info = null; settled = false
+            return
+        }
         val lists = app.seerr.lists()
         if (!settled) {
             withContext(Dispatchers.IO) { lists.beginHome(remembered()) }
@@ -209,8 +214,13 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
         }
-        if (loaded == null || loaded.state == SeerrHomeState.HIDDEN) { info = null; settled = true }
-        else {
+        if (loaded == null) { info = null; settled = true }
+        else if (loaded.state == SeerrHomeState.HIDDEN) {
+            // "Nothing to show" is an answer to remember too: without it the profile stays "first start" and every new flow
+            // held the page again until Seerr answered (`SeerrHomeInfo.pending("")` holds, `pending("-")` does not).
+            app.store.remember(memoryKey(), loaded.memory)
+            info = null; settled = true
+        } else {
             if (loaded.state != SeerrHomeState.PENDING) { app.store.remember(memoryKey(), loaded.memory); settled = true }
             info = loaded
             store(loaded)

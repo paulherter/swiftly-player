@@ -33,7 +33,8 @@ fn movie() {
     let data = item.user_data.as_ref().expect("user data");
     assert_eq!(data.playback_position_ticks, Some(450_110_000));
     assert_eq!(data.played, Some(false));
-    assert_eq!(data.is_favorite, Some(true));
+    // userRating 10 is a star rating, not a Merken: the heart comes from the Watchlist (detail()).
+    assert_eq!(data.is_favorite, None);
     assert!((data.played_percentage.expect("percent") - 50.0).abs() < 0.1);
     let providers = item.provider_ids.as_ref().expect("providers");
     assert_eq!(providers.len(), 3);
@@ -804,24 +805,14 @@ fn list() {
 fn filters() {
     let stub = Stub::always(200, PAGE);
     let c = client(&stub);
-    block_on(c.list(
-        "1",
-        None,
-        Sorting::Name,
-        LibraryFilter::Watchlist,
-        None,
-        0,
-        50,
-    ))
-    .expect("page");
     block_on(c.list("1", None, Sorting::Name, LibraryFilter::Begun, None, 0, 50)).expect("page");
     let queries: Vec<_> = stub
         .requests()
         .iter()
         .map(|r| r.url.query().unwrap_or("").to_string())
         .collect();
-    assert!(queries[0].contains("userRating%3E%3E=9"));
-    assert!(queries[1].contains("inProgress=1"));
+    // The Watchlist filter is answered by plex.tv, see tests/watchlist.rs; it never filters by rating.
+    assert!(queries[0].contains("inProgress=1"));
 }
 
 #[test] // detail, :627
@@ -841,8 +832,6 @@ fn writes() {
     block_on(async {
         c.set_watched_key("7", true).await.expect("ok");
         c.set_watched_key("7", false).await.expect("ok");
-        c.set_favorite("7", true).await.expect("ok");
-        c.set_favorite("7", false).await.expect("ok");
         c.report_timeline("7", TimelineState::Playing, 50_000_000, Some(90_000))
             .await
             .expect("ok");
@@ -851,12 +840,10 @@ fn writes() {
     let line = |i: usize| format!("{} {}", seen[i].method.as_str(), seen[i].url.path());
     assert_eq!(line(0), "PUT /:/scrobble");
     assert_eq!(line(1), "PUT /:/unscrobble");
-    assert!(line(2) == "PUT /:/rate" && seen[2].url.query().unwrap_or("").contains("rating=10"));
-    assert!(seen[3].url.query().unwrap_or("").contains("rating=-1"));
-    assert_eq!(line(4), "POST /:/timeline");
-    assert!(seen[4].url.query().unwrap_or("").contains("time=5000"));
+    assert_eq!(line(2), "POST /:/timeline");
+    assert!(seen[2].url.query().unwrap_or("").contains("time=5000"));
     assert_eq!(
-        header(&seen[4], "X-Plex-Session-Identifier"),
+        header(&seen[2], "X-Plex-Session-Identifier"),
         Some(c.session_id.clone())
     );
 }

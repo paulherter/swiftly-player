@@ -39,7 +39,7 @@ use crate::library_list::{self, LibraryList};
 use crate::load_state::{Load, LoadFailure};
 use crate::parts::Tile;
 use crate::plex::{Plex, build_plex_client, is_plex};
-use crate::tile::{Words, grid_tile, plex_grid_tile};
+use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use swiftly_library::TitleFilter;
 use swiftly_model::ItemsResponse;
 use swiftly_playback::media_server::MediaServer;
@@ -152,6 +152,14 @@ pub enum LibraryIntent {
     LoadFilterOptions,
     /// Fetch the next page now (also the retry after a failure).
     LoadMore,
+    /// The host shows the tiles `first..first + count`: the ones that arrived slim (a letter jump skips the stretch
+    /// before its target) get their full data, so no visible tile stays without a picture. Fetched once per title.
+    Window {
+        /// Position of the first visible tile.
+        first: u32,
+        /// How many tiles are visible.
+        count: u32,
+    },
     /// A tile came into view: one of the last three rows loads more.
     Visible {
         /// The tile's title id.
@@ -215,8 +223,21 @@ struct Section {
     playlists: Vec<Tile>,
 }
 
+/// Of a jump's page, the last titles that are fetched in full (posters, years); the stretch before them is taken
+/// from the slim whole list that the "By name" order already holds.
+const JUMP_DETAIL: usize = PAGES_SIZE * 3;
+
 struct Live<T: HttpTransport> {
+    /// The generation of what is on screen: bumped when the account changes and when the page is pointed at another
+    /// source. Every answer of a fetch carries the generation it was asked in and is dropped when it is not the
+    /// current one (u6a-2: a late answer of "All" landed in the library picked meanwhile).
     switch: u64,
+    /// How many titles a letter jump wants loaded (the position of its target + 1); the next load more is sized to
+    /// reach it in one request, then this is spent.
+    want: usize,
+    /// Titles whose full data a window already asked for (once each, so a title the server has no picture for is not
+    /// asked again and again). Emptied with every new load.
+    windowed: std::collections::HashSet<String>,
     /// The cache scope of the account on screen (`None`: signed out).
     scope: Option<swiftly_cache::Scope>,
     client: Option<Arc<Client<T>>>,
@@ -571,6 +592,8 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
         let first_sorting = state.sorting;
         let live = Live {
             switch: 1,
+            want: 0,
+            windowed: std::collections::HashSet::new(),
             scope: account.as_ref().map(crate::cache::ViewCache::scope),
             client,
             plex,
@@ -639,6 +662,19 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
             let Some(inner) = weak.upgrade() else {
                 return false;
             };
+            if let swiftly_cache::CacheChange::WatchlistChanged(scope) = change {
+                // A page that shows the watchlist (the Merkliste, or the Merkliste filter of a list) loads again now.
+                let (own, shows) = {
+                    let live = inner.live();
+                    (
+                        live.scope.clone(),
+                        inner.is_watchlist() || live.state.filter == LibraryFilter::Watchlist,
+                    )
+                };
+                if shows && own.as_ref() == Some(scope) {
+                    Inner::start_load(&inner);
+                }
+            }
             if let swiftly_cache::CacheChange::ListsStale(scope) = change {
                 let own = inner.live().scope.clone();
                 let now = inner.host.clock.now();
@@ -742,6 +778,8 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
         let inner = &self.inner;
         let fresh = LibraryState::new(inner.spec.remember_name.as_deref(), &*inner.kv);
         let mut live = self.inner.live();
+        live.switch += 1;
+        live.want = 0;
         live.state = fresh;
         live.more_running = false;
         drop(live);
@@ -955,8 +993,25 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
     /// fetched), not from the loaded tiles: those carry no sort name, so their keys differ from the strip's. The
     /// position may lie past the loaded titles (load more, ask again; compare with the grid's tile count). A letter
     /// without titles gives the next one that has some; `None` for a key past the last letter or unknown.
+    ///
+    /// Asking also tells the page where the viewer is heading: the next load more is sized to reach the target in one
+    /// request (a title far down a big list costs one request, not one per page).
     pub fn jump_target(&self, key: &str, index: &AlphabetIndex) -> Option<usize> {
-        index.first_for_key(key)
+        let target = index.first_for_key(key)?;
+        let mut live = self.inner.live();
+        if target >= live.state.items.len() {
+            live.want = live.want.max(target + 1);
+        } else {
+            // The target is loaded: the stretch the jump skipped arrived slim, so its tiles around the target get
+            // their pictures now (u6a-5), the way a host asks for any window it shows.
+            drop(live);
+            Inner::fill_window(
+                &self.inner,
+                target.saturating_sub(JUMP_DETAIL),
+                JUMP_DETAIL * 2,
+            );
+        }
+        Some(target)
     }
 
     /// Makes `held` the strip of the order on screen when it is missing or belongs to another order. A host that keeps
@@ -975,6 +1030,14 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
         self.inner.bell.version()
     }
 
+    /// The host showed `toggle_error` long enough: forget it.
+    pub fn dismiss_toggle_error(&self) {
+        let mut live = self.inner.live();
+        if live.toggle_error.take().is_some() {
+            self.inner.publish(&mut live);
+        }
+    }
+
     /// The grid part.
     pub fn grid(&self) -> Arc<GridPart> {
         Arc::clone(&self.inner.live().grid)
@@ -988,6 +1051,17 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
         } else {
             Inner::load_of(&live)
         }
+    }
+
+    /// Whether the server lists the title as a favourite (the "Merken" state of its menu). The core's own list, so a
+    /// refused change never leaves a shell showing the wrong state.
+    pub fn favourite(&self, id: &str) -> bool {
+        self.inner
+            .live()
+            .state
+            .items
+            .iter()
+            .any(|i| i.id == id && i.user_data.as_ref().and_then(|d| d.is_favorite) == Some(true))
     }
 
     /// The status part.
@@ -1144,11 +1218,15 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
             }
             LibraryIntent::LoadFilterOptions => Inner::load_facets(inner),
             LibraryIntent::LoadMore => Inner::start_more(inner, None),
+            LibraryIntent::Window { first, count } => {
+                Inner::fill_window(inner, first as usize, count as usize);
+            }
             LibraryIntent::Visible { id, columns } => {
                 Inner::start_more(inner, Some((id, i64::from(columns))));
             }
             LibraryIntent::SetWatched { id, on } => Inner::toggle(inner, id, on, false),
             LibraryIntent::SetWatchlist { id, on } => Inner::toggle(inner, id, on, true),
+
             LibraryIntent::AccountSwitched { account } => Inner::switch_account(inner, account),
         }
     }
@@ -1311,10 +1389,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let s = &live.state;
         let backend = live.backend();
         let tiles: Vec<Tile> = backend.as_ref().map_or_else(Vec::new, |backend| {
-            s.items
-                .iter()
-                .map(|i| backend.tile(i, &self.words))
-                .collect()
+            keyed_tiles(
+                s.items
+                    .iter()
+                    .map(|i| backend.tile(i, &self.words))
+                    .collect(),
+            )
         });
         let total = s.total;
         let load = Self::load_of(live);
@@ -1412,11 +1492,59 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return;
         };
         let switch = live.switch;
+        live.want = 0;
+        live.toggle_error = None;
+        live.windowed.clear();
         *live.failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let start = live.state.begin_load(switch, false, Some(&self.source()));
         self.publish(&mut live);
         drop(live);
         self.spawn_drive(Mode::Load, switch, client, start.command);
+    }
+
+    /// Fetches the full data of the slim titles in `first..first + count` (u6a-5) and puts them in place by id.
+    fn fill_window(self: &Arc<Self>, first: usize, count: usize) {
+        let mut live = self.live();
+        let Some(client) = live.backend() else {
+            return;
+        };
+        let end = first.saturating_add(count).min(live.state.items.len());
+        let slim: Vec<Item> = live
+            .state
+            .items
+            .get(first..end)
+            .unwrap_or_default()
+            .iter()
+            .filter(|i| i.image_tags.as_ref().is_none_or(HashMap::is_empty))
+            .filter(|i| !live.windowed.contains(&i.id))
+            .cloned()
+            .collect();
+        if slim.is_empty() {
+            return;
+        }
+        for item in &slim {
+            live.windowed.insert(item.id.clone());
+        }
+        let switch = live.switch;
+        drop(live);
+        let inner = Arc::clone(self);
+        self.host.spawner.spawn(Box::pin(async move {
+            let Ok(full) = client.natural_page(&slim, 0, slim.len()).await else {
+                return;
+            };
+            let mut live = inner.live();
+            if live.switch != switch {
+                return;
+            }
+            let mut by_id: HashMap<String, Item> =
+                full.items.into_iter().map(|i| (i.id.clone(), i)).collect();
+            for item in &mut live.state.items {
+                if let Some(better) = by_id.remove(&item.id) {
+                    *item = better;
+                }
+            }
+            inner.publish(&mut live);
+        }));
     }
 
     fn start_more(self: &Arc<Self>, trigger: Option<(String, i64)>) {
@@ -1430,10 +1558,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
             return;
         }
         let switch = live.switch;
-        let Some(command) = live
-            .state
-            .begin_load_more(switch, &self.source(), PAGES_SIZE)
-        else {
+        let count =
+            swiftly_library::library_state::jump_page_count(live.want, live.state.items.len());
+        let Some(command) = live.state.begin_load_more(switch, &self.source(), count) else {
             return;
         };
         live.more_running = true;
@@ -1487,9 +1614,20 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 }
             }
             let ok = live.toggle_error.is_none();
+            let scope = live.scope.clone();
+            let shows = inner.is_watchlist() || live.state.filter == LibraryFilter::Watchlist;
             inner.publish(&mut live);
             drop(live);
-            if ok {
+            // The server has the new state: every page that shows the watchlist (this one too) loads again, whatever
+            // page the toggle came from. Without a cache to tell them, this page reloads itself.
+            let told = match (&inner.host.cache, scope) {
+                (Some(cache), Some(scope)) if ok && watchlist => {
+                    cache.watchlist_changed(&scope);
+                    true
+                }
+                _ => false,
+            };
+            if ok && !(told && shows) {
                 Inner::start_load(&inner);
             }
         }));
@@ -1633,6 +1771,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     if live.switch != switch {
                         return;
                     }
+                    if page.is_none() && mode == Mode::Load && !live.state.items.is_empty() {
+                        // A refresh that failed keeps the list on screen, and says so (the host shows `toggle_error`).
+                        live.toggle_error = Some(
+                            self.words
+                                .title("Keine Verbindung. Versuch es gleich noch mal."),
+                        );
+                    }
                     if painted && page.is_some() && !changed {
                         // Same answer as the painted copy: nothing to patch, nothing to redraw.
                     } else if live.state.sifts(source) {
@@ -1642,7 +1787,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     } else if mode == Mode::Load {
                         live.state.page_loaded(run, source, page, false);
                     } else {
-                        live.state.more_page_loaded(page, false);
+                        live.state.more_page_arrived(run, page, false);
                     }
                     self.publish(&mut live);
                 }
@@ -1731,9 +1876,23 @@ impl<T: HttpTransport + 'static> Inner<T> {
         }
         if sorting == Sorting::Name && self.collator.is_some() {
             let list = self.natural(client, switch, filter, since == 0).await?;
-            let page = client.natural_page(&list, since, count).await.ok()?;
+            // A jump far down: the stretch before the last few pages comes slim from the held list, only the end
+            // (where the target is) is fetched in full.
+            let end = (since + count).min(list.len());
+            let tail = if count > JUMP_DETAIL {
+                end.saturating_sub(JUMP_DETAIL).max(since)
+            } else {
+                since
+            };
+            let gap: Vec<Item> = list.get(since..tail).unwrap_or_default().to_vec();
+            let page = client
+                .natural_page(&list, tail, count - (tail - since))
+                .await
+                .ok()?;
+            let mut items = gap;
+            items.extend(page.items);
             return Some(Page {
-                items: page.items,
+                items,
                 total: page.total_record_count,
             });
         }

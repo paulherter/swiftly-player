@@ -90,9 +90,33 @@ fn with_hub(l: LoginScreen, hub: &Option<Rc<crate::hub::ImageHub>>) -> LoginScre
     }
 }
 
+/// The greyed "Neu anmelden nötig" rows: a server whose saved accounts could not be read or whose token was refused.
+fn broken_rows(core: &crate::live::Core) -> Vec<(String, String)> {
+    let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+    core.needs_sign_in()
+        .into_iter()
+        .map(|k| {
+            (
+                crate::live_accounts::server_name(k).to_owned(),
+                swiftly_l10n::error_text::needs_sign_in_label(&tr),
+            )
+        })
+        .collect()
+}
+
+/// The core's kind of server for the sign-in screen's kind.
+fn login_kind_to_server(kind: crate::login_mac::Kind) -> swiftly_jellyfin::ServerKind {
+    match kind {
+        crate::login_mac::Kind::Jellyfin => swiftly_jellyfin::ServerKind::Jellyfin,
+        crate::login_mac::Kind::Emby => swiftly_jellyfin::ServerKind::Emby,
+        crate::login_mac::Kind::Plex => swiftly_jellyfin::ServerKind::Plex,
+    }
+}
+
 fn accounts_screen(env: Env, cx: Cx, core: &crate::live::Core) -> LoginScreen {
     let list = core.accounts_list();
     let active = list.iter().position(|e| e.active).unwrap_or(0);
+    let broken = broken_rows(core);
     LoginScreen::with_accounts(
         env,
         cx,
@@ -101,6 +125,7 @@ fn accounts_screen(env: Env, cx: Cx, core: &crate::live::Core) -> LoginScreen {
             .collect(),
         active,
     )
+    .with_unreadable(broken, core.unreadable_notice())
 }
 
 /// How long Start stays loaded and quiet before "Was ist neu" comes (`LookGift.quietAfterHome`).
@@ -152,6 +177,8 @@ pub struct Suite {
     starting: Option<crate::login_screen::Pending<Result<crate::live_play::Prepared, String>>>,
     /// The live read behind an open season sheet.
     season_read: Option<crate::live_downloads::SeasonRead>,
+    /// The server items of the finished files the list lost, on their way to the Downloads page (u2-1b).
+    reclaim_read: Option<std::sync::mpsc::Receiver<Vec<swiftly_downloads::DownloadItem>>>,
     film_read: Option<crate::live_downloads::FilmRead>,
     /// The request behind the last Play, for Retry on the plan-failed screen.
     last_play: Option<crate::live_play::PlayRequest>,
@@ -383,6 +410,7 @@ impl Suite {
             busy_until: 0.0,
             starting: None,
             season_read: None,
+            reclaim_read: None,
             film_read: None,
             last_play: None,
             file_failed: std::collections::HashSet::new(),
@@ -454,8 +482,21 @@ impl Suite {
             );
             let hub = crate::hub::ImageHub::new(Box::new(loader), &self.cx, self.env.scale, device);
             self.hub = Some(Rc::clone(&hub));
+            // Saved accounts that could not be read: said on the sign-in page instead of leaving it bare (u7-1b).
+            // The core's start state decides (u7-5 round 2): nobody usable but servers that need a new sign-in is the
+            // accounts page with the notice and the rows, never the first-run picker.
             self.top = Some(Top::Login(Box::new(
-                LoginScreen::live(self.env, self.cx.clone(), backend).with_images(hub),
+                if matches!(
+                    core.start_state(),
+                    swiftly_accounts::StartState::NeedsSignIn(_)
+                ) {
+                    accounts_screen(self.env, self.cx.clone(), &core).with_images(hub)
+                } else {
+                    let notice = core.unreadable_notice();
+                    LoginScreen::live(self.env, self.cx.clone(), backend)
+                        .with_images(hub)
+                        .with_unreadable(broken_rows(&core), notice)
+                },
             )));
             return;
         };
@@ -496,8 +537,25 @@ impl Suite {
         self.watch.start_watchlist();
         self.home.set_chips(crate::home_data::live_chips(&w));
         self.live = Some(w);
+        // The session check of the start: a refused token ends in the revoked state (u7-5b).
+        if let Some(core) = &self.core {
+            core.check_session();
+        }
         self.seen = [0; 5];
         self.tab = 0;
+        // The kind in use could not be read and another one took over: open the accounts page once with the notice, so
+        // the switch is never silent (u7-1b).
+        static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if let Some(core) = self.core.clone()
+            && core.unreadable_notice().is_some()
+            && !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.top = Some(Top::Login(Box::new(accounts_screen(
+                self.env,
+                self.cx.clone(),
+                &core,
+            ))));
+        }
         self.home_settings = (String::new(), 0.0);
     }
 
@@ -1050,7 +1108,9 @@ impl Suite {
                 spec: swiftly_vm::SeriesSpec::default(),
             }
         })));
+        let _all = crate::stats::span("suite: push_page");
         let (env, cx) = (self.env, self.cx.clone());
+        let t = crate::stats::span("push_page: construct");
         let mut top = if series {
             Top::Series(Box::new(SeriesScreen::overlay(env, cx, Scenario::Ready)))
         } else {
@@ -1064,11 +1124,15 @@ impl Suite {
                 None => Top::Detail(Box::new(DetailScreen::overlay(env, cx, Scenario::Ready))),
             }
         };
+        drop(t);
         {
+            let t = crate::stats::span("push_page: set_env+open");
             let pe = self.page_env();
             on_top!(&mut top, s => s.set_env(pe));
             on_top!(&mut top, s => s.open(now));
+            drop(t);
         }
+        let _t = crate::stats::span("push_page: with_images");
         if let Some(w) = &self.live {
             let hub = Rc::clone(&w.hub);
             top = match top {
@@ -1457,6 +1521,15 @@ impl Suite {
         self.pushes += 1;
     }
 
+    /// The notice line of the sign-in or accounts page in front (tests).
+    #[doc(hidden)]
+    pub fn login_notice(&self) -> Option<String> {
+        match &self.top {
+            Some(Top::Login(l)) => l.error().map(str::to_owned),
+            _ => None,
+        }
+    }
+
     /// Whether the page in front is a settings, downloads or sign-in page (tests).
     pub fn form_open(&self) -> Option<&'static str> {
         match &self.top {
@@ -1535,15 +1608,27 @@ impl Suite {
                     None
                 }
             }),
-            Some(Top::Login(l)) => l.add_server().then(|| {
-                Top::Login(Box::new(match &live {
-                    Some(core) => with_hub(
-                        LoginScreen::live(env, cx, core.sign_in_backend()).into_add(),
-                        &hub,
-                    ),
-                    None => LoginScreen::new(env, cx, Start::AddKind),
-                }))
-            }),
+            Some(Top::Login(l)) => {
+                // A greyed "Neu anmelden nötig" row opens that server's sign-in directly (u7-1b).
+                let again = l.take_sign_in_again();
+                // Also with nobody signed in: the accounts page of "an account needs sign-in" has no live app behind it.
+                let sign_in_core = self.core.clone();
+                (l.add_server() || again.is_some()).then(|| {
+                    Top::Login(Box::new(match &sign_in_core {
+                        Some(core) => {
+                            let mut s =
+                                LoginScreen::live(env, cx, core.sign_in_backend()).into_add();
+                            if let Some(kind) = again {
+                                // The refused account's address is filled in, as the core kept it (u7-5 prefill).
+                                let address = core.sign_in_address(login_kind_to_server(kind));
+                                s.start_kind_at(kind, address.as_deref());
+                            }
+                            with_hub(s, &hub)
+                        }
+                        None => LoginScreen::new(env, cx, Start::AddKind),
+                    }))
+                })
+            }
             _ => None,
         };
         if let Some(t) = next {
@@ -1669,6 +1754,22 @@ impl Suite {
                 }
                 return;
             }
+        }
+        // The server refused the active token (start check or the first 401 on any page): the account is dropped, the
+        // server is listed as "Neu anmelden nötig" and the accounts page opens with the notice (u7-5b).
+        if let Some(core) = self.core.clone()
+            && self.live.is_some()
+            && core.take_revoked()
+        {
+            self.reload_live();
+            if self.live.is_some() {
+                self.top = Some(Top::Login(Box::new(accounts_screen(
+                    self.env,
+                    self.cx.clone(),
+                    &core,
+                ))));
+            }
+            return;
         }
         if let (Some(core), Some(Top::Login(l))) = (self.core.clone(), &mut self.top)
             && self.live.is_some()
@@ -1839,6 +1940,7 @@ impl Suite {
         let (n, last) = match &self.top {
             Some(Top::Detail(d)) => (d.log().len(), d.log().last().cloned()),
             Some(Top::Series(d)) => (d.log().len(), d.log().last().cloned()),
+            Some(Top::Page(d)) => (d.log().len(), d.log().last().cloned()),
             _ => return,
         };
         if self.logged.0 != self.pushes {
@@ -1850,6 +1952,7 @@ impl Suite {
                 let req = match &mut self.top {
                     Some(Top::Detail(d)) => d.take_play(),
                     Some(Top::Series(d)) => d.take_play(),
+                    Some(Top::Page(d)) => d.take_play(),
                     _ => None,
                 };
                 if let (Some(req), Some(w)) = (req, &self.live) {
@@ -3297,8 +3400,13 @@ impl Suite {
         crate::desk::set_settings_front(
             sel == crate::nav_machine::Selected::Settings && self.player.is_none(),
         );
+        let t = crate::stats::span("suite frame: pump_support");
         self.pump_support(now);
+        drop(t);
+        let t = crate::stats::span("suite frame: frame_inner");
         let (mut list, mut more) = self.frame_inner(now);
+        drop(t);
+        let _t = crate::stats::span("suite frame: frame_report");
         more |= self.frame_report(&mut list, now);
         // What a page posted while it ran (a play that cannot start) shows in the strip, on the next frame.
         let posted = crate::desk::take_hints();
@@ -3307,8 +3415,9 @@ impl Suite {
             self.show_hint(text, now);
         }
         // The real app waits for the network: view models and pictures arrive between input events, so it keeps asking.
+        // Not while a title plays: the player says what it needs (a film must not redraw the interface at the video's rate).
         let waiting = (self.live.is_some()
-            && (now < self.busy_until
+            && (self.player.is_none() && now < self.busy_until
                 || self.starting.is_some()
                 || self.season_read.is_some()
                 || self.film_read.is_some()))
@@ -3632,6 +3741,29 @@ impl Suite {
         }
         if !poll.gone {
             self.season_read = Some(read);
+        }
+    }
+
+    /// "Wieder aufnehmen" on the Downloads page: the server items of the offered files come back as finished downloads.
+    fn pump_reclaim_read(&mut self, now: f64) {
+        if let (Some(Top::Downloads(d)), Some(w)) = (&mut self.top, &self.live)
+            && let Some(offers) = d.take_reclaim()
+            && self.reclaim_read.is_none()
+        {
+            self.reclaim_read = crate::live_downloads::reclaim_read(&w.core, &w.account, offers);
+            self.busy_until = self.busy_until.max(now + 2500.0);
+        }
+        let Some(rx) = self.reclaim_read.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(items) => {
+                if let Some(Top::Downloads(d)) = &mut self.top {
+                    d.reclaim(items);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => self.reclaim_read = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
     }
 
@@ -3973,6 +4105,7 @@ impl Suite {
         match &mut self.top {
             Some(Top::Detail(d)) => requests.extend(d.take_requests()),
             Some(Top::Series(s)) => requests.extend(s.take_requests()),
+            Some(Top::Page(p)) => requests.extend(p.take_requests()),
             _ => {}
         }
         requests.extend(self.search.take_requests());
@@ -4026,6 +4159,7 @@ impl Suite {
         self.pump_hub(now);
         self.poll_link(now);
         self.pump_season_read(now);
+        self.pump_reclaim_read(now);
         self.pump_film_read(now);
         if self.starting.is_none()
             && let (Some(Top::Downloads(d)), Some(w)) = (&mut self.top, &self.live)
@@ -4304,7 +4438,9 @@ impl Suite {
 
     fn frame_pages(&mut self, now: f64) -> (DrawList, bool) {
         self.clock = now;
+        let t = crate::stats::span("pages: poll_start");
         self.poll_start(now);
+        drop(t);
         if let Some(p) = &mut self.player {
             let mut r = p.frame(now);
             // The arriving card lies over the player until its first picture is up, then it zooms into it.
@@ -4319,11 +4455,14 @@ impl Suite {
             self.after_player();
             return r;
         }
+        let t = crate::stats::span("pages: sync_* + hover");
         self.sync_mine(now);
         self.sync_home_settings(now);
         self.refresh_home_if_stale();
         self.sync_seerr_home();
         self.refresh_hover(now);
+        drop(t);
+        let _t = crate::stats::span("pages: sections pump + top frame");
         // The sections behind the one in front read their libraries too, so none opens on skeleton tiles.
         for (i, screen) in [
             (1, &mut self.movies),
@@ -4600,12 +4739,34 @@ impl Suite {
         }
     }
 
+    /// The next moment (ms, app clock) the visible page changes without an event or an animation: a blinking caret.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        let sheets = [
+            self.report.next_wake(now),
+            (self.player.is_none())
+                .then(|| self.together_ui.next_wake(now))
+                .flatten(),
+        ];
+        let page = if self.player.is_some() {
+            None
+        } else if let Some(Top::Page(p)) = &self.top {
+            p.next_wake(now)
+        } else if self.top.is_none() && self.tab == 3 {
+            self.search.next_wake(now)
+        } else {
+            None
+        };
+        sheets.into_iter().chain([page]).flatten().reduce(f64::min)
+    }
+
     /// Whether a frame is wanted without a new event.
     pub fn wants_frame(&self) -> bool {
         if self.stage.is_some()
             || self.looks_at.is_some()
             || self.looks_open()
-            || self.live.is_some() && (self.clock < self.busy_until || self.starting.is_some())
+            || self.live.is_some()
+                && (self.player.is_none() && self.clock < self.busy_until
+                    || self.starting.is_some())
             || matches!(&self.top, Some(Top::Login(l)) if l.pending())
         {
             return true;

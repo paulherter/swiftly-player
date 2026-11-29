@@ -21,7 +21,6 @@ translated; the German wording is currently the key of the string catalogue
 | `Sources/Shared` | SwiftUI code shared by iOS, iPadOS, tvOS and macOS. |
 | `Sources/iOS`, `tvOS`, `macOS`, `TopShelf` | Views and entry points per platform. |
 | `Android/` | Kotlin app (`phone`, which also contains the Android TV screens, and `shared`) plus the bindings to the Rust core (`rustcore`). |
-| `Linux/`, `Windows/` | Install scripts and packaging, and the earlier desktop app in Swift and GTK 4 (being retired). |
 | `Werkzeuge/` | Build, check and release scripts. |
 
 **One rule above all:** logic is shared, screens are per platform. If the same

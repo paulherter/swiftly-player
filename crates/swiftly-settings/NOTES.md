@@ -16,7 +16,6 @@ subset at 19 and the per-server subset at 3). Key families (not in `ALL`): `sort
 - `support.key`, `support.keyChecked`, `support.plan`, `support.appIcon`: read as strings; the stored type of
   `keyChecked` (date? flag?) is not documented.
 - `nachmeldungen`, `letzterServer`: Data, semantics not documented.
-- `restzeitAlsEnde`: synced by name but no Swift reader exists (the views use `endzeitImPlayer`, device-only).
   Kept as `Option<bool>`; probably a stale name.
 - `einstellungenSyncZeit` / `einstellungenSyncServer`: doc says "timestamp"; the Swift code stores
   milliseconds since 1970 as `Double` (`SettingsSyncRun.swift:105,215`).

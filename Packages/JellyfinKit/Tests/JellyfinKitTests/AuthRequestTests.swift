@@ -300,66 +300,6 @@ struct SourcesSelectionTests {
 @Suite("Serveradresse")
 struct ServerAddressTests {
 
-    /// Most self-hosted Jellyfin servers run in the home network without
-    /// a certificate. Typing the address without a scheme used to give
-    /// `https://` and an error whose cause was impossible to guess.
-    @Test("IP-Adressen bekommen http, nicht https")
-    func ipGetsHTTP() throws {
-        let url = try #require(AppModelURLNormalizer.normalize("192.168.1.5:8096"))
-        #expect(url.scheme == "http")
-        #expect(url.host() == "192.168.1.5")
-        #expect(url.port == 8096)
-    }
-
-    @Test("Namen im Heimnetz bekommen http")
-    func localGetsHTTP() throws {
-        let url = try #require(AppModelURLNormalizer.normalize("kiste.local:8096"))
-        #expect(url.scheme == "http")
-    }
-
-    @Test("Oeffentliche Namen bekommen https")
-    func publicGetsHTTPS() throws {
-        let url = try #require(AppModelURLNormalizer.normalize("jellyfin.example.com"))
-        #expect(url.scheme == "https")
-    }
-
-    @Test("Ein angegebenes Schema wird nicht angetastet")
-    func schemaStays() throws {
-        #expect(AppModelURLNormalizer.normalize("http://tv.example.de")?.scheme == "http")
-        #expect(AppModelURLNormalizer.normalize("https://192.168.1.5")?.scheme == "https")
-    }
-
-    @Test("Ausweichadresse fuer den zweiten Versuch")
-    func alternate() throws {
-        let url = try #require(AppModelURLNormalizer.normalize("tv.example.de"))
-        #expect(AppModelURLNormalizer.reversed(url)?.scheme == "http")
-        // Whoever is already on http needs no fallback address.
-        let localOnly = try #require(AppModelURLNormalizer.normalize("192.168.1.5"))
-        #expect(AppModelURLNormalizer.reversed(localOnly) == nil)
-    }
-
-    /// **Tailscale assigns addresses from 100.64.0.0/10, the CGNAT range.**
-    ///
-    /// A user reached their Jellyfin at `100.110.192.87:8096` and could not
-    /// get through. The normalizer was not at fault: every IP literal counts
-    /// as home network, so `http://` is prepended, and that is correct.
-    /// ATS blocked it: `NSAllowsLocalNetworking` covers RFC1918, `.local`
-    /// and `localhost`, but **not** CGNAT, and its mere presence
-    /// switched off `NSAllowsArbitraryLoads`. The test pins down the half
-    /// that can be checked here; the other half lives in Info.plist.
-    @Test("IPv6-Adressen gelten als Heimnetz und bekommen Klammern")
-    func ipv6() throws {
-        #expect(AppModelURLNormalizer.isHomeNetwork("[fd00::5]:8096"))
-        #expect(AppModelURLNormalizer.isHomeNetwork("fd00::5"))
-        #expect(AppModelURLNormalizer.isHomeNetwork("fe80::1%en0"))
-        #expect(!AppModelURLNormalizer.isHomeNetwork("jellyfin.example.com:8096"))
-        let bare = try #require(AppModelURLNormalizer.normalize("fd00::5"))
-        #expect(bare.scheme == "http")
-        let withPort = try #require(AppModelURLNormalizer.normalize("[fd00::5]:8096"))
-        #expect(withPort.scheme == "http")
-        #expect(withPort.port == 8096)
-    }
-
     @Test("Ein Anfuehrungszeichen im Geraetenamen bricht den Kopf nicht auf")
     func headerValueMasked() {
         #expect(JellyfinClient.headerValue(#"Pauls "Kiste""#) == "Pauls 'Kiste'")
@@ -367,12 +307,6 @@ struct ServerAddressTests {
         #expect(JellyfinClient.headerValue("Wohnzimmer-TV") == "Wohnzimmer-TV")
     }
 
-    @Test func tailscaleAddressGoesOverHTTP() throws {
-        #expect(AppModelURLNormalizer.isHomeNetwork("100.110.192.87"))
-        let url = try #require(AppModelURLNormalizer.normalize("100.110.192.87:8096"))
-        #expect(url.scheme == "http")
-        #expect(url.port == 8096)
-    }
 }
 
 // MARK: - Tracks and languages

@@ -122,7 +122,7 @@ import Testing
         #expect(model.hero.ageRating == item.ageRating)
         #expect(model.hero.communityRating == item.communityRating)
         // Proof row: stars written like `ProofRow` writes them
-        #expect(model.actions.proof.rating == item.communityRating.map(comma))
+        #expect(model.actions.proof.rating == item.communityRating.map { comma($0, language: Self.language) })
         #expect(model.actions.proof.ageRating == item.ageRating.map { $0.allSatisfy(\.isNumber) ? appText("ab ", $0) : $0 })
         // Button
         #expect(model.actions.play.label == oldLabel(item))

@@ -13,6 +13,9 @@ default = ["reqwest"]
 # Without it only the trait, the types and `MockTransport` are built, so another
 # transport (platform HTTP stack) can be swapped in.
 reqwest = ["dep:reqwest", "dep:tokio"]
+# Test builds only (the Android core is always a release build, so debug_assertions is off there): honours
+# `SWIFTLY_TEST_PUBLIC_HOSTS` in `host_kind`. Never part of a shipped build; `tests/test_hook_release_guard.rs` proves it.
+test-hooks = []
 
 [dependencies]
 url = "2"

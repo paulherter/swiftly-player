@@ -26,6 +26,7 @@ public final class UserDefaultsKeyValueStore: KeyValueStore {
         case text(String)
         case data(String)
         case file(URL)
+        case raw(URL)
         /// A `[String: String]` dictionary in `UserDefaults`; the core's value is its JSON object.
         case map(String)
         /// A typed value the app always kept under this plain `UserDefaults` key (support and look records);
@@ -70,6 +71,7 @@ public final class UserDefaultsKeyValueStore: KeyValueStore {
         if key == "pending.reports" { return .data("nachmeldungen") }
         if key == "trackmemory.utJeTitel" { return .map("utJeTitel") }
         if key == "trackmemory.tonJeTitel" { return .map("tonJeTitel") }
+        if key == "downloads.list.defekt" { return .raw(downloadsFolder.appendingPathComponent("liste.defekt.json")) }
         if key == "downloads.list" { return .file(downloadsFolder.appendingPathComponent("liste.json")) }
         return .data(prefix + key)
     }
@@ -91,6 +93,7 @@ public final class UserDefaultsKeyValueStore: KeyValueStore {
         case .text(let name): return defaults.string(forKey: name).map { Data($0.utf8) }
         case .data(let name): return defaults.data(forKey: name)
         case .file(let url): return Self.readList(url)
+        case .raw(let url): return try? Data(contentsOf: url)
         case .map(let name):
             guard let all = defaults.dictionary(forKey: name) as? [String: String] else { return nil }
             return try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys])
@@ -154,6 +157,8 @@ public final class UserDefaultsKeyValueStore: KeyValueStore {
                 else { defaults.removeObject(forKey: name) }
             case .data(let name):
                 if let value { defaults.set(value, forKey: name) } else { defaults.removeObject(forKey: name) }
+            case .raw(let url):
+                if let value { Self.writeList(value, to: url) } else { try? FileManager.default.removeItem(at: url) }
             case .file(let url):
                 if let value { Self.writeList(value, to: url) } else { try? FileManager.default.removeItem(at: url) }
             case .legacy(let name):
@@ -207,6 +212,10 @@ public final class KeychainSecretStore: SecretStore {
     private let accessGroup: String?
     private let dataProtection: Bool
     private let gate: SecretGate
+    /// Names whose entry exists but could not be read (device locked, Keychain error): not "absent", so `remove` keeps
+    /// them. Otherwise the core would see no accounts and the next save would delete the only copy (u7-1).
+    private let unreadableLock = NSLock()
+    private nonisolated(unsafe) var unreadable: Set<String> = []
 
     /// - Parameter dataProtection: Mac only; `false` skips the data-protection keychain and the migration
     ///   (an unsigned test host has no entitlement for it).
@@ -232,33 +241,59 @@ public final class KeychainSecretStore: SecretStore {
         return query
     }
 
-    public func get(name: String) -> String? {
-        if let data = read(name) { return String(data: data, encoding: .utf8) }
+    /// `nil` only when there is no entry. A Keychain that fails (locked, interaction not allowed ...) throws
+    /// `SecretError.Unreadable`, so the core never takes "could not read" for "no accounts" and deletes them.
+    public func get(name: String) throws -> String? {
+        if let data = try read(name) { return try text(data, name) }
         #if os(macOS)
         // One-time migration; the old entry stays, so an older version keeps its login.
-        guard dataProtection, let old = read(name, oldCache: true) else { return nil }
+        guard dataProtection, let old = try? read(name, oldCache: true) else { return nil }
         _ = save(old, name)
-        return String(data: old, encoding: .utf8)
+        return try text(old, name)
         #else
         return nil
         #endif
     }
 
-    public func set(name: String, value: String) { _ = save(Data(value.utf8), name) }
+    /// An item whose bytes are no UTF-8 text is a damaged item, not an absent one: it counts as unreadable (so `remove`
+    /// keeps it) and throws, instead of answering `nil` ("no accounts") and letting the next save delete it (u7-1).
+    private func text(_ data: Data, _ name: String) throws -> String {
+        if let value = String(data: data, encoding: .utf8) { return value }
+        unreadableLock.lock()
+        unreadable.insert(name)
+        unreadableLock.unlock()
+        throw SecretError.Unreadable(detail: "Keychain item is not text")
+    }
+
+    public func set(name: String, value: String) throws {
+        let status = save(Data(value.utf8), name)
+        guard status == errSecSuccess else { throw SecretError.Unwritable(detail: "Keychain status \(status)") }
+    }
 
     public func remove(name: String) {
+        unreadableLock.lock()
+        let keep = unreadable.contains(name)
+        unreadableLock.unlock()
+        if keep { return }
         gate.delete(query(name) as CFDictionary)
         #if os(macOS)
         if dataProtection { gate.delete(query(name, oldCache: true) as CFDictionary) }
         #endif
     }
 
-    private func read(_ name: String, oldCache: Bool = false) -> Data? {
+    private func read(_ name: String, oldCache: Bool = false) throws -> Data? {
         var request = query(name, oldCache: oldCache)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var found: CFTypeRef?
-        guard gate.copyMatching(request as CFDictionary, &found) == errSecSuccess else { return nil }
+        let status = gate.copyMatching(request as CFDictionary, &found)
+        if !oldCache {
+            unreadableLock.lock()
+            if status == errSecSuccess || status == errSecItemNotFound { unreadable.remove(name) } else { unreadable.insert(name) }
+            unreadableLock.unlock()
+        }
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw SecretError.Unreadable(detail: "Keychain status \(status)") }
         return found as? Data
     }
 

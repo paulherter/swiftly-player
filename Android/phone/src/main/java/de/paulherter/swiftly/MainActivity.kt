@@ -24,6 +24,10 @@ sealed interface Phase {
     data object Server : Phase
     data class Login(val serverName: String, val version: String) : Phase
     data object Start : Phase
+    /** The core's start state "an account needs sign-in": the accounts page with the notice and the rows (u7-5). */
+    data object SignInAgain : Phase
+    /** The row of `kind` was tapped: that server's sign-in. */
+    data class SignInKind(val kind: ServerKind, val address: String? = null, val user: String? = null) : Phase
 }
 
 /**
@@ -67,6 +71,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Debug builds only (u7-9): hosts the core treats as public although they are local, e.g. the fixture as `10.0.2.2`
+        // (`am start -n de.paulherter.swiftly/.MainActivity --es testPublicHosts 10.0.2.2`, component as in AndroidManifest.xml). The core honours it only when built with `test-hooks`; a release build ignores it.
+        // Debug only (a live-profile core reads it; a release core ignores the variable): plex.tv's hosts answered by the fixture at this address.
+        if (BuildConfig.DEBUG) intent?.getStringExtra("testPlexFixture")?.let { runCatching { android.system.Os.setenv("SWIFTLY_PLEX_FIXTURE", it, true) } }
+        if (BuildConfig.DEBUG) intent?.getStringExtra("testPublicHosts")?.let { runCatching { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) } }
         // Beta redirect build: only the notice, before anything else (back closes the app).
         if (BuildConfig.BETA_REDIRECT) {
             enableEdgeToEdge(
@@ -110,7 +119,7 @@ class MainActivity : ComponentActivity() {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         setInterContent {
-            var phase by remember { mutableStateOf<Phase>(if (app.sessionAgainFromSet()) Phase.Start else Phase.Server) }
+            var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { StartPhase.Main -> Phase.Start; StartPhase.SignInAgain -> Phase.SignInAgain; StartPhase.FirstRun -> Phase.Server }) }
             // Only after the player, with a short delay, as in `RootView`: the prompt comes when someone
             // has just finished watching, not in the middle of playback.
             androidx.compose.runtime.LaunchedEffect(app.ratingDue.value, app.play.value == null) {
@@ -190,10 +199,23 @@ class MainActivity : ComponentActivity() {
                 while (app.accountId().isEmpty()) kotlinx.coroutines.delay(500)
                 kotlinx.coroutines.delay(3000)
                 DebugPlay.read(intent)
-                app.play.value = PlayRequest(id, DebugPlay.since)
+                app.play.value = PlayRequest(id, DebugPlay.since, DebugPlay.source.orEmpty())
             }
             // Signed out: back to server selection.
-            androidx.compose.runtime.LaunchedEffect(app.signedOut.intValue) { if (app.signedOut.intValue > 0) phase = Phase.Server }
+            androidx.compose.runtime.LaunchedEffect(app.signedOut.intValue) {
+                if (app.signedOut.intValue > 0) {
+                    val again = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.rk.startNeedsSignIn() } }.getOrDefault(false)
+                    app.signedOutAgain(again)
+                    phase = if (again) Phase.SignInAgain else Phase.Server
+                }
+            }
+            // After "sign in again": the new account makes the app start.
+            (phase as? Phase.SignInKind)?.let {
+                androidx.compose.runtime.LaunchedEffect(it) {
+                    while (app.accountId().isEmpty()) kotlinx.coroutines.delay(500)
+                    phase = Phase.Start
+                }
+            }
             // The screen as a recorded layer: the account switch takes its freeze frame from it
             // (`AccountSwitchTransition`) without a second draw pass.
             val screen = androidx.compose.ui.graphics.rememberGraphicsLayer()
@@ -208,6 +230,8 @@ class MainActivity : ComponentActivity() {
                         finished = { phase = Phase.Start })
                     is Phase.Login -> LoginPage(app, p.serverName, p.version,
                         otherServer = { phase = Phase.Server }) { phase = Phase.Start }
+                    Phase.SignInAgain -> SignInAgainStart(app) { kind, address, user -> phase = Phase.SignInKind(kind, address, user) }
+                    is Phase.SignInKind -> AddServerFlow(app, p.kind, p.address, presetUser = p.user, back = { phase = Phase.SignInAgain })
                     // Fresh after an account switch: stack, sections and pages belong to the previous account.
                     Phase.Start -> androidx.compose.runtime.key(app.accountSwitch.intValue) { MainScreen(app) }
                 }

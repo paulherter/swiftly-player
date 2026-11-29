@@ -154,16 +154,14 @@ fun WatchlistPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ()
                 if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }) {
                     Box(Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = Motion.reveal())) { TilePlaceholder() }
                 }
-                items(state.items, key = { it.id }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
+                items(state.items, key = { it.rowKey }) { k -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) } }
                 if (state.items.isNotEmpty() && state.stillMorePresent) items(count, key = { "nachschub$it" }) { TilePlaceholder() }
             }
             // **Failed and empty are two states.** Mirrors `WatchlistView`.
             if (AccountSwitchTransition.waits) {
                 // On account switch neither failure nor empty state.
             } else if (state.disrupted && state.items.isEmpty() && !state.loads) {
-                EmptyState(Glyph.WlanDisruption, translated("Server ist abgetaucht"),
-                    translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()),
-                    primaryButton = translated("Erneut versuchen") to { section.launch { state.load(app.rk) } })
+                PageDisruption(app, retry = { section.launch { state.load(app.rk) } })
             } else if (state.items.isEmpty() && !state.loads) {
                 EmptyState(Glyph.Bookmark, translated("Noch nichts gemerkt"),
                     translated("Tippe irgendwo auf das Lesezeichen. Dein Zukunfts-Ich freut sich."))

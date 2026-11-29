@@ -28,7 +28,7 @@ use swiftly_playback::engine::{
     EngineEvent, EngineLoad, EngineState, PipCmd, PlaybackEngine, Rect, SubtitleRoute,
 };
 use swiftly_playback::offering_layer::{OfferingLayer, OfferingPresentation, Opening};
-use swiftly_playback::player_state::{Command, EngineRequest, Intent, PlayerState};
+use swiftly_playback::player_state::{Command, EngineRequest, HoldBoost, Intent, PlayerState};
 use swiftly_playback::sections::{ButtonOffering, SectionLogic, Segment};
 use swiftly_playback::track_label::{self, LabelText};
 use swiftly_playback::track_mapping::TrackImprint;
@@ -40,12 +40,13 @@ use swiftly_rules::delay::Delay;
 use swiftly_rules::episodes_end;
 use swiftly_rules::playback_tick::{self as tick, Reading, Snapshot};
 
+use crate::autoplay_chain::{AutoplayChain, AutoplayEvent};
 use crate::bell::{Bell, Changed};
 use crate::next_card::{NextCard, NextCardEvent};
 use crate::player_controls::{ChainEvent, Controls, ControlsEvent, SeekChain, Side};
 use crate::player_extra::{
     AfterPlay, Failure, HINT_SECONDS, Nudge, ORIGINAL_QUALITY_HINT, Quality, RELOAD_FAILED_HINT,
-    SWITCH_FAILED_HINT, TrackMemoryStore,
+    STILL_WATCHING_HINT, SWITCH_FAILED_HINT, TrackMemoryStore, counts_as_ready,
 };
 use crate::player_menu::{self, PlayerMenu};
 use crate::player_more::{PlayerExtra, SMALL_WINDOW_TEXT, StreamReading};
@@ -182,6 +183,11 @@ pub enum PlayerIntent {
     SubtitleDelay(Delay),
     /// Audio delay.
     AudioDelay(Delay),
+    /// A subtitle delay the shell carries over from the previous episode: applied like [`Self::SubtitleDelay`],
+    /// but nobody pressed anything, so the chain of automatic episodes is left alone.
+    CarriedSubtitleDelay(Delay),
+    /// An audio delay carried over from the previous episode (see [`Self::CarriedSubtitleDelay`]).
+    CarriedAudioDelay(Delay),
     /// One press of a subtitle offset button: add this many milliseconds to the current offset
     /// (`PlayerMenu::offset_steps`); the core clamps and remembers it for the title.
     SubtitleOffsetStep(i32),
@@ -189,6 +195,11 @@ pub enum PlayerIntent {
     SubtitleOffsetReset,
     /// Playback speed.
     Tempo(f32),
+    /// The hold on the picture starts (`true`) or ends (`false`): the engine runs at 2x while it lasts and goes back
+    /// to the chosen speed on the release. The chosen speed (menu mark, memory) is never touched. A start does
+    /// nothing while a panel or the small window is up, when nothing plays, or at 2x already; a pause, a panel, a
+    /// new title, the app leaving the foreground and the small window end a running hold by themselves.
+    Hold(bool),
     /// Volume 0...100. A value above zero ends a mute.
     Volume(i32),
     /// The speaker button / the M key: mute, or back to the level before.
@@ -337,8 +348,10 @@ pub struct TransportPart {
     pub duration: f64,
     /// A spinner is up: no picture yet, or the engine is seeking.
     pub buffering: bool,
-    /// Playback speed.
+    /// Playback speed (the chosen one; a hold on the picture does not change it).
     pub tempo: f32,
+    /// A hold on the picture runs the engine at 2x right now: the screen shows its small "2×" label.
+    pub holding: bool,
     /// The first picture is there (the loading screen may go).
     pub picture_shown: bool,
     /// Name of the chapter at the position.
@@ -398,6 +411,8 @@ pub struct ControlsPart {
     pub preview: Option<Tile>,
     /// Sleep timer minutes, if set.
     pub sleep_minutes: Option<u32>,
+    /// The sleep deadline as a fixed point in time (unix ms), `None` when off. Shells only subtract the clock.
+    pub sleep_deadline_ms: Option<i64>,
     /// Button seconds back / forward.
     pub jump_seconds: (i64, i64),
     /// The quality choice, `None` when not offered (download, no conversion, in a group).
@@ -541,8 +556,17 @@ struct Live {
     chain: SeekChain,
     controls_state: Controls,
     sleep: Option<(u32, f64)>,
+    /// The same deadline as a fixed point in time (unix ms), set with `sleep`: shells show `deadline - now` against
+    /// it. Only meaningful while `sleep` is set.
+    sleep_wall: Option<i64>,
     /// The timer was set to the end of the episode (`sleep` then holds the minutes left at that moment).
     sleep_end: bool,
+    /// This title already counted as watched to the end (it counts once, whatever ends it: the switch, the close).
+    finished_counted: bool,
+    /// Automatic episode switches since someone last touched the player (the "still watching" limit).
+    autoplay: AutoplayChain,
+    /// The "still watching" line was said for this title (the held chain asks every tick, the line comes once).
+    held_said: bool,
     watchdog: Option<(u32, f64)>,
     paused_since: Option<f64>,
     reported_paused: bool,
@@ -825,6 +849,31 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             now,
             may_hide: false,
         })
+    }
+
+    /// The chain of automatic episodes as one number ([`AutoplayChain::run`]), for a host that builds a new
+    /// player per episode and hands it to the next with [`Self::set_autoplay_run`].
+    pub fn autoplay_run(&self) -> u8 {
+        self.lock().autoplay.run()
+    }
+
+    /// Takes over the chain of the player this one replaces.
+    pub fn set_autoplay_run(&self, run: u8) {
+        self.lock().autoplay = AutoplayChain::from_run(run);
+    }
+
+    /// The app lost the screen (the TV went to sleep, the app went inactive): no episode starts by itself until
+    /// someone is there again.
+    pub fn screen_lost(&self) {
+        let mut l = self.lock();
+        l.autoplay = l.autoplay.reduce(AutoplayEvent::ScreenLost);
+    }
+
+    /// Someone is there (a touch or press the core does not see as an intent): the chain starts again.
+    pub fn present(&self) {
+        let mut l = self.lock();
+        l.autoplay = l.autoplay.reduce(AutoplayEvent::Input);
+        l.held_said = false;
     }
 
     /// The seek chain (none, taps adding up, finger on the bar) at `now`; `controls().jump_display`
@@ -1139,8 +1188,19 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         let (old_id, old_series) = (l.spec.item_id.clone(), l.spec.series_id.clone());
         let (sub_delay, audio_delay) = (l.sub_delay, l.audio_delay);
         let volume = l.extra.volume;
-        let old_tempo = l.state.tempo();
+        // The sleep timer is the user's, not the title's: it outlives the switch to the next episode, a reload and a
+        // failed switch. "End of the episode" belongs to the old episode and only survives a reload of the same one.
+        let sleep = l.sleep;
+        let sleep_wall = l.sleep_wall;
+        let sleep_end = l.sleep_end;
+        let finished_counted = l.finished_counted;
+        let autoplay = l.autoplay;
+        let (old_tempo, old_rate) = (l.state.tempo(), l.state.engine_rate());
         *l = Live::new(spec, prefs, now);
+        l.sleep = sleep;
+        l.sleep_wall = sleep_wall;
+        l.sleep_end = sleep_end;
+        l.autoplay = autoplay;
         l.extra.volume = volume;
         l.memory = memory;
         l.after = after;
@@ -1164,6 +1224,13 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             l.sub_delay = d;
         }
         l.quality_switched = switched;
+        l.finished_counted = finished_counted && l.spec.item_id == old_id;
+        if l.spec.item_id != old_id {
+            l.sleep_end = false;
+            if l.sleep.is_some() && sleep_end {
+                l.sleep = None;
+            }
+        }
         Self::original_quality_hint(l, now);
         l.group = group;
         l.controls = controls.0;
@@ -1183,16 +1250,24 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         self.run(l, cmds, now);
         // The speed is not remembered per title: a new title plays at normal speed, and the engine
         // (which keeps its rate across files) is told so once, for every platform.
-        if (old_tempo - 1.0).abs() > f32::EPSILON {
+        // A hold that was running (2x on the engine) ends with the old title the same way.
+        if (old_tempo - 1.0).abs() > f32::EPSILON || (old_rate - 1.0).abs() > f32::EPSILON {
             self.engine.set_rate(1.0);
         }
-        if l.sub_delay != Delay::from_milliseconds(0) {
+        // The engine keeps its offsets across files: a title that starts at 0 after one with an offset says so once
+        // (the fresh model sees "no change" for 0, so the engine is told directly), for every platform.
+        let zero = Delay::from_milliseconds(0);
+        if l.sub_delay != zero {
             let cmds = l.state.intent(Intent::SetSubtitleDelay(l.sub_delay));
             self.run(l, cmds, now);
+        } else if sub_delay != zero {
+            self.engine.set_subtitle_delay(0);
         }
-        if l.audio_delay != Delay::from_milliseconds(0) {
+        if l.audio_delay != zero {
             let cmds = l.state.intent(Intent::SetAudioDelay(l.audio_delay));
             self.run(l, cmds, now);
+        } else if audio_delay != zero {
+            self.engine.set_audio_delay(0);
         }
     }
 
@@ -1430,11 +1505,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         let expired = self.offering_catch_up(l, FULL_TICK);
         // Auto-skip: the offer was shown and its countdown ran out; now do what a press does.
         if l.layer.take_auto_skip() {
-            self.press_offering(l, now);
+            self.press_offering(l, true, now);
             return;
         }
-        if expired && l.spec.next.is_some() {
-            self.start_episode(l, card_before, now);
+        if expired && l.spec.next.is_some() && self.start_episode(l, card_before, true, now) {
             return;
         }
         // Prepare the next episode while this one plays (not in a group).
@@ -1463,8 +1537,8 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 now - l.opened,
                 l.layer.card_counts(),
             )
+            && self.start_episode(l, false, true, now)
         {
-            self.start_episode(l, false, now);
             return;
         }
         // Sleep timer.
@@ -1472,7 +1546,8 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             && now >= at
         {
             l.sleep = None;
-            l.sleep_end = false;
+            // `sleep_end` stays: the deadline can pass before the engine reports the end (or after), and the episode the
+            // user wants to end on must not hand over either way. A new title or a new timer choice clears it.
             let cmds = l.state.intent(Intent::Pause);
             self.run(l, cmds, now);
             l.controls = true;
@@ -1549,7 +1624,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             .tick(offering, card_due, running, elapsed, countdown, at_end)
     }
 
-    fn press_offering(&self, l: &mut Live, now: f64) {
+    fn press_offering(&self, l: &mut Live, automatic: bool, now: f64) {
         l.layer.pressed();
         match Self::offering(l) {
             ButtonOffering::Nobody => {}
@@ -1560,21 +1635,49 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             }
             ButtonOffering::NextEpisode => {
                 if l.spec.next.is_some() {
-                    self.start_episode(l, false, now);
+                    self.start_episode(l, false, automatic, now);
                 }
             }
         }
     }
 
-    fn start_episode(&self, l: &mut Live, from_card: bool, now: f64) {
+    /// Nobody touched the player for [`crate::autoplay_chain::LIMIT`] episodes (or the screen was lost): the
+    /// episode stays where it is, paused, with the controls and the question, until someone presses.
+    fn hold_chain(&self, l: &mut Live, now: f64) {
+        if l.state.is_playing() {
+            let cmds = l.state.intent(Intent::Pause);
+            self.run(l, cmds, now);
+        }
+        if !l.held_said {
+            l.held_said = true;
+            l.controls = true;
+            l.controls_state = l.controls_state.reduce(ControlsEvent::Show { now });
+            l.say(STILL_WATCHING_HINT, now);
+        }
+    }
+
+    /// Starts the switch to the next episode; whether it began.
+    fn start_episode(&self, l: &mut Live, from_card: bool, automatic: bool, now: f64) -> bool {
         let Some(next) = l.spec.next.clone() else {
-            return;
+            return false;
         };
         // After a failed switch only the user asks again (`SwitchEvent::Asked` on the intents below).
         if !l.switch.allows_automatic() || l.group.is_some() {
-            return;
+            return false;
+        }
+        // "Sleep at the end of the episode": the episode the user wants to end on does not hand over by itself.
+        if automatic && l.sleep_end {
+            return false;
+        }
+        if automatic {
+            if !l.autoplay.allows_automatic() {
+                self.hold_chain(l, now);
+                return false;
+            }
+            l.autoplay = l.autoplay.reduce(AutoplayEvent::Automatic);
         }
         self.switch_to(l, next.id, from_card, 0.0, now);
+        l.switch.busy()
     }
 
     /// Stops the running title and asks the host for the plan of `id` (next episode, or the same
@@ -1633,11 +1736,14 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     /// `AppModel.doneWatch`: a title watched to the end counts for the prompts.
     fn count_finished(&self, l: &mut Live) {
-        if let Some(n) = l
-            .after
-            .as_ref()
-            .and_then(|a| a.done_watch(l.snap.position, l.snap.duration))
-        {
+        if l.finished_counted || !counts_as_ready(l.snap.position, l.snap.duration) {
+            return;
+        }
+        let Some(after) = l.after.as_ref() else {
+            return;
+        };
+        l.finished_counted = true;
+        if let Some(n) = after.done_watch(l.snap.position, l.snap.duration) {
             l.effects.push(PlayerEffect::Nudge(n));
         }
     }
@@ -1698,8 +1804,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     fn jumped(&self, l: &mut Live, target: f64, now: f64) {
         l.extra.check.jumped(now);
         tick::jumped(&mut l.snap, target, now);
-        l.layer.jumped();
-        self.offering_catch_up(l, 0.0);
+        // A hand-over under way owns the closing card: a seek neither arms it again nor ticks it (the legacy path
+        // does the same, `jump_reported`).
+        if !l.switch.busy() {
+            l.layer.jumped();
+            self.offering_catch_up(l, 0.0);
+        }
         // `jumpReported`: the target goes out at once, if the start is out.
         if l.snap.start_reported {
             let paused = l.reported_paused;
@@ -1772,6 +1882,40 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         if l.closed {
             return;
         }
+        // What takes the picture away from a finger on it ends a running hold first: a panel, the small window, the
+        // next title, the app leaving the foreground. (A pause ends it in the state itself.)
+        if matches!(
+            intent,
+            PlayerIntent::Layer(Some(_))
+                | PlayerIntent::Pip(_)
+                | PlayerIntent::NextEpisode
+                | PlayerIntent::Quality(_)
+                | PlayerIntent::Background { .. }
+        ) {
+            let cmds = l.state.intent(Intent::Hold(false));
+            self.run(l, cmds, now);
+        }
+        // The only place that tells the chain of automatic switches whether someone is there: every press, touch or
+        // choice is someone; the host's own signals (engine, group, stream watch) are not.
+        match intent {
+            PlayerIntent::EnginePlay
+            | PlayerIntent::EnginePause
+            | PlayerIntent::EngineSeek(_)
+            | PlayerIntent::StreamLook(_)
+            | PlayerIntent::StreamTornDown
+            | PlayerIntent::Restoring(_)
+            | PlayerIntent::Woke => {}
+            PlayerIntent::CarriedSubtitleDelay(_) | PlayerIntent::CarriedAudioDelay(_) => {
+                l.autoplay = l.autoplay.reduce(AutoplayEvent::Carried);
+            }
+            PlayerIntent::Background { .. } | PlayerIntent::Sleeping => {
+                l.autoplay = l.autoplay.reduce(AutoplayEvent::ScreenLost);
+            }
+            _ => {
+                l.autoplay = l.autoplay.reduce(AutoplayEvent::Input);
+                l.held_said = false;
+            }
+        }
         match intent {
             PlayerIntent::TogglePlay => {
                 if let Some(g) = &l.group {
@@ -1802,6 +1946,11 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             }
             PlayerIntent::SeekTo(t) => self.seek(l, t, now),
             PlayerIntent::Forward => {
+                // Nothing lies ahead of the last frame: on an ended title a jump forward would only reopen the
+                // stream at its end (p5-fwd1). Going back (or the Next button) is how it continues.
+                if l.ended {
+                    return;
+                }
                 let s = l.prefs.forward_seconds;
                 self.scrub(l, s, now);
             }
@@ -1918,13 +2067,15 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 let (id, since) = (l.spec.item_id.clone(), l.snap.position);
                 self.switch_to(l, id, false, since, now);
             }
-            PlayerIntent::SubtitleDelay(d) => self.set_subtitle_offset(l, d, now),
+            PlayerIntent::SubtitleDelay(d) | PlayerIntent::CarriedSubtitleDelay(d) => {
+                self.set_subtitle_offset(l, d, now);
+            }
             PlayerIntent::SubtitleOffsetStep(step) => {
                 let next = player_menu::stepped(l.sub_delay.milliseconds(), step);
                 self.set_subtitle_offset(l, next, now);
             }
             PlayerIntent::SubtitleOffsetReset => self.set_subtitle_offset(l, Delay::NULL, now),
-            PlayerIntent::AudioDelay(d) => {
+            PlayerIntent::AudioDelay(d) | PlayerIntent::CarriedAudioDelay(d) => {
                 let cmds = l.state.intent(Intent::SetAudioDelay(d));
                 self.run(l, cmds, now);
                 l.audio_delay = d;
@@ -1932,6 +2083,13 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             PlayerIntent::Tempo(t) => {
                 let cmds = l.state.intent(Intent::SetTempo(t));
                 self.run(l, cmds, now);
+            }
+            PlayerIntent::Hold(on) => {
+                // Nothing starts under a panel or in the small window; an end always goes through.
+                if !on || (l.open_layer.is_none() && !l.state.pip().1) {
+                    let cmds = l.state.intent(Intent::Hold(on));
+                    self.run(l, cmds, now);
+                }
             }
             PlayerIntent::Volume(v) => {
                 let p = l.extra.volume.set_percent(v);
@@ -2000,23 +2158,25 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             }
             PlayerIntent::Sleep(m) => {
                 l.sleep = m.map(|m| (m, now + f64::from(m) * 60.0));
+                l.sleep_wall = m.map(|m| wall_ms() + i64::from(m) * 60_000);
                 l.sleep_end = false;
             }
             PlayerIntent::SleepEndOfEpisode => {
                 let left = (l.snap.duration - l.snap.position).max(0.0)
                     / f64::from(l.state.tempo().max(0.1));
                 l.sleep = Some(((left / 60.0).ceil() as u32, now + left));
+                l.sleep_wall = Some(wall_ms() + (left * 1000.0) as i64);
                 l.sleep_end = true;
             }
             PlayerIntent::PressOffering => {
                 l.switch = l.switch.reduce(SwitchEvent::Asked);
-                self.press_offering(l, now);
+                self.press_offering(l, false, now);
             }
             PlayerIntent::PressCard => {
                 l.switch = l.switch.reduce(SwitchEvent::Asked);
                 l.layer.pressed();
                 if l.group.is_none() && l.spec.next.is_some() {
-                    self.start_episode(l, true, now);
+                    self.start_episode(l, true, false, now);
                 }
             }
             PlayerIntent::Back2 => {
@@ -2032,7 +2192,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             PlayerIntent::NextEpisode => {
                 l.switch = l.switch.reduce(SwitchEvent::Asked);
                 if l.group.is_none() {
-                    self.start_episode(l, false, now);
+                    self.start_episode(l, false, false, now);
                 }
             }
             PlayerIntent::Pip(c) => self.engine.pip(c),
@@ -2106,6 +2266,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             duration: l.snap.duration,
             buffering: !l.snap.first_image_present && l.error.is_none(),
             tempo: l.state.tempo(),
+            holding: l.state.hold() == HoldBoost::On,
             picture_shown: l.snap.first_image_present,
             chapter: ChapterBar::chapter_at(l.snap.position, &l.chapters).map(|c| c.name.clone()),
             hint: l.hint.as_ref().map(|(text, _)| text.clone()),
@@ -2123,6 +2284,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             jump_display: l.chain.display(),
             preview: l.preview,
             sleep_minutes: l.sleep.map(|(m, _)| m),
+            sleep_deadline_ms: l.sleep.and(l.sleep_wall),
             jump_seconds: (l.prefs.back_seconds, l.prefs.forward_seconds),
             quality: Self::quality_offered(l).then_some(Quality {
                 direct_play: l.prefs.direct_play,
@@ -2253,7 +2415,11 @@ impl Live {
             chain: SeekChain::None,
             controls_state: Controls::Hidden,
             sleep: None,
+            sleep_wall: None,
             sleep_end: false,
+            finished_counted: false,
+            autoplay: AutoplayChain::default(),
+            held_said: false,
             watchdog: None,
             paused_since: None,
             reported_paused: false,
@@ -2281,4 +2447,26 @@ impl Live {
     fn say(&mut self, text: &str, now: f64) {
         self.hint = Some((text.to_owned(), now + HINT_SECONDS));
     }
+}
+
+/// The wall clock in unix ms (the sleep deadline is a point in time, not a countdown).
+pub(crate) fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// "noch 14 Min." for a sleep deadline: the whole minutes left, rounded up (never "0"), from the shell's clock.
+/// `None` when the deadline has passed. One formatter for every shell (catalogue key `noch %lld Min.`).
+#[must_use]
+pub fn sleep_remaining_text(deadline_ms: i64, now_ms: i64) -> Option<String> {
+    let left = deadline_ms - now_ms;
+    if left <= 0 {
+        return None;
+    }
+    let minutes = (left + 59_999) / 60_000;
+    Some(swiftly_l10n::t_args(
+        "noch %lld Min.",
+        &[swiftly_l10n::Arg::Int(minutes)],
+    ))
 }

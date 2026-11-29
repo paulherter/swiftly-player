@@ -488,6 +488,30 @@ fun TilePlaceholder() {
  *
  * An empty state gets a button only if there is something to do.
  */
+/**
+ * The whole-page error of a page that could not load, with the cause the core named (`RustKern.lastFailure`): "Server ist abgetaucht" only
+ * when the server really did not answer. A refused token reads "Anmeldung abgelehnt" and starts the same check and sign-off as Home
+ * (`revokedFromPage`, u7-5), which leads to the sign-in again.
+ */
+@Composable
+fun PageDisruption(app: SwiftlyApplication, retry: () -> Unit) {
+    val failure = app.rk.lastFailure
+    val (heading, sentence) = homeTrouble(app.serverAddress(), failure)
+    val why = PageFailure.of(failure)
+    if (why == PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(failure) { app.revokedFromPage() }
+    PageFailureContent(why, heading, sentence, retry = retry, signInAgain = { app.signInAgainFromPage() })
+}
+
+/** The page of a failed load for one [PageFailure]: its icon, and "Neu anmelden" as the main button only when the token was refused. */
+@Composable
+internal fun PageFailureContent(why: PageFailure, heading: String, sentence: String, retry: () -> Unit, signInAgain: () -> Unit) {
+    fun button(a: PageAction) = when (a) {
+        PageAction.SignInAgain -> translated("Neu anmelden") to signInAgain
+        PageAction.Retry -> translated("Erneut versuchen") to retry
+    }
+    EmptyState(why.glyph, heading, sentence, primaryButton = button(why.primary), quietButton = why.quiet?.let(::button))
+}
+
 @Composable
 fun EmptyState(symbol: Glyph, headerLine: String, text: String, loads: Boolean = false,
                 primaryButton: Pair<String, () -> Unit>? = null, quietButton: Pair<String, () -> Unit>? = null,

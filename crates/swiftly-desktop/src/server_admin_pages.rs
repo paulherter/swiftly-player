@@ -272,6 +272,20 @@ fn server_group(cx: &Cx, f: &Fm, page: &ServerAdminPage, col_w: f32) -> Node {
     let mut rows = vec![wide(head, Alignment::LEADING), numbers(&page.counts)];
     if !page.resolutions.is_empty() {
         rows.push(numbers(&page.resolutions));
+    } else if page.resolutions_loading {
+        // The counts come after the page itself (#69): a quiet dash holds their place.
+        rows.push(wide(
+            text(
+                cx,
+                "…",
+                style(22.0, 700),
+                color::TEXT_TERTIARY,
+                Some(1),
+                swiftly_text::Align::Start,
+            )
+            .padding(ins(0.0, 16.0, 14.0, 16.0)),
+            Alignment::LEADING,
+        ));
     }
     forms::setting_group_at(cx, f, &page.server_title, 0.0, rows, 0.0)
 }

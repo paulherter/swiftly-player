@@ -81,6 +81,24 @@ pub enum LoginScreenKind {
     Credentials,
     /// Waiting for approval of a Quick Connect code.
     QuickConnect,
+    /// https did not answer on a server outside the local network: show `LoginState.insecure` and
+    /// answer with `answer_insecure`.
+    InsecureServer,
+}
+
+/// The question of the `InsecureServer` state; the texts come from the core.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InsecurePromptInfo {
+    /// The host it is about.
+    pub host: String,
+    /// The question (title).
+    pub question: String,
+    /// What it means for the password.
+    pub detail: String,
+    /// The button that says yes.
+    pub allow_label: String,
+    /// The button that says no.
+    pub decline_label: String,
 }
 
 /// What the sign-in screen draws.
@@ -120,6 +138,8 @@ pub struct LoginState {
     pub quick_seconds_left: i64,
     /// The countdown as `m:ss`.
     pub quick_countdown: String,
+    /// The open question while `screen == InsecureServer`.
+    pub insecure: Option<InsecurePromptInfo>,
 }
 
 fn state_of(part: &LoginPart) -> LoginState {
@@ -129,6 +149,7 @@ fn state_of(part: &LoginPart) -> LoginState {
             LoginScreen::Address => LoginScreenKind::Address,
             LoginScreen::Credentials => LoginScreenKind::Credentials,
             LoginScreen::QuickConnect => LoginScreenKind::QuickConnect,
+            LoginScreen::InsecureServer => LoginScreenKind::InsecureServer,
         },
         address: part.address.clone(),
         user: part.user.clone(),
@@ -152,6 +173,13 @@ fn state_of(part: &LoginPart) -> LoginState {
         can_connect: part.can_connect,
         quick_seconds_left: part.quick_seconds_left,
         quick_countdown: swiftly_vm::quick_countdown(part.quick_seconds_left),
+        insecure: part.insecure.as_ref().map(|p| InsecurePromptInfo {
+            host: p.host.clone(),
+            question: p.question.clone(),
+            detail: p.detail.clone(),
+            allow_label: p.allow_label.clone(),
+            decline_label: p.decline_label.clone(),
+        }),
     }
 }
 
@@ -497,6 +525,15 @@ impl LoginModel {
         Ok(self.state_now())
     }
 
+    /// The answer to the `InsecureServer` question (`true` = connect anyway). Remembered for this
+    /// server on this device; `true` goes on with http, `false` shows the first error.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn answer_insecure(&self, allow: bool) -> Result<LoginState, CoreError> {
+        let effects = self.step(LoginIntent::AnswerInsecure(allow));
+        self.run(effects).await;
+        Ok(self.state_now())
+    }
+
     /// "Zuletzt verbunden" was tapped: fills the field and connects.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn use_last(&self) -> Result<LoginState, CoreError> {
@@ -613,11 +650,12 @@ mod tests {
     #[derive(Default)]
     struct Secrets(Mutex<HashMap<String, String>>);
     impl crate::stores::SecretStore for Secrets {
-        fn get(&self, name: String) -> Option<String> {
-            self.0.lock().unwrap().get(&name).cloned()
+        fn get(&self, name: String) -> Result<Option<String>, crate::stores::SecretError> {
+            Ok(self.0.lock().unwrap().get(&name).cloned())
         }
-        fn set(&self, name: String, value: String) {
+        fn set(&self, name: String, value: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().insert(name, value);
+            Ok(())
         }
         fn remove(&self, name: String) {
             self.0.lock().unwrap().remove(&name);
@@ -748,17 +786,33 @@ mod tests {
         }
     }
 
+    /// u7-2b (ledger row u7-2b): a public host typed without a scheme is asked on https only. Where https
+    /// does not listen the screen is the InsecureServer question and nothing went out over http.
     #[tokio::test]
-    async fn connect_tries_http_after_https_then_shows_the_credentials_step_and_remembers_the_server()
+    async fn connect_on_a_public_host_tries_https_only_then_asks_about_http() {
+        let f = fixture();
+        f.model.edit_address("home.example:8096".into());
+        let state = f.model.connect().await.unwrap();
+        assert_eq!(state.screen, LoginScreenKind::InsecureServer);
+        let seen = f.home.seen.lock().unwrap().clone();
+        assert!(!seen.is_empty(), "https must be tried");
+        assert!(
+            seen.iter().all(|u| u.starts_with("https://")),
+            "http was tried for a public host: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_on_a_home_host_starts_on_http_then_shows_the_credentials_step_and_remembers_the_server()
      {
         let f = fixture();
         assert!(!f.model.state().can_connect);
-        f.model.edit_address("home.example:8096".into());
+        f.model.edit_address("home.lan:8096".into());
         assert!(f.model.state().can_connect);
         let state = f.model.connect().await.unwrap();
         assert_eq!(state.screen, LoginScreenKind::Credentials);
         assert_eq!(state.server_name.as_deref(), Some("Home"));
-        assert_eq!(state.address, "http://home.example:8096");
+        assert_eq!(state.address, "http://home.lan:8096");
         assert!(state.quick_offered);
         assert_eq!(
             state.public_users,
@@ -769,12 +823,9 @@ mod tests {
         );
         assert!(!state.working && state.error.is_none());
         let seen = f.home.seen.lock().unwrap().clone();
+        // u7-2b: a home name starts on plain http (nothing to ask on the local network).
         assert!(
-            seen[0].starts_with("https://home.example:8096/System/Info/Public"),
-            "{seen:?}"
-        );
-        assert!(
-            seen[1].starts_with("http://home.example:8096/System/Info/Public"),
+            seen[0].starts_with("http://home.lan:8096/System/Info/Public"),
             "{seen:?}"
         );
         // The last server is in the store under the German key, as the Swift app wrote it.
@@ -790,7 +841,7 @@ mod tests {
         assert_eq!(
             last,
             ServerReminderInfo {
-                address: "http://home.example:8096".into(),
+                address: "http://home.lan:8096".into(),
                 name: "Home".into(),
                 version: "10.9.1".into()
             }
@@ -802,7 +853,7 @@ mod tests {
         assert_eq!(again.state().last, Some(last));
         assert_eq!(
             again
-                .server_name_for("HTTP://home.example:8096".into())
+                .server_name_for("HTTP://home.lan:8096".into())
                 .as_deref(),
             Some("Home")
         );

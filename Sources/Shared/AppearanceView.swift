@@ -16,6 +16,10 @@ struct PresentationView: View {
     @Environment(\.wide) private var wide
     @State private var genreSelection = false
     @State private var librarySelection = false
+    @State private var libraryToggles = false
+    /// The Ausblenden nach picker: the standard bottom sheet, like every touch settings choice
+    /// (a SwiftUI `Menu` in a settings row opens a glass menu, which is a bug here).
+    @State private var daysOpen = false
     private let feed = SettingsRowsFeed.shared
     /// The Seerr sections of the Startseite list: the same keys the core and the Start page read.
     @AppStorage(SeerrArrival.hintKey) private var arrivalOn = true
@@ -33,19 +37,21 @@ struct PresentationView: View {
             Group {
                 if wide {
                     HStack(alignment: .top, spacing: 0) {
-                        list { rails; general; looks }
-                        list { libraryRails; genres }
+                        list { rails; nextUp; general; looks }
+                        list { genres }
                     }
                 } else {
-                    list { rails; libraryRails; genres; general; looks }
+                    list { rails; nextUp; genres; general; looks }
                 }
             }
             .fadingUnderSubpageHeader(title: String(localized: "Darstellung")) { back() }
+            daysSheet
         }
         .tint(Theme.accent)
         .onChange(of: feed.facts(model), initial: true) { _, new in feed.apply(new, model) }
         .navigationDestination(isPresented: $genreSelection) { GenreSelectionView(model: model) }
         .navigationDestination(isPresented: $librarySelection) { LibrarySelectionView(model: model) }
+        .navigationDestination(isPresented: $libraryToggles) { LibraryTogglesView(model: model) }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         .background(SwipeBack())
@@ -74,9 +80,15 @@ struct PresentationView: View {
             // come from the Rust core; icons and layout stay here.
             if let rows = feed.section("Filme und Serien")?.rows {
                 ForEach(rows, id: \.key) { row in
-                    ChoiceRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
-                              under: row.underText, an: feed.binding(row.key))
-                        .row()
+                    if row.key == "bibliotheken" {
+                        ValueRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                                 value: feed.shown(row.key), action: { libraryToggles = true }, chevron: true)
+                            .row()
+                    } else {
+                        ChoiceRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                                  under: row.underText, an: feed.binding(row.key))
+                            .row()
+                    }
                 }
             }
         } header: {
@@ -205,28 +217,10 @@ struct PresentationView: View {
             }
 
             if let row = feed.row("neuGetrennt") {
-                ChoiceRow(symbol: "square.split.2x1", title: row.titleText, under: row.underText,
-                          an: feed.binding("neuGetrennt"))
+                ChoiceRow(symbol: "square.split.2x1", title: row.titleText, an: feed.binding("neuGetrennt"))
                     .row(handleSpace: true)
             }
-        } header: {
-            Category(text: "Startseite")
-        } footer: {
-            Footer("Zum Umsortieren an den Griffen rechts ziehen.")
-        }
-    }
-
-    /// Moving happens in the visible list. What is not visible right now (the shared
-    /// row when separate, or vice versa) is appended at the end and reappears there on
-    /// toggling.
-
-    // MARK: Libraries and collections
-
-    /// **Own rows from the server**: a library or collection added to the home page
-    /// with "+", in the order of this list, after the fixed rows. Remove by swiping or
-    /// in edit mode.
-    private var libraryRails: some View {
-        KitSection {
+            // "Bibliothek hinzufügen" belongs to the rows it adds to.
             Button { librarySelection = true } label: {
                 HStack(spacing: 14) {
                     Image(icon: "plus", size: Theme.rowSymbolSize)
@@ -240,12 +234,59 @@ struct PresentationView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(Theme.PressRow())
-            .row()
+            .row(handleSpace: true)
             .deleteDisabled(true)
         } header: {
-            Category(text: "Bibliotheken und Sammlungen")
+            Category(text: "Startseite")
         }
     }
+
+    // MARK: Next up
+
+    /// Jellyfin's "Next Up" options, synced; asked of the server with the next home load. Words and
+    /// values come from the core; the picker is the standard sheet.
+    private var nextUp: some View {
+        KitSection {
+            if let row = feed.row("naechsteWiederschauen") {
+                ChoiceRow(symbol: SettingsRowsFeed.symbol("naechsteWiederschauen"), title: row.titleText,
+                          an: feed.binding("naechsteWiederschauen"))
+                    .row()
+            }
+            if let row = feed.row("naechsteMaxTage") {
+                ValueRow(symbol: SettingsRowsFeed.symbol("naechsteMaxTage"), title: row.titleText,
+                         value: feed.shown("naechsteMaxTage"), action: { openDays() })
+                    .row()
+            }
+        } header: {
+            Category(text: "Nächste Folge")
+        }
+    }
+
+    /// Open the sheet in two passes (content first, then show), like `PlaybackSettingsView.openIt`:
+    /// the card is measured once while closed, so the first slide-up starts from its real height.
+    @State private var daysShown = false
+    private func openDays() {
+        daysShown = true
+        Task { @MainActor in daysOpen = true }
+    }
+
+    private var daysSheet: some View {
+        SelectionSheet(opened: $daysOpen,
+                       title: LocalizedStringKey(feed.row("naechsteMaxTage")?.title ?? ""),
+                       entries: daysShown ? feed.options("naechsteMaxTage").map { option in
+                           SelectionEntry(id: "naechsteMaxTage" + option.value, text: option.label,
+                                          selected: option.selected) {
+                               feed.choose("naechsteMaxTage", option.value)
+                           }
+                       } : [],
+                       label: { $0.text },
+                       isSelected: { $0.selected },
+                       select: { $0.perform() })
+    }
+
+    /// Moving happens in the visible list. What is not visible right now (the shared
+    /// row when separate, or vice versa) is appended at the end and reappears there on
+    /// toggling.
 
     // MARK: Genres
 
@@ -513,8 +554,119 @@ struct LibrarySelectionView: View {
         .background(SwipeBack())
         #endif
         .task {
-            pick = await model.startSelection()
+            // A library that is switched off is not offered (it keeps its place if it was pinned and comes back).
+            pick = await model.startSelection().filter { $0.type == "BoxSet" || model.libraryIsOn($0.id) }
             loaded = true
+        }
+    }
+}
+
+
+/// **The libraries page**: one switch per library, grouped by kind. A switched-off library shows up nowhere
+/// (Home, Movies, Shows, search). The core decides what is allowed: the last library that is on stays on.
+struct LibraryTogglesView: View {
+    let model: AppModel
+    @Environment(\.dismiss) private var back
+    @Environment(\.wide) private var wide
+    private let feed = SettingsRowsFeed.shared
+
+    /// What the page shows: one state, derived in one place.
+    private enum Page {
+        case loading
+        case failed
+        case empty
+        case ready([LibrarySection])
+    }
+
+    private var page: Page {
+        if !feed.libraries.isEmpty { return .ready(feed.libraries) }
+        switch model.viewsLoad {
+        case .loading: return .loading
+        case .failed: return .failed
+        case .ready: return .empty
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Theme.reason.ignoresSafeArea()
+            switch page {
+            case .ready(let groups):
+                list(groups)
+            case .loading:
+                note { ProgressView(); Text("Bibliotheken werden geladen") }
+            case .failed:
+                note {
+                    Text("Die Bibliotheken konnten nicht geladen werden.").multilineTextAlignment(.center)
+                    Button("Erneut versuchen") { Task { await model.loadViews() } }
+                        .foregroundStyle(Theme.accent)
+                }
+            case .empty:
+                note { Text("Hier gibt es nichts zu schalten.").multilineTextAlignment(.center) }
+            }
+        }
+        .tint(Theme.accent)
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        .background(SwipeBack())
+        #endif
+    }
+
+    private func note<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: CGFloat(SwiftlyDesignTokens.Touch.spaceTileGap)) { content() }   // token space.tile-gap
+            .growing(15)
+            .foregroundStyle(Theme.fontQuiet)
+            .padding(.horizontal, Theme.margin(wide: wide))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .fadingUnderSubpageHeader(title: String(localized: "Bibliotheken")) { back() }
+    }
+
+    private func list(_ groups: [LibrarySection]) -> some View {
+        List {
+            ForEach(groups, id: \.kind) { group in
+                KitSection {
+                    ForEach(group.rows, id: \.id) { row in
+                        ChoiceRow(symbol: Self.symbol(group.kind), title: Text(verbatim: row.name),
+                                  an: Binding(get: { row.on },
+                                              set: { feed.setLibrary(row.id, $0) }))
+                            .disabled(!row.enabled)
+                            .row()
+                    }
+                } header: {
+                    HStack {
+                        Category(text: Self.title(group.kind))
+                        Spacer(minLength: 12)
+                        let allOn = group.rows.allSatisfy(\.on)
+                        Button(allOn ? "Alle aus" : "Alle ein") {
+                            feed.setLibraryGroup(group.kind, !allOn)
+                        }
+                        .growing(15)
+                        .foregroundStyle(Theme.accent)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .listSectionSpacing(Theme.groupTop)
+        .contentMargins(.horizontal, Theme.margin(wide: wide), for: .scrollContent)
+        .contentMargins(.top, Theme.groupTop - Theme.firstGroupTrim, for: .scrollContent)
+        .fadingUnderSubpageHeader(title: String(localized: "Bibliotheken")) { back() }
+    }
+
+    private static func title(_ kind: String) -> LocalizedStringKey {
+        switch kind {
+        case "movies": "Filme"
+        case "tvshows": "Serien"
+        default: "Gemischt"
+        }
+    }
+
+    private static func symbol(_ kind: String) -> String {
+        switch kind {
+        case "movies": Region.movies.symbol
+        case "tvshows": Region.seriesList.symbol
+        default: "rectangle.stack"
         }
     }
 }

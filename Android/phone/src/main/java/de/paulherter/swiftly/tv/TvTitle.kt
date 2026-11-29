@@ -111,7 +111,7 @@ fun TvProofRow(directPlayFlag: Boolean, hint: String?, rating: Double?, sharing:
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.detailsSpacing)) {
         if (own != null) TvMark(own.first, own.second, own.third, Strength.Semibold)
         rating?.let {
-            TvMark(Glyph.StarFilled, String.format(Locale.ROOT, "%.1f", it).replace('.', ','), Theme.fontQuiet, Strength.Semibold)
+            TvMark(Glyph.StarFilled, de.paulherter.swiftly.rustcore.ratingText(it, de.paulherter.swiftly.shared.Texts.language), Theme.fontQuiet, Strength.Semibold)
         }
         sharing?.takeIf { it.isNotBlank() }?.let { TvMark(null, it, Theme.fontQuiet, Strength.Medium) }
         if (own == null && (directPlayFlag || hint != null)) {
@@ -418,14 +418,14 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 if (bottomPresent) {
                     TvCollectionRail(collections, open) { i -> Modifier.tvInFade(bottomAlpha).tvSection(a, "sammlung$i") }
                     if (similar.isNotEmpty()) TvStrip(translated("Ähnliche Filme"), Modifier.tvInFade(bottomAlpha).tvSection(a, "aehnliche")) {
-                        items(similar, key = { it.id }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
+                        items(similar, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
                     }
                     if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(bottomAlpha).tvSection(a, "extras")) {
-                        items(extras, key = { it.id }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
+                        items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
                     }
                     val folks = title?.actors.orEmpty()
                     if (folks.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvInFade(bottomAlpha).tvSection(a, "besetzung")) {
-                        items(folks, key = { it.id }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
+                        items(folks, key = { it.rowKey }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
                     }
                     TvWatchedBy(watchers, Modifier.tvInFade(bottomAlpha).tvSection(a, "gesehenvon"))
                 }

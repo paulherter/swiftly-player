@@ -457,12 +457,32 @@ impl Person {
     }
 }
 
+/// Reads an id that a server sends as a string or as a number (Emby: `NameLongIdPair.Id` is an int64).
+fn string_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Text(String),
+        Number(i64),
+        Unsigned(u64),
+    }
+    Ok(Option::<Id>::deserialize(d)?.map(|id| match id {
+        Id::Text(t) => t,
+        Id::Number(n) => n.to_string(),
+        Id::Unsigned(n) => n.to_string(),
+    }))
+}
+
 /// An id and a name, both optional (Models.swift:494).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct NameId {
-    /// Id.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Id. Jellyfin sends a string, Emby a number for studios and genres.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "string_or_number"
+    )]
     pub id: Option<String>,
     /// Name.
     #[serde(skip_serializing_if = "Option::is_none")]

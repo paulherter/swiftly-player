@@ -85,7 +85,8 @@ MenuPresenter(isOpen: session.isOpen, anchor: anchor(for: kind), navigator: sess
     }
 
     private func levelView(_ level: PlayerMenuLevel, menus: PlayerMenus, isRoot: Bool) -> some View {
-        let built = PlayerMenuSpecs(menus: menus, tab: session.tab, canReport: canReport, canLock: canLock)
+        let built = PlayerMenuSpecs(menus: menus, tab: session.tab, canReport: canReport, canLock: canLock,
+                                    sleepDeadlineMs: session.host.sleepDeadlineMs())
             .build(level, isRoot: isRoot)
         return MenuLevelView(spec: built.spec) { act($0, built) }
     }

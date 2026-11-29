@@ -1,8 +1,10 @@
 package de.paulherter.swiftly.rustcore.host
 
 import org.junit.Assert.assertArrayEquals
+import de.paulherter.swiftly.rustcore.SecretException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -57,12 +59,24 @@ class StoresTest {
         assertEquals("token-alt", AndroidSecretStore(prefs, sealer).get("sitzung"))
     }
 
-    @Test fun undecryptableValueCountsAsAbsentAndRemoveWorks() {
+    @Test fun undecryptableValueIsUnreadableNotAbsentAndRemoveWorks() {
         val prefs = MapPrefs().also { it.put("konten.tresor", "kaputt") }
         val store = AndroidSecretStore(prefs, sealer)
-        assertNull(store.get("konten"))
+        assertThrows(SecretException.Unreadable::class.java) { store.get("konten") }
         store.set("konten", "neu"); assertEquals("neu", store.get("konten"))
         store.remove("konten"); assertNull(store.get("konten")); assertNull(prefs.get("konten.tresor"))
+    }
+
+    @Test fun oneKeystoreErrorIsItsOwnErrorAndTheNextReadStillWorks() {
+        val prefs = MapPrefs()
+        val bundle = """{"konten":[{"name":"anna","key":"k1"}]}"""
+        prefs.put("konten.emby.tresor", oldEncrypt(bundle, ByteArray(12) { 7 }))
+        var failing = true
+        val flaky = GcmSealer { if (failing) throw java.security.KeyStoreException("keystore busy") else key }
+        val store = AndroidSecretStore(prefs, flaky)
+        assertThrows(SecretException.Unreadable::class.java) { store.get("konten.emby") }
+        failing = false
+        assertEquals(bundle, store.get("konten.emby"))
     }
 
     @Test fun keyValueStoreRoundTripsBytes() {

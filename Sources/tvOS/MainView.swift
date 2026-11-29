@@ -343,8 +343,17 @@ struct MainView: View {
             if play == nil { takeover.start(model) } else { takeover.finish() }
         }
         .onDisappear { takeover.finish() }
+        // u1-4: another account is active: the takeover flow follows (core `rebind`).
+        .onChange(of: model.session?.accountKey) { _, _ in takeover.accountChanged(model) }
         #if DEBUG
         .task { await debugJump() }
+        .task {
+            // Proof hook (r12-r8): `-SwiftlyLiveSignInAgainMs 12000` presses "Neu anmelden" of the failed page after that long.
+            let args = ProcessInfo.processInfo.arguments
+            guard let at = args.firstIndex(of: "-SwiftlyLiveSignInAgainMs"), at + 1 < args.count, let ms = Int(args[at + 1]) else { return }
+            try? await Task.sleep(for: .milliseconds(ms))
+            model.signInAgainFromPage()
+        }
         #endif
         #if DEBUG
         .task { LiveRun.start(model, open: { play = $0 }, close: { play = nil }, look: { liveLookPage = $0 }) }
@@ -355,6 +364,11 @@ struct MainView: View {
             guard ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenLicences") else { return }
             try? await Task.sleep(for: .seconds(6))
             liveLicences = true
+        }
+        .task {
+            guard LiveRun.resignInRoute != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            paths[section.rawValue].append(ProfileRoute())
         }
         .fullScreenCover(item: $liveHub) { route in TVManagementHub(model: model, route: route) { liveHub = nil } }
         .task {
@@ -790,6 +804,11 @@ struct MainView: View {
                 //
                 // Disabled for one pass and re-enabled in the next; longer would be dangerous, since
                 // focus movement depends on it too.
+                //
+                // What a page that opens fades in is the page's own business (`PageEntry`); the stack only says
+                // whether the push starts at Home's root, where the hero above already shows the header.
+                let old = paths[b.rawValue]
+                if new.count > old.count { PageEntry.fromHomeRoot = b == .start && old.isEmpty }
                 UIView.setAnimationsEnabled(false)
                 var without = Transaction()
                 without.disablesAnimations = true

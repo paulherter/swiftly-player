@@ -4,6 +4,7 @@
 
 mod accounts;
 mod airplay;
+mod app_lifecycle;
 mod core;
 #[cfg(test)]
 mod core_words_contract;
@@ -79,7 +80,7 @@ mod update;
 
 pub use accounts::{
     AccountDefaultsInfo, AccountInfo, AccountsModel, PublicUserInfo, QuickCode,
-    QuickConnectListener, QuickEnd, RevokedInfo, ServerCheck, SignedIn,
+    QuickConnectListener, QuickEnd, RevokedInfo, ServerCheck, SignInHint, SignedIn,
 };
 pub use core::{Core, Platform};
 pub use detail::{
@@ -130,8 +131,10 @@ pub use seerr::{
     own_headers_of, set_own_headers,
 };
 pub use settings_sync::{
-    SeerrSyncOutcome, SettingsSyncModel, SettingsSyncOutcome, SettingsSyncRound, SyncEntry,
-    SyncSetting, settings_sync_entries,
+    ProfileSlotPlan, SeerrSyncOutcome, SettingsSyncModel, SettingsSyncOutcome, SettingsSyncRound,
+    SettingsSyncSettle, SettleKind, SlotMove, SyncEntry, SyncSetting,
+    settings_sync_account_switched, settings_sync_entries, settings_sync_profile_slots,
+    settings_sync_settle,
 };
 pub use state::{
     AccountSessionEvent, AccountSessionPart, AccountSessionState, AccountSignInMethod,
@@ -173,7 +176,7 @@ pub use seerr_screen::{
     SeerrCastInfo, SeerrDiscoverInfo, SeerrPageInfo, SeerrScreen, SeerrSeasonInfo, SeerrTileInfo,
 };
 pub use settings::{SettingsFacts, SettingsIntent, SettingsPlatform, SettingsVm};
-pub use stores::{KeyValueStore, SecretStore};
+pub use stores::{KeyValueStore, SecretError, SecretStore};
 pub use support::{
     WhatsNewAction, WhatsNewLine, WhatsNewSheet, readable_network_error, version_is_newer,
     whats_new_decide, whats_new_sheet,

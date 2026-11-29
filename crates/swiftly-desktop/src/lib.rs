@@ -122,6 +122,7 @@ pub mod together_ui;
 ))]
 pub mod toplevel_icon;
 pub mod trick_preview;
+pub mod ui_thread;
 pub mod update_check;
 #[cfg(feature = "mpv")]
 pub mod video_demo;

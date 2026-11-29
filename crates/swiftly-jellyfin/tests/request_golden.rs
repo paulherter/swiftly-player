@@ -218,8 +218,8 @@ fn sign_off_posts_logout_and_clears_the_session_even_when_it_fails() {
 
 // :430
 #[test]
-fn session_check_is_false_only_for_401_and_403() {
-    for (status, expect) in [(200, true), (401, false), (403, false), (500, true)] {
+fn session_check_is_false_only_for_401() {
+    for (status, expect) in [(200, true), (401, false), (403, true), (500, true)] {
         let c = jf(MockTransport::new().route("Users/u1", status, "{}"));
         assert_eq!(block_on(c.session_applies_still()), expect, "{status}");
         assert_get(&last(&c), "https://tv.example.de/Users/u1");
@@ -729,10 +729,10 @@ fn episode_post_picks_the_one_after() {
             .expect("ok")
             .map(|i| i.id),
         Some("e3".into())
-    ); // :996
+    ); // the one core rule (u1-8a), no `adjacentTo`
     assert_get(
         &last(&c),
-        "https://tv.example.de/Shows/s1/Episodes?userId=u1&isMissing=false&adjacentTo=e2&Fields=Overview",
+        "https://tv.example.de/Shows/s1/Episodes?userId=u1&isMissing=false&Fields=Overview,MediaSources",
     );
     assert_eq!(block_on(c.episode_post("e3", "s1")), Ok(None));
     assert_eq!(block_on(c.episode_post("zz", "s1")), Ok(None));
@@ -1315,7 +1315,7 @@ fn live_sign_in_and_views() {
         std::env::var("JF_USER"),
         std::env::var("JF_PASS"),
     ) else {
-        return;
+        swiftly_test_support::skip!("JF_URL, JF_USER and JF_PASS are not all set");
     };
     let transport = ReqwestTransport::new().expect("transport");
     let c = JellyfinClient::new(

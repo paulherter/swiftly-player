@@ -216,12 +216,13 @@ fun TvMain(app: SwiftlyApplication) {
     }
 
     // DEBUG only, for render shoots: launch extra `page` = movies | series | search | watchlist | profile | settings |
-    // look | movie | series-detail | player (the last three with `pageId`). Release builds ignore it.
+    // look | movie (or movie-detail) | series-detail | player (the last three with `pageId`). Release builds ignore it.
     LaunchedEffect(Unit) {
         if (!de.paulherter.swiftly.BuildConfig.DEBUG) return@LaunchedEffect
         val intent = (context as? android.app.Activity)?.intent ?: return@LaunchedEffect
         val page = intent.getStringExtra("page") ?: return@LaunchedEffect
-        val id = intent.getStringExtra("pageId").orEmpty()
+        // The phone's extras (`itemId`, `page movie-detail`) work here too: the pruefers use one command line for both.
+        val id = (intent.getStringExtra("pageId") ?: intent.getStringExtra("itemId")).orEmpty()
         de.paulherter.swiftly.AppLog.writeOut("[Debug] Seite $page $id")
         delay(2500)
         when (page) {
@@ -233,7 +234,7 @@ fun TvMain(app: SwiftlyApplication) {
             "settings" -> open(Destination("einstellungen", translated("Einstellungen"), "Einstellungen"))
             "look" -> open(Destination("untertitelaussehen", translated("Untertitelaussehen"), "Untertitelaussehen"))
             "support" -> app.support.tvPanel.value = de.paulherter.swiftly.support.TvSupportPanel.Ask
-            "movie" -> open(Destination(id, "", "Movie"))
+            "movie", "movie-detail" -> open(Destination(id, "", "Movie"))
             "series-detail" -> open(Destination(id, "", "Series"))
             // The debug sign-in by launch extras may still be running: ask again until the title answers.
             "player" -> for (attempt in 1..15) {
@@ -521,7 +522,7 @@ private fun TvSubpage(app: SwiftlyApplication, target: Destination, open: (Desti
         }
         // `role` carries the kind of a known server; without it the picker comes first.
         "ServerAufnahme" -> TvAddServerFlow(app, target.role?.let { ServerKind.from(it) },
-            target.id.takeIf { it != "serveraufnahme" }, back)
+            target.id.takeIf { it != "serveraufnahme" }, back, presetUser = target.user)
         "Wiedergabeeinstellungen" -> PlaybackSettingsPage(app, back, open)
         "Untertitelaussehen" -> TvSubtitleLook(app, back)
         "Darstellung" -> PresentationPage(app, open, back)

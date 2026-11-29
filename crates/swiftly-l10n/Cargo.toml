@@ -25,5 +25,8 @@ workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 name = "gen_catalog"
 path = "src/bin/gen_catalog.rs"
 
+[dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }
+
 [lints]
 workspace = true

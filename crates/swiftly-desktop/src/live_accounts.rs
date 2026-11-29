@@ -51,6 +51,15 @@ pub fn avatar_address_of(
         .map(|u| u.to_string())
 }
 
+/// The name of a kind of server as the user knows it.
+pub fn server_name(kind: ServerKind) -> &'static str {
+    match kind {
+        ServerKind::Jellyfin => "Jellyfin",
+        ServerKind::Emby => "Emby",
+        ServerKind::Plex => "Plex",
+    }
+}
+
 /// What a kind of server can do (`ServerCapability` sets: Jellyfin everything, Emby and Plex neither Seerr nor the
 /// settings sync).
 pub fn capabilities_of(kind: ServerKind) -> Capabilities {
@@ -92,6 +101,62 @@ impl Core {
         out
     }
 
+    /// The kinds of server whose saved accounts exist but could not be read at this start (u7-1b): the user signs in
+    /// to them again. Their entries stay in the store untouched (a healthy bundle is never replaced).
+    pub fn needs_sign_in(&self) -> Vec<ServerKind> {
+        load_bundles(&*self.secrets).needs_sign_in()
+    }
+
+    /// The address the refused account of `kind` was signed in at, for the sign-in form (u7-5 prefill).
+    pub fn sign_in_address(&self, kind: ServerKind) -> Option<String> {
+        sign_in_address_of(&*self.secrets, kind)
+    }
+
+    /// The shell asks once: did the server refuse the active token since last asked (then the account was dropped, the
+    /// server is listed as "Neu anmelden nötig" and the shell opens the accounts page, u7-5b).
+    pub fn take_revoked(&self) -> bool {
+        self.revoked
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The session check of the start (like `Kern.sessionApplies` on Apple/Android): asks the server once whether the
+    /// active token still applies. Only a 401 counts (the transport reports it like any other 401); no network or a 403
+    /// leaves everything as it is. Runs in the background, the answer comes through [`take_revoked`](Self::take_revoked).
+    pub fn check_session(&self) {
+        let Some(account) = self.account() else {
+            return;
+        };
+        if account.server_kind == ServerKind::Plex {
+            return;
+        }
+        let Ok(client) = self.client_for(&account) else {
+            return;
+        };
+        self.spawn(async move {
+            let _ = client.session_applies_still().await;
+        });
+    }
+
+    /// The one-time notice for those accounts, in the language of the system: names every server. `None` when every
+    /// saved account could be read.
+    pub fn unreadable_notice(&self) -> Option<String> {
+        let kinds = self.needs_sign_in();
+        if kinds.is_empty() {
+            return None;
+        }
+        let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
+        let all = load_bundles(&*self.secrets);
+        let (revoked, unreadable): (Vec<ServerKind>, Vec<ServerKind>) =
+            kinds.into_iter().partition(|k| all.revoked(*k));
+        let names: Vec<&str> = unreadable.iter().map(|k| server_name(*k)).collect();
+        swiftly_l10n::error_text::needs_sign_in_notice(&tr, !revoked.is_empty(), &names)
+    }
+
+    /// The start decision of the stored accounts (the core's [`StartState`](swiftly_accounts::StartState)).
+    pub fn start_state(&self) -> swiftly_accounts::StartState {
+        load_bundles(&*self.secrets).start_state()
+    }
+
     /// The profile picture address of the stored account `key` (`AppModel.userImageURL(for:)`): `Users/{id}/Images/Primary`
     /// of the account's own server at 480 px with its token, built by the core's `ImageAddress`. Plex keeps the plex.tv
     /// address from sign-in. `None` for an unknown account, a Plex account without a picture or an unusable address.
@@ -110,8 +175,10 @@ impl Core {
         )
     }
 
-    /// The per-server suffix of the active account (the Seerr session is kept per server); empty without an account.
-    /// Looked up at most once a second: screens ask every frame and the accounts sit in the secret store.
+    /// The per-server suffix of the active account (the Seerr session is kept per server and profile); empty without an
+    /// account. Also makes the server's Seerr slot the active profile's (`swiftly_vm::scope_seerr`), so a profile never
+    /// reads or writes another profile's session. Looked up at most once a second: screens ask every frame and the
+    /// accounts sit in the secret store.
     pub fn seerr_suffix(&self) -> String {
         static CACHE: std::sync::Mutex<Option<(std::time::Instant, String)>> =
             std::sync::Mutex::new(None);
@@ -123,7 +190,12 @@ impl Core {
         {
             return suffix.clone();
         }
-        let suffix = self.active_entry().map(|e| e.suffix).unwrap_or_default();
+        let entry = self.active_entry();
+        let suffix = entry.as_ref().map(|e| e.suffix.clone()).unwrap_or_default();
+        if let Some(e) = &entry {
+            swiftly_vm::scope_seerr(&*self.settings, &e.suffix, &e.key);
+            swiftly_vm::scope_profile_slots(&*self.settings, &e.suffix, &e.key);
+        }
         *cache = Some((std::time::Instant::now(), suffix.clone()));
         suffix
     }
@@ -143,6 +215,31 @@ impl Core {
         swiftly_vm::store_seerr(&*self.settings, &suffix, Some(&legacy), 0.0);
         let _ = self.settings.remove("seerr");
         Some(legacy)
+    }
+
+    /// The vault name of one account's password for the automatic Seerr sign-in (the core's slot, the same on every host).
+    fn seerr_password_slot(server: &str, user: &str) -> String {
+        swiftly_seerr::password_slot(&swiftly_accounts::identity_of_address(server), user)
+    }
+
+    /// Keeps the account's password in the secret store at the password sign-in, so Seerr signs in without asking.
+    /// Never in the settings, the settings sync or a log.
+    pub fn seerr_password_remember(&self, server: &str, user: &str, password: &str) {
+        if !password.is_empty() && !user.is_empty() {
+            self.secrets
+                .set(&Self::seerr_password_slot(server, user), password);
+        }
+    }
+
+    /// The stored password of one account, read only when a Seerr sign-in is needed.
+    pub fn seerr_password(&self, server: &str, user: &str) -> Option<String> {
+        self.secrets.get(&Self::seerr_password_slot(server, user))
+    }
+
+    /// Deletes it: sign-out, Seerr disconnect, or Seerr refused it.
+    pub fn seerr_password_forget(&self, server: &str, user: &str) {
+        self.secrets
+            .remove(&Self::seerr_password_slot(server, user));
     }
 
     /// Keeps (or with `None` drops) the active server's Seerr session; the sync carries it to the other devices.
@@ -186,6 +283,9 @@ impl Core {
             .bundle(e.kind)
             .and_then(|b| b.account(key))
             .map(|a| a.session.clone());
+        // The stored account password for Seerr goes with the account, and its download engine stops.
+        crate::live_downloads::retire_shared(None);
+        self.seerr_password_forget(&e.server, &e.name);
         let rest = all.bundle(e.kind).and_then(|b| b.removed(key));
         all.set(rest, e.kind);
         save_bundles(&*self.secrets, &all);
@@ -202,9 +302,39 @@ impl Core {
     }
 }
 
+/// The address stored with the "needs sign-in" state of `kind`, `None` when the core does not know one.
+pub(crate) fn sign_in_address_of(
+    secrets: &dyn swiftly_accounts::SecretStore,
+    kind: ServerKind,
+) -> Option<String> {
+    load_bundles(secrets)
+        .sign_in_hint(kind)
+        .map(|h| h.server_url.clone())
+        .filter(|a| !a.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_in_address_is_the_one_the_core_kept_for_a_refused_server() {
+        let store = swiftly_accounts::MemorySecretStore::new();
+        let mut all = ServerBundles::default();
+        all.mark_revoked(
+            ServerKind::Emby,
+            Some(swiftly_accounts::SignInHint {
+                server_url: "https://emby.example:8920".into(),
+                user_name: "ben".into(),
+            }),
+        );
+        save_bundles(&store, &all);
+        assert_eq!(
+            sign_in_address_of(&store, ServerKind::Emby).as_deref(),
+            Some("https://emby.example:8920")
+        );
+        assert_eq!(sign_in_address_of(&store, ServerKind::Jellyfin), None);
+    }
 
     #[test]
     fn the_user_picture_address_is_the_cores_480_edge_with_the_token() {

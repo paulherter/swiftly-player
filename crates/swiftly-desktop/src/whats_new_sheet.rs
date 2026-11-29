@@ -701,7 +701,7 @@ mod tests {
     /// Every symbol the shipped files use draws its own icon, not the `sparkle` fallback.
     #[test]
     fn shipped_symbols_have_their_own_icon() {
-        for version in ["1.0.8", "1.1.0"] {
+        for version in ["1.0.8", "1.1.0", "1.1.1"] {
             let entry = swiftly_l10n::whats_new::bundled(version).expect("file ships");
             for item in &entry.items {
                 let name = asset(&item.symbol);

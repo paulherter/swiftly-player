@@ -27,7 +27,7 @@ impl Words {
 
     /// The readable sentence for an error (`readableError`).
     pub(crate) fn error(&self, error: &swiftly_net::ErrorKind) -> String {
-        swiftly_l10n::error_text::readable_error(&self.translator, error)
+        swiftly_l10n::error_text::page_error(&self.translator, error)
     }
 
     /// The text of a German key without arguments.
@@ -65,6 +65,10 @@ impl Words {
 }
 
 impl Localizer for Words {
+    fn decimal_mark(&self) -> &'static str {
+        crate::downloads_vm::decimal_separator(self.translator.locale().language())
+    }
+
     fn text(&self, key: &str, args: &[i64]) -> String {
         let plural = Catalog::builtin()
             .get(key)
@@ -276,6 +280,7 @@ fn build_tile(item: &Item, kind: RailKind, image: Option<ImageRef>, words: &Word
     }
     Tile {
         id: item.id.clone(),
+        row_key: item.id.clone(),
         title,
         subtitle,
         progress: item.watched_share().map(|s| s.clamp(0.0, 1.0) as f32),
@@ -329,7 +334,32 @@ pub fn poster_tiles<T: HttpTransport>(
     locale: Locale,
 ) -> Vec<Tile> {
     let words = Words::new(locale);
-    items.iter().map(|i| grid_tile(i, client, &words)).collect()
+    keyed_tiles(items.iter().map(|i| grid_tile(i, client, &words)).collect())
+}
+
+/// Gives every tile of one list its own `row_key` (the id, repeats `id#2`, `id#3`). EVERY list of typed tiles handed to
+/// a shell passes through here, the twin of the legacy `keyed`.
+#[must_use]
+pub fn keyed_tiles(mut tiles: Vec<Tile>) -> Vec<Tile> {
+    let keys = crate::unique_keys(tiles.iter().map(|t| t.id.clone()).collect());
+    for (tile, key) in tiles.iter_mut().zip(keys) {
+        tile.row_key = key;
+    }
+    tiles
+}
+
+/// Appends one more page to a grid that is filled page by page: the new tiles are keyed against the whole grid (the
+/// running index), so a title that comes again on a later page gets `id#n` instead of the key a row above already has.
+/// Rows already shown keep their keys. The page may be keyed or not; its own keys are replaced.
+#[must_use]
+pub fn append_keyed_tiles(mut grid: Vec<Tile>, page: Vec<Tile>) -> Vec<Tile> {
+    let shown = grid.len();
+    grid.extend(page);
+    let keys = crate::unique_keys(grid.iter().map(|t| t.id.clone()).collect());
+    for (tile, key) in grid.iter_mut().zip(keys).skip(shown) {
+        tile.row_key = key;
+    }
+    grid
 }
 
 /// The collection and playlist cards of a library section's title menu (`LibraryView.collectionTiles` and
@@ -361,6 +391,7 @@ fn cards_from(
         .into_iter()
         .map(|c| Tile {
             id: format!("collection:{}", c.id()),
+            row_key: format!("collection:{}", c.id()),
             subtitle: Some(swiftly_library::ItemCollection::count_text(
                 art,
                 i64::try_from(c.count(art)).unwrap_or(0),
@@ -368,18 +399,19 @@ fn cards_from(
             )),
             ..make(&c.item)
         })
-        .collect();
+        .collect::<Vec<_>>();
     let lists = playlists
         .map(|d| d.playlists(art))
         .unwrap_or_default()
         .into_iter()
         .map(|p| Tile {
             id: format!("playlist:{}", p.id()),
+            row_key: format!("playlist:{}", p.id()),
             subtitle: Some(words.text("%lld Titel", &[i64::try_from(p.count(art)).unwrap_or(0)])),
             ..make(&p.item)
         })
-        .collect();
-    (collections, lists)
+        .collect::<Vec<_>>();
+    (keyed_tiles(collections), keyed_tiles(lists))
 }
 
 /// The banner of a person page: the first real landscape picture of the titles (`None` = calm

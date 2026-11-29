@@ -119,6 +119,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -152,8 +153,8 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import coil3.toBitmap
-import java.text.NumberFormat
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.border
@@ -180,7 +181,57 @@ data class PlayRequest(val id: String, val since: Double?,
                        /** The version the user picked when a title has several (`MediaSource.id`); empty = the best one. */
                        val sourceID: String = "",
                        /** The top bar's facts the tapping page already has (`kopf` of the core's page answer, same keys as `playSeed`): the player shows title, meta and the Folgen slot from frame 1 even with no stored copy. */
-                       val head: String? = null)
+                       val head: String? = null,
+                       /** Rebuilt after process death: the title is loaded at its position and waits for the viewer (`startsPaused`). */
+                       val restored: Boolean = false)
+
+/** The request a player rebuilt after process death resumes from (`PlayerActivity.againRecord`); an offset under a second means the start. */
+internal fun restoredPlayRequest(id: String, offset: Double, sourceID: String): PlayRequest =
+    PlayRequest(id, offset.takeIf { it > 1 }, sourceID, restored = true)
+
+/** Nobody asked for this start (the process was killed and Android rebuilt the player): load it, do not play it. */
+internal fun startsPaused(w: PlayRequest): Boolean = w.restored
+
+/** Decoded trickplay sheets are stored as RGB_565 (2 bytes a pixel, video has no alpha). */
+internal const val TRICKPLAY_BYTES_PER_PIXEL = 2
+/** A tile is never decoded wider than this; the seek preview is smaller than that on every screen. */
+internal const val TRICKPLAY_TILE_WIDTH_MAX = 240
+/** All sheets in memory together; the newest one always stays. */
+internal const val TRICKPLAY_BUDGET_BYTES = 16L * 1024 * 1024
+
+internal fun trickplayBytes(width: Int, height: Int): Long = width.toLong() * height * TRICKPLAY_BYTES_PER_PIXEL
+
+/** The size a whole sheet is decoded at: tiles at most [maxTileWidth] wide, never scaled up. */
+internal fun trickplaySheetTarget(detail: TrickplayDetail, maxTileWidth: Int = TRICKPLAY_TILE_WIDTH_MAX): Pair<Int, Int> {
+    val full = detail.width * detail.tilesWide to detail.height * detail.tilesUp
+    if (detail.width <= maxTileWidth || detail.width <= 0) return full
+    val scale = maxTileWidth.toDouble() / detail.width
+    return maxOf(1, (full.first * scale).toInt()) to maxOf(1, (full.second * scale).toInt())
+}
+
+data class TileRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+/** Where [tile] sits in a sheet decoded at [decodedWidth] x [decodedHeight] (the decoder may not hit the target exactly). */
+internal fun TrickplayDetail.tileRect(tile: TrickplayDetail.Tile, decodedWidth: Int, decodedHeight: Int): TileRect {
+    val sx = decodedWidth.toDouble() / (width * tilesWide)
+    val sy = decodedHeight.toDouble() / (height * tilesUp)
+    val x = minOf((tile.x * sx).toInt(), decodedWidth - 1).coerceAtLeast(0)
+    val y = minOf((tile.y * sy).toInt(), decodedHeight - 1).coerceAtLeast(0)
+    return TileRect(x, y, minOf((tile.width * sx).toInt().coerceAtLeast(1), decodedWidth - x), minOf((tile.height * sy).toInt().coerceAtLeast(1), decodedHeight - y))
+}
+
+/** An insertion-ordered cache that drops the oldest entries while the sum of `sizeOf` is over `limit`; the newest always stays. */
+class ByteBudgetCache<K, V>(private val limit: Long, private val sizeOf: (V) -> Long) {
+    private val map = LinkedHashMap<K, V>()
+    var bytes = 0L; private set
+    operator fun get(key: K): V? = map[key]
+    operator fun set(key: K, value: V) {
+        map.remove(key)?.let { bytes -= sizeOf(it) }
+        map[key] = value; bytes += sizeOf(value)
+        while (bytes > limit && map.size > 1) { val oldest = map.keys.first(); bytes -= sizeOf(map.remove(oldest)!!) }
+    }
+    fun clear() { map.clear(); bytes = 0L }
+}
 
 /** Result of `Kern.playbackOpen`: the stream URL and the footer lines. */
 data class PlayPlan(val url: String, val lossless: Boolean, val method: String, val title: String,
@@ -249,7 +300,7 @@ internal fun playPlanRead(json: String) = JSONObject(json).let { o ->
 internal data class DelayDisplay(val text: String, val isNull: Boolean, val atStart: Boolean, val atEnd: Boolean)
 
 internal fun delayDisplay(milliseconds: Int): DelayDisplay =
-    JSONObject(KernRules.delayState(milliseconds.toLong(), Locale.getDefault().toLanguageTag())).let {
+    JSONObject(KernRules.delayState(milliseconds.toLong())).let {
         DelayDisplay(it.getString("text"), it.getBoolean("istNull"), it.getBoolean("amAnfang"), it.getBoolean("amEnde"))
     }
 
@@ -299,9 +350,6 @@ internal fun timeText(seconds: Double): String {
     val r = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, r) else "%d:%02d".format(m, r)
 }
-
-/** Also used by `tv/TvPlayer.kt` (speed cards). */
-internal fun tempoText(value: Float) = NumberFormat.getInstance().format(value) + "×"
 
 internal tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -375,7 +423,7 @@ class PlayItem(
     private var startedAt = SystemClock.elapsedRealtime()
     private fun startMoves(event: PlayerStartVeilEvent) {
         val next = playerStartVeilStep(startVeil, event)
-        if (next != startVeil) { AppLog.writeOut("[Player] Start $startVeil -> $next ($event)"); startVeil = next }
+        if (next != startVeil) { AppLog.writeOut("[Player] Start $startVeil -> $next ($event)"); startVeil = next; if (next == PlayerStartVeil.FAILED) screenKeep.failed() }
     }
     /** "Erneut versuchen": same title, same position, fresh setup (`startNewTry` on Apple). */
     fun startAgain() {
@@ -425,7 +473,32 @@ class PlayItem(
      * with them. The overlay therefore returns immediately, not on the next tick. On TV focus then
      * goes to the idle surface (`TvPlayer`).
      */
+    /**
+     * Someone is there (a touch or key): the core's chain of automatic episodes starts again. **Not while the chain is
+     * held** ("Schaust du noch?" is on screen): showing the controls or moving focus is not a yes; only Play is ([playPressed]).
+     */
+    fun present() { if (!chainHeld) app.rk.playbackPresent() }
+    /** The core holds the chain of automatic episodes (`schaustDuNoch` of the tick); the player is paused with its controls. */
+    var chainHeld by mutableStateOf(false); private set
+    /** Bumps once per hold: the TV player moves focus to Play on it. */
+    var chainHeldCount by mutableIntStateOf(0); private set
+    /** The core says the hint line stays until an answer (`hinweisBleibt`): phone and TV time hints out by this one rule ([HintTimer]). */
+    var hintStays by mutableStateOf(false); private set
+    /** Bumps when a seek ended the hold (`weiterspielen`): the shells keep their controls up. */
+    var holdReleasedCount by mutableIntStateOf(0); private set
+    /** The core's word on the held chain, from the tick and from a seek (`jumpReported`): one place for both shells. */
+    fun holdAdopt(answer: JSONObject) {
+        hintStays = answer.optBoolean("hinweisBleibt")
+        if (answer.optBoolean("weiterspielen")) {
+            AppLog.writeOut("[Kette] Sprung beendet das Halten, spielt weiter")
+            chainHeld = false; hint = null; holdReleasedCount++
+            resume()
+        }
+    }
+    /** Play pressed while the chain is held: someone is there, the core lets the held episode hand over. */
+    fun playPressed() { if (!chainHeld) return; AppLog.writeOut("[Kette] weiter"); chainHeld = false; app.rk.playbackPresent() }
     fun controlsChanged(opened: Boolean) {
+        present()
         overlay = app.rk.controlsChanged(opened)
     }
     var hint by mutableStateOf<String?>(null)
@@ -446,6 +519,8 @@ class PlayItem(
     var switches by mutableStateOf(false); private set
     var tempo by mutableFloatStateOf(1f); private set
     var sleepTime by mutableIntStateOf(0); private set
+    var sleepEnd by mutableStateOf(false); private set
+    var sleepDeadlineMs by mutableStateOf<Long?>(null); private set
     /** Counts expired sleep timers; the page shows its controls then, like `controlsVisible = true` on iOS. */
     var sleepFired by mutableIntStateOf(0); private set
     /**
@@ -533,8 +608,8 @@ class PlayItem(
 
     // MARK: Trickplay: seek preview, mirrors `TrickplayImages` in the package.
     var trickplayDetail by mutableStateOf<TrickplayDetail?>(null); private set
-    /** Decoded tile sheets, at most three, like `TrickplayImages` on iOS (a full sheet is large). */
-    private val trickplaySheets = LinkedHashMap<Int, android.graphics.Bitmap>()
+    /** Decoded tile sheets at display size under a byte budget (u9b-2); the app clears them on memory pressure. */
+    private val trickplaySheets get() = app.trickplaySheets
     private val trickplayUnderRoute = mutableSetOf<Int>()
     /** Counts incoming sheets so the preview redraws. */
     var trickplayState by mutableIntStateOf(0); private set
@@ -557,7 +632,8 @@ class PlayItem(
         val detail = trickplayDetail ?: return null
         val tile = detail.tile(seconds) ?: return null
         val sheet = trickplaySheets[tile.sheet] ?: run { trickplayRequest(tile.sheet, detail); return null }
-        return runCatching { android.graphics.Bitmap.createBitmap(sheet, tile.x, tile.y, tile.width, tile.height) }.getOrNull()
+        val r = detail.tileRect(tile, sheet.width, sheet.height)
+        return runCatching { android.graphics.Bitmap.createBitmap(sheet, r.x, r.y, r.width, r.height) }.getOrNull()
     }
 
     private fun trickplayRequest(number: Int, detail: TrickplayDetail) {
@@ -565,14 +641,15 @@ class PlayItem(
         run.launch {
             val address = withContext(Dispatchers.IO) { app.rk.trickplayAddress(detail.width.toLong(), number.toLong()).await() }
             val image = if (address.isEmpty()) null else runCatching {
-                (SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(address).allowHardware(false).build())
+                (SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(address).allowHardware(false)
+                    .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                    .size(trickplaySheetTarget(detail).let { (w, h) -> coil3.size.Size(w, h) }).build())
                     as? SuccessResult)?.image?.toBitmap()
             }.getOrNull()
             trickplayUnderRoute.remove(number)
             if (image == null) AppLog.writeOut("[Trickplay] Blatt $number kam nicht (Adresse ${address.isNotEmpty()})")
             if (image != null) {
                 trickplaySheets[number] = image
-                if (trickplaySheets.size > 3) trickplaySheets.remove(trickplaySheets.keys.first())
                 trickplayState++
             }
         }
@@ -593,11 +670,14 @@ class PlayItem(
     val atFileEnd: Boolean get() = end[0]
     /** Already reported as "stopped"; otherwise teardown reports it (small window swiped away). */
     private val ended = booleanArrayOf(false)
-    private var sleepJob: kotlinx.coroutines.Job? = null
     private val debugBuild = (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     val backS: Int get() = app.settings.backSeconds
     val preS: Int get() = app.settings.forwardSeconds
+
+    /** The core's pacing for the tick loop (`tickMs` in its answer): 250 ms while playing, slow while paused or idle. */
+    private var tickPace = 250L
+    private val tickWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     fun installEventListener() {
         networkObserve()
@@ -610,9 +690,12 @@ class PlayItem(
                 // Whoever resumes by hand takes focus back (after a permanent loss).
                 PlayerEngine.Event.Playing -> {
                     running = true; focusFetch(); app.rk.runStateReported(true, pointNow()); delayCatchUp()
+                    // Back from idle: the loop wakes at once and the media service returns (the core stopped it).
+                    tickPace = 250L; tickWake.trySend(Unit)
+                    plan?.let { if (!PlaybackService.wanted()) PlaybackService.an(context, it.title, it.subtitle) }
                     if (handoffFadeIn) nowOrAfter("stumm") { player.volume = 0 }
                 }
-                PlayerEngine.Event.Paused -> { running = false; app.rk.runStateReported(false, pointNow()) }
+                PlayerEngine.Event.Paused -> { running = false; app.rk.runStateReported(false, pointNow()); tickWake.trySend(Unit) }
                 PlayerEngine.Event.Stopped -> running = false
                 PlayerEngine.Event.Frame -> showsImage[0] = true
                 is PlayerEngine.Event.Buffering -> buffers = e.percent < 100f
@@ -638,20 +721,32 @@ class PlayItem(
                         plan?.let { run.launch { mediaOpen(it.url, position) } }
                         return@onEvents
                     }
-                    // No decoder for this title on the device (codec, bit depth or picture size) before any picture: the core plans it
-                    // as a server transcode, once per title (it answers "failed" for the second call).
-                    if (code?.decoder == true && !imageFree && plan?.method != "Transcode" && !switches) {
-                        AppLog.writeOut("[Media3] Dekoder lehnt den Titel ab (${code.name}): neuer Versuch als Umwandlung")
-                        run.launch { decoderRetry() }
+                    // **The device's sound decoder fails** (E-AC-3, AC-3, DTS, TrueHD ...), before or after the first picture:
+                    // once more at the same spot with the FFmpeg extension taking the sound (a build without its libraries has none).
+                    if (code != null && code.audio && code.decoder && !ffmpegAudioTried && !switches && player.ffmpegDecodes(code.audioMime)) {
+                        ffmpegAudioTried = true
+                        player.ffmpegAudioPrefer(true)
+                        AppLog.writeOut("[Media3] Ton-Dekoder des Geräts scheitert (${code.name}, ${code.audioMime}): neuer Versuch mit FFmpeg")
+                        val spot = if (imageFree) pointNow() else position
+                        plan?.let { run.launch { mediaOpen(it.url, spot) } }
+                        return@onEvents
+                    }
+                    // **No decoder for this title on the device** (codec, bit depth, picture size, or a sound the extension cannot take
+                    // either), at the start or later: the core plans it as a server transcode, once per title (it answers "failed"
+                    // for the second call). A decoder failure is never a lost connection (`teardown` below asks the core).
+                    if (code?.decoder == true && plan?.method != "Transcode" && !switches) {
+                        AppLog.writeOut("[Media3] Dekoder lehnt den Titel ab (${code.name}${if (code.audio) ", Ton" else ""}): neuer Versuch als Umwandlung")
+                        val spot = if (imageFree) pointNow() else position
+                        run.launch { decoderRetry(spot) }
                         return@onEvents
                     }
                     AppLog.writeOut("[Media3] Fehler ${code?.name ?: "?"}${if (imageFree) "" else " vor dem ersten Bild"}")
                     // A dead stream is rebuilt (`teardown`); otherwise the viewer is told.
-                    if (!teardown("Fehler")) {
+                    if (!teardown("Fehler", decoderFailure = code?.decoder == true)) {
                         // Before the first picture the start has failed: the veil says so with a way out.
                         if (!imageFree) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
                         else hint = translated(
-                            if (code?.decoder == true) "Dieses Videoformat wird auf diesem Gerät nicht unterstützt."
+                            if (code?.decoder == true && !code.audio) "Dieses Videoformat wird auf diesem Gerät nicht unterstützt."
                             else "Die Folge konnte nicht geladen werden.")
                     }
                 }
@@ -669,6 +764,7 @@ class PlayItem(
 
     /** Tear down VLC and the drawing surface; counterpart to `installEventListener`. */
     fun cleanUp() {
+        holdBoost = false
         networkSignOut()
         audioSignOut()
         // **Closing means leaving**, without confirmation; the strip offers the way back.
@@ -699,33 +795,26 @@ class PlayItem(
     fun sessionCleanUp() {
         PlaybackService.from(context)
         app.mediaToken = null
-        keepScreenAwake(false)
+        screenKeep.failed()
         session.isActive = false
         session.release()
     }
 
     /** The phone's activity sets the flag at launch (no dimming while the film loads); TV starts without it. */
-    private var screenAwake = !app.isTv
-    private var hasPlayed = false
-
     /**
-     * **The screen follows the play state, on TV and on the phone.** On TV, Google TV showed the screensaver
-     * over the running picture after 10 to 15 minutes. On the phone, a film left paused kept the display lit
-     * at full brightness for as long as the player stayed open. The flag is set while the film plays and
-     * cleared on pause and end, so the system timeout (or screensaver) may run again.
+     * **The screen follows the core's play state, on TV and on the phone.** Set while the film plays, cleared on pause,
+     * end, a failed start and close, so the system timeout (or screensaver) may run again. See `ScreenKeep`.
      */
-    private fun keepScreenAwake(an: Boolean) {
-        // The phone keeps the screen on through opening: only a film that has played can be "paused".
-        if (an) hasPlayed = true else if (!hasPlayed && !app.isTv) return
-        if (an == screenAwake) return
-        val window = context.activity()?.window ?: return
-        screenAwake = an
-        if (an) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    private val screenKeep = ScreenKeep { an ->
+        val window = context.activity()?.window
+        if (window != null) {
+            if (an) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun sessionReport() {
-        keepScreenAwake(running)
+        screenKeep.playing(running)
         var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
             PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND
         // "Next" only if there is one; "previous" never. Greyed out is more honest than doing nothing.
@@ -761,6 +850,8 @@ class PlayItem(
      * (`SwitchAnswer.Switched.paused`): the new stream is loaded and shown, not started. Every other start plays.
      */
     fun launch(new: PlayPlan, since: Double?, paused: Boolean = false) {
+        // Another title takes the picture away from a finger that is still down: the hold ends first.
+        holdEnd()
         // Delay: the same title or series keeps it, otherwise null (iOS `episodeApply`).
         plan?.let { alt ->
             fun keep(ms: Int) = KernRules.delayForNewTitle(ms.toLong(), alt.itemId, alt.seriesIdentifier.orEmpty(),
@@ -843,7 +934,7 @@ class PlayItem(
             (dv != null && dv != 5 && fireTv && app.settings.dolbyAsHdr10Plus)
         if (dvOff) AppLog.writeOut("[Media3] Dolby Vision aus für diesen Titel (Profil $dv): Basisschicht als HDR10" +
             (if (dv7NoDecoder) " · das Gerät hat keinen Profil-7-Dekoder" else if (dvNoDecoder) " · das Gerät hat keinen Dolby-Vision-Dekoder" else if (dvFirstFrameFailed) " · kein Bild mit Dolby Vision" else ""))
-        player.media3Configure(retryPassthrough ?: app.settings.passthrough, dvOff)
+        player.media3Configure(retryPassthrough ?: app.settings.passthrough, dvOff, app.settings.bufferLevel, app.settings.multiChannelAudio)
         player.openMedia3(address, since, subtitles, subtitleFormats)
         if (paused) player.pause() else player.play()
         // The speed the viewer set (shown in the UI) goes on now.
@@ -855,6 +946,9 @@ class PlayItem(
 
     /** The Dolby Vision decoder gave no picture for this title: the next try plays the HDR10 base layer. */
     private var dvFirstFrameFailed = false
+
+    /** The FFmpeg extension was already tried for the sound of this title (once; then the core's transcode). */
+    private var ffmpegAudioTried = false
 
     /**
      * **The position for "stopped"**, read before stopping because VLC resets its clock then. Before the
@@ -1005,25 +1099,30 @@ class PlayItem(
     }
 
     /**
-     * **The decoder refused the title before the first picture**: the core plans the same title as a server transcode and
+     * **The decoder refused the title** (at the start or, for a sound decoder, later): the core plans the same title as a server transcode and
      * the player opens it at the same position. Without a transcode (the server cannot or may not) or after a second
      * refusal the start fails as it would have: the veil offers the way out.
      */
-    private suspend fun decoderRetry() {
+    private suspend fun decoderRetry(at: Double) {
         if (switches || ended[0]) return
         switches = true
-        val spot = position.coerceAtLeast(0.0)
+        val spot = at.coerceAtLeast(0.0)
         try {
             val answer = SwitchAnswer.read(withContext(Dispatchers.IO) { app.rk.decoderRetry(spot).await() })
             app.toStop(answer.pending)
             app.logWrite()
             val new = (answer as? SwitchAnswer.Switched)?.plan?.let { playPlanRead(it) }
             if (new != null && new.method == "Transcode" && !ended[0]) {
+                // The transcode brings its own sound: the device decodes it again.
+                player.ffmpegAudioPrefer(false)
                 stopNow("Dekoder")
                 launch(new, spot, paused = (answer as SwitchAnswer.Switched).paused)
             } else {
-                AppLog.writeOut("[Media3] Kein Umwandlungsplan: Start scheitert")
-                if (!ended[0]) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
+                AppLog.writeOut("[Media3] Kein Umwandlungsplan: ${if (imageFree) "Wiedergabe" else "Start"} scheitert")
+                if (!ended[0]) {
+                    if (!imageFree) startMoves(PlayerStartVeilEvent.ENGINE_ERROR)
+                    else hint = translated("Die Folge konnte nicht geladen werden.")
+                }
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             hint = errorString(context, e)
@@ -1221,6 +1320,8 @@ class PlayItem(
     private var focusRequest: android.media.AudioFocusRequest? = null
     /** Only a focus loss paused; then regaining resumes, otherwise never. */
     private var focusPause = false
+    /** The core's lifecycle machine decides whether a focus pause may end by itself (wall clock, ten-minute limit). */
+    private val focusGate = de.paulherter.swiftly.rustcore.AppLifecycle()
 
     private val filmAudio: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
@@ -1232,9 +1333,17 @@ class PlayItem(
             .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener { art ->
                 when (art) {
-                    AudioManager.AUDIOFOCUS_LOSS -> { focusPause = false; nowOrAfter("Pause") { if (player.isPlaying) player.pause() } }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playerFree && player.isPlaying) { focusPause = true; player.pause() }
-                    AudioManager.AUDIOFOCUS_GAIN -> if (focusPause) { focusPause = false; nowOrAfter("Weiter") { if (!player.isPlaying) player.play() } }
+                    AudioManager.AUDIOFOCUS_LOSS -> { focusPause = false; focusGate.userChose(); nowOrAfter("Pause") { if (player.isPlaying) player.pause() } }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playerFree && player.isPlaying) {
+                        focusPause = true
+                        focusGate.enteredBackground(true, false, false, de.paulherter.swiftly.rustcore.lifecycleWallNow())
+                        player.pause()
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> if (focusPause) {
+                        focusPause = false
+                        val answer = focusGate.returned(de.paulherter.swiftly.rustcore.lifecycleWallNow())
+                        if (answer is de.paulherter.swiftly.rustcore.LifecycleDecision.Play) nowOrAfter("Weiter") { if (!player.isPlaying) player.play() }
+                    }
                 }
                 AppLog.writeOut("[Ton] Audiofokus ${focusName(art)}")
             }.build().also { focusRequest = it }
@@ -1381,10 +1490,11 @@ class PlayItem(
     }
 
     /** VLC reports end or error. `true` if it was a drop and the stream is being rebuilt. */
-    private fun teardown(condition: String): Boolean {
-        if (ended[0] || switches || fromSlab() || !imageFree || lastGoodPoint <= 1) return false
+    private fun teardown(condition: String, decoderFailure: Boolean = false): Boolean {
+        if (ended[0] || switches || fromSlab()) return false
         val freshValue = networkSwitchSince?.let { SystemClock.elapsedRealtime() - it < KernRules.streamWatchNetworkChangeDeadline() * 1000 } ?: false
-        if (!(if (duration > 0) lastGoodPoint < duration - 10 else freshValue)) return false
+        // The core decides what counts as a dead stream; a decoder failure never does.
+        if (!KernRules.streamErrorIsDeadStream(decoderFailure, lastGoodPoint, duration, imageFree, freshValue)) return false
         AppLog.writeOut("[Netz] Zustand $condition: Strom tot bei ${lastGoodPoint.toInt()} s von ${duration.toInt()} s")
         run.launch { newConnect("Strom abgerissen") }
         return true
@@ -1447,6 +1557,7 @@ class PlayItem(
         // Immediately with the target position, queued and not awaited; also "seek to" from the dashboard.
         // The core holds the target until VLC is there, and the offer follows it at once.
         val answer = JSONObject(app.rk.jumpReported(z))
+        holdAdopt(answer)
         if (answer.has("position")) {
             position = answer.getDouble("position")
             offeringAdopt(answer)
@@ -1468,6 +1579,12 @@ class PlayItem(
 
     fun toggle() {
         jerk(Jerk.Medium)
+        if (!running) {
+            val held = chainHeld
+            playPressed()
+            // The held chain's Play hands over to the next episode (the core's next tick); VLC must not replay the ended one.
+            if (held) { hint = null; return }
+        }
         // In a group the button only flips when the command comes back, then for everyone at the same time.
         if (inGroup) { app.rk.syncPlayPleaseToggle(running); return }
         // Reported from VLC's `Playing`/`Paused` (`installEventListener`).
@@ -1494,24 +1611,62 @@ class PlayItem(
         player.rateSet(new)
     }
 
+    // MARK: Hold to fast-forward (mirrors `CorePlaybackBackend.holdBoost` + `startHold`/`endHold` in `PlayerScreen.swift`; the Android TV player uses the same two functions).
+
+    /** Whether a finger on the picture runs the engine at `HOLD_RATE`; the pill at the top reads this. */
+    var holdBoost by mutableStateOf(false); private set
+    private var holdEnded = 0L
+
+    /**
+     * A tap that comes with the release of a hold is not a tap: it would pop the controls up or pause. True while the
+     * hold runs (a child's click fires before the parent sees the release) and for 0.4 s after it.
+     */
+    fun justHeld() = holdBoost || (holdEnded > 0L && SystemClock.elapsedRealtime() - holdEnded < 400)
+
+    /**
+     * Hold on the picture: the engine runs at `HOLD_RATE`. **Straight to the engine, not through `tempoSet`**: the
+     * temporary rate must never become the chosen speed (`tempo`: the menu mark, what the core builds the rows from).
+     * `blocked` is the reason the screen refuses a hold now (layer, menu, lock, small window, not active), null if none.
+     * Returns whether the hold started.
+     */
+    fun holdStart(blocked: String?, active: Boolean): Boolean {
+        if (blocked != null) { AppLog.writeOut("[Player] Halten: abgelehnt, gesperrt ($blocked)"); return false }
+        if (holdBoost) return false
+        if (!active) { AppLog.writeOut("[Player] Halten: abgelehnt, App nicht aktiv"); return false }
+        if (!playerFree || !player.isPlaying) { AppLog.writeOut("[Player] Halten: abgelehnt, spielt nicht"); return false }
+        // Already at the hold rate or faster: nothing to boost.
+        val chosen = tempo
+        if (chosen >= HOLD_RATE) { AppLog.writeOut("[Player] Halten: abgelehnt, Engine"); return false }
+        holdBoost = true
+        player.rateSet(HOLD_RATE)
+        AppLog.writeOut("[Player] Halten: ${HOLD_RATE}x an (gewaehlt ${chosen}x)")
+        jerk(Jerk.Lightweight)
+        return true
+    }
+
+    /** The finger left, or something took the picture away from it: the chosen speed goes on again. */
+    fun holdEnd() {
+        if (!holdBoost) return
+        holdBoost = false
+        holdEnded = SystemClock.elapsedRealtime()
+        if (playerFree) player.rateSet(tempo)
+        AppLog.writeOut("[Player] Halten: aus, zurueck auf ${tempo}x")
+    }
+
+    private companion object { const val HOLD_RATE = 2f }
+
     fun imageFillingSet(new: Boolean) {
         fillFrame = new
         player.fillFrameSet(new)
         app.store.remember("bildfuellend", if (new) "1" else "0")
     }
 
-    fun sleepTimeSet(minutes: Int) {
-        sleepTime = minutes
-        sleepJob?.cancel()
-        if (minutes <= 0) return
-        sleepJob = run.launch {
-            delay(minutes * 60_000L)
-            halt()
-            sleepTime = 0
-            sleepFired++
-            hint = translated("Schlafzeit abgelaufen.")
-        }
-    }
+    /** The sleep timer lives in the core: this only sends the choice (0 = off) and reads back what the core holds. */
+    fun sleepChoose(minutes: Int) { app.rk.sleepSet(minutes.takeIf { it > 0 }); sleepRead() }
+
+    fun sleepEndOfEpisode() { app.rk.sleepEndOfEpisode(tempo); sleepRead() }
+
+    private fun sleepRead() { sleepTime = app.rk.sleepMinutes() ?: 0; sleepEnd = app.rk.sleepIsEnd(); sleepDeadlineMs = app.rk.sleepDeadlineMs() }
 
     // Tracks: mirrors `VLCPlayerView` in `Sources/Shared/VLCPlayer.swift`.
     // The core decides via `TrackRule`/`TrackMapping`; only libVLC lives here.
@@ -1752,7 +1907,9 @@ class PlayItem(
                 app.qualityReport()
                 withContext(Dispatchers.IO) { app.rk.playbackOpen(wish.id, wish.sourceID, mark > 0).await() }
             }
-            launch(playPlanRead(answer), wish.since)
+            // Rebuilt after process death: the core's chain holds (no automatic episode), and the title waits for the viewer.
+            if (startsPaused(wish)) app.rk.playbackScreenLost()
+            launch(playPlanRead(answer), wish.since, paused = startsPaused(wish))
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
             hint = translated("Die Folge konnte nicht geladen werden.")
             return
@@ -1760,7 +1917,8 @@ class PlayItem(
         var onlyTime = false
         val closeState = app.playerClose.intValue
         while (true) {
-            delay(250)
+            // The core sets the pace: a paused title is polled slowly, and a play event wakes the loop at once.
+            kotlinx.coroutines.withTimeoutOrNull(tickPace) { tickWake.receive() }
             // Account switch or sign-out: this player first, with the stop for the old account.
             if (app.playerClose.intValue != closeState) { finish(close); return }
             // If a stop or open is still queued on the VLC thread, every question to VLC would wait here.
@@ -1836,10 +1994,29 @@ class PlayItem(
             // After a seek the core returns the target position until VLC is there.
             if (!atPush && answer.has("position")) position = answer.getDouble("position")
             if (!restoring || length > 0) duration = length
+            tickPace = answer.optLong("tickMs", 250L).coerceIn(250L, 10_000L)
+            // Paused for the core's idle timeout: the media foreground service ends (it returns on play).
+            if (answer.optBoolean("idle")) PlaybackService.from(context)
             if (imageFree && position > 0) app.playPoint = PlayRequest(plan?.itemId ?: wish.id, position, if ((plan?.itemId ?: wish.id) == wish.id) wish.sourceID else "")
             sessionReport()
             // If the card was up, it zooms into the picture on expiry (`toNextEpisode(fromCard: cardBefore)`).
             val cardBefore = overlay == CoreWords.Einblendung.CARD
+            // The core's sleep timer ran out: it has cleared its minutes; pause and say so.
+            if (answer.optBoolean("schlafAbgelaufen")) {
+                halt()
+                sleepFired++
+                hint = translated("Schlafzeit abgelaufen.")
+            }
+            sleepRead()
+            // The core holds the chain of automatic episodes: pause once and say its one-time line, like Apple.
+            holdAdopt(answer)
+            val still = answer.optString("schaustDuNoch", "")
+            if (still.isEmpty()) chainHeld = false
+            else if (!chainHeld) {
+                AppLog.writeOut("[Kette] gehalten: $still")
+                chainHeld = true; chainHeldCount++
+                halt(); hint = still
+            }
             if (answer.has("angebot")) offeringAdopt(answer)
             // "Skip intro and outro automatically": the offer shows first (button fill / card countdown); the core
             // reports the press only when that has run out, and closing the offer cancels it.
@@ -1889,6 +2066,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     // **Re-attach the video surface** if Android tore it down on moving to the background; otherwise
     // audio kept playing and the picture stayed black until restart.
     val area = remember { arrayOfNulls<android.widget.FrameLayout>(1) }
+    val captionArea = remember { arrayOfNulls<android.widget.FrameLayout>(1) }
     @Suppress("DEPRECATION")
     val lifeRun = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifeRun) {
@@ -1896,12 +2074,15 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) mediaWork.backgroundReport()
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START && !mediaWork.player.isAttached()) {
                 area[0]?.let { mediaWork.player.attach(it) }
+                captionArea[0]?.let { mediaWork.player.attachCaptions(it) }
             }
         }
         lifeRun.addObserver(observer)
         onDispose { lifeRun.removeObserver(observer) }
     }
     var visible by remember { mutableStateOf(true) }
+    // A seek ended the hold (the core says `weiterspielen`): playback goes on and the controls stay up.
+    LaunchedEffect(mediaWork.holdReleasedCount) { if (mediaWork.holdReleasedCount > 0) visible = true }
     var screenLocked by remember { mutableStateOf(false) }
     var touched by remember { mutableIntStateOf(0) }
     var leap by remember { mutableStateOf<Jump?>(null) }
@@ -1982,7 +2163,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     LaunchedEffect(visible, mediaWork.running, mediaWork.atPush, sheetOpen, touched, openLayer, menuSession.kind) {
         if (!assistive && visible && mediaWork.running && !mediaWork.atPush && !sheetOpen && openLayer == null && menuSession.kind == null) { delay(4000); visible = false }
     }
-    LaunchedEffect(mediaWork.hint) { if (mediaWork.hint != null) { delay(5000); mediaWork.hint = null } }
+    HintTimer(mediaWork.hint, mediaWork.hintStays || mediaWork.chainHeld) { mediaWork.hint = null }
     LaunchedEffect(leap) { if (leap != null) { delay(700); leap = null } }
 
     /** Mirrors `scrub` on iOS: button and double tap seek the same, both with feedback at the edge. */
@@ -2005,16 +2186,20 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     // loading screen, and the title bobbed up and down on an episode change.
     val layerOpen = openLayer != null
     mediaWork.smallWindow = smallWindow
-    val scrimPresent = visible && mediaWork.imageFree && !smallWindow
+    val shown = controlsUpFor(visible, mediaWork.chainHeld)
+    val scrimPresent = shown && mediaWork.imageFree && !smallWindow
     val controlsPresent = scrimPresent && !layerOpen
     // **The top bar (title, meta line, capsule, X) is one thing from the first frame to playback** (mirrors `topBarPresent`):
     // everything in it is known before the stream answers, so it is up over the start veil and simply stays when the
     // picture arrives. Only the centre and the footer wait for the picture (`controlsPresent`).
-    val topBarPresent = visible && !smallWindow && !layerOpen && (mediaWork.imageFree || mediaWork.cardsSwitch == null)
+    val topBarPresent = shown && !smallWindow && !layerOpen && (mediaWork.imageFree || mediaWork.cardsSwitch == null)
     val titlePresent = (topBarPresent || openLayer == "folgen") && !smallWindow
     val topBarCoverage by animateFloatAsState(if (topBarPresent) 1f else 0f, fadeCurve(topBarPresent, layerOpen), label = "kopfleiste")
     val scrimCoverage by animateFloatAsState(if (scrimPresent) 1f else 0f, fadeCurve(scrimPresent, false), label = "schleier")
     val controlsCoverage by animateFloatAsState(if (controlsPresent) 1f else 0f, fadeCurve(controlsPresent, layerOpen), label = "steuerung")
+    // The captions stand above the bar while the controls show (the core's rule; Apple lifts them the same way).
+    val barTop = remember { ControlsTop() }
+    SubtitleClearanceEffect(mediaWork.player, controlsPresent, barTop)
     val titleCoverage by animateFloatAsState(if (titlePresent) 1f else 0f, fadeCurve(titlePresent, layerOpen), label = "titel")
 
     // **The overlay at the bottom right** (mirrors `offeringPresent`/`cardPresent`/`buttonPresent` on iOS): skip shows for
@@ -2057,10 +2242,26 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         AndroidView(factory = { ctx -> android.widget.FrameLayout(ctx).also { area[0] = it; mediaWork.videoArea = it; mediaWork.player.attach(it) } },
                     modifier = Modifier.fillMaxSize())
 
+        // **Hold on the picture** (iOS `holdFast`): about half a second without moving plays at 2x until the finger leaves;
+        // the chosen speed is never touched (`PlayItem.holdStart`). Blocked while anything covers the picture.
+        val holdWhy = if (layerOpen || menuSession.isOpen || screenLocked || smallWindow || sheetOpen || !mediaWork.running)
+            "layer=$layerOpen menu=${menuSession.isOpen} lock=$screenLocked small=$smallWindow sheet=$sheetOpen running=${mediaWork.running}" else null
+        val holdWhyNow by rememberUpdatedState(holdWhy)
+        // The hold ends with whatever takes the picture away from the finger: a layer or menu, the lock, a pause, a small window, another title.
+        LaunchedEffect(holdWhy) { if (holdWhy != null) mediaWork.holdEnd() }
+        LaunchedEffect(mediaWork.plan?.itemId) { mediaWork.holdEnd() }
+        DisposableEffect(lifeRun) {
+            val leave = androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) mediaWork.holdEnd() }
+            lifeRun.addObserver(leave)
+            onDispose { lifeRun.removeObserver(leave); mediaWork.holdEnd() }
+        }
+
         // **Tap areas**, above the picture, below the controls. Mirrors `tapAreas` + `tippen(bearing:)`:
         // **the first tap toggles at once, nothing is reverted.** A second one on the same side within
         // 260 ms seeks and leaves the controls as the first one set them.
         Box(Modifier.fillMaxSize()
+            // Any touch: someone is there, the core's chain of automatic episodes starts again.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); mediaWork.present() } } }
             .pointerInput(Unit) {
                 var lastOne = 0L
                 var lastPage = 0
@@ -2068,8 +2269,11 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                 var inChain = false
                 // A tap is over within a third of a second; if the finger moves more than 14 dp it is a swipe.
                 val pressDuration = 300L
+                val holdAfter = 450L
                 val distanceLimit = 14f * density
                 fun wasTapped(spot: Offset) {
+                    // The release of a hold is not a tap (iOS `justHeld`).
+                    if (mediaWork.justHeld()) return
                     val page = if (spot.x < size.width / 2) -1 else 1
                     val now = SystemClock.elapsedRealtime()
                     if (lastOne > 0L && now - lastOne < (if (inChain) 500 else 260) && page == lastPage) {
@@ -2104,9 +2308,43 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                     when (output) {
                         "hoch" -> wasTapped(down.position)
                         "gehalten" -> {
-                            // A long press stays a tap.
-                            val up = waitForUpOrCancellation()
-                            if (up != null) wasTapped(down.position)
+                            // **Hold**: still down and within 12 dp after 0.45 s (iOS `LongPressGesture(0.45, maximumDistance: 12)`).
+                            val holdLimit = 12f * density
+                            val rest = withTimeoutOrNull(holdAfter - pressDuration) {
+                                while (true) {
+                                    val e = awaitPointerEvent()
+                                    if (e.changes.size >= 2) return@withTimeoutOrNull "zwei"
+                                    val f = e.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull "weg"
+                                    if (!f.pressed) return@withTimeoutOrNull if (f.isConsumed) "weg" else "hoch"
+                                    if ((f.position - down.position).getDistance() > holdLimit) return@withTimeoutOrNull "bewegt"
+                                }
+                                @Suppress("UNREACHABLE_CODE") ""
+                            }
+                            when (rest) {
+                                null -> {
+                                    val active = lifeRun.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                                    if (mediaWork.holdStart(holdWhyNow, active)) {
+                                        // Held until the finger leaves; a second finger (pinch) or the system ends it too.
+                                        try {
+                                            while (true) {
+                                                val e = awaitPointerEvent()
+                                                if (e.changes.size >= 2) break
+                                                val f = e.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!f.pressed) break
+                                            }
+                                        } finally { mediaWork.holdEnd() }
+                                    } else {
+                                        // Refused: a long press stays a tap, as before.
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null) wasTapped(down.position)
+                                    }
+                                }
+                                "hoch", "bewegt" -> {
+                                    // Lifted early, or the finger moved: a long press stays a tap.
+                                    val up = if (rest == "hoch") down else waitForUpOrCancellation()
+                                    if (up != null) wasTapped(down.position)
+                                }
+                            }
                         }
                     }
                 }
@@ -2131,7 +2369,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
             }) {
             // Where the pause button sits, a tap pauses even when it is hidden. Lies under the controls: when
             // visible, the real button catches the tap.
-            if (mediaWork.imageFree && !smallWindow) Box(Modifier.align(Alignment.Center).size(108.dp, 132.dp).onTap { mediaWork.toggle() })
+            if (mediaWork.imageFree && !smallWindow) Box(Modifier.align(Alignment.Center).size(108.dp, 132.dp).onTap { if (!mediaWork.justHeld()) mediaWork.toggle() })
         }
 
         // **Start veil**: black until VLC has the first frame. Closing works earlier through the real top bar, which is
@@ -2168,6 +2406,9 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         // `Playerschleier`: flat, pure black at 42 % (`Theme.reason` lifted HDR video on iOS). **While the next
         // episode's card is up it dims the picture** as with open controls, and the card lies in front.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = maxOf(scrimCoverage, cardScrim).coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.42f)))
+        // **The captions above the veil, below the buttons** (r12-r8; `SubtitleOverlay` sits above `scrim` on Apple): inside the video frame they lay
+        // under the 42 % veil and came out grey (brightest pixel 148 of 255).
+        CaptionHost(mediaWork.player, captionArea)
 
         // **The next episode's card** (variant C): in the tree as long as a next episode exists, so entering
         // and leaving springs start from the current state. Fully inside the safe area, narrower on narrow
@@ -2253,14 +2494,10 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                                folgen = { menuSession.close(); unfoldLayer("folgen") }, close = { mediaWork.finish(close) },
                                modifier = Modifier.graphicsLayer { alpha = if (mediaWork.atPush) 0f else 1f })
                 }
-                mediaWork.hint?.let {
-                    Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet,
-                         modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).padding(top = 10.dp)
-                             .graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) })
-                }
+                PlayerHintLine(mediaWork.hint) { controlsCoverage.coerceIn(0f, 1f) }
                 Spacer(Modifier.weight(1f))
                 // **The bar across the full width**, time on the left, remaining time on the right (mirrors `footer`).
-                Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).padding(horizontal = PlayerMetric.page)
+                Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop).padding(horizontal = PlayerMetric.page)
                         .graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) }) {
                     TimeRow(app, barPosition, mediaWork.duration, mediaWork.atPush, active, mediaWork.plan?.marks.orEmpty(), mediaWork.chapterCount, { mediaWork.trickplayImage(it) },
                               { mediaWork.atPush = it; touched++ }) { mediaWork.vault(it) }
@@ -2342,10 +2579,13 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         val reportOffered by produceState(false, app.seerrStored()) { value = seerrReportEntry(app) != null }
         // **The menus**: the core builds every level; the box hangs from the button that opened it.
         if (!smallWindow) PlayerMenuLayer(menuSession, { playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown) },
-            canReport = reportOffered, canLock = true,
+            canReport = reportOffered, canLock = true, sleepDeadlineMs = { mediaWork.sleepDeadlineMs },
             press = { a -> playerMenuPress(app, mediaWork, menuSession, run, close, handOver, { seasonChosen = it }, { unfoldLayer("suche") },
                 { visible = false; screenLocked = true }, a,
                 report = { mediaWork.plan?.itemId?.let { id -> run.launch { reportIssueOpen(app, id, mediaWork.position) } } }) })
+        // **The "2×" pill while the hold runs** (iOS `holdPill`): the same capsule as the time over the scrubber preview, at the
+        // top centre. Only a label: nothing to hit, the finger is still on the picture.
+        HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = margin.top + 8.dp))
         // **Screen lock** (iOS `screenLocked`): above everything, fades 0.2 s.
         AnimatedVisibility(screenLocked, Modifier.zIndex(30f), enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
             PlayerLockOverlay(unlock = { screenLocked = false })
@@ -3093,7 +3333,7 @@ private fun SubtitleSearchPanel(vm: SubtitleSearchVm, margin: Rand, back: () -> 
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 when (part.phase) {
                     SubtitleSearchPhase.IDLE, SubtitleSearchPhase.LOADING ->
-                        Text("…", style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = 10.dp, vertical = 16.dp))
+                        Text("…", style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = 10.dp, vertical = 16.dp))   // token-lint: allow phone-only message inset 10x16; Touch card-gap is 32, Desktop 16 (not this surface)
                     SubtitleSearchPhase.RESULTS, SubtitleSearchPhase.DOWNLOADING -> part.rows.forEach { r ->
                         Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerField))
                                 .pressRow { if (part.phase != SubtitleSearchPhase.DOWNLOADING) vm.send(SubtitleSearchIntent.Download(r.id)) }
@@ -3110,4 +3350,42 @@ private fun SubtitleSearchPanel(vm: SubtitleSearchVm, margin: Rand, back: () -> 
         }
         Box(Modifier.padding(start = margin.page, end = margin.page, top = margin.top)) { LayersHeader(back) }
     }
+}
+
+/**
+ * **The "2×" pill while a hold runs** (iOS `holdPill`), shared by phone and TV: the same capsule as the time over the
+ * scrubber preview. Only a label: nothing to hit. The caller places it (top centre) and passes the sizes of its screen.
+ */
+@Composable
+fun HoldPill(shown: Boolean, modifier: Modifier, icon: androidx.compose.ui.unit.Dp = 12.dp, text: androidx.compose.ui.unit.TextUnit = 14.sp,
+             sidePad: androidx.compose.ui.unit.Dp = 12.dp, topPad: androidx.compose.ui.unit.Dp = 6.dp) {
+    val fade: FiniteAnimationSpec<Float> = if (motionReduced()) Motion.fadeReduced() else Motion.select()
+    AnimatedVisibility(shown, modifier, enter = fadeIn(fade), exit = fadeOut(fade)) {
+        Row(Modifier.clip(CircleShape).background(Theme.reason.copy(alpha = 0.82f)).padding(horizontal = sidePad, vertical = topPad)
+                .clearAndSetSemantics {},
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {   // token-lint: allow icon-to-text gap of the 2x pill, no token has 5
+            Symbol(Glyph.DoubleSpeed, icon, color = Theme.font, filled = true)
+            Text("2×", style = Theme.tile.copy(fontSize = text, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                 color = Theme.font, maxLines = 1)
+        }
+    }
+}
+
+/** The one line under the top bar (a hint of the player), at the controls' opacity. */
+@Composable
+internal fun PlayerHintLine(hint: String?, alpha: () -> Float) {
+    hint?.let {
+        Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet,
+             modifier = Modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).padding(top = 10.dp)
+                 .graphicsLayer { this.alpha = alpha() })
+    }
+}
+
+/** Whether the controls (and so the hint line) are up: the held chain ("Schaust du noch?") keeps them up until Play. */
+internal fun controlsUpFor(visible: Boolean, chainHeld: Boolean): Boolean = visible || chainHeld
+
+/** A hint goes after five seconds, unless the core says it stays (`hinweisBleibt`: the held chain's question). Phone and TV both use this. */
+@Composable
+internal fun HintTimer(hint: String?, stays: Boolean, clear: () -> Unit) {
+    LaunchedEffect(hint, stays) { if (hint != null && !stays) { delay(5000); clear() } }
 }

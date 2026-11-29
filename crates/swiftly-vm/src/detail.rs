@@ -29,14 +29,14 @@ use crate::bell::{Bell, Changed, part};
 use crate::detail_more::{
     CollectionRailPart, DownloadField, DownloadState, FileExcerpt, MenuContext, MenuEntry,
     MenuKind, ProofPart, ProofPhase, TrailerCandidate, WatcherTile, age_rating_text, file_excerpt,
-    more_menu, rating_text, tile_menu, trailer_candidates,
+    more_menu, tile_menu, trailer_candidates,
 };
 use crate::home::{Client, build_client};
 use crate::host::Host;
 use crate::load_state::LoadFailure;
 use crate::parts::{ImageRef, Tile};
 use crate::plex::{Plex, build_plex_client, is_plex};
-use crate::tile::{Words, grid_tile, plex_grid_tile};
+use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use crate::title_text::{
     TitleText, addresses, header_blur_hash, header_image_waiting, logo_image, person_image,
     progress, resume_from, similar_cleaned, user_image, without_double,
@@ -233,12 +233,52 @@ pub struct ActionsPart {
 pub struct CastTile {
     /// Person id.
     pub id: String,
+    /// Unique within the cast (a person listed once per role is one row); the key hosts list the row under.
+    pub row_key: String,
     /// Name.
     pub name: String,
     /// Role.
     pub role: Option<String>,
     /// Portrait.
     pub image: Option<ImageRef>,
+}
+
+/// The cast strip: one row per person (Jellyfin lists a person once per role, so the rows of one id are merged and
+/// their roles joined, "Actor · Director", as the legacy path does), first `limit` rows, each with its own `row_key`.
+pub fn cast_tiles(
+    people: Vec<&swiftly_model::Person>,
+    limit: usize,
+    image: impl Fn(&swiftly_model::Person) -> Option<ImageRef>,
+) -> Vec<CastTile> {
+    let mut rows: Vec<CastTile> = Vec::new();
+    for p in people {
+        match rows.iter_mut().find(|r| r.id == p.id) {
+            Some(have) => {
+                have.role = match (have.role.take(), p.role.clone()) {
+                    (Some(a), Some(b)) if a != b && !a.split(" · ").any(|x| x == b) => {
+                        Some(format!("{a} · {b}"))
+                    }
+                    (a, b) => a.or(b),
+                };
+                if have.image.is_none() {
+                    have.image = image(p);
+                }
+            }
+            None => rows.push(CastTile {
+                id: p.id.clone(),
+                row_key: p.id.clone(),
+                name: p.name.clone(),
+                role: p.role.clone(),
+                image: image(p),
+            }),
+        }
+    }
+    rows.truncate(limit);
+    let keys = crate::unique_keys(rows.iter().map(|r| r.id.clone()).collect());
+    for (r, k) in rows.iter_mut().zip(keys) {
+        r.row_key = k;
+    }
+    rows
 }
 
 /// Everything below the description. Empty and `ready == false` until all of it is answered.
@@ -660,7 +700,8 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
                 swiftly_cache::CacheChange::ItemsChanged(s, ids) => {
                     (s, ids.contains(&inner.item.id))
                 }
-                swiftly_cache::CacheChange::ScopeDropped(_) => return true,
+                swiftly_cache::CacheChange::ScopeDropped(_)
+                | swiftly_cache::CacheChange::WatchlistChanged(_) => return true,
             };
             let own = inner.live().scope.clone();
             let now = inner.host.clock.now();
@@ -1003,7 +1044,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 rating: current
                     .community_rating
                     .filter(|_| !placeholder)
-                    .map(rating_text),
+                    .map(|r| crate::rating_text(r, self.text.locale().language())),
                 age_rating: age_rating_text(&self.text, current.official_rating.clone())
                     .filter(|_| !placeholder),
             },
@@ -1018,19 +1059,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let ready = live.bottom_ready && live.title_answered;
         // The cast of the seed (the stored copy of an earlier visit) stands in frame 1; the fresh title replaces it.
         let cast: Vec<CastTile> = if server.is_some() {
-            current
-                .actors()
-                .into_iter()
-                .take(CAST_LIMIT)
-                .map(|p| CastTile {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                    role: p.role.clone(),
-                    image: addresses
-                        .as_ref()
-                        .and_then(|a| person_image(&p.id, p.primary_image_tag.as_deref(), a)),
-                })
-                .collect()
+            cast_tiles(current.actors(), CAST_LIMIT, |p| {
+                addresses
+                    .as_ref()
+                    .and_then(|a| person_image(&p.id, p.primary_image_tag.as_deref(), a))
+            })
         } else {
             Vec::new()
         };
@@ -1051,16 +1084,18 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 cast,
                 cast_pending: false,
                 watchers_pending: false,
-                extras: live
-                    .extras
-                    .iter()
-                    .map(|i| client.tile(i, &self.words))
-                    .collect(),
-                similar: live
-                    .similar
-                    .iter()
-                    .map(|i| client.tile(i, &self.words))
-                    .collect(),
+                extras: keyed_tiles(
+                    live.extras
+                        .iter()
+                        .map(|i| client.tile(i, &self.words))
+                        .collect(),
+                ),
+                similar: keyed_tiles(
+                    live.similar
+                        .iter()
+                        .map(|i| client.tile(i, &self.words))
+                        .collect(),
+                ),
                 similar_failed: live.similar_failed,
                 watchers: live
                     .watchers
@@ -1073,10 +1108,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     .map(|(c, members)| CollectionRailPart {
                         id: c.id.clone(),
                         title: c.name.clone(),
-                        tiles: members
-                            .iter()
-                            .map(|i| client.tile(i, &self.words))
-                            .collect(),
+                        tiles: keyed_tiles(
+                            members
+                                .iter()
+                                .map(|i| client.tile(i, &self.words))
+                                .collect(),
+                        ),
                     })
                     .collect(),
                 file: live
@@ -1348,6 +1385,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let mut live = self.live();
         let Some(client) = live.server() else {
             live.toggle_error = Some(self.words.title("Nicht angemeldet."));
+            // The page draws `message` (desktop strip, Apple hint); say the reason there too.
+            live.message = live.toggle_error.clone();
             self.publish(&mut live, false);
             return;
         };
@@ -1387,7 +1426,10 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 } else {
                     live.watched = !on;
                 }
-                live.toggle_error = Some(inner.words.error(&e));
+                // The failure is said on the page (the hint strip), not only kept for hosts that look for it.
+                let said = inner.words.error(&e);
+                live.toggle_error = Some(said.clone());
+                live.message = Some(said);
                 inner.publish(&mut live, false);
             } else {
                 // The write reached the server: other pages reload on this.
@@ -1397,6 +1439,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     DetailEffect::StateChanged
                 };
                 inner.queue(&mut live, effect);
+                let scope = live.scope.clone();
+                drop(live);
+                if let (true, Some(cache), Some(scope)) = (watchlist, &inner.host.cache, scope) {
+                    cache.watchlist_changed(&scope);
+                }
             }
         }));
     }

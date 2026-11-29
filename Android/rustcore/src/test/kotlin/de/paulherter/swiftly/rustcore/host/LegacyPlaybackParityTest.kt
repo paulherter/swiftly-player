@@ -6,7 +6,6 @@ import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
@@ -16,6 +15,8 @@ import javax.crypto.spec.SecretKeySpec
  * against `Core.legacyPlayback` on the fixture's `g1`, a movie and episodes.
  */
 class LegacyPlaybackParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 

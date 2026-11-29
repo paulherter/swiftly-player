@@ -6,22 +6,31 @@ import SwiftUI
 struct TVFirstStartView: View {
     let model: AppModel
 
-    @State private var chosen: ServerKind?
-    /// An address another page already knows (Emby found a Jellyfin there).
-    @State private var carried: String?
+    @State private var state = FirstStartState()
 
     var body: some View {
-        switch chosen {
+        switch state.chosen {
         case nil:
-            TVServerKindPicker(purpose: .firstStart) { chosen = $0 }
+            TVServerKindPicker(purpose: .firstStart) { state.pick($0) }
+                // Accounts the core marked "needs sign-in" (after "Neu anmelden" on an error page): one press to the form.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    UnreadableAccountsTVRows { state.reopen($0, address: UnreadableAccounts.route(for: $0).preset) }
+                        .frame(maxWidth: 900)
+                        .padding(.bottom, 40)
+                }
+                #if DEBUG
+                .onReceive(NotificationCenter.default.publisher(for: .proofTapFirstRow)) { _ in
+                    if let kind = UnreadableAccounts.shared.kinds.first { state.reopen(kind, address: UnreadableAccounts.route(for: kind).preset) }
+                }
+                #endif
         case .jellyfin:
-            ServerView(model: model, presetAddress: carried,
-                       back: { carried = nil; chosen = nil })
+            ServerView(model: model, presetAddress: state.address,
+                       back: { state.back() })
         case .emby:
-            TVEmbyFlowPage(app: model, finished: {}, back: { chosen = nil },
-                           useJellyfin: { carried = $0; chosen = .jellyfin })
+            TVEmbyFlowPage(app: model, address: state.address, finished: {}, back: { state.back() },
+                           useJellyfin: { state.useJellyfin(at: $0) })
         case .plex:
-            TVPlexFlowPage(app: model, finished: {}, back: { chosen = nil })
+            TVPlexFlowPage(app: model, finished: {}, back: { state.back() })
         }
     }
 }

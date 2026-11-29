@@ -80,7 +80,9 @@ data class Tile(val id: String, val name: String, val type: String, val subline:
                       home and detail page show the same image and tone. */
                   val backdrop: String? = null,
                   /** "S2 · E5 · 12 min left": the line under a Continue Watching tile (`continueWatchingRow`). */
-                  val continueWatchingRow: String? = null)
+                  val continueWatchingRow: String? = null,
+                  /** The core's list key: unique within its rail. */
+                  val rowKey: String = id)
 /**
  * `key` is the raw, untranslated row name from the package (`StartRail.railsTitle` in
  * `StartRails.swift`, e.g. "Weiterschauen" or "Zuletzt hinzugefügt"), `null` for genre rows.
@@ -126,7 +128,8 @@ internal fun railsRead(json: String): List<Rail> {
                    o.optString("freigabe").takeIf { !o.isNull("freigabe") },
                    o.optString("beschreibung").takeIf { !o.isNull("beschreibung") },
                    o.optString("kulisse").takeIf { o.has("kulisse") && !o.isNull("kulisse") },
-                   o.optString("weiterschauenzeile").takeIf { o.has("weiterschauenzeile") && !o.isNull("weiterschauenzeile") })
+                   o.optString("weiterschauenzeile").takeIf { o.has("weiterschauenzeile") && !o.isNull("weiterschauenzeile") },
+                   o.optString("row_key").ifEmpty { o.getString("id") })
         })
     }
 }
@@ -147,7 +150,7 @@ internal fun SwiftlyApplication.continueHiddenAfterLoad(fresh: List<Rail>) {
 
 /** What the home rows depend on in the settings; the same key on the phone and the TV. */
 internal fun startKey(e: Settings): String =
-    listOf(e.newAccessDisconnected, e.startRails, e.startOut, e.startGenres, e.genreChips, e.startLibraries.map { it.id }).joinToString("|")
+    listOf(e.newAccessDisconnected, e.startRails, e.startOut, e.startGenres, e.genreChips, e.startLibraries.map { it.id }, e.librariesOff).joinToString("|")
 
 /**
  * **Coming back to the home page** (section change, a page closing): fetch only when what is on hand is
@@ -190,7 +193,7 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     // Why the core says the page has no answer (`homeFailure`): the page's one load state, not a guess from empty rows.
     var failure by remember { mutableStateOf<String?>(null) }
     val e = app.settings
-    val seerr = remember(app) { SeerrHomeFlow(app) }
+    val seerr = remember(app) { app.seerrHomeFlow() }
     // How many loads are on their way. The lifecycle effect below fires on the very first composition as
     // well, next to the effect for the settings; without this a cold start fetched every row twice
     // (`HomeModel.runningRuns` on Apple).
@@ -205,7 +208,8 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             val json = withContext(Dispatchers.IO) {
                 app.rk.home(e.newAccessDisconnected, e.startRails.toTypedArray(), e.startOut.toTypedArray(),
                                     app.store.rememberValue("bibliothek-movies").orEmpty(), app.store.rememberValue("bibliothek-tvshows").orEmpty(),
-                                    e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson()).await()
+                                    e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson(),
+                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong()).await()
             }
             // A reload the core started (`followListsStale`) never takes an answer that says the server is away: the rows stay.
             if (quiet && homeDisturbed(json)) return
@@ -318,14 +322,21 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             // them (the item below); a refused sign-in or an unreadable answer have this page.
             if ((error != null || failure != null) && rails.isNullOrEmpty() && !AccountSwitchTransition.waits) item(key = "gestoert") {
                 val (heading, sentence) = homeTrouble(app.serverAddress(), failure)
+                // The server refused the token: one check, then the same revoked sign-off as at the start (u7-5 round 2).
+                val why = PageFailure.of(failure)
+                if (why == PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(failure, running > 0) { app.revokedFromPage() }
                 // Titles saved on the device play without the server: the way there stays on the page that has nothing else to say.
                 val downloadsWay = toDownloads?.takeIf { app.settings.downloadsAn && app.downloads.entries.value.isNotEmpty() }
                 // While the retry is on its way the symbol breathes and the buttons wait (`EmptyState.serverDived` on iPhone).
                 val retrying = running > 0
                 Box(Modifier.fillMaxWidth().height(420.dp)) {
-                    EmptyState(Glyph.WlanDisruption, heading, sentence, loads = retrying,
-                        primaryButton = if (retrying) null else translated("Erneut versuchen") to { run.launch { load() } },
-                        quietButton = if (retrying) null else translated("Server wechseln") to { app.signOff() },
+                    EmptyState(why.glyph, heading, sentence, loads = retrying,
+                        primaryButton = if (retrying) null
+                            else if (why.offersSignIn) translated("Neu anmelden") to { app.signInAgainFromPage() }
+                            else translated("Erneut versuchen") to { run.launch { load() } },
+                        quietButton = if (retrying) null
+                            else if (why.offersSignIn) translated("Erneut versuchen") to { run.launch { load() } }
+                            else translated("Server wechseln") to { app.signOff() },
                         secondQuietButton = if (retrying) null else downloadsWay?.let { translated("Downloads") to it })
                 }
             } else error?.let { item { Text(it, color = Theme.error, style = Theme.small, modifier = Modifier.padding(horizontal = Theme.edgeSpacing)) } }
@@ -411,7 +422,7 @@ private fun RailView(rail: Rail, open: (Destination) -> Unit, libraryJump: (Stri
         }
         LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing),
                 horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-            items(rail.tiles, key = { it.id }) { k -> TileView(k, rail.landscape, continueWatching = rail.landscape, afterwards) { direct?.invoke(k) ?: open(Destination(k.id, k.name, k.type)) } }
+            items(rail.tiles, key = { it.rowKey }) { k -> TileView(k, rail.landscape, continueWatching = rail.landscape, afterwards) { direct?.invoke(k) ?: open(Destination(k.id, k.name, k.type)) } }
         }
     }
 }

@@ -74,7 +74,7 @@ public enum ServerDiscovery {
     public static func read(_ data: Data) -> FoundServer? {
         guard let server = try? JSONDecoder().decode(FoundServer.self, from: data),
               !server.id.isEmpty,
-              AppModelURLNormalizer.normalize(server.address) != nil
+              hostPort(server.address) != nil
         else { return nil }
         return server
     }
@@ -96,14 +96,26 @@ public enum ServerDiscovery {
     /// field or under "Zuletzt verbunden". Compared by host and port, so
     /// "192.168.1.5:8096" and "http://192.168.1.5:8096/" are the same server.
     public static func shown(_ found: [FoundServer], except addresses: [String?]) -> [FoundServer] {
-        let taken = Set(addresses.compactMap { $0.flatMap(key) })
-        return found.filter { key($0.address).map { !taken.contains($0) } ?? false }
+        let taken = addresses.compactMap { $0.flatMap(hostPort) }
+        return found.filter { server in
+            guard let own = hostPort(server.address) else { return false }
+            return !taken.contains { $0.host == own.host && ($0.port == nil || $0.port == own.port) }
+        }
     }
 
-    private static func key(_ address: String) -> String? {
-        guard let url = AppModelURLNormalizer.normalize(address), let host = url.host() else { return nil }
-        let port = url.port ?? (url.scheme == "https" ? 443 : 80)
-        return "\(host.lowercased()):\(port)"
+    /// Host and port of an address, as the server publishes it or as it stands in the field.
+    ///
+    /// **Read without deciding a scheme**: that decision belongs to the core. "//" in front lets
+    /// `URLComponents` read "192.168.1.5:8096" as host and port. A typed address without a scheme
+    /// and without a port has no port here (`nil`), and then the host alone decides.
+    private static func hostPort(_ address: String) -> (host: String, port: Int?)? {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              let parts = URLComponents(string: text.contains("://") ? text : "//" + text),
+              let host = parts.host, !host.isEmpty
+        else { return nil }
+        let standard = parts.scheme.map { $0.lowercased() == "https" ? 443 : 80 }
+        return (host.lowercased(), parts.port ?? standard)
     }
 
     /// **The broadcast address of an interface**: its address with all host bits set.

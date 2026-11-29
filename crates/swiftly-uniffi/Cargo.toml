@@ -11,6 +11,8 @@ publish.workspace = true
 crate-type = ["staticlib", "lib"]
 
 [features]
+# Test builds only: lets a fixture host count as public (`SWIFTLY_TEST_PUBLIC_HOSTS`), see swiftly-net.
+test-hooks = ["swiftly-net/test-hooks"]
 # Direct builds only: the offline supporter-key check and the texts around it (`swiftly-l10n/direct-only.txt`). The Play
 # build leaves it off and carries neither.
 supporter-key = ["swiftly-support/supporter-key", "swiftly-l10n/supporter-key"]
@@ -43,8 +45,10 @@ serde_json = "1"
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "time", "sync", "net", "io-util", "test-util"] }
 futures-executor = "0.3"
+proptest = "1"
 # The contract test collects the wire command names of the native engine shells.
 swiftly-player-surface = { path = "../swiftly-player-surface" }
 # The runtime test talks to a local server with the reqwest transport; the library itself does not.

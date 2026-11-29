@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use swiftly_jellyfin::ServerKind;
 use swiftly_net::{ErrorKind, HttpTransport, Url};
-use swiftly_plex::{PlexClient, PlexIdentity};
+use swiftly_plex::{PlexClient, PlexIdentity, WatchlistMemory};
 
 use crate::account::AccountRef;
 use crate::host::{Host, Shared};
@@ -33,6 +33,23 @@ fn platform() -> &'static str {
         "linux" => "Linux",
         other => other,
     }
+}
+
+/// The Merkliste memory of an account (server address + token). The Merkliste page, the film and series lists, the
+/// detail and the home each build their own client; they all get this one, so what the Merkliste resolved marks the
+/// titles of every other list too (and a Merken clears it for all). One place for every platform's shell.
+pub(crate) fn memory_of(account: &AccountRef) -> WatchlistMemory {
+    static ACCOUNTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, WatchlistMemory>>,
+    > = std::sync::OnceLock::new();
+    let key = format!("{}|{}", account.base_url, account.token);
+    ACCOUNTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default()
+        .clone()
 }
 
 /// A `PlexClient` for `account` (`PlexClient(session:identity:)`).
@@ -60,7 +77,8 @@ pub(crate) fn build_plex_client<T: HttpTransport + 'static>(
         &account.token,
         identity,
         Arc::new(Shared(Arc::clone(transport))),
-    ))
+    )
+    .with_memory(&memory_of(account)))
 }
 
 /// Builds the Plex client for `account` if it is a Plex account.

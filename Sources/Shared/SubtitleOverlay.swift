@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import CoreText
 import JellyfinKit
+import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #else
@@ -115,6 +116,53 @@ final class SubtitleOverlay {
     static let raisedShare: CGFloat = 0.07
     static func margin(raised: Bool, pictureHeight: CGFloat) -> CGFloat {
         bottomMargin + (raised ? pictureHeight * raisedShare : 0)
+    }
+
+    // MARK: Lift above the controls
+
+    /// How far the subtitles are raised right now (points). Moves the whole layer's content, text and pictures alike,
+    /// through `sublayerTransform`, so the frames the lines are laid out in stay as they are.
+    private(set) var lift: CGFloat = 0
+
+    /// The lowest edge of what is drawn now, in the layer's own coordinates (before the lift); `nil` when nothing shows.
+    var contentBottom: CGFloat? {
+        var edges: [CGFloat] = []
+        if !text.isHidden, shown != nil { edges.append(text.frame.maxY) }
+        edges += pictures.filter { !$0.isHidden && $0.contents != nil }.map(\.frame.maxY)
+        return edges.max()
+    }
+
+    /// **The raise that keeps the lowest line above the controls.** `controlsTop` is where the bottom controls start (their
+    /// measured top edge), `spacing` the gap kept between them and the subtitles. Zero when the subtitles are clear already.
+    static func lift(contentBottom: CGFloat, controlsTop: CGFloat, spacing: CGFloat) -> CGFloat {
+        max(0, contentBottom - (controlsTop - spacing))
+    }
+
+    /// Moves the content to `value` points up. With a `spring` it runs on the controls' own curve (the same spring the
+    /// controls fade with, so both move as one); without, at once. A running move is taken over from where it stands.
+    func setLift(_ value: CGFloat, spring: Spring?) {
+        guard abs(value - lift) > 0.01 else { return }
+        let from = (layer.presentation() ?? layer).value(forKeyPath: "sublayerTransform.translation.y") as? CGFloat ?? 0
+        lift = value
+        #if canImport(UIKit)
+        let to = -value
+        #else
+        let to = value
+        #endif
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayerTransform = CATransform3DMakeTranslation(0, to, 0)
+        CATransaction.commit()
+        layer.removeAnimation(forKey: "lift")
+        guard let spring else { return }
+        let move = CASpringAnimation(keyPath: "sublayerTransform.translation.y")
+        move.mass = spring.mass
+        move.stiffness = spring.stiffness
+        move.damping = spring.damping
+        move.fromValue = from
+        move.toValue = to
+        move.duration = move.settlingDuration
+        layer.add(move, forKey: "lift")
     }
 
     /// **Picture subtitles (PGS, DVD, DVB)**: the engine hands over rendered bitmaps with a

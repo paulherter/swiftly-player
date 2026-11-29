@@ -51,6 +51,13 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
+# Live runs that need a test hook (plex.tv fixture: SWIFTLY_PLEX_FIXTURE): release speed with debug_assertions on, because
+# the hooks are compiled out of every real release build. Never shipped: only Werkzeuge/desktop-live/build-run.sh uses it.
+[profile.live]
+inherits = "release"
+debug-assertions = true
+strip = "none"
+
 # souvlaki 0.9.3 (MIT) with playback rate support for MPRIS and SMTC, see `third_party/souvlaki/CHANGES-VENDORED.md`.
 [patch.crates-io]
 souvlaki = { path = "third_party/souvlaki" }

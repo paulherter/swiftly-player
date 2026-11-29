@@ -633,15 +633,15 @@ fn pause_and_quick_resume_ignores_the_old_cancellation() {
 }
 
 #[test]
-fn failure_without_resume_data_is_an_error_with_reason_and_the_next_one_starts() {
+fn a_refused_file_is_an_error_with_reason_and_the_next_one_starts() {
     let mut r = Run::signed_in(false, false, vec![]);
     let fx = r.add(vec![at("a", 1.0), at("b", 2.0)]);
     let fx = r.address(&fx);
     let (parts, _) = started(&fx).expect("running");
-    let fx = r.send(Intent::TransferFailed {
+    // The server answered and said no: permanent, no new try.
+    let fx = r.send(Intent::TransferRejected {
         parts,
         reason: "HTTP 401".into(),
-        resume: None,
     });
     let a = r.m.item("a").expect("a");
     assert_eq!(
@@ -655,35 +655,135 @@ fn failure_without_resume_data_is_an_error_with_reason_and_the_next_one_starts()
     );
 }
 
+fn retry(fx: &[Effect]) -> Option<(u32, u64)> {
+    fx.iter().find_map(|e| match e {
+        Effect::RetryLater { seconds, round } => Some((*seconds, *round)),
+        _ => None,
+    })
+}
+
 #[test]
-fn failure_with_resume_data_is_a_pause() {
+fn a_broken_transfer_waits_retries_with_growing_pauses_and_fails_after_the_last_one() {
+    let mut r = Run::signed_in(false, false, vec![]);
+    let mut fx = r.add(vec![at("a", 1.0), at("b", 2.0)]);
+    let mut pauses = Vec::new();
+    loop {
+        let fx2 = r.address(&fx);
+        let (parts, _) = started(&fx2).expect("running");
+        assert_eq!(parts.id, "a", "the queue never moves on to b while a waits");
+        let out = r.send(Intent::TransferFailed {
+            parts,
+            reason: "Unter dieser Adresse ist kein Server erreichbar.".into(),
+            resume: None,
+        });
+        let Some((seconds, round)) = retry(&out) else {
+            // The bound: after the last pause the title fails with the transport's words, and b gets its turn.
+            let a = r.m.item("a").expect("a");
+            assert_eq!(
+                (a.state, a.reason.as_deref()),
+                (
+                    DownloadState::Error,
+                    Some("Unter dieser Adresse ist kein Server erreichbar.")
+                )
+            );
+            assert_eq!(requests(&out), ["b"]);
+            break;
+        };
+        assert_eq!(r.state_of("a"), DownloadState::Waits);
+        assert_eq!(
+            requests(&out),
+            Vec::<String>::new(),
+            "nothing starts before the pause is over"
+        );
+        pauses.push(seconds);
+        // A late answer of an older pause does nothing; the current one starts the next try.
+        assert_eq!(
+            requests(&r.send(Intent::RetryDue { round: round - 1 })),
+            Vec::<String>::new()
+        );
+        fx = r.send(Intent::RetryDue { round });
+        assert!(
+            pauses.len() <= swiftly_downloads::RETRY_DELAYS.len(),
+            "bounded"
+        );
+    }
+    assert_eq!(pauses, swiftly_downloads::RETRY_DELAYS);
+}
+
+#[test]
+fn received_bytes_give_a_title_its_tries_back() {
+    let mut r = Run::signed_in(false, false, vec![]);
+    let mut fx = r.add(vec![entry("a")]);
+    for _ in 0..3 {
+        let fx2 = r.address(&fx);
+        let (parts, _) = started(&fx2).expect("running");
+        let out = r.send(Intent::TransferFailed {
+            parts,
+            reason: "net".into(),
+            resume: None,
+        });
+        let (_, round) = retry(&out).expect("a pause");
+        fx = r.send(Intent::RetryDue { round });
+    }
+    // The server is back: bytes arrive, then it breaks again.
+    let fx2 = r.address(&fx);
+    let (parts, _) = started(&fx2).expect("running");
+    r.send(Intent::Progress {
+        parts: parts.clone(),
+        loaded: 500,
+        total: 1_000,
+        now: 10.0,
+    });
+    let out = r.send(Intent::TransferFailed {
+        parts,
+        reason: "net".into(),
+        resume: None,
+    });
+    assert_eq!(
+        retry(&out).map(|p| p.0),
+        Some(swiftly_downloads::RETRY_DELAYS[0]),
+        "the pauses start short again"
+    );
+}
+
+#[test]
+fn failure_with_resume_data_goes_back_to_the_queue_and_continues_from_it() {
     let mut r = Run::signed_in(false, false, vec![]);
     let fx = r.add(vec![entry("a")]);
     let fx = r.address(&fx);
     let (parts, _) = started(&fx).expect("running");
-    r.send(Intent::TransferFailed {
+    let fx = r.send(Intent::TransferFailed {
         parts,
         reason: "net".into(),
         resume: Some(vec![9]),
     });
+    // Nobody paused: it is not "angehalten", it goes back to the queue (no error, no reason) and asks for its address again at once.
+    assert_eq!(requests(&fx), ["a"]);
     let a = r.m.item("a").expect("a");
-    assert_eq!((a.state, a.reason), (DownloadState::Halted, None));
-    // Resuming uses the data.
-    let fx = r.send(Intent::Resume("a".into()));
+    assert_eq!((a.state, a.reason), (DownloadState::Loads, None));
     let fx = r.address(&fx);
     assert_eq!(started(&fx).and_then(|s| s.1), Some(vec![9]));
 }
 
 #[test]
-fn no_address_fails_the_title() {
+fn no_address_waits_and_asks_again_instead_of_failing_on_the_second_answer() {
     let mut r = Run::signed_in(false, false, vec![]);
-    let fx = r.add(vec![entry("a")]);
-    let (id, generation) = fx.iter().find_map(request).expect("request");
-    r.send(Intent::AddressFailed {
-        id,
-        generation,
-        reason: swiftly_downloads::REASON_NO_ADDRESS.into(),
-    });
+    let mut fx = r.add(vec![entry("a")]);
+    // No address is most often a server that is away (on Apple, Android and for Plex the address is a request):
+    // the title waits through every pause and fails only after the last one.
+    for n in 0..=swiftly_downloads::RETRY_DELAYS.len() {
+        let (id, generation) = fx.iter().find_map(request).expect("request");
+        let out = r.send(Intent::AddressFailed {
+            id,
+            generation,
+            reason: swiftly_downloads::REASON_NO_ADDRESS.into(),
+        });
+        if n < swiftly_downloads::RETRY_DELAYS.len() {
+            assert_eq!(r.state_of("a"), DownloadState::Waits, "try {n}");
+            let (_, round) = retry(&out).expect("a pause");
+            fx = r.send(Intent::RetryDue { round });
+        }
+    }
     let a = r.m.item("a").expect("a");
     assert_eq!(a.state, DownloadState::Error);
     assert_eq!(
@@ -1103,4 +1203,107 @@ fn finished_counts_only_after_the_subtitle_files_are_written() {
             .any(|e| matches!(e, Effect::Report(Report::Done { .. })))
     );
     assert!(persisted(&fx).is_some());
+}
+
+// MARK: u2 root fixes
+
+#[test]
+fn a_server_that_is_down_stops_the_queue_instead_of_failing_every_title() {
+    let mut r = Run::signed_in(false, false, vec![]);
+    let fx = r.add(vec![at("a", 10.0), at("b", 20.0), at("c", 30.0)]);
+    let (id, generation) = fx.iter().find_map(request).expect("a request");
+    let fx = r.send(Intent::AddressFailed {
+        id,
+        generation,
+        reason: "Keine Adresse vom Server.".into(),
+    });
+    assert!(requests(&fx).is_empty(), "the queue waits for the server");
+    for id in ["a", "b", "c"] {
+        assert_ne!(r.state_of(id), DownloadState::Error);
+    }
+    // A change of network lets the queue try again.
+    let fx = r.send(Intent::NetworkChanged {
+        wlan: true,
+        none: false,
+    });
+    assert_eq!(requests(&fx), ["a"]);
+}
+
+#[test]
+fn no_network_at_all_asks_no_server() {
+    let mut r = Run::signed_in(false, false, vec![]);
+    r.send(Intent::NetworkChanged {
+        wlan: false,
+        none: true,
+    });
+    let fx = r.add(vec![at("a", 10.0)]);
+    assert!(requests(&fx).is_empty());
+}
+
+#[test]
+fn a_transfer_broken_by_the_network_goes_back_to_the_queue() {
+    let mut r = Run::signed_in(false, false, vec![]);
+    let fx = r.add(vec![at("a", 10.0)]);
+    let fx = r.address(&fx);
+    let (parts, _) = started(&fx).expect("starts");
+    let fx = r.send(Intent::TransferFailed {
+        parts,
+        reason: "reset".into(),
+        resume: Some(b"teil".to_vec()),
+    });
+    assert_eq!(requests(&fx), ["a"], "back in the queue and asking again");
+    let a = r.m.item("a").expect("a");
+    assert_eq!((a.state, a.reason), (DownloadState::Loads, None));
+}
+
+#[test]
+fn a_transfer_that_keeps_breaking_ends_as_an_error_not_a_loop() {
+    let mut r = Run::signed_in(false, false, vec![]);
+    let fx = r.add(vec![at("a", 10.0)]);
+    let mut fx = r.address(&fx);
+    let mut pauses = 0;
+    // Three direct continuations, then one try per pause, and after the last pause the error: never a loop.
+    for round in 0..(4 + swiftly_downloads::RETRY_DELAYS.len()) {
+        let (parts, _) = started(&fx).expect("starts again");
+        let sent = r.send(Intent::TransferFailed {
+            parts,
+            reason: "reset".into(),
+            resume: Some(b"teil".to_vec()),
+        });
+        if round < 3 {
+            assert_eq!(r.state_of("a"), DownloadState::Loads, "round {round}");
+            fx = r.address(&sent);
+        } else if let Some((_, due)) = retry(&sent) {
+            assert_eq!(r.state_of("a"), DownloadState::Waits, "round {round}");
+            pauses += 1;
+            let again = r.send(Intent::RetryDue { round: due });
+            fx = r.address(&again);
+            // The part that is already there is continued, not thrown away.
+            assert_eq!(started(&fx).and_then(|s| s.1), Some(b"teil".to_vec()));
+        } else {
+            break;
+        }
+    }
+    assert_eq!(pauses, swiftly_downloads::RETRY_DELAYS.len());
+    let a = r.m.item("a").expect("a");
+    assert_eq!(
+        (a.state, a.reason.as_deref()),
+        (DownloadState::Error, Some("reset"))
+    );
+}
+
+#[test]
+fn a_file_that_finished_while_the_app_was_closed_counts() {
+    let stored = vec![DownloadItem {
+        state: DownloadState::Loads,
+        ..entry("a")
+    }];
+    let mut r = Run::signed_in(false, false, stored);
+    assert_eq!(r.state_of("a"), DownloadState::Loads);
+    r.send(Intent::TransferFinished {
+        parts: TaskParts::new("a".to_owned(), 7, "u1-a.mkv".to_owned()),
+        worked: true,
+        real_size: Some(100),
+    });
+    assert_eq!(r.state_of("a"), DownloadState::Done);
 }

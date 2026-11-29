@@ -21,6 +21,39 @@ pub const JUMP_CEILING: f64 = 8.0;
 /// How often the display follows VLC's time when the platform does so between two ticks.
 pub const DISPLAY_TICK: Duration = Duration::from_millis(250);
 
+/// A paused title is polled this often (remote commands from the dashboard still arrive).
+pub const PAUSED_TICK: Duration = Duration::from_secs(2);
+/// After this many seconds paused the title is idle: the host stops its foreground work (Android: the media
+/// foreground service) and polls this slowly.
+pub const PAUSED_IDLE_AFTER: f64 = 600.0;
+/// An idle title is polled this often.
+pub const IDLE_TICK: Duration = Duration::from_secs(10);
+/// While paused the server hears from the player only on a change of state (reported at once) and then
+/// at this long heartbeat, so a session that nobody touches does not stay "now playing" forever.
+pub const PAUSED_HEARTBEAT: f64 = 900.0;
+
+/// How long the host waits before the next tick of this title: the display tick while playing, a slow poll
+/// while paused, a slower one when idle. One rule for every shell (they read it from the core's answer).
+#[must_use]
+pub fn tick_after(state: &Snapshot, now: f64) -> Duration {
+    if state.running {
+        DISPLAY_TICK
+    } else if is_idle(state, now) {
+        IDLE_TICK
+    } else {
+        PAUSED_TICK
+    }
+}
+
+/// A title that has been paused for [`PAUSED_IDLE_AFTER`] seconds: nothing periodic may run for it.
+#[must_use]
+pub fn is_idle(state: &Snapshot, now: f64) -> bool {
+    !state.running
+        && state
+            .paused_since
+            .is_some_and(|since| now - since >= PAUSED_IDLE_AFTER)
+}
+
 /// The target of a jump, until VLC is there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Jump {
@@ -51,6 +84,8 @@ pub struct Snapshot {
     pub after_change: bool,
     /// A jump VLC has not reached yet: until then the display shows the target.
     pub leap: Option<Jump>,
+    /// Since when the title has been paused (wall clock seconds); `None` while it plays.
+    pub paused_since: Option<f64>,
 }
 
 impl Default for Snapshot {
@@ -66,6 +101,7 @@ impl Default for Snapshot {
             since_message: 0.0,
             after_change: false,
             leap: None,
+            paused_since: None,
         }
     }
 }
@@ -220,6 +256,11 @@ pub fn compute(
 
     if state.first_image_present {
         state.running = measurement.running;
+        if state.running {
+            state.paused_since = None;
+        } else if state.paused_since.is_none() {
+            state.paused_since = Some(now);
+        }
     }
 
     // From here on it is only about the server.

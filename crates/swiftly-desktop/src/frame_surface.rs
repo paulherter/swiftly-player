@@ -139,11 +139,12 @@ impl VideoSurface for GpuSurface {
 /// frame needs 720 more, so the 2048 px default page left no room for the picture and the player stayed black.
 pub const APP_IMAGE_PAGE: u32 = 4096;
 
-/// Rows of the app's image page: the picture region (2048), the icon reserve (512), the sample picture of the subtitle
+/// Rows of the app's image page: the picture region (3072, `hub::REGION_ROWS`), the icon reserve (512), the sample picture of the subtitle
 /// page (720 and the icons that share its shelf row), and the rows kept for the episode stills (640) and the trickplay
 /// still (360). With a square 4096 page the icons of the first screens found no room (the server marks, the wordmark and
-/// the player's centre buttons stayed empty).
-pub const APP_IMAGE_ROWS: u32 = 4864;
+/// the player's centre buttons stayed empty). The region was cut to 2226 rows by the page's 4864 rows, so a 4K window (about
+/// 105 poster tiles built at once) found no room for the last 29: the page grew by the 1024 rows the region asks for.
+pub const APP_IMAGE_ROWS: u32 = 5888;
 
 /// The shared services of the real app: the image page that posters, icons and video frames live on.
 pub fn app_cx() -> Cx {

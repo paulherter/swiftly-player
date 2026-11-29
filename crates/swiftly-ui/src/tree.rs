@@ -161,9 +161,38 @@ pub(crate) struct RNode {
     pub exit: Option<(f32, f32)>,
     pub exit_offset: Option<(f32, f32)>,
     pub motion: Motion,
+    /// Placed at draw time by a page stack (`nav::NavDrive`): where it sits, how strongly it shows.
+    pub drive: Option<std::rc::Rc<dyn crate::drive::DrawDrive>>,
 }
 
 impl RNode {
+    /// Where a page stack puts this node right now (no change for a node it does not drive).
+    fn driven(&self) -> crate::drive::Driven {
+        self.drive
+            .as_ref()
+            .map_or(crate::drive::Driven::NONE, |d| d.read())
+    }
+    /// Sideways shift the page stack gives this node at draw time.
+    pub fn shift(&self) -> f32 {
+        if self.drive.is_some() {
+            self.driven().dx
+        } else {
+            0.0
+        }
+    }
+    /// The frame with that shift.
+    fn shifted_frame(&self) -> Rect {
+        Rect::new(
+            self.frame.x + self.shift(),
+            self.frame.y,
+            self.frame.w,
+            self.frame.h,
+        )
+    }
+    /// Not part of the screen: laid out as hidden, or parked off screen / transparent by its page stack.
+    pub fn skipped(&self) -> bool {
+        self.hidden || (self.drive.is_some() && self.driven().skip)
+    }
     /// A node that reacts to nothing: its empty area lets touches through to what lies beneath.
     pub fn is_inert(&self) -> bool {
         self.gestures == Gestures::default()
@@ -323,6 +352,7 @@ pub(crate) fn reconcile(rec: &mut Rec, mut n: Node, id: u64) -> RNode {
         a11y: n.a11y,
         exit: n.exit,
         exit_offset: n.exit_offset,
+        drive: n.drive,
         motion: n.motion,
         lazy: n.lazy.map(|build| LazyRt {
             build,
@@ -381,10 +411,10 @@ pub(crate) struct Win {
 
 /// Builds the items of lazy lists that are near the visible window, keeps those still inside, drops the others.
 pub(crate) fn materialize(n: &mut RNode, origin: Point, win: Win, rec: &mut Rec) {
-    if n.hidden {
+    if n.skipped() {
         return;
     }
-    let at = Point::new(origin.x + n.frame.x, origin.y + n.frame.y);
+    let at = Point::new(origin.x + n.frame.x + n.shift(), origin.y + n.frame.y);
     let (child_origin, child_win) = match n.scroll {
         Some(spec) => {
             let off = rec.states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
@@ -516,7 +546,7 @@ pub(crate) fn hit(
     states: &HashMap<u64, NodeState>,
     out: &mut Vec<HitEntry>,
 ) -> bool {
-    if n.hidden || !n.frame.contains(p) {
+    if n.skipped() || !n.shifted_frame().contains(p) {
         return false;
     }
     let mark = out.len();
@@ -526,7 +556,7 @@ pub(crate) fn hit(
         press: n.press_feedback,
         scroll: n.scroll,
     });
-    let mut local = Point::new(p.x - n.frame.x, p.y - n.frame.y);
+    let mut local = Point::new(p.x - n.frame.x - n.shift(), p.y - n.frame.y);
     if let Some(spec) = n.scroll {
         let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
         match spec.axis {
@@ -572,11 +602,11 @@ pub(crate) fn pointer_hit(
     states: &HashMap<u64, NodeState>,
     out: &mut Vec<PEntry>,
 ) -> bool {
-    if n.hidden || !n.frame.contains(p) {
+    if n.skipped() || !n.shifted_frame().contains(p) {
         return false;
     }
     let rect = Rect::new(
-        origin.x + n.frame.x,
+        origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
         n.frame.w,
         n.frame.h,
@@ -590,7 +620,7 @@ pub(crate) fn pointer_hit(
             rect,
         });
     }
-    let mut local = Point::new(p.x - n.frame.x, p.y - n.frame.y);
+    let mut local = Point::new(p.x - n.frame.x - n.shift(), p.y - n.frame.y);
     let mut child_origin = Point::new(rect.x, rect.y);
     if let Some(spec) = n.scroll {
         let off = states.get(&n.id).map_or(0.0, |s| s.scroll_pos as f32);
@@ -657,11 +687,11 @@ pub(crate) struct PaintCx<'a> {
 
 /// Emits the quads of `n` and its children, in painter's order.
 pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bool, fk: f32) {
-    if n.hidden {
+    if n.skipped() {
         return;
     }
     let r = Rect::new(
-        origin.x + n.frame.x,
+        origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
         n.frame.w,
         n.frame.h,
@@ -670,6 +700,11 @@ pub(crate) fn paint(n: &RNode, origin: Point, xf: Xf, pc: &mut PaintCx, root: bo
     let (sc, op) = st.map_or((1.0_f32, 1.0_f32), |s| {
         (s.scale() as f32, s.opacity() as f32)
     });
+    let op = if n.drive.is_some() {
+        op * n.driven().opacity
+    } else {
+        op
+    };
     let mut xf2 = xf;
     if (sc - 1.0).abs() > 1e-4 {
         let (ax, ay) = n.scale_anchor.unwrap_or((0.5, 0.5));
@@ -792,11 +827,11 @@ pub(crate) fn bar_views(
     states: &HashMap<u64, NodeState>,
     out: &mut Vec<(u64, Rect)>,
 ) {
-    if n.hidden {
+    if n.skipped() {
         return;
     }
     let r = Rect::new(
-        origin.x + n.frame.x,
+        origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
         n.frame.w,
         n.frame.h,
@@ -967,7 +1002,7 @@ pub(crate) fn frame_of_key(
     key: Key,
 ) -> Option<[f32; 4]> {
     let r = Rect::new(
-        origin.x + n.frame.x,
+        origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
         n.frame.w,
         n.frame.h,
@@ -1029,11 +1064,11 @@ pub(crate) fn focus_nodes(
     scope: Option<crate::focus::FocusId>,
     out: &mut Vec<FocusNode>,
 ) {
-    if n.hidden {
+    if n.skipped() {
         return;
     }
     let r = Rect::new(
-        origin.x + n.frame.x,
+        origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
         n.frame.w,
         n.frame.h,
@@ -1089,7 +1124,7 @@ pub(crate) fn focus_nodes(
 
 /// All text a node paints, in tree order (the name of a tile or button that has no explicit label).
 fn texts_of(n: &RNode, out: &mut Vec<String>) {
-    if n.hidden {
+    if n.skipped() {
         return;
     }
     if let Some(a) = &n.a11y {
@@ -1138,11 +1173,11 @@ pub(crate) fn a11y_nodes(
     out: &mut Vec<crate::a11y::A11yNode>,
 ) {
     use crate::a11y::{A11yNode, Role};
-    if n.hidden {
+    if n.skipped() {
         return;
     }
     let r = Rect::new(
-        origin.x + n.frame.x,
+        origin.x + n.frame.x + n.shift(),
         origin.y + n.frame.y,
         n.frame.w,
         n.frame.h,

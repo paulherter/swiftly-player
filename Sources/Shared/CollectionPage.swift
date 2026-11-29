@@ -68,7 +68,7 @@ struct CollectionView: View {
                 grid(columns: Theme.columns(usableNow: usable, wide: wide), usable: usable)
             }
             if state.disrupted {
-                EmptyState.serverDived(model, retry: { Task { await state.load(model, from: source) } })
+                EmptyState.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model, from: source) } })
             } else if state.items.isEmpty, !state.loads {
                 EmptyState(
                     symbol: state.filter == .all ? "tray" : "line.3.horizontal.decrease",

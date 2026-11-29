@@ -127,7 +127,7 @@ fn fx() -> Option<&'static Fx> {
         };
         let ok = mux("emb_srt.mkv", &[("s.srt", "srt")]) && mux("emb_ass.mkv", &[("s.ass", "ass")]) && mux("plain.mkv", &[]);
         if !ok {
-            return None;
+            swiftly_test_support::skip!(None; "ffmpeg could not mux the test clips");
         }
         // A 2.39:1 picture (1920x804) with the same cue: letterboxed in a 16:9 window (line 8a).
         let mut a: Vec<String> = ["-f", "lavfi", "-i", "color=c=0x606060:s=1920x804:r=25:d=6", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-i"].map(str::to_owned).to_vec();
@@ -440,6 +440,9 @@ struct Run {
     store: Arc<JsonFileStore>,
 }
 
+/// Upper bound (wall clock) of every media-clock wait; reaching it is a hang, not a slow machine.
+const HANG_GUARD_SECS: f64 = 150.0;
+
 static STORE_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn save_look(store: &JsonFileStore, look: &SubtitleLook) {
@@ -465,6 +468,7 @@ fn start_scaled(
     size: (f64, f64),
     scale: f64,
 ) -> Run {
+    step("start: creating the engine");
     let fx = fx().unwrap();
     let env = Env::new(
         Size::new((size.0 / scale) as f32, (size.1 / scale) as f32),
@@ -519,7 +523,10 @@ impl Run {
     }
     /// Drives the screen until `secs` after the start. Picks the subtitle once the tracks are known.
     fn until(&mut self, secs: f64) {
+        // Every pass reports a step, so the hang watchdog covers every test (not only `shown`): a call into libmpv that
+        // never returns leaves the last step standing and the watchdog names the stuck threads.
         while self.t0.elapsed().as_secs_f64() < secs {
+            step("until: driving the screen");
             let now = self.now();
             let _ = self.screen.frame(now);
             if !self.picked && *self.tee.tracks.lock().unwrap() > 0 {
@@ -532,6 +539,42 @@ impl Run {
             std::thread::sleep(Duration::from_millis(8));
         }
     }
+    /// Drives the screen until `ok` holds. The wait is on the media clock and the frames (events), never on a wall-clock
+    /// window: a starved debug renderer only makes it take longer. The only wall-clock bound is the hang guard, which dumps
+    /// the thread states and fails (a stuck libmpv call is named instead of a vague "too few frames").
+    fn drive_until(&mut self, what: &str, mut ok: impl FnMut(&mut Run) -> bool) {
+        let started = Instant::now();
+        while !ok(self) {
+            if started.elapsed().as_secs_f64() > HANG_GUARD_SECS {
+                dump_threads(&format!(
+                    "hang guard: {what} did not happen within {HANG_GUARD_SECS} s"
+                ));
+                panic!("hang guard: {what}");
+            }
+            let next = self.t0.elapsed().as_secs_f64() + 0.01;
+            self.until(next);
+        }
+    }
+    /// Plays until the subtitle is picked and the media clock has passed `pos`.
+    fn play_to(&mut self, pos: f64) {
+        self.drive_until(&format!("playing to {pos} s"), |r| {
+            r.picked && r.stamp().1 >= pos
+        });
+    }
+    /// Sends `SeekTo(target)` and drives until the seek has landed: the screen's jump is over and at least two frames of
+    /// the new position came after the intent, so no frame of the old position is left to judge.
+    fn land(&mut self, target: f64, what: &str) {
+        let before = self.stamp().0;
+        let now = self.now();
+        self.screen.send_intent(PlayerIntent::SeekTo(target), now);
+        self.drive_until(&format!("{what}: seek to {target} s landed"), |r| {
+            let (count, pos) = r.stamp();
+            r.screen.vm().transport().leap.is_none()
+                && count >= before + 2
+                && pos >= target - 0.3
+                && pos <= target + 2.5
+        });
+    }
     fn frame(&self) -> Frame {
         self.tee.last.lock().unwrap().clone()
     }
@@ -542,6 +585,7 @@ impl Run {
     /// The picture libmpv renders at exactly `w` x `h` (what the host's GPU path asks for in a big or full-screen
     /// window; the software path of these tests is capped at 1280 px).
     fn frame_at(&self, w: u32, h: u32) -> Frame {
+        step("frame_at: pausing and rendering");
         let mut buf = FrameBuffer::default();
         let mut got = Frame::default();
         // A paused picture: the cue stays up while the big frames (slow in a debug build) are rendered.
@@ -569,10 +613,67 @@ fn keep(name: &str, f: &Frame) {
     }
 }
 
+/// Prints why a test is stuck: the reason and, for every thread, its name, state, wait channel and syscall from /proc.
+fn dump_threads(why: &str) {
+    eprintln!("WATCHDOG: {why}");
+    if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
+        for e in dir.flatten() {
+            let read = |f: &str| {
+                std::fs::read_to_string(e.path().join(f))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            };
+            let stat = read("stat");
+            let state = stat.rsplit(')').next().unwrap_or("").trim().chars().next();
+            eprintln!(
+                "WATCHDOG thread {:?} comm={} state={state:?} wchan={} syscall={}",
+                e.file_name(),
+                read("comm"),
+                read("wchan"),
+                read("syscall")
+            );
+        }
+    }
+}
+
+/// Hang watchdog (r12 lane 2: `ass_uses_the_files_style...` stood still 37 min under load, green alone). Every step of a test calls
+/// `step`; if no step is reported for `SWIFTLY_SUBS_WATCHDOG_SECS` (default 240) the process prints the last step and, for every
+/// thread, its name, state, wait channel and syscall from /proc (readable without root, unlike /proc/<pid>/task/*/stack), then aborts,
+/// so a stuck libmpv call is named instead of waiting for a lane timeout.
+fn step(what: &str) {
+    use std::sync::{Mutex, Once};
+    static LAST: Mutex<(String, Option<Instant>)> = Mutex::new((String::new(), None));
+    static START: Once = Once::new();
+    *LAST.lock().unwrap() = (what.to_owned(), Some(Instant::now()));
+    START.call_once(|| {
+        let limit = std::env::var("SWIFTLY_SUBS_WATCHDOG_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(240);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let (what, at) = LAST.lock().unwrap().clone();
+                if at.is_some_and(|t| t.elapsed().as_secs() >= limit) {
+                    dump_threads(&format!("no step for {limit} s, last step: {what}"));
+                    std::process::abort();
+                }
+            }
+        });
+    });
+}
+
 fn shown(name: &str, t: &Title<'_>, look: Option<SubtitleLook>) -> (Ink, Frame) {
+    step(&format!("{name}: start"));
     let mut r = start(t, look, (1920.0, 1080.0));
+    step(&format!("{name}: until 2.4 s"));
     r.until(2.4);
+    step(&format!("{name}: frame_at"));
     let f = r.frame_at(1920, 1080);
+    step(&format!(
+        "{name}: frame done, dropping the player at the end of the next test step"
+    ));
     keep(name, &f);
     assert!(
         f.h == 1080,
@@ -588,8 +689,7 @@ macro_rules! need {
         match fx() {
             Some(f) => f,
             None => {
-                eprintln!("no libmpv, ffmpeg or python3: skipped");
-                return;
+                swiftly_test_support::skip!("no libmpv, ffmpeg or python3: skipped");
             }
         }
     };
@@ -983,16 +1083,26 @@ fn a_downloaded_title_shows_the_subtitle_file_that_came_with_it() {
 
 // ---- line 14: timing after seek, pause, speed ------------------------------------------------------------------------
 
-/// Plays for `secs` and checks every NEW frame against the cue windows (1-2, 4-5, 8-9 s of the media clock) by the media
-/// time stamped on that frame (the engine's clock read in the same call as the frame, `Run::stamp`): a cue is up well
-/// inside its window and gone well outside it. The slack is only the 0.15 s the clock and the drawn subtitle can differ
-/// by (one vsync and the decoder's lead); the polled position of the screen is half a second older and is not used.
-fn watch(r: &mut Run, secs: f64, what: &str) {
+/// Plays until the media clock has advanced `media_secs` past where it stands and checks every NEW frame against the cue
+/// windows (1-2, 4-5, 8-9 s of the media clock) by the media time stamped on that frame (the engine's clock read in the same
+/// call as the frame, `Run::stamp`): a cue is up well inside its window and gone well outside it. The slack is only the 0.15 s
+/// the clock and the drawn subtitle can differ by (one vsync and the decoder's lead); the polled position of the screen is
+/// half a second older and is not used. The span is media time, and the watch goes on until more than 5 frames were judged,
+/// so a starved renderer makes it longer, never flaky.
+fn watch(r: &mut Run, media_secs: f64, what: &str) {
     const CUES: [(f64, f64); 3] = [(1.0, 2.0), (4.0, 5.0), (8.0, 9.0)];
     const SLACK: f64 = 0.15;
-    let end = r.t0.elapsed().as_secs_f64() + secs;
     let (mut inside, mut outside, mut seen, mut last) = (0, 0, 0, r.stamp().0);
-    while r.t0.elapsed().as_secs_f64() < end {
+    let end = r.stamp().1 + media_secs;
+    let started = Instant::now();
+    while r.stamp().1 < end || seen <= 5 {
+        if started.elapsed().as_secs_f64() > HANG_GUARD_SECS {
+            dump_threads(&format!(
+                "hang guard: {what}: {seen} frames, clock {:.2} s of {end:.2} s",
+                r.stamp().1
+            ));
+            panic!("hang guard: {what}");
+        }
         r.until(r.t0.elapsed().as_secs_f64() + 0.01);
         let (count, pos) = r.stamp();
         if count == last {
@@ -1033,43 +1143,55 @@ fn the_cue_stays_on_time_after_seek_pause_and_speed() {
     let fx = need!();
     let t = title(fx.dir.join("timing.mkv"), Some("subrip"), None, 2);
     let mut r = start(&t, None, (1280.0, 720.0));
-    r.until(0.8);
+    r.play_to(0.8);
     let go = |r: &mut Run, intent: PlayerIntent| {
         let now = r.now();
         r.screen.send_intent(intent, now);
     };
     // Seek forward into a cue, back into a gap, back into an earlier cue.
-    go(&mut r, PlayerIntent::SeekTo(7.6));
-    r.until(r.t0.elapsed().as_secs_f64() + 0.4);
+    r.land(7.6, "seek forward");
     watch(&mut r, 2.0, "seek forward");
-    go(&mut r, PlayerIntent::SeekTo(2.5));
-    r.until(r.t0.elapsed().as_secs_f64() + 0.4);
+    r.land(2.5, "seek back to a gap");
     watch(&mut r, 2.4, "seek back to a gap");
     // Pause inside the second cue: it stays up while paused; resumed, it goes on time.
-    go(&mut r, PlayerIntent::SeekTo(4.2));
-    r.until(r.t0.elapsed().as_secs_f64() + 0.6);
+    r.land(4.2, "seek into the second cue");
     go(&mut r, PlayerIntent::TogglePlay);
-    r.until(r.t0.elapsed().as_secs_f64() + 0.5);
-    let paused_at = r.screen.vm().transport().position;
-    assert!(ink_of(&r.frame()).any(), "paused inside a cue: it stays up");
-    r.until(r.t0.elapsed().as_secs_f64() + 1.5);
+    r.drive_until("the pause took effect", |r| {
+        !r.screen.vm().transport().running
+    });
+    // The engine's clock stands once it is exactly the same on two reads with a driven pass between them.
+    let mut paused_at = r.engine.clock_now().unwrap_or(-1.0);
+    r.drive_until("the clock stands", |r| {
+        let again = r.engine.clock_now().unwrap_or(-1.0);
+        let same = (again - paused_at).abs() < f64::EPSILON;
+        paused_at = again;
+        same
+    });
+    // The pause must take hold within half a second of media time of the seek target: a late pause is red, not excused.
     assert!(
-        (r.screen.vm().transport().position - paused_at).abs() < 0.3,
+        paused_at >= 4.2 - 0.3 && paused_at - 4.2 < 0.5,
+        "the pause came late: it stopped at {paused_at:.2} s for a seek to 4.2 s"
+    );
+    assert!(ink_of(&r.frame()).any(), "paused inside a cue: it stays up");
+    r.until(r.t0.elapsed().as_secs_f64() + 1.5); // the hold: nothing may move while it is paused
+    assert!(
+        (r.engine.clock_now().unwrap_or(-1.0) - paused_at).abs() < 0.1,
         "paused: the clock stands"
     );
     assert!(ink_of(&r.frame()).any(), "still up after 1.5 s of pause");
     go(&mut r, PlayerIntent::TogglePlay);
     // Right after the resume the frames inside the 4-5 s cue carry it (W44 saw none at 4.64 s by the polled position).
     watch(&mut r, 1.0, "after resume");
-    assert!(
-        r.screen.vm().transport().position > paused_at + 0.5,
-        "resumed: the clock runs"
-    );
+    r.drive_until("resumed: the clock runs", |r| {
+        r.screen.vm().transport().position > paused_at + 0.5
+    });
     // Double speed: the cues follow the media clock, not the wall clock.
-    go(&mut r, PlayerIntent::SeekTo(0.2));
+    r.land(0.2, "seek to the start");
     go(&mut r, PlayerIntent::Tempo(2.0));
-    r.until(r.t0.elapsed().as_secs_f64() + 0.5); // the frame of the old position is gone
-    watch(&mut r, 5.0, "speed 2x");
+    r.drive_until("the speed is 2x", |r| {
+        (r.screen.vm().transport().tempo - 2.0).abs() < 0.01
+    });
+    watch(&mut r, 9.4, "speed 2x"); // the whole 12 s picture up to the last cue
 }
 
 /// A quality change plans the same title again at its position (`PlayerIntent::Quality`) and the new stream loads there.
@@ -1087,15 +1209,15 @@ fn a_quality_change_replans_at_the_position_and_the_cue_stays_on_time() {
     let mut r = start(&t, None, (1280.0, 720.0));
     r.screen
         .set_planner(Arc::clone(&planner) as Arc<dyn Planner>);
-    r.until(0.8);
-    let now = r.now();
-    r.screen.send_intent(PlayerIntent::SeekTo(2.6), now);
-    r.until(r.t0.elapsed().as_secs_f64() + 0.5);
+    r.play_to(0.8);
+    r.land(2.6, "seek before the quality change");
     let now = r.now();
     r.screen
         .send_intent(PlayerIntent::Quality(Some(4_000_000)), now);
     // The reload takes a moment; from then on every frame is judged by its own media time (the 4-5 s cue ahead).
-    r.until(r.t0.elapsed().as_secs_f64() + 0.4);
+    r.drive_until("the re-plan is asked for", |_| {
+        !planner.asks.lock().unwrap().is_empty()
+    });
     {
         let asks = planner.asks.lock().unwrap();
         assert_eq!(asks.len(), 1, "one re-plan is asked for");

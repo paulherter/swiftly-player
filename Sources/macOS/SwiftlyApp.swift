@@ -25,6 +25,8 @@ struct SwiftlyApp: App {
     @NSApplicationDelegateAdaptor(ApplicationDelegate.self) private var delegateObj
 
     init() {
+        TestPublicHosts.apply()
+        CorruptBundleHook.apply()
         // Page models of the core write their state through the slide gate (`InTravel`).
         PageLanding.gate = { InTravel.land($0) }
         // The first line of the file log (container `Documents/swiftly.log`): which build wrote it.
@@ -185,6 +187,9 @@ struct MenuBar: Commands {
             Button("Vollbild") { CommandPost.dispatch(.playFullscreen) }
                 .keyboardShortcut("f", modifiers: [.control, .command])
                 .disabled(playerOpen != true)
+            Button("Bild im Bild") { CommandPost.dispatch(.pictureInPicture) }
+                .keyboardShortcut("p", modifiers: [.control, .command])
+                .disabled(playerOpen != true)
             Divider()
             Button("Lauter") { CommandPost.dispatch(.louder) }.disabled(playerOpen != true)
             Button("Leiser") { CommandPost.dispatch(.quieter) }.disabled(playerOpen != true)
@@ -212,6 +217,8 @@ enum MenuCommand: String {
     case playTracks = "spielTon"
     /// "Fassung wählen…": the detail page in front opens its version list.
     case pickVersion = "fassungWaehlen"
+    /// "Bild im Bild": the player puts the picture into the system window, or brings it back.
+    case pictureInPicture = "bildImBild"
 }
 
 /// A menu item that sends its command as a message.

@@ -425,6 +425,7 @@ mod round2_tests {
     fn the_menu_of_a_title_page_rail_carries_the_macs_shortcuts() {
         let tile = Tile {
             id: "m1".into(),
+            row_key: "m1".into(),
             title: "Nordlicht".into(),
             subtitle: None,
             progress: None,
@@ -454,6 +455,7 @@ mod round2_tests {
     pub(super) fn tile_for_test() -> Tile {
         Tile {
             id: "m1".into(),
+            row_key: "m1".into(),
             title: "Nordlicht".into(),
             subtitle: None,
             progress: Some(0.4),
@@ -541,6 +543,7 @@ mod download_entry_tests {
     fn tile(kind: &str) -> Tile {
         Tile {
             id: "t1".into(),
+            row_key: "t1".into(),
             title: "Titel".into(),
             subtitle: None,
             progress: None,
@@ -681,6 +684,7 @@ mod writers_tests {
     fn the_remember_flag_is_what_the_row_said() {
         let mut tile = Tile {
             id: "m1".into(),
+            row_key: "m1".into(),
             title: "Nordlicht".into(),
             subtitle: None,
             progress: None,
@@ -751,6 +755,7 @@ mod mac_rule_tests {
     fn tile(kind: &str, progress: Option<f32>, watched: bool, series_id: Option<&str>) -> Tile {
         Tile {
             id: "t1".into(),
+            row_key: "t1".into(),
             title: "Titel".into(),
             subtitle: None,
             progress,

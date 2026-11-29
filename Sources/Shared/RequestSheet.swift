@@ -57,21 +57,25 @@ struct RequestSheet: View {
             choiceRow(folder) { folderOpen = true }
         }
 
-        // The line's space is always there: it fills in without moving the buttons.
-        VStack(alignment: .leading, spacing: 6) {
-            QuotaLine(text: sheet.quotaLine, warning: sheet.quotaWarning)
-            if let error = sheet.error {
-                Text(verbatim: error)
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("request-error")
+        // The line's space is there while it can still fill in (reading or showing a line, or the
+        // refusal): it fills in without moving the buttons. Without a limit nothing will ever come
+        // into it, and an empty reserve was a dead gap above the action.
+        if sheet.quotaLoading || sheet.quotaLine != nil || sheet.error != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                QuotaLine(text: sheet.quotaLine, warning: sheet.quotaWarning)
+                if let error = sheet.error {
+                    Text(verbatim: error)
+                        .font(Theme.small)
+                        .foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("request-error")
+                }
             }
+            .padding(.horizontal, Theme.edgeSpacing)
+            .padding(.top, sheet.rows.isEmpty ? 0 : 10)
+            .padding(.bottom, 14)
         }
-        .padding(.horizontal, Theme.edgeSpacing)
-        .padding(.top, sheet.rows.isEmpty ? 0 : 10)
-        .padding(.bottom, 14)
 
         SheetLine()
         Button {

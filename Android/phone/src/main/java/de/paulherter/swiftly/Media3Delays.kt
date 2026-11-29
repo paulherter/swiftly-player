@@ -71,7 +71,9 @@ class ShiftedRenderer(delegate: Renderer, private val delayUs: () -> Long) : For
 
 /** Media3's standard renderers with our audio delay in the sink and the subtitle delay in the text renderer. */
 @UnstableApi
-class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProcessor, private val passthrough: String)
+class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProcessor, private val passthrough: String,
+                              /** `mehrkanalTon` off: decoded sound goes out as stereo (bitstream passthrough is not touched). */
+                              private val stereoDownmix: Boolean = false)
     : DefaultRenderersFactory(context) {
     @Volatile var subtitleDelayMs: Int = 0
 
@@ -95,9 +97,20 @@ class SwiftlyRenderersFactory(context: Context, val audioDelay: DelayAudioProces
         DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioOutputPlaybackParams)
-            .setAudioProcessors(arrayOf(audioDelay))
+            .setAudioProcessors(if (stereoDownmix) arrayOf(audioDelay, stereoMixer()) else arrayOf(audioDelay))
             .also { b -> capabilities()?.let { b.setAudioCapabilities(it) } }
             .build()
+
+    /** Every channel count a decoder can deliver mixed down to two channels. */
+    private fun stereoMixer() = androidx.media3.common.audio.ChannelMixingAudioProcessor().also { mixer ->
+        for (n in 1..8) {
+            val matrix = runCatching { androidx.media3.common.audio.ChannelMixingMatrix.create(n, 2) }.getOrElse {
+                // No stock matrix for this count: left and right stay, the rest is dropped.
+                androidx.media3.common.audio.ChannelMixingMatrix(n, 2, FloatArray(n * 2) { i -> if (i / 2 == i % 2) 1f else 0f })
+            }
+            mixer.putChannelMixingMatrix(matrix)
+        }
+    }
 
     override fun buildTextRenderers(context: Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int,
                                     out: ArrayList<Renderer>) {

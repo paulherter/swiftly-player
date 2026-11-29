@@ -246,6 +246,10 @@ pub fn server_url() -> Vec<Value> {
     while cases.len() < 4000 {
         cases.push(json!({ "raw": address(&mut rng) }));
     }
+    // Appended (u7-2b): public IPv4 spellings without a scheme must start on https (appended so no other index moves).
+    for raw in ["134744072", "0x08080808", "[::ffff:8.8.8.8]"] {
+        cases.push(json!({ "raw": raw }));
+    }
     cases
 }
 

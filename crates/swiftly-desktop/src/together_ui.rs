@@ -1449,16 +1449,19 @@ impl TogetherUi {
         self.sync();
         let list = self.ui.frame(now);
         self.drain();
-        let more = self.ui.needs_frame()
-            || self.wants_text()
-            || self.run.is_some()
-            || self.arrival.is_some();
+        let more = self.ui.needs_frame() || self.run.is_some() || self.arrival.is_some();
         (list, more)
     }
 
-    /// Whether another frame is wanted (an animation or the caret).
+    /// Whether another frame is wanted (an animation; the caret wakes the window through `next_wake`).
     pub fn wants_frame(&self) -> bool {
-        self.ui.needs_frame() || self.wants_text() || self.run.is_some() || self.arrival.is_some()
+        self.ui.needs_frame() || self.run.is_some() || self.arrival.is_some()
+    }
+
+    /// The next moment (ms, app clock) the panel changes without an event: the caret of the name field toggles.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        self.wants_text()
+            .then(|| swiftly_ui::field::next_blink_at(now, self.field.last_input_ms))
     }
 
     /// The keyboard rectangle of the name field for the input method: the field's origin.

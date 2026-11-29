@@ -27,6 +27,7 @@
 - F-oracle-D02-sk-g | domain `image_store_key` | status pinned
 - F-oracle-D02-sk-h | domain `image_store_key` | 
 - F-oracle-D05-is-a | domain `image_selection` (op `portrait`) | status pinned
+- F-oracle-D05-is-c | domain `image_selection` (op `portrait`) | status pinned
 - F-oracle-D05-is-b | domain `image_selection` (op `portrait`) | status pinned
 - F-oracle-E01 | domains `server_url` (754 cases), `server_discovery` (115) | status pinned
 - F-oracle-E01a | domain `server_url` | status pinned
@@ -53,6 +54,7 @@
 - F-oracle-E02-su-i | domain `server_url` | status pinned
 - F-oracle-E02-su-j | domain `server_url` | status pinned
 - F-oracle-E02-su-k | domain `server_url` | status pinned
+- u7-2b | domain `server_url` | status decided: a public IP literal is not home network, Rust starts it on https (the Swift rule took every IP literal as home)
 - F-oracle-E05-oh-a | domain `own_headers_table` | status pinned
 - F-oracle-E05-oh-b | domain `own_headers_table` | status pinned
 - F-oracle-F06 | domain `start_libraries` read, cases 16 and 31 | status open, cosmetic
@@ -70,4 +72,10 @@
 - F-oracle-V50 | domain `requests_plex` | status pinned
 - F-oracle-V51 | domain `requests_plex` | status pinned
 - F-oracle-V52 | domain `requests_plex` | status pinned
+- F-oracle-V55 | domain `requests_plex` | status pinned
 - F-oracle-H01 | domain `play_display` | status pinned
+- u4-5-restzeitAlsEnde-key-removed | settings_sync | The Swift record still lists the key `restzeitAlsEnde`; u4-5 removed it (the player reads `endTimeInPlayer`), so Rust has no such entry. Intended.
+- u4-2-no-own-change-writes-nothing-into-an-empty-copy | settings_sync | `decide` with no change time of its own and nothing on the server: Swift pushes, Rust does nothing, so an account switch never writes the old account's values into the new account's copy. Intended (u4-2).
+- F-oracle-u7-2-fallback | domain `login_kind` | 825 cases, all op fallback | class: address fallback narrowed on purpose (u7-2 6fd9f0a53): only a refused connection (-1004) tries the other scheme, never a certificate/TLS failure or any other kind | Swift: true for everything except timeout, DNS, offline, cancel | Rust: false | status pinned (decision: intended, credentials never go over http after a TLS error)
+- F-oracle-u1-8d-episode-order | domain `download_rules` | 259 cases, ops grouped (series episode order and title of a series row), next_episode, episode_post, following | class: offline episode order and next episode use the one core rule on purpose (u1-8d 7522dad5d5): season then number; an unnumbered episode sits at its list position; an episode without a season is not a special; specials only next to specials | Swift (legacy `DownloadRules`, `(season ?? 0, episode ?? 0, id)`): puts a no-season episode among the specials and sorts unnumbered ones first | Rust: the core rule | status pinned (decision: intended; every case checked against an independent model of that rule)
+- u6b-4-merken-is-plex-watchlist | domain `requests_plex` | class: Merken on a Plex account is the account's plex.tv Watchlist (discover add/removeFromWatchlist, heart from userState, Merkliste mapped by guid) instead of a PUT /:/rate rating 10 / -1 and a userRating>>9 filter on the server | Swift: the rating requests | Rust: the Watchlist requests | status pinned (decision: intended, 28.11.; the old way overwrote the user's star rating)

@@ -41,6 +41,7 @@ struct EmbySignInView: View {
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
         }
+        .insecureServerAlert(model.insecure) { model.actions.insecureAnswer($0) }
         .safeAreaInset(edge: .top, spacing: 0) {
             SubpageHeader(title: String(localized: "Mit Emby anmelden")) { back() }
         }

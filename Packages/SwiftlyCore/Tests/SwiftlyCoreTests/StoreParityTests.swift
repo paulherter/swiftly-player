@@ -162,7 +162,7 @@ struct StoreParityTests {
         ]
     }
 
-    @Test func keychainReadsOldEntriesAndOldCodeReadsNew() {
+    @Test func keychainReadsOldEntriesAndOldCodeReadsNew() throws {
         let service = "swiftly.parity.\(UUID().uuidString)"
         let secrets = KeychainSecretStore(service: service, dataProtection: false)
         defer {
@@ -177,10 +177,10 @@ struct StoreParityTests {
             Issue.record("keychain not usable in this test host")
             return
         }
-        #expect(secrets.get(name: "konten") == #"{"konten":[]}"#)
+        #expect(try secrets.get(name: "konten") == #"{"konten":[]}"#)
 
         // The core overwrites it (update path, never delete first) and the old reader sees the new value.
-        secrets.set(name: "konten", value: #"{"konten":[1]}"#)
+        try secrets.set(name: "konten", value: #"{"konten":[1]}"#)
         var read = oldQuery(service, "konten")
         read[kSecReturnData as String] = true
         read[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -189,7 +189,7 @@ struct StoreParityTests {
         #expect((out as? Data).map { String(decoding: $0, as: UTF8.self) } == #"{"konten":[1]}"#)
 
         // A new entry carries the old access class, with exactly one entry per key.
-        secrets.set(name: "aktiveArt", value: "jellyfin")
+        try secrets.set(name: "aktiveArt", value: "jellyfin")
         var attrs = oldQuery(service, "aktiveArt")
         attrs[kSecReturnAttributes as String] = true
         attrs[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -205,7 +205,7 @@ struct StoreParityTests {
 
         // Remove: gone for the old reader as well.
         secrets.remove(name: "aktiveArt")
-        #expect(secrets.get(name: "aktiveArt") == nil)
+        #expect(try secrets.get(name: "aktiveArt") == nil)
         #expect(SecItemCopyMatching(oldQuery(service, "aktiveArt") as CFDictionary, nil) == errSecItemNotFound)
     }
 

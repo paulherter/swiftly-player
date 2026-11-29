@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use futures_util::future::Either;
 use swiftly_net::{
-    CertificateReason, ErrorKind, HttpRequest, HttpResponse, HttpTransport, LayerConfig,
-    LayeredTransport, Method, RequestOptions, Timer, Url, certificate_reason,
+    ErrorKind, HttpRequest, HttpResponse, HttpTransport, LayerConfig, LayeredTransport, Method,
+    RequestOptions, Timer, Url,
 };
 
 /// HTTP method of a [`NetRequest`].
@@ -150,9 +150,7 @@ impl HttpTransport for ForeignTransport {
 fn map_failure(failure: HttpFailure) -> ErrorKind {
     match failure {
         HttpFailure::Network { code } => ErrorKind::Network { code },
-        HttpFailure::Certificate { code, text } => ErrorKind::Certificate(
-            certificate_reason(code, &text).unwrap_or(CertificateReason::Otherwise),
-        ),
+        HttpFailure::Certificate { code, text } => ErrorKind::from_tls_failure(code, &text),
         HttpFailure::Cancelled => ErrorKind::Cancelled,
         HttpFailure::Other { .. } => ErrorKind::Network { code: -1 },
     }

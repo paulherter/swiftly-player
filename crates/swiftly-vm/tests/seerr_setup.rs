@@ -205,3 +205,67 @@ fn every_cause_has_a_german_sentence() {
         "Seerr meldet einen Fehler (500)."
     );
 }
+
+#[test]
+fn a_refused_stored_password_is_reported_so_the_host_deletes_it_and_a_working_one_is_not() {
+    let wrong = MockTransport::new().route("auth/jellyfin", 401, r#"{"message":"Unauthorized"}"#);
+    let s = vm(wrong);
+    let refused = block_on(s.start(false, Some(config()), None, || {
+        Some(SignInKind::Jellyfin {
+            user: "lena".into(),
+            password: "old".into(),
+        })
+    }));
+    assert!(refused, "Seerr said no to the stored password");
+    // The old one-time form stays as the fallback.
+    assert_eq!(s.info().phase, SetupPhase::Failed);
+    assert_eq!(s.info().methods.len(), 3);
+    // A refusal of anything else, or a working password, keeps the stored password.
+    let s = vm(mock());
+    let refused = block_on(s.start(false, Some(config()), None, || {
+        Some(SignInKind::Jellyfin {
+            user: "lena".into(),
+            password: "ok".into(),
+        })
+    }));
+    assert!(!refused);
+    let s = vm(MockTransport::new().route("auth/jellyfin", 503, "{}"));
+    let refused = block_on(s.start(false, Some(config()), None, || {
+        Some(SignInKind::Jellyfin {
+            user: "lena".into(),
+            password: "ok".into(),
+        })
+    }));
+    assert!(
+        !refused,
+        "an unreachable Seerr is no verdict on the password"
+    );
+    assert!(!block_on(vm(mock()).start(
+        false,
+        Some(config()),
+        None,
+        || None
+    )));
+}
+
+#[test]
+fn the_account_password_never_reaches_the_screen_the_stored_session_or_the_synced_fields() {
+    let secret = "s3cret-Pa55";
+    let s = vm(mock());
+    block_on(s.start(false, Some(config()), None, || {
+        Some(SignInKind::Jellyfin {
+            user: "lena".into(),
+            password: secret.into(),
+        })
+    }));
+    let access = s.connection().expect("connected");
+    let synced = swiftly_sync::SettingsSync::seerr_fields(Some(&access), 1.0);
+    for text in [
+        format!("{:?}", s.info()),
+        format!("{access:?}"),
+        serde_json::to_string(&access).unwrap(),
+        format!("{synced:?}"),
+    ] {
+        assert!(!text.contains(secret), "leaked: {text}");
+    }
+}

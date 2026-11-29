@@ -705,9 +705,11 @@ impl Shell {
         self.wheel.tick(now, &mut out);
         self.apply_wheel(&out, now);
         if let Some(mut auto) = self.auto.take() {
+            let _t = crate::stats::span("shell: script step (click)");
             auto.run(self, now);
             self.auto = Some(auto);
         }
+        let _t = crate::stats::span("shell: suite frame");
         let (list, wants) = match (&mut self.suite, &mut self.home) {
             (Some(s), _) => s.frame(now),
             (None, Some(h)) => h.frame(now),
@@ -733,6 +735,11 @@ impl Shell {
         self.suite.as_ref().is_some_and(|s| s.live_idle(now))
             && !self.wheel.is_active()
             && self.auto.is_none()
+    }
+
+    /// The next moment (ms) a frame is due although nothing asked for one: a caret that blinks.
+    pub fn next_wake(&self, now: f64) -> Option<f64> {
+        self.suite.as_ref().and_then(|s| s.next_wake(now))
     }
 
     /// Whether the shell has work that needs frames although no event came in.

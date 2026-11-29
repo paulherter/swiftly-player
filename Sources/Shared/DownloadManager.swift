@@ -80,6 +80,34 @@ final class DownloadManager {
         return model
     }
 
+    /// Finished files no entry claims (u2-1b). Read by the downloads screen.
+    private(set) var orphans = DownloadOrphans(version: 0, offers: [], unknown: [])
+
+    /// Offer the files again: fetch each title from the server and hand it back as a finished download.
+    func offerAgain() {
+        let offers = orphans.offers
+        guard let client = holder.client, let account = holder.account, !offers.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            var requests: [DownloadRequest] = []
+            for offer in offers {
+                guard let item = try? await client.item(id: offer.id) else { continue }
+                let source = item.mediaSources?.first
+                requests.append(
+                    DownloadRequest(
+                        id: item.id, account: account, episodeKind: item.type == "Episode", title: item.name,
+                        series: item.seriesName, seriesId: item.seriesId, season: item.parentIndexNumber.map(Int64.init),
+                        episode: item.indexNumber.map(Int64.init), runtimeTicks: item.runTimeTicks,
+                        container: offer.container, source: source?.id, bytes: source?.size ?? 0,
+                        created: Date().timeIntervalSince1970, image: nil, quality: nil, audioIndex: nil,
+                        audioLanguage: nil, videoCodec: source?.videoCodec, replaces: nil))
+            }
+            if !requests.isEmpty { self?.command(.reclaim(items: requests)) }
+        }
+    }
+
+    /// Only ever called after the user confirmed in the dialog.
+    func removeUnknownFiles() { command(.removeUnknownFiles) }
+
     private func command(_ intent: DownloadsIntent) {
         guard model != nil || started else { return }
         do { try core().send(intent) } catch {
@@ -108,6 +136,7 @@ final class DownloadManager {
         for p in fresh where p.state == .loads && live[p.id] == nil {
             live[p.id] = DownloadProgress(loaded: p.loaded, total: p.bytes)
         }
+        if model.orphans != orphans { orphans = model.orphans }
         if fresh != entries { entries = fresh }
         spaceMeasure()
     }
@@ -178,6 +207,7 @@ final class DownloadManager {
     /// stops the old account's transfers (the core), its titles stay on disk.
     func signIn(client: (any MediaServer)?, account: String?) {
         holder.client = client
+        holder.account = account
         started = true
         command(.signIn(account: account, client: client != nil))
     }
@@ -241,7 +271,8 @@ final class DownloadManager {
         let end = ContinuousClock.now + deadline
         while ContinuousClock.now < end {
             if let p = entries.first(where: { ids.contains($0.id) && $0.state == .error }) {
-                return p.reason.map { String(localized: "Der Download ist gescheitert. \($0)") }
+                // The core's reason is a German catalog key ("Nicht genug Speicherplatz."): look it up like the Downloads list does.
+                return p.reason.map { String(localized: "Der Download ist gescheitert. \(Bundle.main.localizedString(forKey: $0, value: nil, table: nil))") }
                     ?? String(localized: "Der Download ist gescheitert.")
             }
             try? await Task.sleep(for: .milliseconds(250))
@@ -470,7 +501,7 @@ final class DownloadManager {
                       let current = await self?.entry(id),
                       let raw = try? JSONEncoder().encode(EpisodesAnswer(Items: all)) else { return nil }
                 var image: String?
-                if let next = DownloadRules.followingEpisode(after: current, in: all),
+                if let next = CoreDownloadOrder.following(after: current, in: all),
                    let landscape = await client.imageURL(for: next, maxHeight: 220) {
                     image = landscape.absoluteString
                 }
@@ -496,6 +527,11 @@ private final class ClientHolder: @unchecked Sendable {
     var client: (any MediaServer)? {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
+    }
+    private var accountValue: String?
+    var account: String? {
+        get { lock.withLock { accountValue } }
+        set { lock.withLock { accountValue = newValue } }
     }
 }
 

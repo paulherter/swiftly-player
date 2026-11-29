@@ -13,7 +13,12 @@ fn root() -> PathBuf {
 /// The Apple sources are part of this repository; if a checkout lacks them the
 /// source-comparing tests are skipped (they cannot run), the rest still do.
 fn sources() -> Option<source::Parsed> {
-    source::load(&root()).ok()
+    match source::load(&root()) {
+        Ok(parsed) => Some(parsed),
+        Err(e) => {
+            swiftly_test_support::skip!(None; format!("the catalogue sources are not readable here: {e:?}"))
+        }
+    }
 }
 
 fn tr(tag: &str) -> Translator {
@@ -30,9 +35,9 @@ fn key_counts_match_the_sources() {
     } else {
         DIRECT_ONLY_KEYS
     };
-    assert_eq!(cat.entries().len(), 1421 - hidden);
+    assert_eq!(cat.entries().len(), 1461 - hidden);
     for lang in ["de", "en", "ru"] {
-        assert_eq!(cat.key_count(lang), 1421 - hidden, "{lang}");
+        assert_eq!(cat.key_count(lang), 1461 - hidden, "{lang}");
     }
     assert_eq!(cat.languages(), vec!["de", "en", "ru"]);
     assert_eq!(cat.info_plist().len(), 3);
@@ -52,12 +57,16 @@ fn key_counts_match_the_sources() {
         .filter(|e| e.origin == Origin::Package)
         .count();
     if cfg!(feature = "supporter-key") {
-        assert_eq!((app_only, both, package_only), (1285, 67, 69));
+        assert_eq!((app_only, both, package_only), (1324, 69, 68));
     }
 
-    let Some(parsed) = sources() else { return };
+    let Some(parsed) = sources() else {
+        swiftly_test_support::skip!(
+            "sources() returned nothing: the machine lacks what this test needs"
+        );
+    };
     for lang in ["de", "en", "ru"] {
-        assert_eq!(source::count(&parsed.app, lang), 1352, "xcstrings {lang}");
+        assert_eq!(source::count(&parsed.app, lang), 1393, "xcstrings {lang}");
         assert_eq!(source::count(&parsed.info, lang), 3, "InfoPlist {lang}");
         let union = parsed
             .merged
@@ -75,7 +84,7 @@ fn key_counts_match_the_sources() {
         };
         assert_eq!(cat.key_count(lang), union - hidden_here, "merged {lang}");
     }
-    // Raw package files: 136 strings per language, stringsdict 4 / 4 / 5.
+    // Raw package files: 137 strings per language, stringsdict 4 / 4 / 5.
     for (lang, dict) in [("de", 4), ("en", 4), ("ru", 5)] {
         let dir = root()
             .join(source::PACKAGE_RESOURCES)
@@ -84,7 +93,7 @@ fn key_counts_match_the_sources() {
             &std::fs::read_to_string(dir.join("Localizable.strings")).unwrap(),
         )
         .unwrap();
-        assert_eq!(strings.len(), 136, "strings {lang}");
+        assert_eq!(strings.len(), 137, "strings {lang}");
         let d = source::parse_stringsdict(
             &std::fs::read_to_string(dir.join("Localizable.stringsdict")).unwrap(),
         )
@@ -97,13 +106,17 @@ fn key_counts_match_the_sources() {
     assert!(fresh.contains(&SourceStat {
         source: "Localizable.xcstrings",
         lang: "ru",
-        keys: 1352
+        keys: 1393
     }));
 }
 
 #[test]
 fn generated_file_is_up_to_date() {
-    let Some(parsed) = sources() else { return };
+    let Some(parsed) = sources() else {
+        swiftly_test_support::skip!(
+            "sources() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let want = codegen::generate(&parsed);
     let have = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/catalog_data.rs"),
@@ -370,7 +383,7 @@ fn placeholder_counts_match_between_languages() {
         .iter()
         .filter(|f| matches!(f, Finding::Shape { .. }))
         .count();
-    assert_eq!(shapes, 8, "shape findings changed; update NOTES.md");
+    assert_eq!(shapes, 0, "shape findings changed; update NOTES.md");
 }
 
 #[test]
@@ -430,7 +443,11 @@ fn xcstrings_and_stringsdict_parsers_handle_edge_cases() {
 
 #[test]
 fn package_wording_table_equals_the_package_strings_and_differs_from_the_app() {
-    let Some(parsed) = sources() else { return };
+    let Some(parsed) = sources() else {
+        swiftly_test_support::skip!(
+            "sources() returned nothing: the machine lacks what this test needs"
+        );
+    };
     for (key, lang, text) in swiftly_l10n::PACKAGE_WORDING {
         let package = parsed
             .package_strings
@@ -478,7 +495,11 @@ fn new_texts_of_the_apple_beta_exist_in_english_and_russian() {
 
 #[test]
 fn the_direct_only_list_matches_the_catalogue() {
-    let Some(parsed) = sources() else { return };
+    let Some(parsed) = sources() else {
+        swiftly_test_support::skip!(
+            "sources() returned nothing: the machine lacks what this test needs"
+        );
+    };
     // `source::load` already refuses a listed key that does not exist and a support-key text that is not listed.
     assert_eq!(parsed.direct_only.len(), DIRECT_ONLY_KEYS);
     let file = std::fs::read_to_string(root().join(source::DIRECT_ONLY)).unwrap();
@@ -506,7 +527,11 @@ fn the_direct_only_list_matches_the_catalogue() {
 #[cfg(not(feature = "supporter-key"))]
 #[test]
 fn a_build_without_the_feature_has_no_direct_only_text() {
-    let Some(parsed) = sources() else { return };
+    let Some(parsed) = sources() else {
+        swiftly_test_support::skip!(
+            "sources() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let cat = Catalog::builtin();
     for key in &parsed.direct_only {
         assert!(
@@ -537,7 +562,11 @@ fn a_build_without_the_feature_has_no_direct_only_text() {
 #[cfg(feature = "supporter-key")]
 #[test]
 fn a_build_with_the_feature_has_every_direct_only_text() {
-    let Some(parsed) = sources() else { return };
+    let Some(parsed) = sources() else {
+        swiftly_test_support::skip!(
+            "sources() returned nothing: the machine lacks what this test needs"
+        );
+    };
     let cat = Catalog::builtin();
     for key in &parsed.direct_only {
         let e = cat

@@ -40,6 +40,13 @@ impl ParsedTracks {
 /// external files get `EXTERNAL_BASE + position among the external tracks of that kind`, the id the core expects
 /// (`EngineRequest::external_track_id_base` + position in the file list it handed over at load).
 pub fn parse_tracks(json: &str) -> ParsedTracks {
+    parse_tracks_known(json, &[])
+}
+
+/// Like [`parse_tracks`], but an external track whose `external-filename` is in `known` gets the id written down for
+/// that file (identity, not place): a file that failed to load must not move the later ones onto its id.
+/// External tracks that are not in `known` fall back to their place among the external tracks of that kind.
+pub fn parse_tracks_known(json: &str, known: &[(String, i64)]) -> ParsedTracks {
     let mut out = ParsedTracks::default();
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else {
         return out;
@@ -52,8 +59,10 @@ pub fn parse_tracks(json: &str) -> ParsedTracks {
         }
         let mpv_id = t.get("id").and_then(Value::as_i64).unwrap_or(0);
         let external = t.get("external").and_then(Value::as_bool).unwrap_or(false);
+        let named = if external { known_id(t, known) } else { None };
         let id = match t.get("ff-index").and_then(Value::as_i64) {
             Some(ff) if !external => ff,
+            _ if named.is_some() => named.unwrap_or_default(),
             _ => {
                 let n = if kind == "audio" {
                     &mut ext_audio
@@ -94,6 +103,12 @@ pub fn parse_tracks(json: &str) -> ParsedTracks {
         }
     }
     out
+}
+
+/// The id written down for the external file this track came from.
+fn known_id(track: &Value, known: &[(String, i64)]) -> Option<i64> {
+    let name = track.get("external-filename").and_then(Value::as_str)?;
+    known.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
 }
 
 /// Display hints from mpv's `video-params` (JSON text) and the container frame rate.

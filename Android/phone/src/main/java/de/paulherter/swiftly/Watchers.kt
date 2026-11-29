@@ -45,15 +45,15 @@ data class Watcher(val id: String, val name: String, val image: String?, val pla
  * A failed request gives an empty list and is asked again next time. An empty list hides the section.
  */
 suspend fun watchersLoad(app: SwiftlyApplication, id: String): List<Watcher> {
-    val s = app.settings
-    if (!s.watchersShow || s.watchersPlugin == "0") return emptyList()
+    val settings = app.settings
+    if (!settings.watchersShow || settings.watchersPlugin == "0") return emptyList()
     return try {
         val raw = withContext(Dispatchers.IO) { app.rk.watchers(id).await() }
         when (raw) {
             "" -> emptyList()
-            "absent" -> { s.watchersPluginSet(false); emptyList() }
+            "absent" -> { settings.watchersPluginSet(false); emptyList() }
             else -> {
-                s.watchersPluginSet(true)
+                settings.watchersPluginSet(true)
                 val j = JSONArray(raw)
                 (0 until j.length()).map { i ->
                     val o = j.getJSONObject(i)

@@ -35,8 +35,8 @@ import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 
-/** Fewer titles than this need no strip (`AlphabetRail.minimumTitles`). */
-const val AlphabetRailMinimumTitles = 30
+/** Fewer titles than this need no strip: the core's rule (`AlphabetIndex::MINIMUM_TITLES`). */
+val AlphabetRailMinimumTitles: Int by lazy { KernRules.alphabetRailMinimumTitles() }
 
 /**
  * One entry of the strip: `{"buchstabe","ab","anzeige","luecke"}` from the core (`AlphabetIndex.Entry`).
@@ -102,7 +102,7 @@ private fun thinned(letters: List<LetterEntry>, slots: Int): List<LetterEntry> {
 }
 
 /**
- * The index of the first title of a letter, loading up to it in steps sized by where the letter starts in the list.
+ * The index of the first title of a letter, loading up to it with the core's `jump_page_count` sizing each request.
  * The target is the strip's own position (`ab`, where the letter starts in the whole ordered list), not a search over
  * the loaded tiles: a tile's own letter is made without the sort name, so it can differ from the strip's ("The Adam
  * Project" is an A in the strip), and a letter no tile carries used to end on the last loaded title.
@@ -118,7 +118,8 @@ suspend fun alphabetJumpTarget(letter: String, letters: List<LetterEntry>, items
         if (!stillMore()) return now.lastIndex.takeIf { it >= 0 }
         // A page being appended right now blocks loading more; wait for it.
         if (busy()) { kotlinx.coroutines.delay(100); return@repeat }
-        loadMore(maxOf(60L, (start - now.size).toLong() + 60L))
+        // The core sizes the request (`jump_page_count`, the same call every shell makes): no page arithmetic here.
+        loadMore(de.paulherter.swiftly.rustcore.jumpPageCount((start + 1).toULong(), now.size.toULong()).toLong())
         if (items().size == now.size) return now.lastIndex.takeIf { it >= 0 }
     }
     val now = items()

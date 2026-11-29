@@ -619,7 +619,10 @@ mod tests {
             .join("release")
             .join(LIB);
         if !lib.exists() {
-            return;
+            swiftly_test_support::skip!(format!(
+                "{} is not built (cargo build --release for the Apple target)",
+                lib.display()
+            ));
         }
         let fixed = hide_eh_personality(&lib, arch).unwrap();
         let out = Command::new("ar").arg("t").arg(&fixed).output().unwrap();
@@ -629,5 +632,34 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).lines().count(),
             String::from_utf8_lossy(&before.stdout).lines().count() + 1
         );
+    }
+
+    /// A cancelled Swift `Task` must never reach a non-throwing (`try!`) async export. The patch refuses
+    /// such an export outside the Android-only objects; this pins the committed generated file to that rule.
+    #[test]
+    fn committed_bindings_have_no_trapping_async_export() {
+        let file = root()
+            .unwrap()
+            .join("Packages/SwiftlyCore/Sources/SwiftlyCore/Generated.swift");
+        let Ok(source) = std::fs::read_to_string(&file) else {
+            swiftly_test_support::skip!("Generated.swift is not in this checkout");
+        };
+        for (at, _) in source.match_indices("try!  await uniffiRustCallAsync") {
+            let owner = source[..at]
+                .rfind("open class ")
+                .map(|c| &source[c + "open class ".len()..])
+                .unwrap_or("");
+            assert!(
+                owner.starts_with("Legacy") || owner.starts_with("TakeoverCalls"),
+                "non-throwing async export in {}",
+                owner.lines().next().unwrap_or("")
+            );
+        }
+    }
+
+    #[test]
+    fn async_cancellation_patch_refuses_a_non_throwing_export() {
+        let source = "open class Core {\n    try!  await uniffiRustCallAsync(\n}\n";
+        assert!(patch_async_cancellation(source).is_err());
     }
 }

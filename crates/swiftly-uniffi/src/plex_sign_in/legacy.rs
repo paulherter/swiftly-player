@@ -327,6 +327,11 @@ impl LegacyPlexSignIn {
         }
     }
 
+    /// `Kern.plexBack`: a step back (or out): a connect or profile switch still on its way is dropped, what is held stays.
+    pub fn back(&self) {
+        self.inner.back();
+    }
+
     /// `Kern.plexReset`: forgets everything the flow holds.
     pub fn reset(&self) {
         self.reset_flow();

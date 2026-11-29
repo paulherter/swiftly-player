@@ -162,7 +162,7 @@ struct SeerrDetailView: View {
     private var chipRail: some View {
         HStack(spacing: 8) {
             if let rating = info?.rating, rating > 0 {
-                DetailChip(symbol: "star.fill", text: String(format: "%.1f", rating),
+                DetailChip(symbol: "star.fill", text: SwiftlyCore.ratingText(value: rating, language: AppCore.language),
                            color: Theme.font, fill: Color.white.opacity(0.08))
             }
             if let badge = info?.badge {

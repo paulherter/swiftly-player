@@ -7,7 +7,6 @@ import de.paulherter.swiftly.rustcore.ServerKind
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.net.URL
@@ -18,6 +17,8 @@ import javax.crypto.spec.SecretKeySpec
  * `Android/golden` runs on the Swift `Kern`, answers and the order of the reports at the fixture server compared.
  */
 class LegacyPlaybackRunParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -39,6 +40,22 @@ class LegacyPlaybackRunParityTest {
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val account = AccountRef(url!!, "u1", "fixture-token", ServerKind.JELLYFIN, "golden-device")
         val failures = ArrayList<String>()
+        // Intended changes of single cases, values read from a real core run (key, old, new):
+        // d4a6c31a9c, f6dbd1e228: an episode no outro reaches the end of offers the next episode as a card in its last seconds (old: no offer);
+        // the countdown of an offer runs min(7, 12 - position it opened at): 7 s for the intro offers (old: 12 - start, uncapped), 2.5 s for the
+        // card that opened at 9.5 (old: the figure 8.5 left over from the intro offer). countdownRest is its whole seconds left.
+        fun card(rest: Int, elapsed: Double? = null): Array<Triple<String, Any, Any>> = listOfNotNull(
+            Triple("angebot", "keiner", "naechste"), Triple("einblendung", "nichts", "karte"), Triple("angebotstext", "", "Next episode"),
+            Triple("countdownLaenge", 8.5, 2.5), Triple("countdownRest", 9, rest), elapsed?.let { Triple("countdown", 0, it) },
+        ).toTypedArray()
+        fun capped(was: Double, wasRest: Int): Array<Triple<String, Any, Any>> = arrayOf(Triple("countdownLaenge", was, 7.0), Triple("countdownRest", wasRest, 7))
+        val intended: Map<String, Array<Triple<String, Any, Any>>> = mapOf(
+            "pl-run-t04-intro" to capped(9.5, 10), "pl-run-t05-auto" to capped(9.5, 10), "pl-run-t06-auto-again" to capped(9.5, 10),
+            "pl-run-t07-closed" to capped(8.5, 9), "pl-run-s05-q-first" to capped(8.8, 9), "pl-run-g03-intro" to capped(9.0, 9),
+            "pl-run-jump-outro" to card(3), "pl-run-jump-end" to card(3),
+            "pl-run-t08-after-jump" to card(2, 0.2), "pl-run-t09-card" to card(2, 0.4), "pl-run-t10-card-later" to card(1, 0.6),
+            "pl-run-t11-end" to card(2, 0.2), "pl-run-t12-end2" to card(2, 0.4),
+        )
         fun same(name: String, new: String) {
             File("/tmp/andplay-new-$name.json").writeText(new)
             // The shared rename of German identifiers made the Swift enum print `switched` where the Compose code reads
@@ -55,7 +72,9 @@ class LegacyPlaybackRunParityTest {
             }.getOrDefault(text)
             val diff = when {
                 name.contains("switch") || name.contains("quality") -> JsonParity.diff(expand(old), expand(new))
+                name in intended -> JsonParity.diffWith(old, new, JsonParity.Changes.fields(*intended.getValue(name)))
                 trimmed.startsWith("{") || trimmed.startsWith("[") -> JsonParity.diff(old, new)
+                name == "pl-run-controls-card-close" && old == "nichts" && new == "karte" -> null // d4a6c31a9c: the closing card now exists there
                 old == new -> null
                 old.toDoubleOrNull() != null && new.toDoubleOrNull() != null && Math.abs(old.toDouble() - new.toDouble()) < 1e-6 -> null
                 else -> "text old '$old' new '$new'"

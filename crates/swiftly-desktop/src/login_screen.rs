@@ -82,6 +82,8 @@ pub(crate) struct Parts {
     pub(crate) error: Option<String>,
     pub(crate) left: u64,
     pub(crate) accounts: Vec<(String, String)>,
+    /// Accounts that could not be read at the start: server name and the short label ("Neu anmelden nötig").
+    pub(crate) needs_sign_in: Vec<(String, String)>,
     pub(crate) active: usize,
     /// The shared editor's display of the field that has the keyboard: caret, selection, composition (a password is
     /// bullets).
@@ -540,6 +542,29 @@ fn accounts_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
                 true,
             )
         })
+        .chain(
+            p.needs_sign_in
+                .iter()
+                .enumerate()
+                .map(|(i, (name, label))| {
+                    // An account that could not be read: listed, greyed, with what the user must do.
+                    // Dimmed, but a tap starts the sign-in for that server again.
+                    // A real button (role and key, `needs:{i}`), only drawn quiet: a disabled row took no tap (u7-1b).
+                    forms::row_ex(
+                        cx,
+                        &ctx.icons,
+                        f,
+                        &format!("needs:{i}"),
+                        "user",
+                        name,
+                        Some(label),
+                        Trail::None,
+                        true,
+                        true,
+                    )
+                    .opacity(0.5, swiftly_ui::Motion::Instant)
+                }),
+        )
         .collect();
     // Per-row sign-out: one row per account under the list (the list row itself switches).
     let outs = p
@@ -560,7 +585,11 @@ fn accounts_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
             )
         })
         .collect();
-    vec![
+    let mut body = Vec::new();
+    if let Some(e) = &p.error {
+        body.push(forms::note(cx, f, e, true, false).padding(ins(0.0, 0.0, 12.0, 0.0)));
+    }
+    body.extend([
         forms::setting_group(cx, f, "Konten", 18.0, rows),
         forms::setting_group(cx, f, swiftly_l10n::tr("Abmelden"), 18.0, outs),
         forms::button(
@@ -575,7 +604,8 @@ fn accounts_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
             true,
         )
         .padding(ins(24.0, 0.0, 0.0, 0.0)),
-    ]
+    ]);
+    body
 }
 
 /// A centred tv column on `reason` (`tvOS/QuickConnectView.swift`: no header, the title in the page, buttons in a row).
@@ -919,6 +949,7 @@ pub struct LoginScreen {
     switched: Option<usize>,
     sign_out: Option<usize>,
     add_server: bool,
+    sign_in_again: Option<login_mac::Kind>,
     /// The real server behind the flow (`None`: the scripted one of the demo).
     backend: Option<Rc<dyn SignInBackend>>,
     waiting: Option<Wait>,
@@ -963,6 +994,17 @@ impl<T> Pending<T> {
 pub trait SignInBackend {
     /// Checks the typed address (scheme guess, `http` fallback, 8 s deadline). Answer: the address that works.
     fn connect(&self, typed: &str) -> Pending<Result<String, String>>;
+    /// The open `InsecureServer` question of the last failed `connect` (u7-9), if there is one.
+    fn take_insecure(&self) -> Option<swiftly_vm::InsecurePrompt> {
+        None
+    }
+    /// The answer to the `InsecureServer` question (`true` = connect anyway), remembered for that server; then the
+    /// address is checked again.
+    fn insecure_answer(&self, _typed: &str, _allow: bool) -> Pending<Result<String, String>> {
+        let (tx, rx) = Pending::channel();
+        let _ = tx.send(Err(String::new()));
+        rx
+    }
     /// User name and password. Answer: the signed-in user name.
     fn password(&self, user: &str, password: &str) -> Pending<Result<String, String>>;
     /// Starts Quick Connect. Answer: the six-digit code.
@@ -1102,6 +1144,15 @@ impl LoginScreen {
         s
     }
 
+    /// Tells the user that accounts could not be read (u7-1b): the notice stands above the list of accounts or the
+    /// first sign-in step, and each server that needs a new sign-in is listed as a greyed row.
+    pub fn with_unreadable(mut self, rows: Vec<(String, String)>, notice: Option<String>) -> Self {
+        self.p.needs_sign_in = rows;
+        self.p.error = notice;
+        self.sync();
+        self
+    }
+
     /// Takes the answer of a worker thread, if it has come.
     fn poll_wait(&mut self) {
         use std::sync::mpsc::TryRecvError::{Disconnected, Empty};
@@ -1142,7 +1193,12 @@ impl LoginScreen {
                 }
                 Err(e) => {
                     self.p.checking = false;
-                    self.p.error = Some(e);
+                    self.p.mac.insecure = self.backend.as_ref().and_then(|b| b.take_insecure());
+                    self.p.error = if self.p.mac.insecure.is_some() {
+                        None
+                    } else {
+                        Some(e)
+                    };
                 }
             },
             Wait::Password(rx) => match take!(rx, Password) {
@@ -1329,6 +1385,7 @@ impl LoginScreen {
                 ("Mama".into(), browse::SERVER.into()),
                 ("Paul".into(), "kino.zuhause.example".into()),
             ],
+            needs_sign_in: Vec::new(),
             active: 0,
             edit: None,
         };
@@ -1354,6 +1411,7 @@ impl LoginScreen {
             switched: None,
             sign_out: None,
             add_server: false,
+            sign_in_again: None,
             backend: None,
             waiting: None,
             copy: None,
@@ -1413,6 +1471,10 @@ impl LoginScreen {
     /// Whether "Server hinzufügen" was tapped in the account list.
     pub fn add_server(&mut self) -> bool {
         std::mem::take(&mut self.add_server)
+    }
+    /// The server kind whose greyed "Neu anmelden nötig" row was tapped (taken once): the host opens its sign-in.
+    pub fn take_sign_in_again(&mut self) -> Option<login_mac::Kind> {
+        self.sign_in_again.take()
     }
     /// Seconds left of the Quick Connect code.
     pub fn seconds_left(&self) -> u64 {
@@ -1692,6 +1754,21 @@ impl LoginScreen {
         }
     }
 
+    /// The answer to the `InsecureServer` question. Allow checks the address again over http; decline shows the first
+    /// reason on the address step.
+    fn answer_insecure(&mut self, allow: bool) {
+        if self.p.mac.insecure.take().is_none() {
+            return;
+        }
+        if let Some(b) = self.backend.clone()
+            && self.waiting.is_none()
+        {
+            self.p.checking = true;
+            self.p.error = None;
+            self.waiting = Some(Wait::Connect(b.insecure_answer(&self.p.address, allow)));
+        }
+    }
+
     fn connect(&mut self) {
         if self.p.address.is_empty() {
             return;
@@ -1700,6 +1777,7 @@ impl LoginScreen {
             if self.waiting.is_none() {
                 self.p.checking = true;
                 self.p.error = None;
+                self.p.mac.insecure = None;
                 b.set_headers(&self.p.mac.headers);
                 self.waiting = Some(if self.p.step == Step::EmbyAddress {
                     Wait::EmbyConnect(b.emby_connect(&self.p.address))
@@ -2051,6 +2129,27 @@ impl LoginScreen {
         self.p.mac.pin.clear();
     }
 
+    /// Opens the sign-in of `kind` as the picker's card would (the "Neu anmelden nötig" row).
+    pub fn start_kind(&mut self, kind: login_mac::Kind) {
+        if let Some(i) = login_mac::Kind::ORDER.iter().position(|k| *k == kind) {
+            self.pick_kind(i);
+        }
+    }
+
+    /// Like [`start_kind`](Self::start_kind), with the address the refused account was signed in at: the address field
+    /// opens filled in (u7-5 prefill). A kind without an address step (Plex) ignores it.
+    pub fn start_kind_at(&mut self, kind: login_mac::Kind, address: Option<&str>) {
+        self.start_kind(kind);
+        if let Some(address) = address.filter(|a| !a.is_empty())
+            && matches!(self.p.step, Step::Address | Step::EmbyAddress)
+        {
+            self.p.address = address.to_owned();
+            // The editor was bound to the empty field on arrival: bind it again to the filled one.
+            self.bind_editor();
+            self.sync();
+        }
+    }
+
     fn pick_kind(&mut self, i: usize) {
         if !self.p.mac.available.get(i).copied().unwrap_or(false) {
             return;
@@ -2242,6 +2341,8 @@ impl LoginScreen {
             self.p.field = Field::Password;
         } else if is("connect") {
             self.connect();
+        } else if is("insecure:allow") || is("insecure:decline") {
+            self.answer_insecure(is("insecure:allow"));
         } else if is("signin") {
             self.sign_in();
         } else if is("quick") {
@@ -2309,6 +2410,13 @@ impl LoginScreen {
             self.p.field = Field::Pin;
         } else {
             self.tapped_numbered(a);
+        }
+        for (i, (name, _)) in self.p.needs_sign_in.iter().enumerate() {
+            if is(&format!("needs:{i}")) {
+                self.sign_in_again = login_mac::Kind::ORDER
+                    .into_iter()
+                    .find(|k| k.shown().starts_with(name.as_str()));
+            }
         }
         for i in 0..self.p.accounts.len() {
             if is(&format!("out:{i}")) {

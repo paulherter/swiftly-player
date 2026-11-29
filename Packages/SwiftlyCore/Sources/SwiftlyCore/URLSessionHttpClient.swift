@@ -98,6 +98,21 @@ public final class URLSessionHttpClient: HttpClient {
         }
     }
 
+    /// ` (errSSL -9800)` when the failure carries an `errSSL` code (-9800 ... -9899), else an empty string. The core reads
+    /// this marker (`peer_is_not_tls`): -9800 protocol error, -9806 closed abort, -9816 closed without notify and -9847
+    /// record overflow mean the peer spoke no TLS; every other errSSL (e.g. -9807 chain invalid, -9813 unknown root,
+    /// -9814 expired, -9843 name mismatch) stays a certificate failure.
+    static func errSSLMarker(_ ns: NSError) -> String {
+        var codes: [Int] = []
+        if let c = ns.userInfo["_kCFStreamErrorCodeKey"] as? Int { codes.append(c) }
+        if let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            codes.append(under.code)
+            if let c = under.userInfo["_kCFStreamErrorCodeKey"] as? Int { codes.append(c) }
+        }
+        guard let code = codes.first(where: { (-9899 ... -9800).contains($0) }) else { return "" }
+        return " (errSSL \(code))"
+    }
+
     /// `NSURLErrorDomain` code and text, sorted the way `JellyfinError(petition:)` sorts them.
     static func failure(_ error: Error) -> HttpFailure {
         if error is CancellationError { return .Cancelled }
@@ -105,7 +120,10 @@ public final class URLSessionHttpClient: HttpClient {
         guard ns.domain == NSURLErrorDomain else { return .Other(message: "\(ns.domain) \(ns.code)") }
         if ns.code == NSURLErrorCancelled { return .Cancelled }
         if (-1206 ... -1200).contains(ns.code) {
-            return .Certificate(code: Int32(ns.code), text: ns.localizedDescription)
+            // The core sorts the TLS failure (certificate problem, or "the peer does not speak TLS" = a plain
+            // http port, u7-2d). It needs the Security framework's own code for that: the stream error
+            // (`_kCFStreamErrorCodeKey`, domain 3 = kCFStreamErrorDomainSSL) or the underlying error is an errSSL.
+            return .Certificate(code: Int32(ns.code), text: ns.localizedDescription + Self.errSSLMarker(ns))
         }
         NetworkMemory.shared.set(code: Int32(clamping: ns.code), text: ns.localizedDescription)
         return .Network(code: Int32(clamping: ns.code))

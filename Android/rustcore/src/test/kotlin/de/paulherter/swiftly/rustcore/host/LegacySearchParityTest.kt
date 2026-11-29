@@ -18,13 +18,14 @@ import de.paulherter.swiftly.rustcore.legacySearchTermFits
 import de.paulherter.swiftly.rustcore.legacySearchTitlesShown
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
 
 /** Old against new for Search: the Swift answers (Android/golden) against the core's, results and pure rules. */
 class LegacySearchParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -53,10 +54,10 @@ class LegacySearchParityTest {
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val a = AccountRef(url!!, "u1", "fixture-token", ServerKind.JELLYFIN, "golden-device")
         check(listOf(
-            "search-nord" to core.legacySearch(a, "en", "nord"),
-            "search-series" to core.legacySearch(a, "en", "Hafen"),
-            "search-short" to core.legacySearch(a, "en", "a"),
-            "search-padded" to core.legacySearch(a, "en", "  ab  "),
+            "search-nord" to core.legacySearch(a, "en", "nord", listOf()),
+            "search-series" to core.legacySearch(a, "en", "Hafen", listOf()),
+            "search-short" to core.legacySearch(a, "en", "a", listOf()),
+            "search-padded" to core.legacySearch(a, "en", "  ab  ", listOf()),
         ))
     }
 

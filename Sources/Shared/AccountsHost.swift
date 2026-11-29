@@ -56,6 +56,36 @@ final class AccountsHost {
         return m
     }
 
+    /// u7-1b (UNBUILT, no xcodebuild): the core's one-time notice when saved accounts could not be read, naming the
+    /// server ("Dein Konto bei Emby konnte nicht gelesen werden. Melde dich neu an."), nil when all could be read.
+    /// The profile list shows it above the accounts and lists `needsSignInKinds()` as rows with `needsSignInLabel()`.
+    func unreadableNotice() -> String? { try? fresh().unreadableNotice() }
+
+    /// u7-1b (UNBUILT): the server kinds whose accounts could not be read; never switched to, still stored.
+    func needsSignInKinds() -> [SwiftlyCore.ServerKind] { (try? fresh().needsSignIn()) ?? [] }
+
+    /// u7-1b (UNBUILT): the label of such a row ("Neu anmelden nötig").
+    func needsSignInLabel() -> String { (try? fresh().needsSignInLabel()) ?? "" }
+
+    /// r12-r8: the page said "Neu anmelden": the kind is listed as needing a new sign-in, with the address it had.
+    func markRevoked(kind: JellyfinKit.ServerKind, address: String, userName: String) {
+        try? fresh().markRevoked(kind: Self.coreKind(kind), serverUrl: address, userName: userName)
+    }
+
+    /// u7-5: where this kind was signed in before, so its sign-in form opens with the address filled in; nil when unknown.
+    func signInURL(for kind: SwiftlyCore.ServerKind) -> URL? { (try? fresh())?.signInURL(for: kind) }
+
+    #if DEBUG
+    /// `-SwiftlyLiveRevoked <kind> <address>`: marks that kind as refused through the core's own `markRevoked`.
+    func debugMarkRevoked(arguments: [String]) {
+        guard let i = arguments.firstIndex(of: "-SwiftlyLiveRevoked"), i + 2 < arguments.count,
+            let kind = ["jellyfin": SwiftlyCore.ServerKind.jellyfin, "emby": .emby, "plex": .plex][arguments[i + 1]]
+        else { return }
+        try? fresh().markRevoked(kind: kind, serverUrl: arguments[i + 2], userName: "demo")
+        AppLog.writeOut("[Livelauf] markRevoked(\(arguments[i + 1]), \(arguments[i + 2])) done")
+    }
+    #endif
+
     /// The core's sentence; for a network code it has no sentence for, the system's text (the old
     /// `readableError` on Apple), from the answer the HTTP client saw last.
     private static func failure(_ error: any Error, in model: AccountsModel? = nil) -> any Error {
@@ -85,6 +115,10 @@ final class AccountsHost {
             _ = try await m.signIn(
                 address: address.absoluteString, kind: Self.coreKind(kind), user: user, password: password)
         } catch { throw Self.failure(error, in: m) }
+        // Seerr signs in with this account without asking: the password goes to the Keychain, nowhere else.
+        if kind != .plex {
+            KeychainSeerrPassword(server: Session.serverIdentity(of: address), user: user).remember(password: password)
+        }
     }
 
     // MARK: Quick Connect
@@ -144,6 +178,19 @@ final class AccountsHost {
         let konten: [Account]
         let found: String?
         let message: String?
+        let frage: String?
+        let detail: String?
+        let erlauben: String?
+        let ablehnen: String?
+        let host: String?
+        let fehler: String?
+
+        /// The `InsecureServer` question when `result == "insecure"`.
+        var insecureAsk: InsecureAsk? {
+            guard result == "insecure", let frage, let detail, let erlauben, let ablehnen else { return nil }
+            return InsecureAsk(unsicher: true, adresse: adresse, host: host ?? "", frage: frage, detail: detail,
+                               erlauben: erlauben, ablehnen: ablehnen, fehler: fehler ?? "")
+        }
     }
 
     /// Checks `raw` as an Emby server (scheme guess, fallback, "looks like Jellyfin", the accounts of its sign-in
@@ -178,10 +225,28 @@ final class AccountsHost {
     func linkUp(_ raw: String) async throws -> Linked {
         let m = try fresh()
         NetworkMemory.shared.clear()
-        do {
-            let text = try await legacy(m).linkUp(address: raw, headers: "[]")
-            return try JSONDecoder().decode(Linked.self, from: Data(text.utf8))
-        } catch { throw Self.failure(error, in: m) }
+        let text: String
+        do { text = try await legacy(m).linkUp(address: raw, headers: "[]") } catch { throw Self.failure(error, in: m) }
+        // https did not answer on a server outside the local network: the core asks first (nothing went over http).
+        if let ask = InsecureAsk.read(text) { throw ask }
+        do { return try JSONDecoder().decode(Linked.self, from: Data(text.utf8)) } catch { throw Self.failure(error, in: m) }
+    }
+
+    /// The same check for a server that is being ADDED: the running session stays as it is (the core holds
+    /// the server for the sign-in that follows). Throws ``InsecureAsk`` like ``linkUp(_:)``.
+    func onboardingConnect(_ raw: String) async throws -> Linked {
+        let m = try fresh()
+        NetworkMemory.shared.clear()
+        let text: String
+        do { text = try await legacy(m).onboardingConnect(address: raw, headers: "[]") } catch { throw Self.failure(error, in: m) }
+        if let ask = InsecureAsk.read(text) { throw ask }
+        do { return try JSONDecoder().decode(Linked.self, from: Data(text.utf8)) } catch { throw Self.failure(error, in: m) }
+    }
+
+    /// The answer to the core's `InsecureServer` question; the core remembers it for that server on this device.
+    func insecureAnswer(address: String, allow: Bool) {
+        guard let m = try? fresh() else { return }
+        legacy(m).insecureAnswer(address: address, allow: allow)
     }
 
     // MARK: Who is watching, Quick Connect offer
@@ -304,4 +369,23 @@ final class PlexRest: PlexPinListener {
     private let handler: @Sendable (Int64) -> Void
     init(_ handler: @escaping @Sendable (Int64) -> Void) { self.handler = handler }
     func rest(seconds: Int64) { handler(seconds) }
+}
+
+/// **A typed server address, as the core reads it** (u7-2b).
+///
+/// The app never guesses a scheme and never decides whether a host is on the home network: a Swift copy of
+/// that rule sent a password over plain http for a public IP. These are the core's answers, as `URL`s.
+enum TypedAddress {
+    /// The addresses a check of `raw` may try, in order: the one the core starts on, then (only for an address
+    /// typed without a scheme) the other scheme. The app needs both for its header table; whether the second is
+    /// ever tried is the core's decision. Empty for unreadable input.
+    static func candidates(_ raw: String) -> [URL] {
+        SwiftlyCore.typedServerAddresses(raw: raw).compactMap { URL(string: $0) }
+    }
+
+    /// The address the core starts on, `nil` for unreadable input.
+    static func first(_ raw: String) -> URL? { candidates(raw).first }
+
+    /// Is `raw` a readable Seerr address?
+    static func seerrIsReadable(_ raw: String) -> Bool { !SwiftlyCore.typedSeerrAddresses(raw: raw).isEmpty }
 }

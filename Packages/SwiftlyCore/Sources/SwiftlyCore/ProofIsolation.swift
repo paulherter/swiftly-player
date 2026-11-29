@@ -36,7 +36,12 @@ public enum ProofIsolation {
 
     /// The same decision with the build kind given (for tests).
     public static func memoryOnly(arguments: [String], debugBuild: Bool) -> Bool {
-        debugBuild && arguments.contains("-SwiftlyLiveMemory")
+        // The name exists only in a DEBUG build: a Release binary must not even contain the hook string (release check).
+        #if DEBUG
+        return debugBuild && arguments.contains("-SwiftlyLiveMemory")
+        #else
+        return false
+        #endif
     }
 
     private static var isDebugBuild: Bool {

@@ -81,8 +81,7 @@ fn ended(seen: &[EngineState]) -> usize {
 #[test]
 fn ended_once_per_file_and_keep_open_holds_the_last_frame() {
     let Ok(e) = MpvEngine::new() else {
-        eprintln!("skipped: no libmpv");
-        return;
+        swiftly_test_support::skip!("no libmpv");
     };
     let mut buf = FrameBuffer::default();
     let mut seen = Vec::new();

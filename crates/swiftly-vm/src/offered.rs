@@ -15,7 +15,9 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
+#[cfg(not(test))]
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::{FutureExt, Shared};
@@ -157,49 +159,71 @@ impl Slot {
     }
 }
 
+#[cfg(not(test))]
 static MEMORY: Mutex<Vec<(String, Slot)>> = Mutex::new(Vec::new());
 
-fn with<R>(whose: &Whose, f: impl FnOnce(&mut Slot) -> R) -> R {
-    let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
-    let at = match memory.iter().position(|(k, _)| *k == whose.key) {
-        Some(at) => at,
-        None => {
-            if memory.len() >= ROOM {
-                // The account that was used longest ago leaves.
-                let oldest = memory
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, (_, a)), (_, (_, b))| {
-                        a.used
-                            .unwrap_or(f64::MIN)
-                            .total_cmp(&b.used.unwrap_or(f64::MIN))
-                    })
-                    .map(|(i, _)| i);
-                if let Some(i) = oldest {
-                    memory.remove(i);
-                }
-            }
-            memory.push((whose.key.clone(), Slot::new(whose.owner.clone())));
-            memory.len() - 1
-        }
-    };
-    let slot = &mut memory[at].1;
-    if !slot.owner.same(&whose.owner) {
-        *slot = Slot::new(whose.owner.clone());
+#[cfg(test)]
+thread_local! {
+    /// Under test every test thread has a memory of its own: the real one is process-wide with room for [`ROOM`]
+    /// accounts, so tests that run side by side pushed each other's accounts out.
+    static TEST_MEMORY: std::cell::RefCell<Vec<(String, Slot)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` on the memory of all accounts.
+fn locked<R>(f: impl FnOnce(&mut Vec<(String, Slot)>) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        f(&mut MEMORY.lock().unwrap_or_else(PoisonError::into_inner))
     }
-    slot.used = Some(whose.clock.now());
-    f(slot)
+    #[cfg(test)]
+    {
+        TEST_MEMORY.with(|memory| f(&mut memory.borrow_mut()))
+    }
+}
+
+fn with<R>(whose: &Whose, f: impl FnOnce(&mut Slot) -> R) -> R {
+    locked(|memory| {
+        let at = match memory.iter().position(|(k, _)| *k == whose.key) {
+            Some(at) => at,
+            None => {
+                if memory.len() >= ROOM {
+                    // The account that was used longest ago leaves.
+                    let oldest = memory
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, (_, a)), (_, (_, b))| {
+                            a.used
+                                .unwrap_or(f64::MIN)
+                                .total_cmp(&b.used.unwrap_or(f64::MIN))
+                        })
+                        .map(|(i, _)| i);
+                    if let Some(i) = oldest {
+                        memory.remove(i);
+                    }
+                }
+                memory.push((whose.key.clone(), Slot::new(whose.owner.clone())));
+                memory.len() - 1
+            }
+        };
+        let slot = &mut memory[at].1;
+        if !slot.owner.same(&whose.owner) {
+            *slot = Slot::new(whose.owner.clone());
+        }
+        slot.used = Some(whose.clock.now());
+        f(slot)
+    })
 }
 
 /// Runs `f` on the memory of the account when it is still the one with this id; never makes one (a fetch for an
 /// account that signed out meanwhile has nobody to tell).
 fn with_standing<R>(whose: &Whose, id: u64, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
-    let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
-    let slot = memory
-        .iter_mut()
-        .find(|(k, _)| *k == whose.key)
-        .map(|(_, slot)| slot)?;
-    (slot.id == id).then(|| f(slot))
+    locked(|memory| {
+        let slot = memory
+            .iter_mut()
+            .find(|(k, _)| *k == whose.key)
+            .map(|(_, slot)| slot)?;
+        (slot.id == id).then(|| f(slot))
+    })
 }
 
 /// Taken before something is asked of the server for the account: what comes back is stored only if the account's
@@ -305,18 +329,16 @@ pub(crate) fn remember(whose: &Whose, began: Stamp, found: &CollectionDirectory)
 /// drawn. The titles of the rows stay until that refresh brings a different directory (a title that joined or left a
 /// collection changes it), so the page that asks next still draws without a request.
 pub(crate) fn changed(key: &str) {
-    let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
-    for (_, slot) in memory.iter_mut().filter(|(k, _)| k == key) {
-        slot.epoch += 1;
-    }
+    locked(|memory| {
+        for (_, slot) in memory.iter_mut().filter(|(k, _)| k == key) {
+            slot.epoch += 1;
+        }
+    });
 }
 
 /// The account is gone (sign-out): nothing stays.
 pub(crate) fn forget(key: &str) {
-    MEMORY
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(k, _)| k != key);
+    locked(|memory| memory.retain(|(k, _)| k != key));
 }
 
 /// Moves whenever the stored directory is replaced by a different one: a page that drew from an earlier directory
@@ -371,7 +393,7 @@ mod tests {
         fn remove(&self, _: &str) {}
     }
 
-    /// An account of its own (the memory is a process-wide static, so every test takes a key of its own) and the
+    /// An account of its own (under test the memory is the test thread's own) and the
     /// host store it belongs to, which must stay alive for the test.
     fn account(key: &str) -> (Whose, Arc<dyn Store>) {
         let (who, store, _clock) = account_on_clock(key);
@@ -513,11 +535,7 @@ mod tests {
 
     /// Whether the memory holds a slot for the key (looking does not make one).
     fn remembered(key: &str) -> bool {
-        MEMORY
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|(k, _)| k == key)
+        locked(|memory| memory.iter().any(|(k, _)| k == key))
     }
 
     #[test]

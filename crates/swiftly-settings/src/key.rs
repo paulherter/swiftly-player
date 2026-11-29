@@ -236,7 +236,11 @@ pub struct KeyInfo {
 /// address for Jellyfin and Emby (`https://host:8096`) or `plex:<machine id>` for Plex, exactly
 /// as `Session.serverSuffix` builds it (`PlexSession.swift:110`). Empty `server` gives the
 /// plain device-wide key.
+///
+/// `server` may come with the leading `|` of `Session.serverSuffix` or without it; the key holds the separator
+/// once, so a host that hands over the suffix and one that hands over the bare address read and write the same key.
 pub fn server_key(name: &str, server: &str) -> String {
+    let server = server.strip_prefix('|').unwrap_or(server);
     if server.is_empty() {
         name.to_owned()
     } else {

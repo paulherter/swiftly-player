@@ -7,7 +7,7 @@
 //! Text shaping and glyph rasterising come in a later crate; it implements [`Atlas`] over its glyph page. The idea of
 //! uploading only the dirty rectangle comes from the Sequence Studio glyph atlas.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 /// The texel format of an [`Atlas`] page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +42,11 @@ pub struct DirtyRect {
 }
 
 impl DirtyRect {
+    /// Texels inside.
+    pub fn area(self) -> u64 {
+        u64::from(self.w) * u64::from(self.h)
+    }
+
     /// The smallest rectangle holding both.
     pub fn union(self, o: DirtyRect) -> DirtyRect {
         let (x0, y0) = (self.x.min(o.x), self.y.min(o.y));
@@ -71,6 +76,11 @@ pub trait Atlas {
     fn pixels(&self) -> &[u8];
     /// The rectangle changed since the last call (and forgets it); `None` when nothing changed.
     fn take_dirty(&self) -> Option<DirtyRect>;
+    /// The changed rectangles since the last call (and forgets them), where blocks far apart on a large page stay apart:
+    /// one rectangle round all of them would send the texels between them to the GPU too. Empty when nothing changed.
+    fn take_dirty_rects(&self) -> Vec<DirtyRect> {
+        self.take_dirty().into_iter().collect()
+    }
     /// A glyph page may carry a second, `Rgba8` page of colour glyphs (emoji) with **premultiplied** texels; quads of
     /// kind [`QuadKind::ColorGlyph`](crate::QuadKind::ColorGlyph) sample it. `None` (the default) when there is none.
     fn color_page(&self) -> Option<&dyn Atlas> {
@@ -85,7 +95,7 @@ pub struct PixelPage {
     height: u32,
     format: AtlasFormat,
     pixels: Vec<u8>,
-    dirty: Cell<Option<DirtyRect>>,
+    dirty: RefCell<Vec<DirtyRect>>,
 }
 
 impl PixelPage {
@@ -97,12 +107,12 @@ impl PixelPage {
             height,
             format,
             pixels: vec![0; len],
-            dirty: Cell::new(Some(DirtyRect {
+            dirty: RefCell::new(vec![DirtyRect {
                 x: 0,
                 y: 0,
                 w: width,
                 h: height,
-            })),
+            }]),
         }
     }
 
@@ -117,10 +127,27 @@ impl PixelPage {
             let dst = ((y as usize + r) * self.width as usize + x as usize) * bpt;
             self.pixels[dst..dst + row].copy_from_slice(&data[r * row..(r + 1) * row]);
         }
-        let rect = DirtyRect { x, y, w, h };
-        self.dirty
-            .set(Some(self.dirty.get().map_or(rect, |d| d.union(rect))));
+        self.mark(DirtyRect { x, y, w, h });
         true
+    }
+
+    /// Records a changed block. It joins a rectangle already recorded when that costs next to nothing (the two touch or
+    /// overlap, or sit side by side on one row), else it stays a rectangle of its own.
+    fn mark(&self, mut rect: DirtyRect) {
+        /// More rectangles than this fall back to one rectangle round all of them.
+        const MAX_RECTS: usize = 48;
+        let mut rects = self.dirty.borrow_mut();
+        while let Some(i) = rects
+            .iter()
+            .position(|e| e.union(rect).area() * 4 <= (e.area() + rect.area()) * 5)
+        {
+            rect = rect.union(rects.swap_remove(i));
+        }
+        rects.push(rect);
+        if rects.len() > MAX_RECTS {
+            let all = rects.drain(..).reduce(DirtyRect::union);
+            rects.extend(all);
+        }
     }
 
     /// The normalised `uv` rectangle `[u0, v0, u1, v1]` of the block at `(x, y)` of size `w x h`.
@@ -146,6 +173,9 @@ impl Atlas for PixelPage {
         &self.pixels
     }
     fn take_dirty(&self) -> Option<DirtyRect> {
+        self.dirty.take().into_iter().reduce(DirtyRect::union)
+    }
+    fn take_dirty_rects(&self) -> Vec<DirtyRect> {
         self.dirty.take()
     }
 }
@@ -180,5 +210,34 @@ mod tests {
         );
         assert_eq!(p.pixels()[8 + 1], 1);
         assert!(!p.put(7, 7, 2, 2, &[0; 4]), "does not fit");
+    }
+
+    #[test]
+    fn blocks_far_apart_stay_apart_and_neighbours_join() {
+        let mut p = PixelPage::new(64, 64, AtlasFormat::R8);
+        let _ = p.take_dirty_rects();
+        assert!(p.put(0, 0, 8, 8, &[1; 64]));
+        assert!(p.put(8, 0, 8, 8, &[1; 64]));
+        assert!(p.put(0, 48, 8, 8, &[1; 64]));
+        let mut r = p.take_dirty_rects();
+        r.sort_by_key(|r| r.y);
+        assert_eq!(
+            r,
+            vec![
+                DirtyRect {
+                    x: 0,
+                    y: 0,
+                    w: 16,
+                    h: 8
+                },
+                DirtyRect {
+                    x: 0,
+                    y: 48,
+                    w: 8,
+                    h: 8
+                }
+            ]
+        );
+        assert!(p.take_dirty_rects().is_empty());
     }
 }

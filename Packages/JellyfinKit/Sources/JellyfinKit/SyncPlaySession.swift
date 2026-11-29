@@ -754,12 +754,19 @@ public actor SyncPlaySession {
         }
     }
 
+    /// Takes one clock measurement into the estimate. Also the seam through which a
+    /// test pins the clock to a known reading instead of depending on how quickly the
+    /// first real round trip happened to run.
+    func adopt(_ m: TimeReconcile.Reading) {
+        reconcile.record(m)
+    }
+
     private func inTimesMeasure(_ count: Int) async -> Int {
         guard let client = await clientSource() else { return count }
         do {
             let m = try await client.serverTimeMeasure()
             guard !Task.isCancelled else { return count }
-            reconcile.record(m)
+            adopt(m)
             let new = count + 1
             if new == 1 || new % 10 == 0 {
                 sag("Uhr: Versatz \(Int(reconcile.offset * 1000)) ms, Ping \(reconcile.pingMilliseconds) ms")

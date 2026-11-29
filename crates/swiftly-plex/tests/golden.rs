@@ -107,8 +107,6 @@ fn every_server_call_has_url_query_and_headers() {
     // :528 (+ PlexClient+MediaServer.swift:337)
     case!("scrobble", c.set_watched_key("7", true));
     case!("unscrobble", c.set_watched_key("7", false));
-    // :534
-    case!("rate", c.set_favorite("7", true));
     // :545
     case!("selectTracks", c.choose_tracks(2, Some(3), None));
     // :641
@@ -163,10 +161,6 @@ fn every_server_call_has_url_query_and_headers() {
         (
             "unscrobble",
             "PUT /:/unscrobble?key=7&identifier=com.plexapp.plugins.library",
-        ),
-        (
-            "rate",
-            "PUT /:/rate?key=7&identifier=com.plexapp.plugins.library&rating=10",
         ),
         (
             "selectTracks",

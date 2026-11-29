@@ -15,5 +15,8 @@ swiftly-text = { path = "../swiftly-text" }
 swiftly-design = { path = "../swiftly-design" }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
+[dev-dependencies]
+swiftly-test-support = { path = "../swiftly-test-support" }
+
 [lints]
 workspace = true

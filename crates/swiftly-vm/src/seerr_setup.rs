@@ -199,13 +199,15 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
     /// Opens the screen to the end: looks the stored session up, else signs in by itself when the
     /// per-server address is known and `auto` yields the media server account's credentials (the host
     /// reads its secret store there, only now). Stops in `NotConnected` when `auto` has nothing.
+    /// Returns `true` when Seerr refused the password `auto` gave: the host then deletes it, and the
+    /// form shows so the user types it once by hand (which the host remembers again).
     pub async fn start(
         &self,
         is_admin: bool,
         config: Option<SeerrServerConfig>,
         stored: Option<SeerrAccess>,
         auto: impl FnOnce() -> Option<SignInKind> + Send,
-    ) {
+    ) -> bool {
         let looked_up = stored.clone();
         if self.begin(is_admin, config, stored)
             && let Some(access) = looked_up
@@ -222,8 +224,18 @@ impl<T: HttpTransport, J: CookieJar> SeerrSetupVm<T, J> {
         if let Some(address) = known
             && let Some(kind) = auto()
         {
+            let password = matches!(kind, SignInKind::Jellyfin { .. });
             self.run(Attempt::Automatic, &address, kind).await;
+            return password
+                && matches!(
+                    self.lock().state,
+                    SeerrSetup::Failed {
+                        cause: SignInCause::NotViaMediaServer | SignInCause::Wrong(_),
+                        ..
+                    }
+                );
         }
+        false
     }
 
     /// The user signs in. The address comes from the per-server configuration when there is one (the

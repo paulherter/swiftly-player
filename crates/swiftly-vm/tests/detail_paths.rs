@@ -764,6 +764,7 @@ fn a_page_seeded_from_the_tile_words_play_from_the_tiles_resume_point_not_from_t
     use swiftly_vm::{Tile, TileFacts};
     let tile = Tile {
         id: "f1".into(),
+        row_key: "f1".into(),
         title: "Film".into(),
         subtitle: None,
         progress: Some(1.0 / 6.0),

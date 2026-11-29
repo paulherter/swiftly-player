@@ -3,7 +3,6 @@ package de.paulherter.swiftly.rustcore.host
 import de.paulherter.swiftly.rustcore.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 
@@ -66,6 +65,8 @@ class LegacyDownloadsParityTest {
             File("/tmp/andscr-new-$name.json").writeText(new)
             val old = File(golden!!, "$name.json").readText()
             val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) JsonParity.diff(old, new)
+                       // 1966ee3d6 (u7-5): a refused token says to sign in again; the old Swift text blamed a wrong password
+                       else if (name == "dl-error-401" && new == "Your sign-in is no longer valid. Please sign in again.") null
                        else if (old == new) null
                        else if (old.toDoubleOrNull() != null && new.toDoubleOrNull() != null && Math.abs(old.toDouble() - new.toDouble()) < 1e-6) null
                        else "text old '$old' new '$new'"

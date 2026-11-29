@@ -738,8 +738,9 @@ pub enum PlayerMenuHandoffInput {
 /// What only the host knows; everything else the core reads from the player.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct PlayerMenusInputs {
-    /// "," or "." of the host's locale.
-    pub decimal_separator: String,
+    /// The UI language ("de", "en", "ru"): the numbers of the menus ("1,5×", "+0,5 s") follow it like every other
+    /// number, never the region the device reads from the system.
+    pub language: String,
     /// The technical overlay is on (a host setting).
     pub tech_badge: bool,
     /// `None` outside a group.
@@ -758,7 +759,10 @@ pub struct PlayerMenusInputs {
 impl From<PlayerMenusInputs> for MenuInputs {
     fn from(i: PlayerMenusInputs) -> Self {
         Self {
-            decimal_separator: i.decimal_separator,
+            decimal_separator: swiftly_vm::decimal_separator(
+                swiftly_l10n::Locale::parse(&i.language).language(),
+            )
+            .to_owned(),
             tech_badge: i.tech_badge,
             group: i.group.map(|g| GroupInfo {
                 name: g.name,
@@ -904,7 +908,7 @@ mod tests {
             },
         };
         let inputs = PlayerMenusInputs {
-            decimal_separator: ",".into(),
+            language: "de".into(),
             tech_badge: true,
             group: Some(PlayerMenuGroup {
                 name: "Abend".into(),
@@ -1030,7 +1034,7 @@ mod tests {
             },
         };
         let inputs = PlayerMenusInputs {
-            decimal_separator: ",".to_owned(),
+            language: "de".to_owned(),
             tech_badge: false,
             group: None,
             look: subtitle_info(&swiftly_support::subtitle::SubtitleLook::default()),

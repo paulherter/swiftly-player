@@ -57,6 +57,8 @@ struct ServerOnboardingView: View {
             .frame(width: TVSpec.messageWidth, alignment: .leading)
         }
         .onExitCommand(perform: leave)
+        // The core asks before plain http to a server outside the local network (u7-2b).
+        .insecureServerAlert(model.onboardingInsecureAsk) { model.onboardingInsecureAnswer($0) }
         .onAppear {
             // Clean up first: an aborted attempt otherwise leaves its server and error message behind.
             model.serverOnboardingCancel()

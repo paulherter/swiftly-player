@@ -145,7 +145,7 @@ internal fun seriesRead(json: String): Series = JSONObject(json).let { o ->
           o.optString("knopftext"),
           o.fieldList("staffeln") { Season(it.getString("id"), it.getString("name"), if (it.isNull("nummer") || !it.has("nummer")) null else it.getInt("nummer")) },
           o.fieldText("gewaehlt"),
-          o.fieldList("darsteller") { WithAct(it.getString("id"), it.getString("name"), it.fieldText("rolle"), it.fieldText("bild")) },
+          o.fieldList("darsteller") { WithAct(it.getString("id"), it.getString("name"), it.fieldText("rolle"), it.fieldText("bild"), it.optString("row_key").ifEmpty { it.getString("id") }) },
           if (o.has("kulisse")) o.fieldText("kulisse") else null, o.fieldText("logo"),
           o.optBoolean("vorab"), o.fieldText("kachelbild"), if (o.has("tmdb") && !o.isNull("tmdb")) o.getLong("tmdb") else null,
           o.has("beleg"), o.optBoolean("staffelpfeil", true))

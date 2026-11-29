@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use swiftly_jellyfin::{
     ClientConfig, JellyfinClient, PendingReport, PlayMethod, PostReportRules, ReportPlan, Session,
@@ -72,6 +72,30 @@ pub enum PlayerBuffer {
     Normal,
     Bad,
     VeryBad,
+}
+
+/// How much a time-counting engine (Media3 on Android) keeps ready ahead for a stored buffer level.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferWindow {
+    /// Seconds of media to hold ahead of the playhead (the Apple engine's segment window, see
+    /// `BufferLevel::forward_buffer_seconds`).
+    pub seconds: u32,
+    /// The most bytes that window may take (`BufferLevel::prefetch_kib`).
+    pub bytes: u64,
+}
+
+/// The window for the stored `pufferstufe` value (`normal`, `schlecht`, `sehrSchlecht`; anything else counts as normal).
+/// `None`: the engine keeps its own default. The one place the mapping lives for hosts that do not link the rules.
+#[uniffi::export]
+pub fn buffer_window(raw: String) -> Option<BufferWindow> {
+    let level = BufferLevel::from_raw_value(&raw).unwrap_or(BufferLevel::Normal);
+    let seconds = u32::try_from(level.forward_buffer_seconds()?).ok()?;
+    Some(BufferWindow {
+        seconds,
+        bytes: u64::try_from(level.prefetch_kib())
+            .unwrap_or(0)
+            .saturating_mul(1024),
+    })
 }
 
 /// Everything an engine needs to open a title.
@@ -750,6 +774,15 @@ pub enum PlayerIntent {
     AudioDelay {
         milliseconds: i64,
     },
+    /// A subtitle delay carried over from the previous episode by the shell: not a person, the chain of
+    /// automatic episodes keeps its count.
+    CarriedSubtitleDelay {
+        milliseconds: i64,
+    },
+    /// An audio delay carried over from the previous episode (see `CarriedSubtitleDelay`).
+    CarriedAudioDelay {
+        milliseconds: i64,
+    },
     Tempo {
         tempo: f32,
     },
@@ -811,6 +844,12 @@ impl From<PlayerIntent> for VmIntent {
             PlayerIntent::SubtitleOffsetReset => Self::SubtitleOffsetReset,
             PlayerIntent::AudioDelay { milliseconds } => {
                 Self::AudioDelay(Delay::from_milliseconds(milliseconds))
+            }
+            PlayerIntent::CarriedSubtitleDelay { milliseconds } => {
+                Self::CarriedSubtitleDelay(Delay::from_milliseconds(milliseconds))
+            }
+            PlayerIntent::CarriedAudioDelay { milliseconds } => {
+                Self::CarriedAudioDelay(Delay::from_milliseconds(milliseconds))
             }
             PlayerIntent::Tempo { tempo } => Self::Tempo(tempo),
             PlayerIntent::Volume { percent } => Self::Volume(percent),
@@ -924,6 +963,8 @@ pub struct PlayerControls {
     pub jump: Option<PlayerJump>,
     pub preview: Option<PlayerPreview>,
     pub sleep_minutes: Option<u32>,
+    /// The sleep deadline as a fixed point in time (unix ms); the shell only subtracts its clock.
+    pub sleep_deadline_ms: Option<i64>,
     pub back_seconds: i64,
     pub forward_seconds: i64,
     pub quality: Option<PlayerQuality>,
@@ -1117,6 +1158,20 @@ pub fn player_start_veil_step(
 }
 
 /// Seconds without a picture before a start counts as failed (the core's one start timeout).
+/// The chain of automatic episodes for a start the player does not see (the end of an episode under AirPlay):
+/// the run number after one more automatic episode, or nothing when the viewer must be asked first.
+#[uniffi::export]
+pub fn player_autoplay_run_after_automatic(run: u8) -> Option<u8> {
+    swiftly_vm::run_after_automatic(run)
+}
+
+/// "noch 14 Min." for a sleep deadline (unix ms) and the shell's clock (unix ms), `None` once it has passed. The shells call
+/// this once a second for display only.
+#[uniffi::export]
+pub fn player_sleep_remaining_text(deadline_ms: i64, now_ms: i64) -> Option<String> {
+    swiftly_vm::sleep_remaining_text(deadline_ms, now_ms)
+}
+
 #[uniffi::export]
 pub fn player_start_timeout_seconds() -> f64 {
     swiftly_vm::START_TIMEOUT_SECONDS
@@ -1461,7 +1516,10 @@ type Vm = swiftly_vm::PlayerVm<EngineAdapter, AnyReporter>;
 
 struct Inner {
     vm: Vm,
-    epoch: Instant,
+    /// Wall time (seconds since the Unix epoch) when the model was built: the clock base.
+    epoch: f64,
+    /// The last time handed out, so the clock never runs backwards when the device clock is set back.
+    last: Mutex<f64>,
     /// The stream forwarder the engine's addresses go through, if the host attached one.
     forwarder: crate::forwarder::ForwarderSlot,
     /// The raw `MediaSource` of the title that plays now (`PlayerStart.source_json`).
@@ -1476,7 +1534,14 @@ impl PlayerVm {
 
 impl Inner {
     fn now(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64()
+        // A WALL clock (`SystemTime`), not `Instant`: `Instant` stands still while the device sleeps, so a pause over a
+        // night measured a few seconds and the 5 s jump-back after a long pause never happened. Never backwards.
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = last.max(wall - self.epoch);
+        *last
     }
 }
 
@@ -1511,7 +1576,9 @@ impl PlayerVm {
                 start.runtime,
             )?),
         };
-        let epoch = Instant::now();
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
         let forwarder = crate::forwarder::ForwarderSlot::default();
         let source = Mutex::new(start.source_json.clone());
         let vm = swiftly_vm::PlayerVm::new(
@@ -1532,6 +1599,7 @@ impl PlayerVm {
         let inner = Arc::new(Inner {
             vm,
             epoch,
+            last: Mutex::new(0.0),
             forwarder,
             source,
         });
@@ -1666,6 +1734,7 @@ impl PlayerVm {
                 height: t.height,
             }),
             sleep_minutes: c.sleep_minutes,
+            sleep_deadline_ms: c.sleep_deadline_ms,
             back_seconds: c.jump_seconds.0,
             forward_seconds: c.jump_seconds.1,
             quality: c
@@ -1729,9 +1798,11 @@ impl PlayerVm {
         }
     }
 
-    /// The speed and subtitle-offset rows; `decimal_separator` is the host locale's ("," or ".").
-    pub fn menu(&self, decimal_separator: String) -> PlayerMenu {
-        self.inner.vm.menu(&decimal_separator).into()
+    /// The speed and subtitle-offset rows; `language` is the UI language, which decides the decimal separator.
+    pub fn menu(&self, language: String) -> PlayerMenu {
+        let separator =
+            swiftly_vm::decimal_separator(swiftly_l10n::Locale::parse(&language).language());
+        self.inner.vm.menu(separator).into()
     }
 
     /// Every menu of the player (options, speed, sleep, picture, quality, group, tracks, subtitle look, timing,
@@ -1792,6 +1863,28 @@ impl PlayerVm {
     /// `paused`): the title pauses once it is loaded. Call before the engine's load finishes.
     pub fn start_paused(&self) {
         self.inner.vm.start_paused();
+    }
+
+    /// The chain of automatic episodes as one number: hand it to the model of the next episode with
+    /// `set_autoplay_run` when `StartEpisode` asks for a new model.
+    pub fn autoplay_run(&self) -> u8 {
+        self.inner.vm.autoplay_run()
+    }
+
+    /// Takes over the chain of the model this one replaces (before the engine's load finishes).
+    pub fn set_autoplay_run(&self, run: u8) {
+        self.inner.vm.set_autoplay_run(run);
+    }
+
+    /// Someone is there (a press or touch the core did not see as an intent): the chain of automatic episodes
+    /// starts again.
+    pub fn present(&self) {
+        self.inner.vm.present();
+    }
+
+    /// The app lost the screen: no episode starts by itself until `present`.
+    pub fn screen_lost(&self) {
+        self.inner.vm.screen_lost();
     }
 
     /// The host got no plan for `StartEpisode` / `ReloadForSubtitle`: the old title comes back (playing or paused at

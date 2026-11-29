@@ -51,6 +51,18 @@ class DownloadHostTest {
         }
     }
 
+    /** u2-1b on Android: the listing reaches the core as `FolderListed`: plain files only, nothing deleted. */
+    @Test fun theFolderListingReachesTheCoreAndDeletesNothing() {
+        File(folder, "u1-abc.mkv").writeBytes(ByteArray(139_000))
+        File(folder, "stray.mkv").writeBytes(byteArrayOf(1))
+        File(folder, ".hidden").writeBytes(byteArrayOf(1))
+        File(folder, "sub").mkdirs()
+        host.listFolder()
+        val answer = last() as DownloadsIntent.FolderListed
+        assertEquals(listOf("stray.mkv" to 1L, "u1-abc.mkv" to 139_000L), answer.files.map { it.name to it.bytes })
+        assertTrue(File(folder, "stray.mkv").exists())
+    }
+
     @Test fun wholeFileLandsUnderItsNameWithOwnHeaders() {
         val body = ByteArray(5000) { it.toByte() }
         server.enqueue(MockResponse().setBody(Buffer().write(body)))
@@ -81,12 +93,49 @@ class DownloadHostTest {
         assertArrayEquals(body, File(folder, "anna-c.mkv").readBytes())
     }
 
-    @Test fun errorStatusFailsWithTheSentenceAndNoFile() {
+    @Test fun refusedFileIsRejectedAtOnceWithTheSentenceAndNoFile() {
         server.enqueue(MockResponse().setResponseCode(401).setBody("nope"))
         host.startTransfer("d", 4, "anna-d.mkv", server.url("/f").toString(), null)
-        val failed = last() as DownloadsIntent.TransferFailed
-        assertEquals("status 401", failed.reason); assertEquals(4L, failed.generation); assertNull(failed.resume)
+        val rejected = last() as DownloadsIntent.TransferRejected
+        assertEquals("status 401", rejected.reason); assertEquals(4L, rejected.generation)
         assertFalse(File(folder, "anna-d.mkv").exists())
+    }
+
+    @Test fun everyRefusalStatusIsRejected() {
+        for (code in listOf(400, 403, 404, 410)) {
+            server.enqueue(MockResponse().setResponseCode(code))
+            host.startTransfer("r$code", 1, "anna-r$code.mkv", server.url("/f").toString(), null)
+            val e = last()
+            assertTrue("$code became $e", e is DownloadsIntent.TransferRejected)
+        }
+    }
+
+    @Test fun aBusyServerIsTemporaryNotRejected() {
+        for (code in listOf(408, 429, 500, 503)) {
+            server.enqueue(MockResponse().setResponseCode(code))
+            host.startTransfer("t$code", 1, "anna-t$code.mkv", server.url("/f").toString(), null)
+            val e = last()
+            assertTrue("$code became $e", e is DownloadsIntent.TransferFailed)
+            assertNull((e as DownloadsIntent.TransferFailed).resume)
+        }
+    }
+
+    @Test fun aDeadServerIsTemporaryNotRejected() {
+        val address = server.url("/f").toString()
+        server.shutdown()
+        host.startTransfer("n", 1, "anna-n.mkv", address, null)
+        val e = last()
+        assertTrue("became $e", e is DownloadsIntent.TransferFailed)
+        assertNull((e as DownloadsIntent.TransferFailed).resume)
+    }
+
+    @Test fun aFileThatCannotBeWrittenIsRejected() {
+        // A directory where the partial file belongs: the server is fine, the disk side is not.
+        File(folder, "anna-w.mkv.teil").mkdir()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("data"))
+        host.startTransfer("w", 1, "anna-w.mkv", server.url("/f").toString(), null)
+        val e = last()
+        assertTrue("became $e", e is DownloadsIntent.TransferRejected)
     }
 
     @Test fun deleteStaysInsideTheFolder() {

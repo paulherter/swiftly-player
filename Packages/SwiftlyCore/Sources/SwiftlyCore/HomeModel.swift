@@ -38,6 +38,7 @@ public final class HomeModel {
 
     /// The stored combined row order (`startReihenfolge`); the rails part updates at once.
     public func setRowOrder(_ order: [String]) { vm.setRowOrder(order: order) }
+    public func setLibrariesOff(_ off: [String]) { vm.setLibrariesOff(off: off) }
 
     /// First appearance or pull to refresh: stored preview, then the server.
     public func load() { vm.send(intent: .load) }

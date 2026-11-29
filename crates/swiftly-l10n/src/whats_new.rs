@@ -130,6 +130,12 @@ const BUNDLED: &[(&str, &str)] = &[
             "../../../Packages/JellyfinKit/Sources/JellyfinKit/Resources/whatsnew/1.1.0.json"
         ),
     ),
+    (
+        "1.1.1",
+        include_str!(
+            "../../../Packages/JellyfinKit/Sources/JellyfinKit/Resources/whatsnew/1.1.1.json"
+        ),
+    ),
 ];
 
 /// The raw file shipped for `version` (`WhatsNewEntry.bundledData`), or `None`.
@@ -265,6 +271,28 @@ mod tests {
         assert_eq!(
             decide(None, false, "1.1.0", true),
             WhatsNewDecision::MarkSeen
+        );
+    }
+
+    #[test]
+    fn the_1_1_1_file_ships_and_reads_clean() {
+        let e = bundled("1.1.1").expect("1.1.1 ships");
+        assert_eq!(e.version, "1.1.1");
+        assert!((3..=5).contains(&e.items.len()));
+        let mut texts = vec![&e.title];
+        for i in &e.items {
+            texts.push(&i.title);
+            texts.extend(i.detail.as_ref());
+        }
+        for t in texts {
+            for s in [&t.en, &t.de] {
+                assert!(!s.trim().is_empty() && !s.contains('!'), "{s}");
+                assert!(s.chars().count() <= 48, "line too long: {s}");
+            }
+        }
+        assert_eq!(
+            decide(Some("1.1.0"), true, "1.1.1", true),
+            WhatsNewDecision::Show
         );
     }
 

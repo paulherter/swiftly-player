@@ -24,6 +24,30 @@ pub mod downloads_part {
     pub const LIST: u32 = 1;
     /// The storage summary and network state.
     pub const STORAGE: u32 = 2;
+    /// Finished files no entry claims (u2-1b).
+    pub const ORPHANS: u32 = 4;
+}
+
+/// A finished file whose title can be offered again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanOffer {
+    /// Server item id read from the file name.
+    pub id: String,
+    /// File name in the downloads folder.
+    pub file: String,
+    /// The container (extension without the dot).
+    pub container: String,
+}
+
+/// What the folder holds that no entry claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphansPart {
+    /// The version this part was last replaced at.
+    pub version: u64,
+    /// Files to offer again once the server item is known.
+    pub offers: Vec<OrphanOffer>,
+    /// File names for "Unbekannte Dateien entfernen".
+    pub unknown: Vec<String>,
 }
 
 /// The decimal separator for sizes in a language (the unit names stay Latin).
@@ -32,6 +56,12 @@ pub fn decimal_separator(language: &str) -> &'static str {
         "en" | "ja" | "zh" | "ko" | "th" | "he" | "hi" | "ms" | "id" => ".",
         _ => ",",
     }
+}
+
+/// A community rating or other one-decimal score in the writing of the app's language: "7,5" in German
+/// and Russian, "7.5" in English. The one rule behind every rating shown, on every platform.
+pub fn rating_text(value: f64, language: &str) -> String {
+    format!("{value:.1}").replace('.', decimal_separator(language))
 }
 
 /// "18,6 GB" (thousands steps, like Finder).
@@ -207,6 +237,7 @@ struct Live {
     only_over_wlan: bool,
     list: Arc<ListPart>,
     storage: Arc<StoragePart>,
+    orphans: Arc<OrphansPart>,
 }
 
 struct Inner<T: DownloadTransport> {
@@ -267,6 +298,11 @@ impl<T: DownloadTransport + 'static> DownloadsVm<T> {
                     waiting_for_wlan: false,
                     offline: false,
                 }),
+                orphans: Arc::new(OrphansPart {
+                    version: 1,
+                    offers: Vec::new(),
+                    unknown: Vec::new(),
+                }),
             }),
         });
         {
@@ -289,6 +325,11 @@ impl<T: DownloadTransport + 'static> DownloadsVm<T> {
     /// The storage summary.
     pub fn storage(&self) -> Arc<StoragePart> {
         Arc::clone(&self.inner.live().storage)
+    }
+
+    /// The files no entry claims.
+    pub fn orphans(&self) -> Arc<OrphansPart> {
+        Arc::clone(&self.inner.live().orphans)
     }
 
     /// The signed-in account's titles with the running progress merged in (the screens that
@@ -381,11 +422,32 @@ impl<T: DownloadTransport + 'static> DownloadsVm<T> {
             effects
         };
         for effect in &effects {
-            if !apply_effect(&*inner.transport, effect) {
+            if let Effect::RetryLater { seconds, round } = *effect {
+                self.retry_later(seconds, round);
+            } else if !apply_effect(&*inner.transport, effect) {
                 inner.services.run(effect);
             }
         }
         Ok(())
+    }
+
+    /// The wait before a new try after a temporary network failure, the same on every platform: a sleeping thread
+    /// that holds the view model only weakly and then sends [`Intent::RetryDue`].
+    fn retry_later(&self, seconds: u32, round: u64) {
+        let weak = Arc::downgrade(&self.inner);
+        let spawned = std::thread::Builder::new()
+            .name("downloads-retry".to_owned())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(u64::from(seconds)));
+                if let Some(inner) = weak.upgrade() {
+                    let _ =
+                        Self { inner }.send(DownloadsIntent::Engine(Box::new(Intent::RetryDue {
+                            round,
+                        })));
+                }
+            });
+        // No thread: the next network change, start or resume tries again instead.
+        drop(spawned);
     }
 }
 
@@ -570,9 +632,10 @@ impl<T: DownloadTransport + 'static> Inner<T> {
             count: u32::try_from(count).unwrap_or(u32::MAX),
             bytes,
             size: size_text(bytes, self.separator),
-            summary: self.translator.t_args(
+            summary: self.translator.plural(
                 "%lld Titel auf diesem Gerät",
-                &[Arg::Int(i64::try_from(count).unwrap_or(i64::MAX))],
+                i64::try_from(count).unwrap_or(i64::MAX),
+                &[],
             ),
             free: if free > 0 {
                 size_text(free, self.separator)
@@ -584,7 +647,20 @@ impl<T: DownloadTransport + 'static> Inner<T> {
             waiting_for_wlan: live.only_over_wlan && !live.manager.wlan() && waiting,
             offline: live.manager.no_network(),
         };
+        let found = live.manager.orphans();
+        let offers: Vec<OrphanOffer> = found
+            .recoverable
+            .iter()
+            .map(|r| OrphanOffer {
+                id: r.id.clone(),
+                file: r.file.clone(),
+                container: r.container.clone(),
+            })
+            .collect();
         let mut changed = Vec::new();
+        if offers != live.orphans.offers || found.unknown != live.orphans.unknown {
+            changed.push(2);
+        }
         if rows != live.list.rows {
             changed.push(0);
         }
@@ -605,7 +681,20 @@ impl<T: DownloadTransport + 'static> Inner<T> {
         if changed.contains(&1) {
             live.storage = Arc::new(StoragePart { version, ..next });
         }
-        const { assert!(downloads_part::LIST == 1 << 0 && downloads_part::STORAGE == 1 << 1) };
+        if changed.contains(&2) {
+            live.orphans = Arc::new(OrphansPart {
+                version,
+                offers,
+                unknown: found.unknown.clone(),
+            });
+        }
+        const {
+            assert!(
+                downloads_part::LIST == 1 << 0
+                    && downloads_part::STORAGE == 1 << 1
+                    && downloads_part::ORPHANS == 1 << 2
+            );
+        };
     }
 }
 
@@ -627,6 +716,15 @@ fn series_state(episodes: &[DownloadItem]) -> RowState {
 mod tests {
     use super::*;
     use swiftly_downloads::{Art, AudioStream, AudioTrackRules, RunningTransfer, TaskParts};
+
+    #[test]
+    fn rating_follows_the_language_of_the_app() {
+        assert_eq!(rating_text(7.54, "de"), "7,5");
+        assert_eq!(rating_text(7.54, "en"), "7.5");
+        assert_eq!(rating_text(7.44, "ru"), "7,4");
+        assert_eq!(rating_text(8.1, "de"), "8,1");
+        assert_eq!(rating_text(8.0, "en"), "8.0");
+    }
 
     struct NoRules;
     impl AudioTrackRules for NoRules {

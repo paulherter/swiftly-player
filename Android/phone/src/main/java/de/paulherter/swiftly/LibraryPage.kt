@@ -71,7 +71,9 @@ import java.text.NumberFormat
 data class GridTile(val id: String, val title: String, val type: String, val subline: String?, val poster: String?,
                         val progress: Double?, val mark: String?, val markCount: Int,
                         /** The tile's key in the index strip (`AlphabetIndex.key(of:sorting:)`). */
-                        val letter: String? = null)
+                        val letter: String? = null,
+                        /** The core's list key: unique within one list (the id repeats where a list holds a title twice). */
+                        val rowKey: String = id)
 
 /** Like `AppModel.pagesSize`. */
 private const val PAGE = 60L
@@ -82,7 +84,7 @@ private fun JSONObject.textOrNull(inputField: String): String? = if (isNull(inpu
 fun gridTileRead(k: JSONObject) = GridTile(
     k.getString("id"), k.getString("titel"), k.optString("typ"), k.textOrNull("unterzeile"), k.textOrNull("plakat"),
     if (k.isNull("fortschritt")) null else k.getDouble("fortschritt"), k.textOrNull("marke"), k.optInt("markenzahl"),
-    k.textOrNull("buchstabe"))
+    k.textOrNull("buchstabe"), k.optString("row_key").ifEmpty { k.getString("id") })
 
 /** The words for sorting and filtering come from the package, the same as on Apple and Linux. */
 object Choices {
@@ -377,9 +379,8 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
     BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
         // The strip where it means something (switched on, "By name", a grid of titles), and the right
         // margin making room for it so the gaps to the edge and to the posters match (`trailingLane`).
-        // Phones have no letter strip any more (iPhone dropped it, no replacement); tablets keep theirs.
-        val phone = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600
-        val shownLetters = if (!phone && app.settings.alphabet && !state.listSelected
+        // Phones and tablets alike, as on iPhone (the strip follows the "Alphabet in Listen" setting).
+        val shownLetters = if (app.settings.alphabet && !state.listSelected
                                && state.total >= AlphabetRailMinimumTitles && state.letters.size > 1) state.letters else emptyList()
         val lane = if (shownLetters.isEmpty()) Theme.edgeSpacing else maxOf(Theme.edgeSpacing, AlphabetRailWidth)
         // `Theme.columns(usableNow:)`: three on every phone.
@@ -402,13 +403,13 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
         ) {
             if (state.playlistsSelected) {
                 // Playlists in the same grid with the same tile; under the name the number of entries in this scope.
-                items(state.playlistList, key = { "liste" + it.id }, contentType = { "liste" }) { s ->
+                items(state.playlistList, key = { "liste" + it.rowKey }, contentType = { "liste" }) { s ->
                     PlaylistTileView(s) { open(playlistTarget(s.id, s.name, art)) }
                 }
             } else if (collections) {
                 // Collections in the same grid with the same tile. Under the name, instead of the year, shows
                                 // how many movies or series it holds.
-                items(state.collectionList, key = { "sammlung" + it.id }, contentType = { "sammlung" }) { s ->
+                items(state.collectionList, key = { "sammlung" + it.rowKey }, contentType = { "sammlung" }) { s ->
                     CollectionTileView(app, s, art) { open(collectionTarget(s.id, s.name, art)) }
                 }
             } else {
@@ -416,7 +417,7 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
                 if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }, contentType = { "platzhalter" }) {
                     Box(Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = Motion.reveal())) { TilePlaceholder() }
                 }
-                items(state.items, key = { it.id }, contentType = { "kachel" }) { GridTileView(it) { open(Destination(it.id, it.title, it.type)) } }
+                items(state.items, key = { it.rowKey }, contentType = { "kachel" }) { GridTileView(it) { open(Destination(it.id, it.title, it.type)) } }
                 // No spinner when loading more, a row of placeholders instead.
                 if (state.items.isNotEmpty() && state.stillMorePresent) items(count, key = { "nachschub$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }
             }
@@ -432,7 +433,13 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
                                                                   top = headerDp + 8.dp, bottom = 12.dp)) { letter ->
                 section.launch {
                     // A short glide to the first title of the letter (`ScrollJump`).
-                    state.jumpTarget(app.rk, letter)?.let { grid.animateScrollToItem(it) }
+                    state.jumpTarget(app.rk, letter)?.let {
+                        // The pills fade out over `valueRailsDistance` of travel but keep their place. A row landing at the top
+                        // of the padding would leave that empty band under the title, with the row above showing in it.
+                        // So the row goes up by that distance, to sit right under what is still visible. The first row stays.
+                        val clear = if (it >= count) with(density) { Theme.valueRailsDistance.roundToPx() } else 0
+                        grid.animateScrollToItem(it, clear)
+                    }
                 }
             }
         }
@@ -449,9 +456,7 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
                         // The icon is `CloudOff`, not Apple's `externaldrive.badge.xmark`: Android has no symbol
                         // for an external drive, and a hand-drawn one would be a custom vector for a side issue.
                         // Same meaning, the platform's icon.
-            EmptyState(Glyph.WlanDisruption, translated("Server ist abgetaucht"),
-                translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", app.serverAddress()),
-                primaryButton = translated("Erneut versuchen") to { section.launch { state.load(app.rk) } })
+            PageDisruption(app, retry = { section.launch { state.load(app.rk) } })
         } else if (state.items.isEmpty() && !state.loads) {
             val all = state.filter == "alle"
             EmptyState(if (all) Glyph.Store else Glyph.Filter,

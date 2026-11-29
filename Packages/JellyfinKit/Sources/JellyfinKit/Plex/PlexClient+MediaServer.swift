@@ -277,11 +277,15 @@ extension PlexClient: MediaServer {
 
     public func titleWithNumber(genre: String, limit: Int = 24,
                                 startIndex: Int = 0) async -> (items: [Item], total: Int)? {
-        guard let answer = try? await items(limit: limit, startIndex: startIndex,
-                                            sortBy: "DateCreated", sortOrder: "Descending",
-                                            recursive: true, includeItemTypes: ["Movie", "Series"],
-                                            genres: [genre])
-        else { return nil }
+        try? await titleWithNumberChecked(genre: genre, limit: limit, startIndex: startIndex)
+    }
+
+    public func titleWithNumberChecked(genre: String, limit: Int = 24,
+                                       startIndex: Int = 0) async throws -> (items: [Item], total: Int) {
+        let answer = try await items(limit: limit, startIndex: startIndex,
+                                     sortBy: "DateCreated", sortOrder: "Descending",
+                                     recursive: true, includeItemTypes: ["Movie", "Series"],
+                                     genres: [genre])
         return (answer.items, answer.totalRecordCount)
     }
 
@@ -311,13 +315,6 @@ extension PlexClient: MediaServer {
         guard let last = all.lastIndex(where: { $0.userData?.played == true }),
               all.indices.contains(last + 1) else { return nil }
         return all[last + 1]
-    }
-
-    public func episodePost(itemID: String, seriesID: String) async throws -> Item? {
-        let all = try await episodes(seriesID: seriesID, seasonID: nil)
-        guard let now = all.firstIndex(where: { $0.id == itemID }),
-              all.indices.contains(now + 1) else { return nil }
-        return all[now + 1]
     }
 
     public func stateInSeries(_ seriesID: String) async -> Item? {

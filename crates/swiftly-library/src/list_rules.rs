@@ -46,6 +46,38 @@ impl ListRules {
             .collect()
     }
 
+    /// One card per series over "continue watching" and "next episode" (Jellyfin Web shows one entry
+    /// per series). An unwatched episode with progress in "continue watching" wins over the next
+    /// episode of its series; one already marked watched (leftover progress) yields to it. Movies and episodes without a series id stay.
+    pub fn one_card_per_series(resume: &[Item], next: &[Item]) -> (Vec<Item>, Vec<Item>) {
+        fn key(i: &Item) -> Option<String> {
+            if i.type_.as_deref() != Some("Episode") {
+                return None;
+            }
+            i.series_id.as_deref().map(|s| canon(s).into_owned())
+        }
+        fn played(i: &Item) -> bool {
+            i.user_data.as_ref().and_then(|u| u.played) == Some(true)
+        }
+        let next_series: HashSet<String> = next.iter().filter_map(key).collect();
+        let live_series: HashSet<String> = resume
+            .iter()
+            .filter(|i| !played(i))
+            .filter_map(key)
+            .collect();
+        let next_out = next
+            .iter()
+            .filter(|i| !key(i).is_some_and(|k| live_series.contains(&k)))
+            .cloned()
+            .collect();
+        let resume_out = resume
+            .iter()
+            .filter(|&i| !(played(i) && key(i).is_some_and(|k| next_series.contains(&k))))
+            .cloned()
+            .collect();
+        (resume_out, next_out)
+    }
+
     /// One title, one row, even if it lives in two libraries (:40-50); at most `show_item`
     /// entries. Swift's name is `jeTitleInTimes`.
     pub fn je_title_in_times(items: &[Item], show_item: usize) -> Vec<Item> {

@@ -7,7 +7,7 @@
 //!
 //! One state machine, driven by `now` only (seconds on any consistent clock), no I/O.
 
-use swiftly_rules::playback_tick::{REPORT_SPACING, Snapshot, WorkItem};
+use swiftly_rules::playback_tick::{PAUSED_HEARTBEAT, REPORT_SPACING, Snapshot, WorkItem};
 
 /// Where the schedule stands.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,9 +41,14 @@ impl ProgressBeat {
 
     /// Ten seconds of wall time passed since the last report: one is due now. A clock that went backwards never
     /// makes one due.
+    #[cfg(test)]
     #[must_use]
     pub fn due(&self, now: f64) -> bool {
-        matches!(self, Self::Running { last } if now - last >= REPORT_SPACING)
+        self.due_after(now, REPORT_SPACING)
+    }
+
+    fn due_after(&self, now: f64, spacing: f64) -> bool {
+        matches!(self, Self::Running { last } if now - last >= spacing)
     }
 
     /// One tick: does a progress report go out now? This is the **only** place that decides it.
@@ -64,7 +69,14 @@ impl ProgressBeat {
             || (snap.start_reported
                 && snap.first_image_present
                 && snap.duration > 0.0
-                && self.due(now))
+                && self.due_after(
+                    now,
+                    if snap.running {
+                        REPORT_SPACING
+                    } else {
+                        PAUSED_HEARTBEAT
+                    },
+                ))
     }
 }
 
@@ -153,5 +165,101 @@ mod tests {
         assert!(!b.due(1e9));
         b.reported(5.0);
         assert_eq!(b, ProgressBeat::Idle);
+    }
+
+    /// u9a-3: ten minutes paused. The host asks the core how long to wait after every tick; the title must not be
+    /// polled every 250 ms and the server hears at most one report (the pause itself goes out from the state change,
+    /// not from here).
+    #[test]
+    fn paused_for_minutes_means_no_fast_ticks_and_at_most_one_report() {
+        use swiftly_rules::playback_tick::{self, Reading};
+        let mut b = ProgressBeat::Idle;
+        b.started(0.0);
+        let mut snap = shown();
+        snap.tracks_set = true;
+        let paused = Reading {
+            duration: 3600.0,
+            position: 100.0,
+            good_point: 100.0,
+            shows_image: true,
+            seeks_to_start: false,
+            running: false,
+            has_audio_tracks: true,
+        };
+        let (mut t, mut ticks, mut reports) = (1000.0_f64, 0, 0);
+        let end = t + 600.0;
+        let mut shortest = f64::MAX;
+        while t < end {
+            let job = playback_tick::compute(&mut snap, &paused, false, false, t, t);
+            if b.progress_due(&job, &mut snap, t) {
+                b.reported(t);
+                reports += 1;
+            }
+            ticks += 1;
+            let wait = playback_tick::tick_after(&snap, t).as_secs_f64();
+            shortest = shortest.min(wait);
+            t += wait;
+        }
+        assert!(
+            shortest >= 1.0,
+            "a paused title is polled every {shortest} s"
+        );
+        assert!(ticks <= 600, "{ticks} ticks in ten paused minutes");
+        assert!(
+            reports <= 1,
+            "{reports} progress reports in ten paused minutes"
+        );
+        assert!(
+            playback_tick::is_idle(&snap, t),
+            "ten paused minutes are idle"
+        );
+    }
+
+    /// u9a-3: the paused keep-alive. The pause itself is reported from the state change (`reported` at the pause);
+    /// after `PAUSED_HEARTBEAT` seconds one more report is due, and again after the next `PAUSED_HEARTBEAT`.
+    /// Fake clock: `now` is passed in, nothing sleeps.
+    #[test]
+    fn a_held_pause_is_due_again_exactly_every_paused_heartbeat() {
+        use swiftly_rules::playback_tick::{self, Reading};
+        let mut b = ProgressBeat::Idle;
+        b.started(0.0);
+        let mut snap = shown();
+        snap.tracks_set = true;
+        let paused = Reading {
+            duration: 3600.0,
+            position: 100.0,
+            good_point: 100.0,
+            shows_image: true,
+            seeks_to_start: false,
+            running: false,
+            has_audio_tracks: true,
+        };
+        let pause_at = 1000.0_f64;
+        b.reported(pause_at);
+        let mut due_at = Vec::new();
+        let mut t = pause_at;
+        while t < pause_at + 2.0 * PAUSED_HEARTBEAT + 5.0 {
+            t += 1.0;
+            let job = playback_tick::compute(&mut snap, &paused, false, false, t, t);
+            if b.progress_due(&job, &mut snap, t) {
+                b.reported(t);
+                due_at.push(t - pause_at);
+            }
+        }
+        assert_eq!(
+            due_at,
+            vec![PAUSED_HEARTBEAT, 2.0 * PAUSED_HEARTBEAT],
+            "keep-alives at 900 s and 1800 s of pause, none before"
+        );
+        // 899 s after a report nothing is due, 900 s after it is.
+        let mut c = ProgressBeat::Idle;
+        c.started(0.0);
+        c.reported(pause_at);
+        let mut snap = Snapshot {
+            running: false,
+            ..shown()
+        };
+        assert!(!c.progress_due(&WorkItem::default(), &mut snap, pause_at + 899.0));
+        assert!(c.progress_due(&WorkItem::default(), &mut snap, pause_at + 900.0));
     }
 }

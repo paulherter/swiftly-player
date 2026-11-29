@@ -62,13 +62,13 @@ import Testing
         await r.play(from: 600, seconds: 1)
         r.model.send(.scrubStart)
         r.model.send(.scrubMove(seconds: 125))
-        try? await Task.sleep(for: .milliseconds(400))
+        // Wait for the scrub to be applied (the playhead started in "Mitte"), not a fixed time.
+        _ = await eventuallyOnMain { r.model.transport.chapter == "Anfang" && r.model.controls.preview != nil }
         #expect(r.model.transport.chapter == "Anfang", "\(String(describing: r.model.transport.chapter))")
         let tile = try #require(r.model.controls.preview)
         #expect(tile.sheet == 0 && tile.width == 320 && tile.height == 180)
         r.model.send(.scrubEnd(seconds: 125))
-        try? await Task.sleep(for: .milliseconds(400))
-        #expect(r.model.controls.preview == nil)
+        #expect(await eventuallyOnMain { r.model.controls.preview == nil })
     }
 
     @Test @MainActor func noTrickplayMeansNoTile() async throws {

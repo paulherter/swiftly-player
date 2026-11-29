@@ -58,21 +58,28 @@ class SubtitleCueTable {
 class RecordingSubtitleParsers(
     private val table: SubtitleCueTable,
     private val inner: SubtitleParser.Factory = DefaultSubtitleParserFactory(),
+    private val chainEnds: (List<Double>, List<Double>) -> List<Double> = SubtitleChain.coreEnds,
 ) : SubtitleParser.Factory {
     override fun supportsFormat(format: Format): Boolean = inner.supportsFormat(format)
     override fun getCueReplacementBehavior(format: Format): Int = inner.getCueReplacementBehavior(format)
-    override fun create(format: Format): SubtitleParser = Recording(inner.create(format), inner.create(format), format.id, table)
+    override fun create(format: Format): SubtitleParser = Recording(inner.create(format), inner.create(format), format.id, table, chainEnds)
 
     /** `parser` answers Media3 exactly as before; `recorder` (a second instance) parses the same bytes for the full list. */
     private class Recording(
         private val parser: SubtitleParser, private val recorder: SubtitleParser,
         private val id: String?, private val table: SubtitleCueTable,
+        private val chainEnds: (List<Double>, List<Double>) -> List<Double>,
     ) : SubtitleParser by parser {
         override fun parse(data: ByteArray, offset: Int, length: Int, outputOptions: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>) {
             val seen = ArrayList<CuesWithTiming>()
             runCatching { recorder.parse(data, offset, length, SubtitleParser.OutputOptions.allCues(), Consumer { seen += it }) }
             if (seen.isNotEmpty()) table.publish(id, seen.sortedBy { it.startTimeUs })
-            parser.parse(data, offset, length, outputOptions, output)
+            // Back-to-back cues of a whole file (external SRT/VTT): hold each until the next one starts, so the text swaps
+            // with no blank frame (the core decides, `subtitleChainEnds`).
+            val held = SubtitleChain.heldDurations(seen, chainEnds)
+            parser.parse(data, offset, length, outputOptions, Consumer { c ->
+                output.accept(held[c.startTimeUs to c.durationUs]?.let { CuesWithTiming(c.cues, c.startTimeUs, it) } ?: c)
+            })
         }
         override fun parse(data: ByteArray, outputOptions: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>) =
             parse(data, 0, data.size, outputOptions, output)
@@ -165,4 +172,29 @@ object PreRoll {
     /** True when the reading is done: the buffer is past the target, the film ended, or the time is up. */
     fun readyToLand(s: State.Reading, bufferedMs: Long, ended: Boolean, nowMs: Long): Boolean =
         ended || bufferedMs >= s.target + MARGIN_MS || nowMs >= s.deadlineMs
+}
+
+/**
+ * **Back-to-back cues chain** (contract: no blank frame between cues that follow each other). A cue followed by
+ * another within the core's chain gap stays until that one starts; the core decides (`subtitleChainEnds`, the same
+ * rule the Apple overlay and the desktop player use). [ends] is injectable so the mapping is testable without the
+ * native library.
+ */
+@UnstableApi
+object SubtitleChain {
+    /** `(startUs, durationUs)` of a parsed cue to the longer duration it is shown for; only cues that change appear. */
+    val coreEnds: (List<Double>, List<Double>) -> List<Double> = { s, e -> de.paulherter.swiftly.rustcore.subtitleChainEnds(s, e) }
+
+    fun heldDurations(cues: List<CuesWithTiming>, ends: (List<Double>, List<Double>) -> List<Double>): Map<Pair<Long, Long>, Long> {
+        val timed = cues.filter { it.durationUs != androidx.media3.common.C.TIME_UNSET && it.durationUs > 0 }
+        if (timed.size < 2) return emptyMap()
+        val starts = timed.map { it.startTimeUs / 1e6 }
+        val shown = ends(starts, timed.map { it.endTimeUs / 1e6 })
+        val result = HashMap<Pair<Long, Long>, Long>()
+        timed.forEachIndexed { i, c ->
+            val endUs = Math.round(shown[i] * 1e6)
+            if (endUs > c.endTimeUs) result[c.startTimeUs to c.durationUs] = endUs - c.startTimeUs
+        }
+        return result
+    }
 }

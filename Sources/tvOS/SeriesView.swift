@@ -22,6 +22,8 @@ struct SeriesView: View {
         self.series = series
         self.startSeasonID = startSeasonID
         self.startEpisodeValue = startEpisodeValue
+        // An episode tile's hero shows the episode, not the series: that header is not the one drawn here.
+        _entersWhole = State(initialValue: !PageEntry.fromHomeRoot || startSeasonID != nil || startEpisodeValue != nil)
         // The season hint of the tile the user came through (id first, then number: the server does not
         // always send `SeasonId`); the core picks the season like the old selection rule did.
         _page = State(initialValue: SeriesCore(
@@ -29,6 +31,9 @@ struct SeriesView: View {
             startSeasonNumber: startEpisodeValue?.parentIndexNumber))
     }
 
+    /// See `PageEntry`.
+    @State private var revealed = false
+    @State private var entersWhole: Bool
     @State private var message: String?
     @Environment(\.playRequest) private var play
     @State private var prepares = false
@@ -97,67 +102,74 @@ struct SeriesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
+                    .entersWhole(entersWhole, revealed: revealed)
 
-                railsSection {
-                    HStack(spacing: 24) {
-                        RailTitle(text: "Folgen")
-                        // The core's rule (`SeasonsPart.chevron`): the button is always a menu, so it stands with its chevron
-                        // from frame 1; no list, count or Seerr answer toggles it. Its place is kept while the name is unknown.
-                        if page?.model.seasons.chevron ?? false {
-                            SeasonPill(name: selectedSeason?.name ?? seasonList.first?.name ?? String(localized: "Staffel 1"),
-                                       opened: $seasonSelectionOpen)
-                                .focused($atSeasonPill)
-                                .panelTrigger("staffel")
+                // One entrance for everything below the header; the rows inside do not stagger.
+                VStack(alignment: .leading, spacing: 0) {
+                    railsSection {
+                        HStack(spacing: 24) {
+                            RailTitle(text: "Folgen")
+                            // The core's rule (`SeasonsPart.chevron`): the button is always a menu, so it stands with its chevron
+                            // from frame 1; no list, count or Seerr answer toggles it. Its place is kept while the name is unknown.
+                            if page?.model.seasons.chevron ?? false {
+                                SeasonPill(name: selectedSeason?.name ?? seasonList.first?.name ?? String(localized: "Staffel 1"),
+                                           opened: $seasonSelectionOpen)
+                                    .focused($atSeasonPill)
+                                    .panelTrigger("staffel")
+                            }
+                        }
+                    } content: {
+                        episodesStrip
+                    }
+
+                    WatchersStrip(model: model, item: series,
+                                  fromCore: (more?.watchers ?? []).map(Watcher.init(core:)))
+
+                    if !actors.isEmpty {
+                        railsSection {
+                            RailTitle(text: "Besetzung")
+                        } content: {
+                            CastStrip(model: model, folks: actors, origin: current.name)
                         }
                     }
-                } content: {
-                    episodesStrip
-                }
-
-                WatchersStrip(model: model, item: series,
-                              fromCore: (more?.watchers ?? []).map(Watcher.init(core:)))
-
-                if !actors.isEmpty {
-                    railsSection {
-                        RailTitle(text: "Besetzung")
-                    } content: {
-                        CastStrip(model: model, folks: actors, origin: current.name)
+                    if more?.similarFailed == true, similar.isEmpty {
+                        railsSection {
+                            RailTitle(text: "Ähnliches")
+                        } content: {
+                            DisturbState(model: model, retry: { page?.model.refresh() })
+                                .frame(height: Theme.posterHeight)
+                        }
+                    } else if !similar.isEmpty {
+                        railsSection {
+                            RailTitle(text: "Ähnliches")
+                        } content: {
+                            TitleStrip(model: model, items: similar)
+                        }
                     }
-                }
-                if more?.similarFailed == true, similar.isEmpty {
-                    railsSection {
-                        RailTitle(text: "Ähnliches")
-                    } content: {
-                        DisturbState(model: model, retry: { page?.model.refresh() })
-                            .frame(height: Theme.posterHeight)
-                    }
-                } else if !similar.isEmpty {
-                    railsSection {
-                        RailTitle(text: "Ähnliches")
-                    } content: {
-                        TitleStrip(model: model, items: similar)
-                    }
-                }
-                if !extras.isEmpty {
-                    railsSection {
-                        RailTitle(text: "Extras")
-                    } content: {
-                        TitleStrip(model: model, items: extras) { extra in
-                            PlayRequest.start(extra, since: 0, model: model, prepares: $prepares,
-                                              missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") },
-                                              play: { play.wrappedValue = $0 })
+                    if !extras.isEmpty {
+                        railsSection {
+                            RailTitle(text: "Extras")
+                        } content: {
+                            TitleStrip(model: model, items: extras) { extra in
+                                PlayRequest.start(extra, since: 0, model: model, prepares: $prepares,
+                                                  missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") },
+                                                  play: { play.wrappedValue = $0 })
+                            }
                         }
                     }
                 }
+                .entersAfterHeader(revealed: revealed)
             }
             .padding(.bottom, Theme.completionPadding)
         }
         .scrollIndicators(.hidden)
-        // Nothing inside the page animates in: pictures, stills and rows appear in place.
+        // Nothing inside the page animates in on its own: pictures, stills and rows appear in place.
         .arrivesStill()
         .ignoresSafeArea()
         .imageReason(url: model.landscapeImageURL(for: current, width: 1600)
                         ?? model.headerImageURL(for: current))
+        .entersWhole(entersWhole, revealed: revealed)
+        .revealsOnAppear($revealed)
         .disabled(moreOpen || seasonSelectionOpen)
         .panel(under: seasonSelectionOpen ? "staffel" : nil) {
             ActionPanel(actions: seasonActions, opened: $seasonSelectionOpen,

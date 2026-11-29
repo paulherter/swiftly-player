@@ -94,6 +94,15 @@ pub struct QuickEnd {
     pub message: Option<String>,
 }
 
+/// The address and user name of the account a server refused (see `AccountsModel::sign_in_hint`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignInHint {
+    /// The server address of the refused account.
+    pub server_url: String,
+    /// Its user name.
+    pub user_name: String,
+}
+
 /// What a revoked account switched to.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RevokedInfo {
@@ -150,14 +159,26 @@ impl WaitClock for TokioClock {
     }
 }
 
+/// Device-local store name of the answers to "connect to an unencrypted server anyway?".
+const INSECURE_SECRET: &str = "unsichereServer";
+
 struct SecretsAdapter(Arc<dyn SecretStore>);
 
 impl swiftly_accounts::SecretStore for SecretsAdapter {
     fn get(&self, name: &str) -> Option<String> {
-        self.0.get(name.to_owned())
+        self.0.get(name.to_owned()).ok().flatten()
+    }
+    fn read(&self, name: &str) -> swiftly_accounts::SecretRead {
+        match self.0.get(name.to_owned()) {
+            Ok(Some(v)) => swiftly_accounts::SecretRead::Value(v),
+            Ok(None) => swiftly_accounts::SecretRead::Missing,
+            Err(_) => swiftly_accounts::SecretRead::Unreadable,
+        }
     }
     fn set(&self, name: &str, value: &str) {
-        self.0.set(name.to_owned(), value.to_owned());
+        // A failed write must not take the sign-in down: the account stays in memory and the old
+        // stored value is untouched (the next successful save writes it).
+        let _ = self.0.set(name.to_owned(), value.to_owned());
     }
     fn remove(&self, name: &str) {
         self.0.remove(name.to_owned());
@@ -203,6 +224,42 @@ impl AccountsModel {
         CoreError::Failed {
             message: readable_error(&self.translator, error),
         }
+    }
+
+    /// The http fallback gate (u7-9) for the old sign-in calls: `Ok(true)` try `next`, `Ok(false)`
+    /// stop, `Err(prompt)` the `InsecureServer` question (nothing is sent over http).
+    pub(crate) fn http_gate(
+        &self,
+        error: &ErrorKind,
+        next: Option<&str>,
+    ) -> Result<bool, swiftly_vm::InsecurePrompt> {
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        let host = swiftly_vm::insecure_host(next).unwrap_or_default();
+        let raw =
+            swiftly_accounts::SecretStore::get(&self.secrets, INSECURE_SECRET).unwrap_or_default();
+        let stored = swiftly_vm::choice_get(&raw, next);
+        match swiftly_net::scheme_fallback(error, &host, stored) {
+            swiftly_net::SchemeFallback::Stop => Ok(false),
+            swiftly_net::SchemeFallback::TryHttp => Ok(true),
+            swiftly_net::SchemeFallback::AskInsecure => {
+                Err(swiftly_vm::insecure_prompt_text(&self.translator, &host))
+            }
+        }
+    }
+
+    /// Remembers the answer for the server of `url`, on this device.
+    pub(crate) fn remember_insecure(&self, url: &str, allow: bool) {
+        let raw =
+            swiftly_accounts::SecretStore::get(&self.secrets, INSECURE_SECRET).unwrap_or_default();
+        let choice = if allow {
+            swiftly_net::InsecureChoice::Allow
+        } else {
+            swiftly_net::InsecureChoice::Decline
+        };
+        let raw = swiftly_vm::choice_put(&raw, url, choice);
+        swiftly_accounts::SecretStore::set(&self.secrets, INSECURE_SECRET, &raw);
     }
 
     pub(crate) fn translator(&self) -> &Translator {
@@ -334,6 +391,78 @@ impl AccountsModel {
         } else {
             message
         }
+    }
+
+    /// Server kinds whose saved accounts could not be read at the start (locked vault, damaged entry): the shells list
+    /// each as "needs sign-in" and never switch to it. The entries stay in the store untouched.
+    pub fn needs_sign_in(&self) -> Vec<ServerKind> {
+        self.with_bundles(|all| all.needs_sign_in())
+    }
+
+    /// The one-time notice for those accounts in the app's language, naming every server; `None` when all saved
+    /// accounts could be read. The shells show it once at the start (profile list), together with the
+    /// "needs sign-in" rows.
+    pub fn unreadable_notice(&self) -> Option<String> {
+        let (kinds, revoked) = self.with_bundles(|all| {
+            let kinds = all.needs_sign_in();
+            let revoked: Vec<bool> = kinds.iter().map(|k| all.revoked(*k)).collect();
+            (kinds, revoked)
+        });
+        let names: Vec<&str> = kinds
+            .iter()
+            .zip(&revoked)
+            .filter(|(_, r)| !**r)
+            .map(|(k, _)| match k {
+                ServerKind::Jellyfin => "Jellyfin",
+                ServerKind::Emby => "Emby",
+                ServerKind::Plex => "Plex",
+            })
+            .collect();
+        swiftly_l10n::error_text::needs_sign_in_notice(
+            &self.translator,
+            revoked.iter().any(|r| *r),
+            &names,
+        )
+    }
+
+    /// The start decision (u7-5 round 2): `true` when no account can be used but servers need a new sign-in, so the
+    /// shell opens the accounts page with the notice and the rows instead of the first-run server picker.
+    pub fn start_needs_sign_in(&self) -> bool {
+        self.with_bundles(|all| {
+            matches!(
+                all.start_state(),
+                swiftly_accounts::StartState::NeedsSignIn(_)
+            )
+        })
+    }
+
+    /// The server refused the token of this kind's last account in a host that keeps its own copy (Android's legacy
+    /// bundle): the kind is listed as needing a new sign-in, now and after a restart.
+    pub fn mark_revoked(&self, kind: ServerKind, server_url: String, user_name: String) {
+        self.with_bundles(|all| {
+            let hint = (!server_url.is_empty()).then_some(swiftly_accounts::SignInHint {
+                server_url,
+                user_name,
+            });
+            all.mark_revoked(kind, hint);
+            save_bundles(&self.secrets, all);
+        });
+    }
+
+    /// Where a kind that needs a new sign-in was signed in before, so the sign-in form opens with the address filled
+    /// in; `None` when unknown (an unreadable entry) or when the kind does not need a sign-in.
+    pub fn sign_in_hint(&self, kind: ServerKind) -> Option<SignInHint> {
+        self.with_bundles(|all| {
+            all.sign_in_hint(kind).map(|h| SignInHint {
+                server_url: h.server_url.clone(),
+                user_name: h.user_name.clone(),
+            })
+        })
+    }
+
+    /// The short label of such a row ("Neu anmelden nötig").
+    pub fn needs_sign_in_label(&self) -> String {
+        swiftly_l10n::error_text::needs_sign_in_label(&self.translator)
     }
 
     /// Reads the stored accounts again (after another process wrote them).
@@ -694,11 +823,12 @@ mod tests {
     #[derive(Default)]
     struct Secrets(Mutex<HashMap<String, String>>);
     impl SecretStore for Secrets {
-        fn get(&self, name: String) -> Option<String> {
-            self.0.lock().unwrap().get(&name).cloned()
+        fn get(&self, name: String) -> Result<Option<String>, crate::stores::SecretError> {
+            Ok(self.0.lock().unwrap().get(&name).cloned())
         }
-        fn set(&self, name: String, value: String) {
+        fn set(&self, name: String, value: String) -> Result<(), crate::stores::SecretError> {
             self.0.lock().unwrap().insert(name, value);
+            Ok(())
         }
         fn remove(&self, name: String) {
             self.0.lock().unwrap().remove(&name);
@@ -778,7 +908,7 @@ mod tests {
         assert_eq!(list.iter().filter(|a| a.active).count(), 1);
         assert_eq!(m.active().unwrap().user_id, "id-anna");
         // The stored bundle is what the Swift app reads: `konten` with the German keys.
-        let stored = secrets.get("konten".into()).unwrap();
+        let stored = secrets.get("konten".into()).unwrap().unwrap();
         assert!(
             stored.contains("aktiveKennung") && stored.contains("konten"),
             "{stored}"
@@ -837,6 +967,38 @@ mod tests {
         let out = m.sign_out_revoked(anna).unwrap();
         assert_eq!(out.dropped_name, "anna");
         assert_eq!(out.now_name.as_deref(), Some("paul"));
+    }
+
+    #[tokio::test]
+    async fn a_revoked_last_account_hands_its_address_to_the_sign_in_form() {
+        let m = model(Arc::new(Secrets::default()));
+        m.sign_in(
+            "https://one.example".into(),
+            ServerKind::Jellyfin,
+            "paul".into(),
+            "pw".into(),
+        )
+        .await
+        .unwrap();
+        assert!(m.sign_in_hint(ServerKind::Jellyfin).is_none(), "signed in");
+        let key = m
+            .active()
+            .map(|a| format!("{}|{}", a.base_url.to_lowercase(), a.user_id))
+            .unwrap();
+        m.sign_out_revoked(key).unwrap();
+        let hint = m.sign_in_hint(ServerKind::Jellyfin).expect("the address");
+        assert_eq!(hint.server_url, "https://one.example");
+        assert_eq!(hint.user_name, "paul");
+        // The Android legacy path: the host names the address itself.
+        m.mark_revoked(
+            ServerKind::Emby,
+            "https://emby.example".into(),
+            "ben".into(),
+        );
+        assert_eq!(
+            m.sign_in_hint(ServerKind::Emby).map(|h| h.server_url),
+            Some("https://emby.example".into())
+        );
     }
 
     /// Answers sign-in like `Servers`, records every other request and answers it with `reply`.
@@ -936,16 +1098,39 @@ mod tests {
         });
         let m = model_over(Arc::new(Secrets::default()), Arc::clone(&http));
         let login = m.legacy_login();
+        // u7-2b (ledger row u7-2b): a public host typed without a scheme is asked on https only. Where
+        // https does not listen the answer is the InsecureServer question; http is never tried.
         let found = login
             .link_up("box.example".into(), "[]".into())
             .await
             .unwrap();
-        assert!(found.contains("http://box.example"), "{found}");
+        assert!(found.contains(r#""unsicher":true"#), "{found}");
         let tried: Vec<String> = http.seen().into_iter().map(|s| s.1).collect();
+        assert!(!tried.is_empty(), "https must be tried");
         assert!(
-            tried.iter().any(|u| u.starts_with("https://"))
-                && tried.iter().any(|u| u.starts_with("http://")),
-            "{tried:?}"
+            tried.iter().all(|u| u.starts_with("https://")),
+            "http was tried for a public host: {tried:?}"
+        );
+        // A home or LAN host keeps its short road: http first, and the fallback gate lets it try the
+        // other scheme without a question, where a public host is asked.
+        let m2 = model_over(Arc::new(Secrets::default()), Arc::clone(&http));
+        let lan = m2
+            .legacy_login()
+            .link_up("192.168.1.5".into(), "[]".into())
+            .await
+            .unwrap();
+        assert!(lan.contains("http://192.168.1.5"), "{lan}");
+        let refused = swiftly_net::ErrorKind::Network { code: -1004 };
+        for home in ["192.168.1.5", "box.local", "localhost"] {
+            assert_eq!(
+                swiftly_net::scheme_fallback(&refused, home, None),
+                swiftly_net::SchemeFallback::TryHttp,
+                "{home}"
+            );
+        }
+        assert_eq!(
+            swiftly_net::scheme_fallback(&refused, "box.example", None),
+            swiftly_net::SchemeFallback::AskInsecure
         );
         let before = http.seen().len();
         assert!(
@@ -959,6 +1144,56 @@ mod tests {
                 .iter()
                 .all(|s| s.1.starts_with("https://")),
             "an explicit scheme is not retried"
+        );
+    }
+
+    /// u7-2b, the road Android and Apple take (`LegacyLogin` over UniFFI: `linkUp`, `onboardingConnect`,
+    /// `embyCheck`): a public IPv4 typed without a scheme is asked on https only. Where https does not
+    /// listen the answer is the `InsecureServer` question, and nothing has gone out over http.
+    #[tokio::test]
+    async fn u7_2b_the_shell_calls_never_start_a_public_ip_on_http() {
+        let http = Recording::new(move |url| {
+            if url.starts_with("http://") {
+                ok(r#"{"ServerName":"Home","Version":"10.9"}"#)
+            } else {
+                Err(HttpFailure::Network { code: -1004 })
+            }
+        });
+        let m = model_over(Arc::new(Secrets::default()), Arc::clone(&http));
+        let login = m.legacy_login();
+        for typed in [
+            "203.0.113.7:8096",
+            "8.8.8.8",
+            "134744072",
+            "[2001:db8::7]:8096",
+        ] {
+            let linked = login.link_up(typed.into(), "[]".into()).await.unwrap();
+            assert!(linked.contains(r#""unsicher":true"#), "{typed}: {linked}");
+            let added = login
+                .onboarding_connect(typed.into(), "[]".into())
+                .await
+                .unwrap();
+            assert!(added.contains(r#""unsicher":true"#), "{typed}: {added}");
+            let emby = login.emby_check(typed.into(), "[]".into()).await;
+            assert!(emby.contains(r#""result":"insecure""#), "{typed}: {emby}");
+            let first = crate::legacy_login::typed_server_addresses(typed.into());
+            assert!(first[0].starts_with("https://"), "{typed}: {first:?}");
+        }
+        let seen = http.seen();
+        assert!(!seen.is_empty());
+        assert!(
+            seen.iter().all(|s| s.1.starts_with("https://")),
+            "something went out over plain http: {seen:?}"
+        );
+        // The local network keeps its short road: http first, nothing to ask.
+        let home = login
+            .link_up("192.168.1.5:8096".into(), "[]".into())
+            .await
+            .unwrap();
+        assert!(home.contains("http://192.168.1.5:8096"), "{home}");
+        assert_eq!(
+            crate::legacy_login::typed_seerr_addresses("203.0.113.7:5055".into())[0],
+            "https://203.0.113.7:5055"
         );
     }
 
@@ -1210,6 +1445,29 @@ mod tests {
         assert_eq!(
             m.failure_text_system("Other sentence.".into(), -1100, "System.".into()),
             "Other sentence."
+        );
+    }
+
+    /// A cancel for server B leaves the stored `allow` of server A (the UniFFI path of `remember_insecure`).
+    #[test]
+    fn cancel_on_server_b_keeps_the_allow_of_server_a() {
+        let secrets = Arc::new(Secrets::default());
+        let m = model(Arc::clone(&secrets));
+        m.remember_insecure("http://a.example.com", true);
+        m.remember_insecure("http://b.example.com", false);
+        let raw = secrets
+            .get(INSECURE_SECRET.into())
+            .unwrap()
+            .unwrap_or_default();
+        assert_eq!(
+            swiftly_vm::choice_get(&raw, "http://a.example.com"),
+            Some(swiftly_net::InsecureChoice::Allow),
+            "{raw}"
+        );
+        assert_eq!(
+            swiftly_vm::choice_get(&raw, "http://b.example.com"),
+            None,
+            "{raw}"
         );
     }
 }

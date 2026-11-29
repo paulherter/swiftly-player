@@ -390,6 +390,19 @@ mod player_head_tests {
             Some("2 Std. 8 Min.")
         );
     }
+
+    #[test]
+    fn the_time_words_follow_the_language_of_the_app() {
+        let item: Item = serde_json::from_str(
+            r#"{"Id":"e","Name":"E","Type":"Episode","RunTimeTicks":36000000000,"UserData":{"PlaybackPositionTicks":24600000000}}"#,
+        )
+        .expect("item");
+        let en = TitleText::new(Locale::parse("en"));
+        let de = TitleText::new(Locale::parse("de"));
+        assert_eq!(en.remaining(&item).as_deref(), Some("19 min left"));
+        assert_eq!(de.remaining(&item).as_deref(), Some("Noch 19 Min."));
+        assert_eq!(en.runtime_line(Some(7680.0)).as_deref(), Some("2 h 8 min"));
+    }
 }
 
 #[cfg(test)]

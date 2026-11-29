@@ -19,6 +19,8 @@ pub fn rewrite_path(path: &str, user_id: Option<&str>) -> String {
     match (*first, parts.len()) {
         ("UserViews", 1) => format!("{user}Views"),
         ("Items", 1) => format!("{user}Items"),
+        // Emby has these two at the top level; under `Users/{id}/Items/` they would ask for a title.
+        ("Items", 2) if matches!(parts[1], "Filters" | "Counts") => path.to_string(),
         ("Items", 2) => format!("{user}{path}"),
         ("Items", 3) if matches!(parts[2], "SpecialFeatures" | "LocalTrailers") => {
             format!("{user}{path}")

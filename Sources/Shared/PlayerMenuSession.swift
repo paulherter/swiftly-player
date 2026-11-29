@@ -13,18 +13,17 @@ enum PlayerMenuKind: Hashable { case tracks, settings, seasons, handoff, folgen 
 /// What the host does for the menus; set by `PlayerMenuLayer` on every draw.
 struct PlayerMenuHost {
     var inputs: () -> PlayerMenusInputs = {
-        PlayerMenusInputs(decimalSeparator: ".", techBadge: false, group: nil, look: SubtitleLook.standard.info, seasons: [],
+        PlayerMenusInputs(language: "de", techBadge: false, group: nil, look: SubtitleLook.standard.info, seasons: [],
                           shownSeason: nil, handoff: .devices(devices: []), airplay: false)
     }
     var perform: (PlayerMenuAction) -> Void = { _ in }
     /// A quality choice: the screen files it and reloads at the position.
     var quality: (Int64?) -> Void = { _ in }
-    /// The host's sleep timer (it pauses and says so).
-    var sleep: (UInt32?) -> Void = { _ in }
-    var sleepEndOfEpisode: () -> Void = {}
     var fill: (Bool) -> Void = { _ in }
     /// After any player action: what the core asked of the screen (reload for a subtitle, a quality switch).
     var afterPlayerAction: () -> Void = {}
+    /// The core's sleep deadline (ms since 1970) while a minutes timer runs; `nil` otherwise. tvOS leaves it unset.
+    var sleepDeadlineMs: () -> Int64? = { nil }
 }
 
 /// Which menu is mounted and whether it is open. Closing keeps it mounted for the 140 ms of the close motion.
@@ -111,8 +110,6 @@ final class PlayerMenuSession {
         case let .player(intent):
             switch intent {
             case let .quality(limit): host.quality(limit)
-            case let .sleep(minutes): model.press(action); host.sleep(minutes)
-            case .sleepEndOfEpisode: model.press(action); host.sleepEndOfEpisode()
             case let .fill(on): model.press(action); host.fill(on)
             default: model.press(action)
             }
@@ -140,6 +137,8 @@ struct PlayerMenuSpecs {
     let canReport: Bool
     /// "Sperren" swallows touches: a device with a pointer and keys has nothing to lock.
     var canLock = true
+    /// The core's sleep deadline; with it the sleep page and the sleep row of the options list show "noch N Min.".
+    var sleepDeadlineMs: Int64? = nil
 
     func build(_ level: PlayerMenuLevel, isRoot: Bool) -> PlayerMenuBuilt {
         var out = PlayerMenuBuilt(spec: MenuLevelSpec(id: String(describing: level)))
@@ -155,7 +154,11 @@ struct PlayerMenuSpecs {
                     if case .open(let level) = row.action, level == .sleep || level == .quality { return true } else { return false }
                 }()
                 let made = MenuRowSpec.value(id: key(row.action), label: row.title.text, value: row.value.text)
-                return line ? [made, .divider] : [made]
+                var rows = [made]
+                if case .open(let level) = row.action, level == .sleep, let deadline = sleepDeadlineMs {
+                    rows.append(.sleepRemaining(deadlineMs: deadline))
+                }
+                return line ? rows + [.divider] : rows
             }
             out.spec.footer = menus.options.footer.compactMap { row in
                 if case .reportProblem = row.action, !canReport { return nil }
@@ -175,7 +178,7 @@ struct PlayerMenuSpecs {
         case .sleep:
             let page = menus.sleep
             out.spec.backTitle = back(page.title.text)
-            out.spec.rows = page.choices.map { check($0, key) } + [
+            out.spec.rows = (sleepDeadlineMs.map { [MenuRowSpec.sleepRemaining(deadlineMs: $0)] } ?? []) + page.choices.map { check($0, key) } + [
                 .capsules(id: "minutes", caption: page.minutesTitle.text, items: capsules(page.minutes, "minutes", &out),
                           selected: page.minutes.firstIndex(where: \.selected).map(String.init)),
             ]
@@ -240,17 +243,19 @@ struct PlayerMenuSpecs {
         case .handoff:
             let page = menus.handoff
             out.spec.rows = [.section(page.title.text)]
+            // The AirPlay row does not depend on other devices: it stays in every state (loading, empty, list).
+            func deviceRow(_ row: PlayerMenuDeviceRow) -> MenuRowSpec {
+                let isAirPlay: Bool = { if case .airPlay = row.action { return true } else { return false } }()
+                return .device(id: key(row.action), name: row.name, kind: row.detail ?? "", loading: row.busy,
+                               enabled: row.enabled, symbol: isAirPlay ? "airplayvideo" : "tv")
+            }
             switch page.state {
             case .list:
-                let devices = page.rows + (page.airplay.map { [$0] } ?? [])
-                for row in devices {
-                    let isAirPlay: Bool = { if case .airPlay = row.action { return true } else { return false } }()
-                    out.spec.rows.append(.device(id: key(row.action), name: row.name, kind: row.detail ?? "", loading: row.busy,
-                                                 enabled: row.enabled, symbol: isAirPlay ? "airplayvideo" : "tv"))
-                }
+                out.spec.rows.append(contentsOf: page.rows.map(deviceRow))
             case .loading, .empty:
                 if let text = page.text { out.spec.rows.append(.hint(text.text)) }
             }
+            if let airplay = page.airplay { out.spec.rows.append(deviceRow(airplay)) }
             out.spec.rows.append(.divider)
             out.spec.rows.append(.hint(page.note.text))
         }

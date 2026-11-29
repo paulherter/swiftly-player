@@ -32,6 +32,7 @@ struct TVEmbySignInView: View {
             .frame(width: TVSpec.messageWidth, alignment: .leading)
             .animation(Theme.reveal, value: model.step)
         }
+        .insecureServerAlert(model.insecure) { model.actions.insecureAnswer($0) }
         .onExitCommand(perform: back)
         // Changing the address after an error takes the error away: it was about the old one.
         .onChange(of: model.address) { _, _ in model.problem = nil }

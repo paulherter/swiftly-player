@@ -81,7 +81,7 @@ pub struct HomeRun {
 }
 
 /// The settings a step reads (`model.newAccessDisconnected`, `genreChips`, `startGenres`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HomePrefs {
     /// New movies and new series separately.
     pub disconnected: bool,
@@ -89,6 +89,41 @@ pub struct HomePrefs {
     pub genre_chips: bool,
     /// The chosen genres, in order.
     pub start_genres: Vec<String>,
+    /// `true`: leave series out whose last episode was watched again (setting
+    /// `naechsteWiederschauen` off, which is the default, like Jellyfin Web).
+    pub next_up_skip_rewatched: bool,
+    /// Days a series stays in "next episode" after it was last watched (`naechsteMaxTage`, 0 to
+    /// 1000, 0 = from today on); `None`: Jellyfin Web's 365.
+    pub next_up_max_days: Option<i64>,
+}
+
+impl Default for HomePrefs {
+    fn default() -> Self {
+        Self {
+            disconnected: false,
+            genre_chips: false,
+            start_genres: Vec::new(),
+            next_up_skip_rewatched: true,
+            next_up_max_days: None,
+        }
+    }
+}
+
+impl HomePrefs {
+    /// Jellyfin Web's default for the days.
+    pub const NEXT_UP_DAYS: i64 = 365;
+
+    /// What the "next episode" request carries, `now` in seconds since 1970.
+    pub fn next_up_options(&self, now: f64) -> crate::home::NextUpOptions {
+        let days = self
+            .next_up_max_days
+            .unwrap_or(Self::NEXT_UP_DAYS)
+            .clamp(0, 1000);
+        crate::home::NextUpOptions {
+            rewatching: !self.next_up_skip_rewatched,
+            cutoff: Some(swiftly_model::timestamp_days_before(now, days)),
+        }
+    }
 }
 
 /// What the home page shows and how it loads it (`HomeModel`).
@@ -933,6 +968,7 @@ mod tests {
             disconnected: true,
             genre_chips: false,
             start_genres: vec!["Horror".into(), "Fehlt".into()],
+            ..HomePrefs::default()
         };
         let Step::Continue(cmds) = s.store_read(run, 0, Some(&store), &prefs) else {
             panic!()
@@ -1357,5 +1393,26 @@ mod tests {
         let (_run, _) = s.begin(1, Some("other"));
         assert!(!s.removal_failed("a"));
         assert!(s.continue_watching.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod next_up_prefs_tests {
+    use super::HomePrefs;
+
+    #[test]
+    fn next_up_defaults_to_no_rewatching_and_365_days_and_zero_is_today() {
+        let now = 1_795_696_209.0; // 2026-11-26T12:30:09Z
+        let d = HomePrefs::default().next_up_options(now);
+        assert!(!d.rewatching);
+        assert_eq!(d.cutoff.as_deref(), Some("2025-11-26T12:30:09Z"));
+        let zero = HomePrefs {
+            next_up_max_days: Some(0),
+            next_up_skip_rewatched: false,
+            ..HomePrefs::default()
+        }
+        .next_up_options(now);
+        assert!(zero.rewatching);
+        assert_eq!(zero.cutoff.as_deref(), Some("2026-11-26T12:30:09Z"));
     }
 }

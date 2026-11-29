@@ -230,6 +230,7 @@ pub enum LibraryIntent {
     SetLanguage { language: Option<String> },
     LoadFilterOptions,
     LoadMore,
+    Window { first: u32, count: u32 },
     Visible { id: String, columns: u32 },
     SetWatched { id: String, on: bool },
     SetWatchlist { id: String, on: bool },
@@ -247,6 +248,13 @@ impl From<LibrarySpec> for swiftly_vm::LibrarySpec {
 }
 
 /// Bits of `Change.parts` for the library.
+/// How many titles the next page request asks for when a letter jump wants `want` titles loaded and `loaded` are
+/// (shells that page by themselves, like Android's, ask this instead of doing the arithmetic).
+#[uniffi::export]
+pub fn jump_page_count(want: u64, loaded: u64) -> u64 {
+    swiftly_library::library_state::jump_page_count(want as usize, loaded as usize) as u64
+}
+
 #[uniffi::export]
 pub fn part_grid() -> u32 {
     swiftly_vm::part::GRID

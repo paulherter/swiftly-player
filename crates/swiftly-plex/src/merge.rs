@@ -135,7 +135,13 @@ fn value(m: &PlexMetadata, field: &str) -> Option<Value> {
         "audienceRating" => m.audience_rating.map(Value::Number),
         "rating" => m.rating.map(Value::Number),
         "lastViewedAt" => m.last_viewed_at.map(|n| Value::Number(n as f64)),
-        "originallyAvailableAt" => m.originally_available_at.clone().map(Value::Text),
+        // A title the server has no release date for sorts by its year (as text, "2019" before "2019-05-01"), not as
+        // "unknown": otherwise a list sorted by release keeps the order it came in.
+        "originallyAvailableAt" => m
+            .originally_available_at
+            .clone()
+            .or_else(|| m.year.map(|y| format!("{y:04}")))
+            .map(Value::Text),
         // `titleSort` is what the server sorted by; the title is its stand-in.
         _ => Some(Value::Text(
             m.title_sort

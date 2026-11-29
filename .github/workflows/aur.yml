@@ -19,7 +19,7 @@ on:
       fassung:
         description: 'Fassung, z. B. 1.0.4'
         required: true
-        default: '1.1.0'
+        default: '1.1.1'
 
 jobs:
   veroeffentlichen:

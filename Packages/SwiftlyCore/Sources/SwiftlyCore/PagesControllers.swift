@@ -63,7 +63,13 @@ public final class PlaylistController {
         self.page = model.pageNow()
     }
 
-    public func load() async throws { page = try await model.load() }
+    /// Loads the entries. When the server fails, the page still takes the core's state (`disrupted`) and the cause is thrown.
+    public func load() async throws {
+        do { page = try await model.load() } catch {
+            page = model.pageNow()
+            throw error
+        }
+    }
 
     /// "Play": the first shown entry.
     public func start() -> Tile? { model.start() }

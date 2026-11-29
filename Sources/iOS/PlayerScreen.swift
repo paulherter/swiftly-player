@@ -13,7 +13,6 @@ struct PlayerScreen: View {
     let startAt: Double
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var lifeStatus
     /// `.regular` means portrait on iPhone.
     @Environment(\.verticalSizeClass) private var heightClass
     /// With VoiceOver or Switch Control the controls stay visible: someone who
@@ -82,6 +81,8 @@ struct PlayerScreen: View {
     @State private var running = true
     @State private var atPush = false
     @State private var controlsVisible = true
+    /// Top edge of the footer (timeline) in window coordinates, measured: the subtitles keep above it while the controls are up.
+    @State private var footerTop: CGFloat?
     /// Does the control layer still accept taps? Stays set while fading out until
     /// the fade is done, see `controlsGripBarCatchUp`.
     @State private var controlsGripBar = true
@@ -237,10 +238,13 @@ struct PlayerScreen: View {
     @State private var seasonPicker = SeasonPicker()
     /// "Bildschirm sperren": every touch is swallowed until it is held.
     @State private var screenLocked = false
+    /// Hold on the picture: 2x while the finger stays down (`holdFast`). The speed itself is not touched, see
+    /// `CorePlaybackBackend.holdBoost`.
+    @State private var holdBoost = false
+    @GestureState private var holding = false
+    @State private var holdEnded: Date?
     /// Counts up to open the system AirPlay list (the menu's AirPlay row).
     @State private var airPlayShow = 0
-    /// "Ende dieser Folge" sets the timer itself; the sleep minutes going to nil must not cancel it.
-    @State private var sleepSkipCancel = false
     /// The subtitle search opens from the menu's magnifier.
     @State private var searchFirst = false
     /// The most recently opened layer; stays on close so the title also lies above
@@ -253,8 +257,6 @@ struct PlayerScreen: View {
     @State private var tempo: Float = 1.0
     /// Preview images while scrubbing (Jellyfin trickplay).
     @State private var trickplay = TrickplayImages()
-    @State private var sleepMinutes: Int?
-    @State private var sleepTask: Task<Void, Never>?
     /// Comes from the settings, no longer from the player.
     @AppStorage("querformatFest") private var landscapeFixed = true
 
@@ -694,6 +696,8 @@ struct PlayerScreen: View {
             PlayerMenuLayer(session: seasonMenu, anchors: menuAnchors, host: menuHost, canReport: false)
                 .zIndex(6)
             AirPlayPickerTrigger(show: airPlayShow).frame(width: 1, height: 1).allowsHitTesting(false)
+            // Only a label while the hold runs: nothing to hit, the finger is still on the picture.
+            holdPillLayer.zIndex(4)
             if screenLocked {
                 ScreenLockOverlay { screenLocked = false }
                     .transition(.opacity)
@@ -718,8 +722,14 @@ struct PlayerScreen: View {
                         notifyProgress()
                     },
                     ended: {
-                        if let nextEpisode { toNextEpisode(nextEpisode) }
-                        else { close() }
+                        // The same rule as on the device: the setting, then the core's chain of automatic episodes
+                        // (three in a row, then it asks), never an unconditional start.
+                        if let nextEpisode, model.nextAutomatic,
+                           let run = playerAutoplayRunAfterAutomatic(run: surface?.coreAutoplayRun() ?? 0) {
+                            model.autoplayRun = run
+                            model.autoplayCarry = true
+                            toNextEpisode(nextEpisode)
+                        } else { close() }
                     },
                     error: { text in
                         // **Back to the device, do not stay black.** If the receiver does not take the
@@ -762,6 +772,7 @@ struct PlayerScreen: View {
         }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: LiveRun.hideControls)) { _ in controlsVisible = false }
+        .onReceive(NotificationCenter.default.publisher(for: LiveRun.showControls)) { _ in controlsVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: LiveRun.openTracks)) { _ in unfoldLayer(.tracks) }
         .onReceive(NotificationCenter.default.publisher(for: LiveRun.chooseQuality)) { note in
             surface?.coreChooseQuality(note.object as? Int)
@@ -834,6 +845,8 @@ struct PlayerScreen: View {
             AppLog.writeOut(present ? "[Karte] erscheint bei \(Int(position)) s von \(Int(duration)) s"
                                  : "[Karte] geht (abgesagt oder Steuerung)")
         }
+        // The subtitles rise above the controls and come back down with them, on the controls' own spring.
+        .background(SubtitleLiftWatch(present: controlsPresent, layer: layerOpen, footerTop: footerTop, lift: liftSubtitles))
         .onChange(of: controlsVisible, initial: true) { _, opened in
             layer.controls(opened: opened || menu.isOpen)
             fillSet()
@@ -855,6 +868,9 @@ struct PlayerScreen: View {
             case "pill": toggleFolgen()
             case "seasons": openMenu(.seasons)
             case "sleep": menu.press(.open(level: .sleep))
+            case "sleep15":
+                // Live run only: what a finger does on the "15" chip of the open Schlafzeit page.
+                if let choice = menu.model?.menus.sleep.minutes.first(where: { $0.label.text.contains("15") }) { menu.press(choice.action) }
             case "quality": menu.press(.open(level: .quality))
             case "look": menu.press(.open(level: .subtitleLook))
             case "audio":
@@ -872,10 +888,6 @@ struct PlayerScreen: View {
             }
         }
         #endif
-        .onChange(of: sleepMinutes) { _, new in
-            if sleepSkipCancel { sleepSkipCancel = false; return }
-            sleepTimeSet(new)
-        }
         .onChange(of: landscapeFixed) { _, fixed in
             Orientierung.shared.playerOpened(landscapeFixed: fixed)
         }
@@ -898,9 +910,12 @@ struct PlayerScreen: View {
         // `simultaneousGesture` so that tapping and seeking underneath keep working. The
         // latch is needed because `onChanged` fires dozens of times during a gesture:
         // without it a single pinch would have flickered between both states.
+        // Any touch on the player is someone being there: the core's chain of automatic episodes starts again.
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onEnded { _ in surface?.corePresent() })
         .simultaneousGesture(
             MagnifyGesture(minimumScaleDelta: 0.05)
                 .onChanged { value in
+                    endHold()
                     guard !zoomAlreadySwitched, !smallWindow, !layerOpen else { return }
                     if value.magnification > 1.15, !fillFrame {
                         zoomAlreadySwitched = true
@@ -914,6 +929,9 @@ struct PlayerScreen: View {
                 }
                 .onEnded { _ in zoomAlreadySwitched = false }
         )
+        // The hold ends with whatever takes the picture away from the finger: the lifecycle, a layer or menu,
+        // the lock, a pause, another title.
+        .modifier(HoldWatch(holding: holding, blocked: holdBlocked, itemID: item.id, start: startHold, end: endHold))
         // Set up the remembered state on open and on episode change.
         .onChange(of: surface == nil) { _, _ in surface?.fillFrame(fillFrame) }
         // **Leaving the foreground, as three different things.** The engine glue (`AetherPlayerEngine.enteredBackground`,
@@ -930,6 +948,8 @@ struct PlayerScreen: View {
             for: UIApplication.didEnterBackgroundNotification)) { _ in
             AppLog.writeOut("[Lebenslage] didEnterBackground · Zustand \(StatusWord.now)"
                 + " · PiP \(smallWindow) · laeuft \(running)")
+            // The screen is gone: no episode starts by itself until someone touches the player again.
+            surface?.coreScreenLost()
             // Report the position now: if the app gets frozen anyway, the server would otherwise hold a position up to ten seconds old.
             if startReported, !switches {
                 model.backgroundReport(item: item, plan: plan, seconds: position, paused: !running)
@@ -939,6 +959,7 @@ struct PlayerScreen: View {
             for: UIApplication.willEnterForegroundNotification)) { _ in
             AppLog.writeOut("[Lebenslage] willEnterForeground · Zustand \(StatusWord.now)")
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in endHold() }
         .task { await observe() }
         // Check once per title whether the server has preview images.
         .task(id: item.id) {
@@ -992,7 +1013,6 @@ struct PlayerScreen: View {
         }
         .onDisappear {
             fadeOutMark += 1
-            sleepTask?.cancel()
             jumpDisplayTask?.cancel()
             airplayTask?.cancel()
             // If the small window is playing, `stop()` is exactly what picture-in-picture is
@@ -1030,6 +1050,22 @@ struct PlayerScreen: View {
     /// With reduced motion, the short crossfade from `Theme`.
     static var layersCurve: Animation {
         Theme.motionReduced ? Theme.fadeReduced : .snappy(duration: 0.2, extraBounce: 0)
+    }
+
+    /// The spring behind ``curve(present:layer:)`` (`.snappy(duration:extraBounce: 0)` is bounce 0.15, `.smooth` is 0), for what
+    /// must move with the controls but is not a SwiftUI view. `nil` with reduced motion: it then does not move, it jumps.
+    /// Keep the numbers equal to `curve`.
+    static func controlsSpring(present: Bool, layer: Bool) -> Spring? {
+        if Theme.motionReduced { return nil }
+        if present { return Spring(duration: 0.18, bounce: 0.15) }
+        return layer ? Spring(duration: 0.2, bounce: 0.15) : Spring(duration: 0.34, bounce: 0)
+    }
+
+    /// Tells the engine where the controls start, so a subtitle never sits under the timeline.
+    private func liftSubtitles(spring: Spring?) {
+        guard let surface else { return }
+        let top = controlsPresent ? footerTop.map { surface.convert(CGPoint(x: 0, y: $0), from: nil).y } : nil
+        surface.setSubtitleLift(controlsTop: top, spacing: Theme.tileSpacing, spring: spring)
     }
 
     /// Fade in springy and fast, out leisurely, unless a layer takes its place; then at the layer's tempo.
@@ -1136,8 +1172,10 @@ struct PlayerScreen: View {
                 .frame(width: 108, height: 132)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard !justHeld else { return }
                     togglePlaying()
                 }
+                .holdFast($holding)
         }
         .ignoresSafeArea()
     }
@@ -1161,9 +1199,68 @@ struct PlayerScreen: View {
         Color.clear
             .contentShape(Rectangle())
             .onTapGesture { onTap(bearing: bearing) }
+            .holdFast($holding)
+    }
+
+    // MARK: - Hold for 2x
+
+    /// Where a hold must not start: something covers the picture, the controls are locked, nothing plays.
+    ///
+    /// **Not `@Environment(\.scenePhase)`:** inside this screen it reads `.background` all the time (the log showed
+    /// `scene=background` on a playing, visible player), so every hold was refused. The app's own state
+    /// (`UIApplication.applicationState`, checked at the start) and `willResignActive` (ends the hold) carry the rule.
+    private var holdBlocked: Bool {
+        layerOpen || menu.isOpen || seasonMenu.isOpen || screenLocked || smallWindow || airplayPlan != nil
+            || !running
+    }
+
+    /// A tap that comes with the release of a hold is not a tap: it would pop the controls up.
+    private var justHeld: Bool { holdEnded.map { Date().timeIntervalSince($0) < 0.4 } ?? false }
+
+    private func startHold() {
+        // One line per hold: it started, or which guard refused it (a hold that does nothing leaves no other trace).
+        if holdBlocked {
+            AppLog.writeOut("[Player] Halten: abgelehnt, gesperrt (layer=\(layerOpen) menu=\(menu.isOpen) season=\(seasonMenu.isOpen) lock=\(screenLocked) small=\(smallWindow) airplay=\(airplayPlan != nil) running=\(running))")
+            return
+        }
+        if holdBoost { return }
+        guard UIApplication.shared.applicationState == .active else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, App nicht aktiv (\(StatusWord.now))")
+            return
+        }
+        guard surface?.isPlaying == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, spielt nicht")
+            return
+        }
+        guard surface?.holdBoost(true) == true else {
+            AppLog.writeOut("[Player] Halten: abgelehnt, Engine")
+            return
+        }
+        holdBoost = true
+        Theme.jerk(.lightweight)
+    }
+
+    private func endHold() {
+        guard holdBoost else { return }
+        holdBoost = false
+        holdEnded = Date()
+        surface?.holdBoost(false)
+    }
+
+    private var holdPillLayer: some View {
+        VStack {
+            if holdBoost { HoldPill().transition(.opacity) }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 8)
+        .animation(Motion.select, value: holdBoost)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func onTap(bearing: Int) {
+        guard !justHeld else { return }
         let now = Date()
         let window = inSeekChain ? Self.chainTap : Self.doubleTap
         if let before = lastTap, lastPage == bearing,
@@ -1439,14 +1536,9 @@ struct PlayerScreen: View {
         host.inputs = { menuInputs() }
         host.perform = { performMenu($0) }
         host.quality = { limit in qualitySelection?.select(limit.map(Int.init)) }
-        host.sleep = { sleepMinutes = $0.map(Int.init) }
-        host.sleepEndOfEpisode = {
-            let left = max(1, (duration - position) / Double(max(surface?.tempo ?? 1, 0.1)))
-            if sleepMinutes != nil { sleepSkipCancel = true; sleepMinutes = nil }
-            sleepTimerStart(seconds: left)
-        }
         host.fill = { UserDefaults.standard.set($0, forKey: "bildfuellend") }
         host.afterPlayerAction = { pollCoreSwitch() }
+        host.sleepDeadlineMs = { surface?.coreSleepDeadlineMs }
         return host
     }
 
@@ -1465,7 +1557,7 @@ struct PlayerScreen: View {
         }
         #endif
         let seasons = seasonPicker.seasons.map { SeasonRow(id: $0.id, name: $0.name, number: $0.indexNumber.map(Int64.init)) }
-        return PlayerMenusInputs(decimalSeparator: Locale.current.decimalSeparator ?? ".",
+        return PlayerMenusInputs(language: AppCore.language,
                                  techBadge: UserDefaults.standard.bool(forKey: "technikschild"), group: group,
                                  look: model.subtitleLook.info, seasons: seasons, shownSeason: seasonPicker.selected?.id,
                                  handoff: menu.handoffBusy.map { .handing(devices: devices, busy: $0) } ?? .devices(devices: devices),
@@ -1551,7 +1643,7 @@ struct PlayerScreen: View {
                         startsInSearch: searchFirst,
                         close: { searchFirst = false; layerClose() })
         case .settings:
-            SettingLayer(surface: surface, mass: mass, sleepMinutes: $sleepMinutes,
+            SettingLayer(surface: surface, mass: mass, sleepMinutes: surface?.coreSleepMinutes.map(Int.init), sleepDeadlineMs: surface?.coreSleepDeadlineMs, onSleep: { surface?.coreSleep($0) },
                               quality: qualitySelection,
                               gemeinsam: inGroup ? gemeinsam : nil,
                               groupLeave: { close() },
@@ -1636,6 +1728,7 @@ struct PlayerScreen: View {
         .frame(height: mass.bar)
         .padding(.horizontal, mass.page)
         .padding(.bottom, mass.bottom)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { footerTop = $0 }
     }
 
     /// "gobackward.10" -> ("gobackward", "10"), when our icons replace SF's.
@@ -2367,28 +2460,13 @@ struct PlayerScreen: View {
             AppLog.writeOut("[AirPlay] zurueck aufs Geraet bei \(Int(spot)) s")
             airplayPlan = nil
             surface?.seek(toSeconds: spot)
-            surface?.resume()
+            // The core decides: the film plays on the phone only while the app is in front; a locked phone stays paused.
+            if case .play = lifecycleRouteLost(appActive: UIApplication.shared.applicationState == .active) { surface?.resume() }
             hubAdopt()
         }
     }
 
-    private func sleepTimeSet(_ minutes: Int?) {
-        sleepTask?.cancel()
-        guard let minutes else { return }
-        sleepTimerStart(seconds: Double(minutes * 60))
-    }
 
-    private func sleepTimerStart(seconds: Double) {
-        sleepTask?.cancel()
-        sleepTask = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            surface?.pause()
-            running = false
-            controlsVisible = true
-            hint = String(localized: "Schlafzeit abgelaufen.")
-        }
-    }
 
     private func controlsToggle() {
         controlsVisible.toggle()
@@ -2855,7 +2933,7 @@ private struct TimeRow: View {
         .foregroundStyle(Theme.font)
     }
 
-    /// **Remaining time, or the end time** when Settings → Playback → "Endzeit im Player"
+    /// **Remaining time, or the end time** when Settings → Playback → Endzeit im Player
     /// is on (``PlayerEndTime``, off by default). "-12:34" or "Ends at 22:41"; same
     /// place, same font, plain text.
     @AppStorage(PlayerEndTime.key) private var asEnd = PlayerEndTime.standard
@@ -2991,7 +3069,7 @@ private struct OfferingButton: View {
                     }
                     // Before: 15 Bold. Bold appears exactly once, at the page title. The step below is 15 Semibold.
                     .font(Theme.listTitle)
-                    .padding(.leading, 18)
+                    .padding(.leading, CGFloat(SwiftlyDesignTokens.Touch.spaceRowPadH))   // token space.row-pad-h
                     .padding(.trailing, hasX ? 6 : 18)
                     .frame(height: 40)
                     .contentShape(Rectangle())
@@ -3046,3 +3124,56 @@ private struct OfferingButton: View {
     }
 }
 
+
+
+// MARK: - Hold gesture
+
+private extension View {
+    /// A hold of about half a second without moving (a scrub or a swipe fails it at 12 points), then `holding`
+    /// is true until the finger leaves or the system cancels. Simultaneous: taps and double taps underneath
+    /// stay as they are.
+    func holdFast(_ holding: GestureState<Bool>) -> some View {
+        simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .updating(holding) { value, state, _ in
+                    if case .second(true, _) = value { state = true }
+                }
+        )
+    }
+}
+
+/// Starts and ends the hold from outside the screen's big body (which the compiler cannot type-check with more modifiers).
+/// The hold ends with whatever takes the picture away from the finger: the lifecycle, a layer or menu, the lock, a
+/// pause, another title, leaving the screen.
+private struct HoldWatch: ViewModifier {
+    let holding: Bool
+    let blocked: Bool
+    let itemID: String
+    let start: () -> Void
+    let end: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: holding) { _, now in if now { start() } else { end() } }
+            .onChange(of: blocked) { _, now in if now { end() } }
+            .onChange(of: itemID) { _, _ in end() }
+            .onDisappear(perform: end)
+    }
+}
+
+/// Tells the screen when the subtitles must move: the controls come or go (on the controls' spring), or the footer's measure
+/// changed (rotation, window; at once). A view of its own so the screen's long body does not grow.
+private struct SubtitleLiftWatch: View {
+    let present: Bool
+    let layer: Bool
+    let footerTop: CGFloat?
+    let lift: (Spring?) -> Void
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: present, initial: true) { _, now in lift(PlayerScreen.controlsSpring(present: now, layer: layer)) }
+            .onChange(of: footerTop) { _, _ in lift(nil) }
+    }
+}

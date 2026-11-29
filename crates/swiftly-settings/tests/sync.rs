@@ -218,3 +218,34 @@ fn collect_asks_with_the_server_suffix_only_where_it_applies() {
     assert!(seen.contains(&"vorSek".to_owned()));
     assert!(seen.contains(&"startBibliotheken|https://x.de".to_owned()));
 }
+
+/// Every synced key must be named by the hosts that keep their own list. The Apple list is checked
+/// against the core by `SettingsSyncParityTests`; the Android phone's list lives in Kotlin, so it is read
+/// as text here. `seerrServer` is carried by the core adapter.
+#[test]
+fn the_android_phone_names_every_synced_key() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../Android/phone/src/main/java/de/paulherter/swiftly");
+    let Ok(run) = std::fs::read_to_string(root.join("SettingsSyncRun.kt")) else {
+        swiftly_test_support::skip!(
+            "Android/phone sources (SettingsSyncRun.kt) are not in this checkout"
+        );
+    };
+    let apply = std::fs::read_to_string(root.join("Settings.kt")).unwrap_or_default();
+    for entry in ENTRIES.iter() {
+        if matches!(entry.name, "seerrServer") {
+            continue;
+        }
+        let quoted = format!("\"{}\"", entry.name);
+        assert!(
+            run.contains(&quoted),
+            "SettingsSyncRun.kt does not collect {}",
+            entry.name
+        );
+        assert!(
+            apply.contains(&quoted),
+            "Settings.kt does not apply {}",
+            entry.name
+        );
+    }
+}

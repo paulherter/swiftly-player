@@ -147,6 +147,12 @@ pub(crate) fn automatic_subtitles(store: &swiftly_settings::JsonFileStore) -> bo
     }
 }
 
+/// The saved buffer level (`pufferstufe`); an unknown or missing text means `normal`. The mpv engine turns it into its
+/// cache window (`cache-secs`, `demuxer-max-bytes`).
+pub(crate) fn buffer_level(store: &swiftly_settings::JsonFileStore) -> BufferLevel {
+    BufferLevel::from_raw_value(&text(store, "pufferstufe")).unwrap_or(BufferLevel::Normal)
+}
+
 /// A text setting, empty when it is missing.
 pub(crate) fn text(store: &swiftly_settings::JsonFileStore, key: &str) -> String {
     match store.get(key) {
@@ -288,9 +294,8 @@ async fn next_episode(
     item: &swiftly_model::Item,
 ) -> Option<(NextEpisode, Option<String>)> {
     let series = item.series_id.as_deref()?;
-    let here = (item.parent_index_number?, item.index_number?);
     let all = client.episodes(series, None).await.ok()?;
-    next_after(&all, here).map(|e| {
+    swiftly_model::next_episode(&all, &item.id).map(|e| {
         (
             NextEpisode {
                 id: e.id.clone(),
@@ -299,15 +304,6 @@ async fn next_episode(
             swiftly_vm::episode_code(swiftly_l10n::current_locale(), e),
         )
     })
-}
-
-/// The smallest (season, number) after `here`; season 0 only when `here` is in it.
-fn next_after(all: &[swiftly_model::Item], here: (i64, i64)) -> Option<&swiftly_model::Item> {
-    all.iter()
-        .filter_map(|e| Some(((e.parent_index_number?, e.index_number?), e)))
-        .filter(|(k, _)| *k > here && (k.0 > 0 || here.0 == 0))
-        .min_by_key(|(k, _)| *k)
-        .map(|(_, e)| e)
 }
 
 /// Fetches the plan and the extras and builds the spec. Runs on the network runtime.
@@ -451,7 +447,7 @@ async fn prepare(
             url: plan.url.clone(),
             headers: Vec::new(),
             software_decode: plan.software_decoder(),
-            buffer_level: BufferLevel::Normal,
+            buffer_level: buffer_level(&store),
             frame_rate_match: false,
             external_track_id_base: 1000,
         },
@@ -519,7 +515,7 @@ async fn prepare_plex(
             automatic_subtitles: automatic_subtitles(&store),
             device_language: crate::device_language::device_language(),
             max_bitrate: extras.max_bitrate,
-            buffer_level: BufferLevel::Normal,
+            buffer_level: buffer_level(&store),
             frame_rate_match: false,
             server_extracts_text: false,
         },
@@ -591,7 +587,7 @@ async fn prepare_plex(
             url: r.plan.url.clone(),
             headers: Vec::new(),
             software_decode: r.plan.software_decoder(),
-            buffer_level: BufferLevel::Normal,
+            buffer_level: buffer_level(&store),
             frame_rate_match: false,
             external_track_id_base: 1000,
         },
@@ -1275,32 +1271,35 @@ impl Core {
                     // One implementation for every platform: the core's `download_subtitle_files`.
                     let rows = if jellyfin {
                         match swiftly_vm::LegacyDetail::new(&net, &host, &account) {
-                            Ok(d) => {
-                                d.download_subtitle_files(&id, source.as_deref(), converted)
-                                    .await
-                            }
-                            Err(_) => return Vec::new(),
+                            Ok(d) => d
+                                .download_subtitle_files_checked(&id, source.as_deref(), converted)
+                                .await
+                                .ok_or(crate::live_downloads::LookupFailed),
+                            Err(_) => return Err(crate::live_downloads::LookupFailed),
                         }
                     } else {
                         match swiftly_vm::LegacyPlexDetail::new(&net, &host, &account) {
-                            Ok(d) => {
-                                d.download_subtitle_files(&id, source.as_deref(), converted)
-                                    .await
-                            }
-                            Err(_) => return Vec::new(),
+                            Ok(d) => d
+                                .download_subtitle_files_checked(&id, source.as_deref(), converted)
+                                .await
+                                .ok_or(crate::live_downloads::LookupFailed),
+                            Err(_) => return Err(crate::live_downloads::LookupFailed),
                         }
                     };
-                    parse_subtitle_rows(&rows)
+                    rows.map(|rows| parse_subtitle_rows(&rows))
                 })
                     as std::pin::Pin<
                         Box<
                             dyn std::future::Future<
-                                    Output = Vec<(
-                                        i64,
-                                        String,
-                                        String,
-                                        swiftly_vm::subtitle_sidecar::SubtitleMeta,
-                                    )>,
+                                    Output = Result<
+                                        Vec<(
+                                            i64,
+                                            String,
+                                            String,
+                                            swiftly_vm::subtitle_sidecar::SubtitleMeta,
+                                        )>,
+                                        crate::live_downloads::LookupFailed,
+                                    >,
                                 > + Send,
                         >,
                     >
@@ -2965,38 +2964,6 @@ mod cue_tests {
             p.copy_from_slice(&[240, 250, 255, 255]);
         }
         assert!((white_band_share(&rgba, w, h) - 0.75).abs() < 1e-6);
-    }
-}
-
-#[cfg(test)]
-mod next_tests {
-    use super::next_after;
-
-    fn ep(id: &str, season: i64, number: i64) -> swiftly_model::Item {
-        serde_json::from_value(serde_json::json!({ "Id": id, "Name": id, "Type": "Episode", "ParentIndexNumber": season, "IndexNumber": number })).expect("item")
-    }
-
-    #[test]
-    fn next_crosses_the_season_border_and_skips_specials() {
-        let all = vec![
-            ep("s0e1", 0, 1),
-            ep("s1e1", 1, 1),
-            ep("s1e2", 1, 2),
-            ep("s2e1", 2, 1),
-        ];
-        assert_eq!(
-            next_after(&all, (1, 1)).map(|e| e.id.as_str()),
-            Some("s1e2")
-        );
-        assert_eq!(
-            next_after(&all, (1, 2)).map(|e| e.id.as_str()),
-            Some("s2e1")
-        );
-        assert_eq!(next_after(&all, (2, 1)).map(|e| e.id.as_str()), None);
-        assert_eq!(
-            next_after(&all, (0, 1)).map(|e| e.id.as_str()),
-            Some("s1e1")
-        );
     }
 }
 

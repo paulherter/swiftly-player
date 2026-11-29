@@ -2,11 +2,10 @@
 //! downloads, all verifiable without a device. Who loads next, whether space is enough, what is
 //! expendable, how a list is grouped.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::future::Future;
 
-use swiftly_model::{Item, UserItemData};
+use swiftly_model::{EpisodeKey, Item, UserItemData, episode_order_ids, next_episode_id};
 use swiftly_playback::sections::Segment;
 use swiftly_rules::download_audio::AudioTrackRules;
 
@@ -65,13 +64,31 @@ pub enum FootSpace {
     Few(i64),
 }
 
-/// `a` before `b` by `(season ?? 0, episode ?? 0, id)`.
-fn by_number(a: &DownloadItem, b: &DownloadItem) -> Ordering {
-    (a.season.unwrap_or(0), a.episode.unwrap_or(0), &a.id).cmp(&(
-        b.season.unwrap_or(0),
-        b.episode.unwrap_or(0),
-        &b.id,
-    ))
+/// The key the core episode rule needs for a download.
+fn key_of(e: &DownloadItem) -> EpisodeKey {
+    EpisodeKey {
+        id: e.id.clone(),
+        season: e.season,
+        number: e.episode,
+    }
+}
+
+/// `entries` in play order by the one core rule (`swiftly_model::episode_order_ids`); ties and unnumbered ones
+/// fall back to their position in the list given (the caller's order stands in for the server position).
+fn in_play_order<'a>(entries: impl IntoIterator<Item = &'a DownloadItem>) -> Vec<&'a DownloadItem> {
+    let v: Vec<&DownloadItem> = entries.into_iter().collect();
+    let keys: Vec<EpisodeKey> = v.iter().map(|e| key_of(e)).collect();
+    let order = episode_order_ids(&keys);
+    // One item per id in the order; a repeated id takes the next unused item, so no download is dropped or counted twice.
+    let mut used = vec![false; v.len()];
+    order
+        .into_iter()
+        .filter_map(|id| {
+            let at = (0..v.len()).find(|&k| !used[k] && v[k].id == id)?;
+            used[at] = true;
+            Some(v[at])
+        })
+        .collect()
 }
 
 /// The decisions around downloads.
@@ -188,7 +205,7 @@ impl DownloadRules {
                 .flatten()
                 .map(|e| (*e).clone())
                 .collect();
-            episodes.sort_by(by_number);
+            episodes = in_play_order(&episodes).into_iter().cloned().collect();
             let title = episodes
                 .first()
                 .map(|e| e.series.clone().unwrap_or_else(|| e.title.clone()))
@@ -255,39 +272,41 @@ impl DownloadRules {
     /// by season and episode; if all are watched, the first. Running and waiting ones do not
     /// count.
     pub fn next_episode(entries: &[DownloadItem]) -> Option<&DownloadItem> {
-        let mut done: Vec<&DownloadItem> = entries
-            .iter()
-            .filter(|e| e.state == DownloadState::Done)
-            .collect();
-        done.sort_by(|a, b| by_number(a, b));
+        let done = in_play_order(entries.iter().filter(|e| e.state == DownloadState::Done));
         done.iter()
             .find(|e| !e.watched)
             .or_else(|| done.first())
             .copied()
     }
 
-    /// The next downloaded episode after `id`, for "Next episode" when no server answers. Only
-    /// finished downloads of the same account and series. Specials (season 0) come first; a gap
-    /// is skipped. Without an episode number there is none.
+    /// The next downloaded episode after `id`, for "Next episode" when no server answers: the core rule
+    /// (`swiftly_model::next_episode_id`) over the finished downloads of the same account and series. Without
+    /// an episode number there is none.
     pub fn episode_post<'a>(id: &str, entries: &'a [DownloadItem]) -> Option<&'a DownloadItem> {
         let now = entries.iter().find(|e| e.id == id)?;
         if now.art != Art::Episode {
             return None;
         }
         let series = now.series_identifier.as_deref()?;
-        let number = now.episode?;
-        let here = (now.season.unwrap_or(0), number);
-        entries
+        now.episode?;
+        let same: Vec<&DownloadItem> = entries
             .iter()
             .filter(|e| {
-                e.state == DownloadState::Done
-                    && e.account == now.account
-                    && e.series_identifier.as_deref() == Some(series)
-                    && e.id != id
-                    && e.episode.is_some()
-                    && (e.season.unwrap_or(0), e.episode.unwrap_or(0)) > here
+                e.id == id
+                    || (e.state == DownloadState::Done
+                        && e.account == now.account
+                        && e.series_identifier.as_deref() == Some(series)
+                        && e.episode.is_some())
             })
-            .min_by(|a, b| by_number(a, b))
+            .collect();
+        let keys: Vec<EpisodeKey> = same.iter().map(|e| key_of(e)).collect();
+        let next = next_episode_id(&keys, id)?;
+        same.into_iter().find(|e| e.id == next)
+    }
+
+    /// The finished and unfinished downloads of a list in play order (core rule), for every offline episode list.
+    pub fn episode_order(entries: &[DownloadItem]) -> Vec<&DownloadItem> {
+        in_play_order(entries)
     }
 
     /// Has this playback reached the end? From 90 % a title counts as watched.
@@ -307,21 +326,16 @@ impl DownloadRules {
             && item.episode.is_some()
     }
 
-    /// The episode after `item` in the series, from the server's list: by season and number,
-    /// specials (season 0) before everything. `None` after the last episode.
+    /// The episode after `item` in the series, from the server's list: the core rule
+    /// (`swiftly_model::next_episode_id`). `None` after the last episode.
     pub fn following_episode<'a>(item: &DownloadItem, episodes: &'a [Item]) -> Option<&'a Item> {
-        let number = item.episode?;
-        let here = (item.season.unwrap_or(0), number);
-        let key = |e: &Item| {
-            (
-                e.parent_index_number.unwrap_or(0),
-                e.index_number.unwrap_or(0),
-            )
-        };
-        episodes
-            .iter()
-            .filter(|e| e.id != item.id && e.index_number.is_some() && key(e) > here)
-            .min_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.id.cmp(&b.id)))
+        item.episode?;
+        let mut keys: Vec<EpisodeKey> = episodes.iter().map(EpisodeKey::of).collect();
+        if !keys.iter().any(|k| k.id == item.id) {
+            keys.push(key_of(item));
+        }
+        let next = next_episode_id(&keys, &item.id)?;
+        episodes.iter().find(|e| e.id == next)
     }
 
     /// The download that follows a watched one: same series and account, same quality and same

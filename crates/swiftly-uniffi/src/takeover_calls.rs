@@ -27,6 +27,7 @@ pub struct TakeoverCalls {
     host: Host,
     account: AccountRef,
     targets: Mutex<Vec<RemoteSession>>,
+    gate: Arc<Mutex<takeover::ReportGate>>,
 }
 
 impl TakeoverCalls {
@@ -34,8 +35,9 @@ impl TakeoverCalls {
         Arc::new(Self {
             transport,
             host,
-            account,
+            account: account.clone(),
             targets: Mutex::new(vec![]),
+            gate: takeover::shared_gate(&format!("{}|{}", account.user_id, account.device_id)),
         })
     }
 
@@ -47,7 +49,7 @@ impl TakeoverCalls {
     }
 
     fn text(&self, e: &ErrorKind) -> String {
-        swiftly_l10n::error_text::readable_error(&Translator::new(self.host.locale.clone()), e)
+        swiftly_l10n::error_text::page_error(&Translator::new(self.host.locale.clone()), e)
     }
 
     fn now() -> f64 {
@@ -139,7 +141,13 @@ impl TakeoverCalls {
         let Ok(all) = c.remote_sessions().await else {
             return "[]".into();
         };
-        if takeover::must_report(&all, &self.account.device_id) {
+        let missing = takeover::must_report(&all, &self.account.device_id);
+        if self
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .due(missing, Self::now())
+        {
             let _ = c.report_capabilities().await;
         }
         let now = Self::now();

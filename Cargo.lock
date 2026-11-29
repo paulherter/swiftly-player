@@ -1001,9 +1001,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -4464,6 +4464,7 @@ dependencies = [
 name = "swiftly-accounts"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "swiftly-jellyfin",
@@ -4521,13 +4522,14 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "swiftly-test-support",
  "workspace-hack",
  "zip",
 ]
 
 [[package]]
 name = "swiftly-desktop"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4568,6 +4570,7 @@ dependencies = [
  "swiftly-settings",
  "swiftly-support",
  "swiftly-sync",
+ "swiftly-test-support",
  "swiftly-text",
  "swiftly-ui",
  "swiftly-vm",
@@ -4586,6 +4589,7 @@ dependencies = [
 name = "swiftly-downloads"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "swiftly-model",
@@ -4664,6 +4668,7 @@ dependencies = [
  "swiftly-player-surface",
  "swiftly-render",
  "swiftly-rules",
+ "swiftly-test-support",
  "swiftly-text",
  "swiftly-ui",
  "url",
@@ -4681,6 +4686,7 @@ dependencies = [
  "swiftly-model",
  "swiftly-net",
  "swiftly-rules",
+ "swiftly-test-support",
  "tokio",
  "unicode-segmentation",
  "url",
@@ -4694,6 +4700,7 @@ dependencies = [
  "serde",
  "serde_json",
  "swiftly-net",
+ "swiftly-test-support",
  "unicode-segmentation",
  "workspace-hack",
 ]
@@ -4711,6 +4718,7 @@ version = "0.1.0"
 dependencies = [
  "futures-executor",
  "futures-util",
+ "proptest",
  "serde",
  "serde_json",
  "swiftly-jellyfin",
@@ -4772,9 +4780,11 @@ name = "swiftly-player-surface"
 version = "0.1.0"
 dependencies = [
  "libloading",
+ "proptest",
  "serde_json",
  "swiftly-playback",
  "swiftly-rules",
+ "swiftly-test-support",
  "workspace-hack",
 ]
 
@@ -4804,6 +4814,7 @@ dependencies = [
  "png",
  "pollster",
  "swiftly-design",
+ "swiftly-test-support",
  "wgpu",
  "workspace-hack",
 ]
@@ -4863,9 +4874,11 @@ dependencies = [
 name = "swiftly-settings"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "swiftly-atomic",
+ "swiftly-test-support",
  "workspace-hack",
 ]
 
@@ -4897,6 +4910,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftly-test-support"
+version = "0.1.0"
+dependencies = [
+ "workspace-hack",
+]
+
+[[package]]
 name = "swiftly-text"
 version = "0.1.0"
 dependencies = [
@@ -4904,6 +4924,7 @@ dependencies = [
  "swash",
  "swiftly-design",
  "swiftly-render",
+ "swiftly-test-support",
  "unicode-segmentation",
  "workspace-hack",
 ]
@@ -4916,6 +4937,7 @@ dependencies = [
  "swiftly-layout",
  "swiftly-motion",
  "swiftly-render",
+ "swiftly-test-support",
  "swiftly-text",
  "workspace-hack",
 ]
@@ -4928,6 +4950,7 @@ dependencies = [
  "async-trait",
  "futures-executor",
  "futures-util",
+ "proptest",
  "serde_json",
  "swiftly-accounts",
  "swiftly-cache",
@@ -4946,6 +4969,7 @@ dependencies = [
  "swiftly-settings",
  "swiftly-support",
  "swiftly-sync",
+ "swiftly-test-support",
  "swiftly-vm",
  "tokio",
  "uniffi",
@@ -4959,6 +4983,7 @@ dependencies = [
  "futures-executor",
  "futures-util",
  "loom",
+ "proptest",
  "serde",
  "serde_json",
  "simd-json",
@@ -4979,6 +5004,7 @@ dependencies = [
  "swiftly-settings",
  "swiftly-support",
  "swiftly-sync",
+ "swiftly-test-support",
  "tokio",
  "workspace-hack",
 ]
@@ -6829,6 +6855,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "png",
+ "swiftly-test-support",
  "uniffi",
  "workspace-hack",
 ]

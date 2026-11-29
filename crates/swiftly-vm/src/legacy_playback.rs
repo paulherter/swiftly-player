@@ -438,6 +438,20 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
 
     /// Makes `ready` the open title (`_playback = w`), tracks and subtitle files new.
     pub(crate) fn install(&self, ready: ReadyStart, display: PlayDisplay) {
+        // The sleep timer is the user's: it outlives the next episode, but "end of the episode" ends with its episode.
+        let new_title = self.locked(|s| {
+            s.ready
+                .as_ref()
+                .is_none_or(|old| old.item.id != ready.item.id)
+        });
+        if new_title {
+            self.run.with(|r| {
+                if r.sleep_end {
+                    r.sleep = None;
+                }
+                r.sleep_end = false;
+            });
+        }
         self.locked(|s| {
             s.files = ready.subtitle_files.clone();
             s.chapters = ChapterBar::usable(&ready.chapters);
@@ -465,7 +479,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             serde_json::from_str(entries).map_err(|e| ErrorKind::Decoding(e.to_string()))?;
         let list: Vec<swiftly_downloads::DownloadItem> =
             self.locked(|s| serde_json::from_str(&s.downloads).unwrap_or_default());
-        let next = swiftly_downloads::DownloadRules::episode_post(&p.id, &list)
+        let next = crate::offline_spec::offline_next(&p.id, &list)
             .map(swiftly_downloads::DownloadItem::as_item);
         let item = p.as_item();
         let plan = swiftly_playback::playback_plan::PlaybackPlan::from_slab(
@@ -1227,7 +1241,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
 }
 
 /// `URL(fileURLWithPath:).absoluteString`: the path as a `file://` address, percent-encoded as far as an address needs.
-fn file_url(path: &str) -> String {
+pub(crate) fn file_url(path: &str) -> String {
     let mut out = String::from("file://");
     for b in path.bytes() {
         match b {

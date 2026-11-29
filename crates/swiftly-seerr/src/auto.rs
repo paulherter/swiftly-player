@@ -13,6 +13,34 @@ use swiftly_net::{ErrorKind, HttpTransport};
 use crate::client::{CookieJar, SeerrClient, SeerrSessionState};
 use crate::models::SeerrAccess;
 
+/// Where the host keeps the Jellyfin account's password for the automatic Seerr sign-in: one slot per
+/// server and user (user names are not case sensitive), so another profile of the same server never gets (or deletes) this one's password.
+/// Hosts put this name on their secure store (Keychain, Keystore-backed storage, the desktop vault).
+#[must_use]
+pub fn password_slot(server: &str, user: &str) -> String {
+    format!("seerr|{server}|{}|passwort", user.trim().to_lowercase())
+}
+
+/// The secure-store slot of one account's Seerr session (address and cookie). One per server AND user: a profile never
+/// sees the session of another profile of the same server. Hosts that keep the session themselves (Keychain, Keystore)
+/// name it with this; the same name on every host.
+#[must_use]
+pub fn session_slot(server: &str, user: &str) -> String {
+    format!("seerr|{server}|{}|sitzung", user.trim().to_lowercase())
+}
+
+/// The settings key of the time that account's Seerr session last changed on this device (same scope as [`session_slot`]).
+#[must_use]
+pub fn session_time_slot(server: &str, user: &str) -> String {
+    format!("seerrSyncZeit|{server}|{}", user.trim().to_lowercase())
+}
+
+/// The slot an earlier version used (per server, one password for every profile). Hosts delete it.
+#[must_use]
+pub fn legacy_password_slot(server: &str) -> String {
+    format!("seerr|{server}|passwort")
+}
+
 /// Where the automatic sign-in stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoSignIn {
@@ -28,7 +56,9 @@ pub enum AutoSignIn {
     SigningIn,
     /// Done: the connection to store.
     SignedIn(SeerrAccess),
-    /// Seerr said no (wrong credentials, no Seerr there, login page): shown, not retried.
+    /// Seerr refused the stored password (401/403): the host forgets it and asks once by hand.
+    Refused,
+    /// Seerr said no (no Seerr there, login page, other): shown, not retried.
     Rejected(String),
     /// Seerr could not be reached; the next start tries again.
     Unreachable,
@@ -70,6 +100,7 @@ impl AutoSignIn {
                 Self::Idle
                 | Self::NoPassword
                 | Self::Rejected(_)
+                | Self::Refused
                 | Self::Unreachable
                 | Self::SignedIn(_)
                 | Self::NotConfigured,
@@ -90,6 +121,14 @@ impl AutoSignIn {
             (Self::SigningIn, AutoEvent::Failed(e)) => match e {
                 ErrorKind::Network { .. } => Self::Unreachable,
                 ErrorKind::Http { status, .. } if status >= 500 => Self::Unreachable,
+                ErrorKind::Http {
+                    status: 401 | 403, ..
+                } => Self::Refused,
+                ErrorKind::Transport(swiftly_net::TransportReason::Other(text))
+                    if text == crate::client::WRONG_CREDENTIALS =>
+                {
+                    Self::Refused
+                }
                 ErrorKind::Transport(swiftly_net::TransportReason::Other(text)) => {
                     Self::Rejected(text)
                 }

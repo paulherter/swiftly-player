@@ -15,15 +15,17 @@ import org.json.JSONObject
  * `crates/swiftly-settings/src/keys.rs`; a unit test compares both). A value that does not parse as its type reads as
  * absent, so the core falls back to its default, exactly as the old `bool(k, default)` helpers did.
  *
- * Three differences between the Android names and the core's keys are bridged here instead of renaming anything on
- * disk: `gesehenVonAn` is `gesehenVon` on Android; `gesehenVonServer` (a list) is assembled from the per-server flags
- * `gesehenVonPlugin|<server>` = `"1"`.
+ * One difference between the Android names and the core's keys is bridged here: `gesehenVonServer` (a list) is
+ * assembled from the per-server flags `gesehenVonPlugin|<server>` = `"1"`. Every other key is stored under the core's
+ * name; the old name `gesehenVon` of "Gesehen von" is moved to `gesehenVonAn` once ([migrate]).
  */
 class AndroidSettingsStore(
     private val prefs: StringPrefs,
     /** Told after every write, like `Store.onChange` (the settings sync watches the synced keys through it). */
     private val onChange: ((String) -> Unit)? = null,
 ) : SettingsStore {
+
+    init { migrate(prefs) }
 
     enum class Kind { BOOL, INT, DOUBLE, TEXT, DATA, LIST, MAP }
 
@@ -62,8 +64,8 @@ class AndroidSettingsStore(
 
     // ---- names ----------------------------------------------------------------------------------------------------
 
-    private fun disk(key: String) = if (key == "gesehenVonAn") "gesehenVon" else key
-    private fun core(key: String) = if (key == "gesehenVon") "gesehenVonAn" else key
+    private fun disk(key: String) = key
+    private fun core(key: String) = key
 
     /** The type of a key: the table, a family (`sortierung.<x>`, `filter.<x>`), or a per-server key (`<base>|<server>`). */
     private fun kindOf(key: String): Kind {
@@ -112,6 +114,16 @@ class AndroidSettingsStore(
     }
 
     companion object {
+        /** The old Android name of `gesehenVonAn`; only [migrate] knows it. */
+        private const val OLD_WATCHERS = "gesehenVon"
+
+        /** Once: a value stored under the old name moves to the core's key (a value already there wins). Idempotent. */
+        fun migrate(prefs: StringPrefs) {
+            val old = prefs.get(OLD_WATCHERS) ?: return
+            if (prefs.get("gesehenVonAn") == null) prefs.put("gesehenVonAn", old)
+            prefs.remove(OLD_WATCHERS)
+        }
+
         private const val B64 = "\u0000b64:"
         private const val PLUGIN_PREFIX = "gesehenVonPlugin|"
         private const val SERVER_LIST_KEY = "gesehenVonServer"
@@ -148,6 +160,9 @@ class AndroidSettingsStore(
         "gesehenVonAn" to Kind.BOOL,
         "gesehenVonServer" to Kind.LIST,
         "neuGetrennt" to Kind.BOOL,
+        "naechsteWiederschauen" to Kind.BOOL,
+        "naechsteMaxTage" to Kind.INT,
+        "bibliothekenAus" to Kind.LIST,
         "seerrRequestsRail" to Kind.BOOL,
         "seerrArrivalExpanded" to Kind.BOOL,
         "gattung.merkliste" to Kind.TEXT,
@@ -190,11 +205,11 @@ class AndroidSettingsStore(
         "einstellungenSyncServer" to Kind.DOUBLE,
         "letzterServer" to Kind.DATA,
         "nachmeldungen" to Kind.DATA,
+        "unsichereServer" to Kind.TEXT,
         "discordAnzeigen" to Kind.BOOL,
         "discordHinweisGezeigt" to Kind.BOOL,
         "bewertungFassung" to Kind.TEXT,
         "bewertungFertig" to Kind.INT,
-        "restzeitAlsEnde" to Kind.BOOL,
         "whatsnew.lastSeen" to Kind.TEXT,
         "look.selection" to Kind.DATA,
         "look.owned" to Kind.LIST,

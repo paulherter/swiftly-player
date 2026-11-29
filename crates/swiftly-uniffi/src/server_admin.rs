@@ -141,6 +141,7 @@ pub struct ServerAdminPage {
     pub version: String,
     pub counts: Vec<ServerNumber>,
     pub resolutions: Vec<ServerNumber>,
+    pub resolutions_loading: bool,
     pub tasks_title: String,
     pub tasks: Vec<ServerTaskRow>,
     pub streams_title: String,
@@ -376,10 +377,12 @@ mod tests {
 
     struct NoSecrets;
     impl SecretStore for NoSecrets {
-        fn get(&self, _name: String) -> Option<String> {
-            None
+        fn get(&self, _name: String) -> Result<Option<String>, crate::stores::SecretError> {
+            Ok(None)
         }
-        fn set(&self, _name: String, _value: String) {}
+        fn set(&self, _name: String, _value: String) -> Result<(), crate::stores::SecretError> {
+            Ok(())
+        }
         fn remove(&self, _name: String) {}
     }
 
@@ -465,10 +468,11 @@ mod tests {
         vm.send(ServerAdminIntent::Start);
         let mut seen = 0;
         for _ in 0..20 {
+            // The version first, then the state: a change between the two still resolves `changed(seen)` at once.
+            seen = vm.version();
             if matches!(vm.part().state, ServerAdminState::Ready { .. }) {
                 break;
             }
-            seen = vm.version();
             tokio::time::timeout(Duration::from_secs(5), vm.changed(seen))
                 .await
                 .expect("the page changes")
@@ -497,10 +501,11 @@ mod tests {
             .unwrap();
         vm.send(ServerLogsIntent::Load);
         for _ in 0..20 {
+            // The version first, then the state: a change between the two still resolves `changed(seen)` at once.
+            let seen = vm.version();
             if matches!(vm.part().state, ServerLogsState::Files { .. }) {
                 break;
             }
-            let seen = vm.version();
             tokio::time::timeout(Duration::from_secs(5), vm.changed(seen))
                 .await
                 .expect("the list changes")

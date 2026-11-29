@@ -59,22 +59,22 @@ struct TileMenu: ViewModifier {
         if !inPlayer {
             Button { play() } label: {
                 if !isSeries, item.resumeFrom != nil {
-                    Label("Fortsetzen", systemImage: "play.fill")
+                    Label("Fortsetzen", icon: "play.fill")
                 } else {
-                    Label("Abspielen", systemImage: "play.fill")
+                    Label("Abspielen", icon: "play.fill")
                 }
             }
             .keyboardShortcut(.return, modifiers: [])
             // **From the start**, for what was begun; the detail page has it in its More list.
             if !isSeries, item.resumeFrom != nil {
                 Button { controls.launch(item, since: 0) } label: {
-                    Label("Von vorn", systemImage: "backward.end.fill")
+                    Label("Von vorn", icon: "backward.end.fill")
                 }
             }
         }
         if continueWatching, let overview {
             Button(action: overview) {
-                Label("Zur Übersicht", systemImage: "info.circle")
+                Label("Zur Übersicht", icon: "info.circle")
             }
         }
         // The watchlist, as on the detail page; only when the watchlist is switched on.
@@ -82,7 +82,7 @@ struct TileMenu: ViewModifier {
             let remembered = item.userData?.isFavorite ?? false
             Button { remember(!remembered) } label: {
                 Label(remembered ? "Nicht mehr merken" : "Merken",
-                      systemImage: remembered ? "bookmark.fill" : "bookmark")
+                      icon: remembered ? "bookmark.fill" : "bookmark")
             }
             .keyboardShortcut("d", modifiers: .command)
         }
@@ -94,13 +94,13 @@ struct TileMenu: ViewModifier {
         let begun = item.resumeFrom != nil
         if isSeries || !isWatched {
             Button { watched(true) } label: {
-                Label("Als gesehen markieren", systemImage: "checkmark.circle")
+                Label("Als gesehen markieren", icon: "checkmark.circle")
             }
             .keyboardShortcut("g", modifiers: [.command, .shift])
         }
         if isSeries || isWatched || begun {
             Button { watched(false) } label: {
-                Label("Als ungesehen markieren", systemImage: "eye.slash")
+                Label("Als ungesehen markieren", icon: "eye.slash")
             }
         }
         // "Abspielen auf …": the TVs in reach, only for something that can start right away.
@@ -117,13 +117,13 @@ struct TileMenu: ViewModifier {
                         }
                     }
                 } label: {
-                    Label("Abspielen auf …", systemImage: "tv")
+                    Label("Abspielen auf …", icon: "tv")
                 }
             }
         }
         if !isSeries, !inPlayer, SharedModel.shared.mayCreate {
             Button { SharedModel.shared.createFor = item } label: {
-                Label("Gemeinsam schauen", systemImage: "person.2")
+                Label("Gemeinsam schauen", icon: "person.2")
             }
         }
         // What Seerr adds for an account that may use it (the core decides which entries): report a problem, delete
@@ -133,7 +133,7 @@ struct TileMenu: ViewModifier {
             if !seerr.isEmpty { Divider() }
             ForEach(Array(seerr.enumerated()), id: \.offset) { _, action in
                 Button(role: action.cautionary ? .destructive : nil, action: action.perform) {
-                    Label { action.label } icon: { Image(systemName: action.symbol) }
+                    Label { action.label } icon: { Image(icon: action.symbol) }
                 }
             }
         }
@@ -141,18 +141,18 @@ struct TileMenu: ViewModifier {
         if !inPlayer {
             if item.type == "Episode", let seriesID = item.seriesId {
                 Button { toSeries(seriesID) } label: {
-                    Label("Zur Serie", systemImage: "tv")
+                    Label("Zur Serie", icon: "tv")
                 }
             }
             Button { navigator.openIt(.title(item), in: section) } label: {
-                Label("Info", systemImage: "info.circle")
+                Label("Info", icon: "info.circle")
             }
             .keyboardShortcut("i", modifiers: .command)
         }
         // The page owns the row and removes through the shared model (`HomeModel.takeOutOfContinue`); no handler, no entry.
         if continueWatching, let onRemove {
             Button { onRemove(item) } label: {
-                Label("Aus Weiterschauen entfernen", systemImage: "minus.circle")
+                Label("Aus Weiterschauen entfernen", icon: "minus.circle")
             }
         }
     }

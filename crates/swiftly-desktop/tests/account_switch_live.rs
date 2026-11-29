@@ -68,7 +68,28 @@ impl Fixture {
     }
 }
 
-/// Runs frames for `secs` seconds of wall time; returns how many opaque picture quads the last frame drew.
+/// Runs frames until at least `secs` seconds passed AND the last frame drew a picture (a starved machine loads the
+/// pictures later, it does not load fewer of them): `secs` is the least time the requests get to settle, the wait for
+/// the picture is on the event itself, with a hang guard as the only wall-clock bound. Returns the picture quads drawn.
+fn run_shown(suite: &mut Suite, start: &Instant, secs: f64, what: &str) -> usize {
+    let began = Instant::now();
+    let until = start.elapsed().as_secs_f64() + secs;
+    let mut shown = 0;
+    while start.elapsed().as_secs_f64() < until || shown == 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(120),
+            "hang guard: no pictures drawn within 120 s: {what}"
+        );
+        let (list, _) = suite.frame(start.elapsed().as_secs_f64() * 1000.0);
+        let _ = &list;
+        shown = suite.pictures_placed();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    shown
+}
+
+/// Runs frames for `secs` seconds of wall time (a quiet window: nothing may be requested meanwhile); returns how many
+/// opaque picture quads the last frame drew.
 fn run(suite: &mut Suite, start: &Instant, secs: f64) -> usize {
     let until = start.elapsed().as_secs_f64() + secs;
     let mut shown = 0;
@@ -103,8 +124,7 @@ fn switching_accounts_keeps_posters_and_stops_requests() {
     }
     let xtask = common::manifest_dir().join("../../target/debug/xtask");
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return;
+        swiftly_test_support::skip!("build xtask first (cargo build -p xtask)");
     }
     let tmp = std::env::temp_dir().join(format!("swiftly-switch-logs-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
@@ -149,7 +169,7 @@ fn switching_accounts_keeps_posters_and_stops_requests() {
     let clock = Instant::now();
 
     // The active account (b) loads its pictures.
-    let shown = run(&mut suite, &clock, 4.0);
+    let shown = run_shown(&mut suite, &clock, 4.0, "b start");
     println!(
         "b start: pictures {shown}, images {}, items {}",
         b.images(),
@@ -171,7 +191,7 @@ fn switching_accounts_keeps_posters_and_stops_requests() {
         Some(key_a.clone()),
         clock.elapsed().as_secs_f64() * 1000.0,
     );
-    let shown = run(&mut suite, &clock, 6.0);
+    let shown = run_shown(&mut suite, &clock, 6.0, "a after the switch");
     let (imgs_a, items_a) = (a.images(), a.items());
     println!("a after switch: pictures {shown}, images {imgs_a}, items {items_a}");
     assert!(
@@ -194,7 +214,7 @@ fn switching_accounts_keeps_posters_and_stops_requests() {
 
     // And back to b.
     suite.begin_switch_stage("demo", Some(key_b), clock.elapsed().as_secs_f64() * 1000.0);
-    let shown = run(&mut suite, &clock, 6.0);
+    let shown = run_shown(&mut suite, &clock, 6.0, "b after switching back");
     let (imgs_b2, items_b2) = (b.images(), b.items());
     println!("b after switching back: pictures {shown}, images {imgs_b2}, items {items_b2}");
     assert!(shown > 0, "after switching back no pictures are drawn");

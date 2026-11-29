@@ -143,7 +143,9 @@ class AndroidHttpClient(
         fun failure(e: Exception, cancelled: Boolean = false): HttpFailure {
             if (cancelled || e is CancellationException) return HttpFailure.Cancelled()
             val chain = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
-            val text = chain.joinToString(" / ") { it.message ?: it.javaClass.simpleName }
+            // Class names too: the core sorts a TLS failure by words such as "Unable to parse TLS packet header" or
+            // "Connection closed by peer" (the peer is a plain-http port, u7-2d) and "CertPathValidatorException".
+            val text = chain.joinToString(" / ") { "${it.javaClass.simpleName}: ${it.message ?: ""}" }
             if (e is SSLException || chain.any { it is CertPathValidatorException || it is CertificateExpiredException }) {
                 val code = when {
                     chain.any { it is CertificateExpiredException } -> -1201
@@ -152,6 +154,10 @@ class AndroidHttpClient(
                     else -> -1200
                 }
                 // Hostname mismatch carries no code of its own: the text decides ("hostname", "subject name").
+                // A peer that speaks no TLS (SSLHandshakeException / SSLProtocolException / SSLException with
+                // "wrong version number", "Unable to parse TLS packet header", "Connection closed by peer", or an
+                // EOF during the handshake) is sorted by the core (`ErrorKind::from_tls_failure`): it becomes "no
+                // TLS listener" and leads to the InsecureServer question, never to a certificate sentence.
                 return HttpFailure.Certificate(code, text)
             }
             return when (e) {

@@ -131,8 +131,7 @@ impl Drop for Rig {
 fn rig() -> Option<Rig> {
     let xtask = common::manifest_dir().join("../../target/debug/xtask");
     if !xtask.exists() {
-        println!("skipped: build xtask first (cargo build -p xtask)");
-        return None;
+        swiftly_test_support::skip!(None; "build xtask first (cargo build -p xtask)");
     }
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -167,7 +166,11 @@ fn rig() -> Option<Rig> {
 /// Something plays on the Linux desktop: the other device is offered it, and the offering ends with the playback.
 #[test]
 fn a_playing_desktop_is_offered_to_the_other_device_until_it_stops() {
-    let Some(r) = rig() else { return };
+    let Some(r) = rig() else {
+        swiftly_test_support::skip!(
+            "rig() returned nothing: the machine lacks what this test needs"
+        );
+    };
     // Nothing plays: nothing is offered.
     r.mac.hub.poll_now();
     std::thread::sleep(Duration::from_millis(1500));
@@ -194,7 +197,11 @@ fn a_playing_desktop_is_offered_to_the_other_device_until_it_stops() {
 /// closed, the old offering must not come back.
 #[test]
 fn an_offering_that_ended_during_the_own_player_does_not_come_back() {
-    let Some(r) = rig() else { return };
+    let Some(r) = rig() else {
+        swiftly_test_support::skip!(
+            "rig() returned nothing: the machine lacks what this test needs"
+        );
+    };
     r.mac.start_playing("m1", 10.0);
     wait_for("Linux is offered the Mac", 15, || {
         r.linux.ask();

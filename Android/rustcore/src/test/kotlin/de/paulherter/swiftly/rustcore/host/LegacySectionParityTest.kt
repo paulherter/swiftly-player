@@ -8,7 +8,6 @@ import de.paulherter.swiftly.rustcore.legacyCollectionCountText
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import javax.crypto.spec.SecretKeySpec
@@ -18,6 +17,8 @@ import javax.crypto.spec.SecretKeySpec
  * as the group of the Swift golden tool that starts on a fresh `Kern`, because both keep state between calls.
  */
 class LegacySectionParityTest {
+    @get:org.junit.Rule val fresh = FreshFixture()
+
     private val url = System.getenv("SWIFTLY_FIXTURE_URL")
     private val golden = System.getenv("SWIFTLY_GOLDEN_DIR")
 
@@ -38,7 +39,9 @@ class LegacySectionParityTest {
             File("/tmp/andscr-new-$name.json").writeText(new)
             val old = File(golden!!, "$name.json").readText()
             // plain text answers (an id, a text) are compared as text
-            val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) JsonParity.diff(old, new)
+            // f91961e490: only the name order has an A-Z strip (these cases sort by year, rating or latest)
+            val noStrip = name in setOf("collection-page-year", "section-page-all-rating", "section-page-library-latest", "section-page-shows-year")
+            val diff = if (old.trimStart().startsWith("{") || old.trimStart().startsWith("[")) (if (noStrip) JsonParity.diffWith(old, new, JsonParity.Changes.noLetterStrip) else JsonParity.diff(old, new))
                        else if (old == new) null else "text old $old new $new"
             if (diff != null) failures += "$name: $diff"
         }
@@ -57,7 +60,10 @@ class LegacySectionParityTest {
         same("playlists-movies", l.playlists("movies"))
         same("playlists-tvshows", l.playlists("tvshows"))
         same("playlist-page-movies", l.playlistPage("pl1", "movies"))
-        same("playlist-page-all", l.playlistPage("pl1", ""))
+        val all = l.playlistPage("pl1", "")
+        File("/tmp/andscr-new-playlist-page-all.json").writeText(all)
+        JsonParity.diffEpisodeTilesShowTheSeriesPoster(File(golden!!, "playlist-page-all.json").readText(), all, "s1")
+            ?.let { assertEquals("playlist-page-all", "", it) }
         same("playlist-start", l.playlistStart("pl1", "movies"))
         same("collection-page-name", l.collectionPage("c1", "movies", "name", "alle", 0, 50))
         same("collection-page-name-next", l.collectionPage("c1", "movies", "name", "alle", 1, 50))

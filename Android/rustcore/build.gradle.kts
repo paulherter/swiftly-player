@@ -39,19 +39,23 @@ android {
         unitTests.all {
             val flavor = if (it.name.contains("Play")) "play" else "direct"
             it.systemProperty("jna.library.path", rustOut.dir("$flavor/host").asFile.absolutePath)
+            // No expectation depends on the machine: the test JVM is English (US) and UTC, a test that wants another language asks the core.
+            it.systemProperty("user.language", "en"); it.systemProperty("user.country", "US"); it.systemProperty("user.timezone", "UTC")
         }
     }
 }
 
 dependencies {
-    // JNA 5.17.0 is the first release whose libjnidispatch.so is aligned to 16 KB pages (jna#1647/#1654).
-    api("net.java.dev.jna:jna:5.17.0@aar")
+    // JNA 5.17.0 is the first release whose libjnidispatch.so is aligned to 16 KB pages (jna#1647/#1654). Never below 5.18.1:
+    // 5.17.0 sorts its cached field list in place without a lock (jna#1686), which killed the app at launch; 5.19.0 has an old-Android
+    // regression (jna#1730). Werkzeuge/jna-version-guard.py enforces this.
+    api("net.java.dev.jna:jna:5.19.1@aar")
     implementation("androidx.annotation:annotation:1.9.1")
     implementation(libs.kotlinx.coroutines.android)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    testImplementation("net.java.dev.jna:jna:5.17.0")
+    testImplementation("net.java.dev.jna:jna:5.19.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }

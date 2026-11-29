@@ -183,6 +183,7 @@ pub fn home_vm(scenario: Scenario) -> HomeVm<crate::net::AppTransport> {
         )
         .unwrap_or_else(|e| panic!("home vm: {e:?}"));
         vm.set_start_libraries(live_libraries(&w));
+        vm.set_libraries_off(live_libraries_off(&w));
         vm.set_hidden_rails(live_hidden(&w));
         vm.set_row_order(live_order(&w));
         return vm;
@@ -262,13 +263,14 @@ pub fn wait_settled(vm: &HomeVm<crate::net::AppTransport>) {
 pub fn live_fingerprint(w: &crate::live::Wiring) -> String {
     let p = live_prefs(w);
     format!(
-        "{}|{}|{:?}|{:?}|{:?}|{:?}",
+        "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
         p.disconnected,
         p.genre_chips,
         p.start_genres,
         live_hidden(w),
         live_order(w),
-        live_libraries(w)
+        live_libraries(w),
+        live_libraries_off(w)
     )
 }
 
@@ -286,6 +288,14 @@ fn live_prefs(w: &crate::live::Wiring) -> HomePrefs {
         disconnected: !matches!(store.get("neuGetrennt"), Some(Value::Bool(false))),
         genre_chips: chips,
         start_genres: genres,
+        next_up_skip_rewatched: !matches!(
+            store.get("naechsteWiederschauen"),
+            Some(Value::Bool(true))
+        ),
+        next_up_max_days: match store.get("naechsteMaxTage") {
+            Some(Value::Int(d)) => Some(d),
+            _ => None,
+        },
     }
 }
 
@@ -331,6 +341,21 @@ fn live_order(w: &crate::live::Wiring) -> Vec<String> {
     }
 }
 
+/// The libraries switched off for this server and profile (`bibliothekenAus`, synced from the other devices). The core's
+/// `LibraryScope` turns the list into the Start rails and the search it leaves out.
+pub(crate) fn live_libraries_off(w: &crate::live::Wiring) -> Vec<String> {
+    let server = w.core.active_entry().map_or_else(
+        || w.account.base_url.clone(),
+        |e| e.server_part().to_owned(),
+    );
+    swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(std::sync::Arc::<
+        swiftly_settings::JsonFileStore,
+    >::clone(
+        &w.core.settings
+    )))
+    .get_for_server_only(&swiftly_settings::keys::BIBLIOTHEKEN_AUS, &server)
+}
+
 /// The chosen libraries and collections of this server (`startBibliotheken` is stored per server as `<key>|<server>`).
 fn live_libraries(w: &crate::live::Wiring) -> Vec<swiftly_library::start_libraries::StartLibrary> {
     use swiftly_settings::{KeyValueStore, Value, key::server_key};
@@ -359,6 +384,7 @@ mod chips_tests {
             disconnected: true,
             genre_chips: chips,
             start_genres: genres.iter().map(|g| (*g).to_owned()).collect(),
+            ..HomePrefs::default()
         }
     }
 
