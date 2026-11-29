@@ -58,7 +58,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024) and Seerr sign-
 | SP-057 | 1 | Reliability | When a server refuses your sign-in, the page says so and offers Sign in again, with the address and user name already filled in. (1.1.1) | done |
 | SP-058 | 1 | Reliability | Downloads wait out a bad connection or a server that is down and carry on afterwards. (1.1.1) | done |
 | SP-061 | 1 | Playback | Autoplay asks "Still watching?" and pauses after three episodes in a row with no input, on every platform. (1.1.1) | done |
-| SP-073 | 2 | Playback | Live TV: watch the TV channels of your server and browse the program guide. | planned |
+| SP-073 | 2 | Playback | Live TV: watch the TV channels of your server and browse the program guide. | in progress |
 | SP-075 | 2 | Playback | Very long episode and version titles, for example in the version picker after pressing and holding Play, are shortened so the list stays readable, and the full title is still one tap away. | planned |
 | SP-014 | 2 | Home | Next Up shows one entry per series. | in progress |
 | SP-015 | 2 | Library | Libraries can be switched off in the Appearance settings, so they no longer show up in the app. | in progress |
