@@ -2,7 +2,7 @@
 
 Swiftly Player is a free, native Jellyfin client for iPhone, iPad, Mac, Apple TV, Android, Android TV, Windows and Linux.
 This page lists everything that is planned or still to do, small things included, in one table sorted by priority.
-Finished items name the release that brought them. Nothing else has a date or a version: things ship when they work.
+Finished items name the release that brought them. Nothing has a date: things ship when they work.
 
 Last reviewed: 2026-11-29
 
@@ -29,6 +29,12 @@ Status is one of `planned`, `in progress` or `done`. The app collects no data; p
 - To build something yourself, open an issue first so nobody works twice on the same thing, then follow
   [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Next update
+
+Planned for the next update: Live TV (SP-073), long titles in episode and version lists (SP-075), settings that
+sync between devices (SP-074), simpler settings (SP-077, SP-024) and Seerr sign-in with your Jellyfin or Plex account
+(SP-029, SP-076).
+
 ## The list
 
 | ID | Priority | Area | Item | Status |
@@ -52,6 +58,8 @@ Status is one of `planned`, `in progress` or `done`. The app collects no data; p
 | SP-057 | 1 | Reliability | When a server refuses your sign-in, the page says so and offers Sign in again, with the address and user name already filled in. (1.1.1) | done |
 | SP-058 | 1 | Reliability | Downloads wait out a bad connection or a server that is down and carry on afterwards. (1.1.1) | done |
 | SP-061 | 1 | Playback | Autoplay asks "Still watching?" and pauses after three episodes in a row with no input, on every platform. (1.1.1) | done |
+| SP-073 | 2 | Playback | Live TV: watch the TV channels of your server and browse the program guide. | planned |
+| SP-075 | 2 | Playback | Very long episode and version titles, for example in the version picker after pressing and holding Play, are shortened so the list stays readable, and the full title is still one tap away. | planned |
 | SP-014 | 2 | Home | Next Up shows one entry per series. | in progress |
 | SP-015 | 2 | Library | Libraries can be switched off in the Appearance settings, so they no longer show up in the app. | in progress |
 | SP-021 | 2 | Apple TV | Page transitions on Apple TV are smooth, for example from Home to a series page. | in progress |
@@ -68,6 +76,8 @@ Status is one of `planned`, `in progress` or `done`. The app collects no data; p
 | SP-020 | 2 | Admin | The server administration screen opens at once and loads the slow library details afterwards. (1.1.1) | done |
 | SP-023 | 2 | Library | Filter by year and language, hide empty series and delete from the server are available. (1.1.1) | done |
 | SP-056 | 2 | Library | Save on a Plex title adds it to your Plex Watchlist, and the Watchlist keeps its sorting and filters. (1.1.1) | done |
+| SP-074 | 3 | Settings | A setting changed on one device is the same on all your other devices, with Jellyfin, Emby and Plex. | planned |
+| SP-077 | 3 | Settings | The settings are simpler and easier to scan, Home customization included. | planned |
 | SP-024 | 3 | Settings | The Home settings are cleaner and easier to find. | in progress |
 | SP-025 | 3 | Languages | The audio and subtitle language you picked for a series is remembered across devices, with one rule shared by every platform. | planned |
 | SP-026 | 3 | Languages | Times, durations and ratings follow the chosen app language on every platform. | planned |
@@ -75,6 +85,7 @@ Status is one of `planned`, `in progress` or `done`. The app collects no data; p
 | SP-028 | 3 | Settings | The player options (settings, episode list, subtitles and audio) are simpler. | planned |
 | SP-062 | 3 | Languages | The Russian remaining-time text reads correctly. (1.1.1) | done |
 | SP-029 | 4 | Seerr | Seerr signs in with your Jellyfin account without asking again. | in progress |
+| SP-076 | 4 | Seerr | Seerr signs in with your Plex account, so no separate Seerr login is needed. | planned |
 | SP-030 | 4 | Seerr | The season picker sheet has even spacing and clean rounded corners at the bottom, also on phones. | planned |
 | SP-031 | 5 | Windows | Fullscreen on Windows covers the whole screen, without taskbar or border. The fix is in 1.1.1 and waits for a check on a real Windows machine. | in progress |
 | SP-033 | 5 | Linux | Search and request pages scroll smoothly on Linux. | planned |
