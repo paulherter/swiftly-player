@@ -84,6 +84,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024), a new welcome 
 | SP-078 | 3 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. | in progress |
 | SP-082 | 3 | Settings | Jellyfin and Emby profiles can be protected with a four-digit PIN on this device, like a Plex profile PIN. | planned |
 | SP-083 | 3 | Settings | The Home layout and the subtitle look can each be reset to their defaults, after a confirmation. | in progress |
+| SP-084 | 3 | Settings | Live TV can be switched off in the settings; the tab then disappears. | in progress |
 | SP-024 | 3 | Settings | The Home settings are cleaner and easier to find. | in progress |
 | SP-025 | 3 | Languages | The audio and subtitle language you picked for a series is remembered across devices, with one rule shared by every platform. | planned |
 | SP-026 | 3 | Languages | Times, durations and ratings follow the chosen app language on every platform. | planned |
