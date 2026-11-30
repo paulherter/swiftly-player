@@ -79,7 +79,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024), a new welcome 
 | SP-023 | 2 | Library | Filter by year and language, hide empty series and delete from the server are available. (1.1.1) | done |
 | SP-056 | 2 | Library | Save on a Plex title adds it to your Plex Watchlist, and the Watchlist keeps its sorting and filters. (1.1.1) | done |
 | SP-074 | 3 | Settings | A setting changed on one device is the same on all your other devices, with Jellyfin, Emby and Plex. | planned |
-| SP-077 | 3 | Settings | The settings are simpler and easier to scan, Home customization included. | planned |
+| SP-077 | 3 | Settings | The settings are simpler and easier to scan, Home customization included. | in progress |
 | SP-078 | 3 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. | planned |
 | SP-082 | 3 | Settings | Jellyfin and Emby profiles can be protected with a four-digit PIN on this device, like a Plex profile PIN. | planned |
 | SP-024 | 3 | Settings | The Home settings are cleaner and easier to find. | in progress |
