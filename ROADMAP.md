@@ -58,6 +58,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024), a new welcome 
 | SP-057 | 1 | Reliability | When a server refuses your sign-in, the page says so and offers Sign in again, with the address and user name already filled in. (1.1.1) | done |
 | SP-058 | 1 | Reliability | Downloads wait out a bad connection or a server that is down and carry on afterwards. (1.1.1) | done |
 | SP-079 | 1 | Reliability | Showing the password no longer brings up a save-password prompt that blocks sign-in. | done |
+| SP-080 | 1 | Reliability | Password managers can fill in the sign-in fields on Android. | done |
 | SP-081 | 1 | Reliability | Entering a Plex profile PIN no longer offers to save it as a password. | done |
 | SP-061 | 1 | Playback | Autoplay asks "Still watching?" and pauses after three episodes in a row with no input, on every platform. (1.1.1) | done |
 | SP-073 | 2 | Playback | Live TV: watch the TV channels of your server and browse the program guide. | in progress |
@@ -80,7 +81,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024), a new welcome 
 | SP-056 | 2 | Library | Save on a Plex title adds it to your Plex Watchlist, and the Watchlist keeps its sorting and filters. (1.1.1) | done |
 | SP-074 | 3 | Settings | A setting changed on one device is the same on all your other devices, with Jellyfin, Emby and Plex. | planned |
 | SP-077 | 3 | Settings | The settings are simpler and easier to scan, Home customization included. | in progress |
-| SP-078 | 3 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. | planned |
+| SP-078 | 3 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. | in progress |
 | SP-082 | 3 | Settings | Jellyfin and Emby profiles can be protected with a four-digit PIN on this device, like a Plex profile PIN. | planned |
 | SP-024 | 3 | Settings | The Home settings are cleaner and easier to find. | in progress |
 | SP-025 | 3 | Languages | The audio and subtitle language you picked for a series is remembered across devices, with one rule shared by every platform. | planned |
