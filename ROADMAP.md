@@ -91,7 +91,7 @@ sync between devices (SP-074), simpler settings (SP-077, SP-024), a new welcome 
 | SP-028 | 3 | Settings | The player options (settings, episode list, subtitles and audio) are simpler. | planned |
 | SP-062 | 3 | Languages | The Russian remaining-time text reads correctly. (1.1.1) | done |
 | SP-029 | 4 | Seerr | Seerr signs in with your Jellyfin account without asking again. | in progress |
-| SP-076 | 4 | Seerr | Seerr signs in with your Plex account, so no separate Seerr login is needed. | planned |
+| SP-076 | 4 | Seerr | Seerr signs in with your Plex account, so no separate Seerr login is needed. | in progress |
 | SP-030 | 4 | Seerr | The season picker sheet has even spacing and clean rounded corners at the bottom, also on phones. | planned |
 | SP-031 | 5 | Windows | Fullscreen on Windows covers the whole screen, without taskbar or border. The fix is in 1.1.1 and waits for a check on a real Windows machine. | in progress |
 | SP-033 | 5 | Linux | Search and request pages scroll smoothly on Linux. | planned |
