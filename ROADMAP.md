@@ -53,6 +53,7 @@ Status is one of `planned`, `in progress` or `done`. The app collects no data; p
 | SP-058 | 1 | Reliability | Downloads wait out a bad connection or a server that is down and carry on afterwards. (1.1.1) | done |
 | SP-061 | 1 | Playback | Autoplay asks "Still watching?" and pauses after three episodes in a row with no input, on every platform. (1.1.1) | done |
 | SP-079 | 1 | Reliability | Showing the password no longer brings up a save-password prompt that blocks sign-in. | done |
+| SP-081 | 1 | Reliability | Entering a Plex profile PIN no longer offers to save it as a password. | done |
 | SP-014 | 2 | Home | Next Up shows one entry per series. | in progress |
 | SP-015 | 2 | Library | Libraries can be switched off in the Appearance settings, so they no longer show up in the app. | in progress |
 | SP-021 | 2 | Apple TV | Page transitions on Apple TV are smooth, for example from Home to a series page. | in progress |
