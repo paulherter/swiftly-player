@@ -284,7 +284,7 @@ struct ProfileView: View {
                                     Text(b.name)
                                 }
                             }
-                            .buttonStyle(SectionStyle(an: section == b, rests: false))
+                            .buttonStyle(SectionStyle(an: section == b))
                             .focused($left, equals: b)
                         }
                     }
@@ -822,21 +822,17 @@ private struct TVGroup<Content: View>: View {
 /// An area in the left column. Selected is accent, focused is the calm surface:
 /// The same rule as everywhere.
 struct SectionStyle: ButtonStyle {
+    /// Selected. While focus is in the rows the whole column rests dimmed (`ProfileView`),
+    /// and the choice keeps its accent inside it.
     let an: Bool
-    /// **Selected but handed off.** Whoever presses OK works on the right; the area
-    /// on the left is then no longer what you are doing, only a note of where you
-    /// came from. If it kept the accent, both columns would stand equally loud and it
-    /// would look as if something on the left were still open.
-    var rests = false
 
     func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, an: an, rests: rests)
+        ContentBody(configuration: configuration, an: an)
     }
 
     private struct ContentBody: View {
         let configuration: ButtonStyleConfiguration
         let an: Bool
-        let rests: Bool
         @Environment(\.isFocused) private var focus
 
         var body: some View {
@@ -867,17 +863,14 @@ struct SectionStyle: ButtonStyle {
         /// surface, and both together the stronger tint.
         private var fontColor: Color {
             if focus { return Theme.reason }
-            guard an else { return Theme.font }
-            return rests ? Theme.fontQuiet : Theme.accent
+            return an ? Theme.accent : Theme.font
         }
 
         private var reason: Color {
             switch (an, focus) {
             // **Focus is white**, as on every other control; the accent tint is the choice.
             case (_, true):      .white
-            // Handed off: the calm surface instead of the tint. The row stays recognizable
-            // as a place but stops pushing forward.
-            case (true, false):  rests ? Theme.area : Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
+            case (true, false):  Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
             case (false, false): .clear
             }
         }
