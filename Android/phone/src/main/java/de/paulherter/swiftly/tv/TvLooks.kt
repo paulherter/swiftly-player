@@ -281,7 +281,7 @@ private fun TvLooksPage(app: SwiftlyApplication) {
                             looks.accents.forEach { a ->
                                 val on = a.id == accent
                                 FocusArea(Modifier.semantics { role = Role.RadioButton; selected = on; contentDescription = a.id },
-                                          magnifier = TvTheme.focusMagnifier,
+                                          magnifier = TvTheme.focusMagnifierTile,
                                           perform = { if (wearable) looks.change { if (a.id == look.accent.id) it.remove("accent") else it.put("accent", a.id) } }) { _ ->
                                     Box(Modifier.size(28.dp).border(1.5.dp, if (on) Theme.font else Color.Transparent, CircleShape)
                                             .padding(3.dp).clip(CircleShape).background(a.main))
@@ -355,7 +355,7 @@ private fun TvLookChoice(app: SwiftlyApplication, look: Looks.LookInfo, chosen: 
     FocusArea(modifier.width(82.dp).semantics(mergeDescendants = true) {
         role = Role.Button; this.selected = chosen
         contentDescription = look.name + if (locked) ", " + translated("Nur für Unterstützer") else ""
-    }, magnifier = TvTheme.focusMagnifier, perform = pick) { _ ->
+    }, magnifier = TvTheme.focusMagnifierTile, perform = pick) { _ ->
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
                 if (chosen) Box(Modifier.matchParentSize().border(2.dp, Theme.font, smoothRoundedShape((68 * 0.225f + 4).dp)))
@@ -551,7 +551,7 @@ private fun TvPlanTile(badge: String, loud: Boolean, title: String, price: Strin
                        modifier: Modifier, choose: () -> Unit) {
     val shape = smoothRoundedShape(TvTheme.cornerTile)
     FocusArea(modifier.semantics(mergeDescendants = true) { role = Role.Button; selected = chosen },
-              magnifier = TvTheme.focusMagnifier, perform = choose) { _ ->
+              magnifier = TvTheme.focusMagnifierTile, perform = choose) { _ ->
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().clip(shape).background(Theme.area)
                     .then(if (chosen) Modifier.border(2.dp, Theme.accent, shape) else Modifier).padding(14.dp).heightIn(min = 56.dp),
@@ -581,7 +581,7 @@ private fun TvPlanTile(badge: String, loud: Boolean, title: String, price: Strin
 @Composable
 private fun TvTipCapsule(text: String, chosen: Boolean, released: Boolean, modifier: Modifier, choose: () -> Unit) {
     FocusArea(modifier.semantics(mergeDescendants = true) { role = Role.Button; selected = chosen },
-              magnifier = TvTheme.focusMagnifier, perform = { if (released) choose() }) { _ ->
+              magnifier = TvTheme.focusMagnifierTile, perform = { if (released) choose() }) { _ ->
         Box(Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(CircleShape).background(Theme.area)
                 .then(if (chosen) Modifier.border(2.dp, Theme.accent, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
