@@ -147,6 +147,7 @@
     "sectionSelectedFocused": 0.26,
     "pickerDimIdle": 0.35,
     "pickerDimWaiting": 0.6,
+    "settingsColumnResting": 0.5,
     "toggleTrackOff": 0.16,
     "toggleTrackOffDisabled": 0.08,
     "toggleTrackOnDisabled": 0.35,
