@@ -46,8 +46,8 @@ object TvImageTick {
         return rate
     }
 
-    /** Whether more measuring is pending; then the tick must leave VLC alone (same warning as
-         * `FrameTick.stillPostMeasure` on tvOS: the video track is rebuilt on every access). */
+    /** Whether more measuring is pending; then the tick must leave VLC alone (the video track
+         * is rebuilt on every access). */
     fun stillPostMeasure(): Boolean = measured == null && attempts < 40
 
     /**
