@@ -149,6 +149,7 @@ object TvSpec {
     const val sectionSelectedFocusedOpacity = 0.26f
     const val pickerDimIdleOpacity = 0.35f
     const val pickerDimWaitingOpacity = 0.6f
+    const val settingsColumnRestingOpacity = 0.5f
     const val toggleTrackOffOpacity = 0.16f
     const val toggleTrackOffDisabledOpacity = 0.08f
     const val toggleTrackOnDisabledOpacity = 0.35f

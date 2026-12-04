@@ -129,7 +129,8 @@ private fun RowSymbol(glyph: Glyph?, focus: Boolean) {
 
 /**
  * Mirrors `ProfileView` on tvOS: **two columns like Apple's own settings**: the sections on the left,
- * their rows on the right, dimmed until one moves over. Look first, then jump; and since there is
+ * their rows on the right. Look first, then jump (Right or OK lands on the top row); the column without
+ * focus rests at half brightness, either one. And since there is
  * width, every jump that goes away is a saving. Reordering uses arrows, as a remote has nothing to
  * grab. No offline group, no landscape, no Quick Connect authorization: none of that makes sense
  * on a TV.
@@ -144,8 +145,13 @@ private fun RowSymbol(glyph: Glyph?, focus: Boolean) {
 fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val e = app.settings
     var compartment by rememberSaveable { mutableStateOf(Compartment.Playback) }
-    var leftFocus by remember { mutableStateOf(true) }
-    var rightHasFocus by remember { mutableStateOf(false) }
+    // Focus is somewhere in the right column. Read from the focus system, not kept by hand, so every way in (Right, OK)
+    // and out (Left, Back) agrees with it (tvOS: `@FocusState inside` on the column).
+    var inside by remember { mutableStateOf(false) }
+    val leftAlpha by animateFloatAsState(if (inside) TvSpec.settingsColumnRestingOpacity else 1f,
+                                         tvTween(TvSpec.valueDimMs, TvSpec.easeInOutCurve), label = "leftAlpha")
+    val rightAlpha by animateFloatAsState(if (inside) 1f else TvSpec.settingsColumnRestingOpacity,
+                                          tvTween(TvSpec.valueDimMs, TvSpec.easeInOutCurve), label = "rightAlpha")
     val left = firstFocus()
     val right = remember { FocusRequester() }
     val lookRow = remember { FocusRequester() }
@@ -154,7 +160,6 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
         lookPageOpened = false
         // After the page and the first focus have settled (`firstFocus` waits twice the deadline).
         kotlinx.coroutines.delay(3 * TvTheme.focusDeadline)
-        leftFocus = false
         runCatching { lookRow.requestFocus() }
     }
     // The value row that is open (its title is the key), at most one; closed when the section changes (tvOS: `opened`).
@@ -181,7 +186,7 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }
     val run = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
-    BackHandler(enabled = !leftFocus) { runCatching { left.requestFocus() } }
+    BackHandler(enabled = inside) { runCatching { left.requestFocus() } }
 
     var frameRateAdapt by remember { mutableStateOf(app.store.rememberValue("bildrateAnpassen") != "0") }
     val bitrates = remember { selectionRead(KernRules.bitrateLevels()) }
@@ -242,7 +247,7 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
             // **Scrollable**, like the right column: the account card and seven sections are taller than a
             // 1080 frame. Without scrolling, "Swiftly" got height 0 and focus landed on an invisible row below
             // the screen edge.
-            Column(Modifier.width(TvSpec.sectionColumnWidth).focusProperties { enter = { left } }
+            Column(Modifier.width(TvSpec.sectionColumnWidth).alpha(leftAlpha).focusProperties { enter = { left } }
                     .verticalScroll(rememberScrollState()).padding(vertical = TvTheme.edgeTop).focusGroup()) {
                 AccountBlock(app, serverRow, cards,
                            record = { open(Destination("weiteresKonto", translated("Konto hinzufügen"), "WeiteresKonto")) },
@@ -254,20 +259,10 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                 SettingsHeading(translated("Bereiche"), Modifier.padding(bottom = SettingsLook.leftHeadingBottom))
                 Column(verticalArrangement = Arrangement.spacedBy(SettingsLook.sectionGap)) {
                 Compartment.entries.filter { it != Compartment.Integration || app.can("seerr") }.forEach { a ->
-                    SectionRow(translated(a.title), a.glyph, selected = a == compartment, rests = !leftFocus,
+                    SectionRow(translated(a.title), a.glyph, selected = a == compartment,
                                  modifier = if (a == compartment) Modifier.focusRequester(left) else Modifier,
-                                 focusChanged = { if (it) { compartment = a; leftFocus = true } },
-                                 perform = {
-                                     // **One frame later**, as tvOS does (`toInGo`): the column only takes focus once it is
-                                     // no longer the dimmed, closed one.
-                                     leftFocus = false
-                                     run.launch {
-                                         withFrameNanos { }
-                                         runCatching { right.requestFocus() }
-                                         kotlinx.coroutines.delay(150)
-                                         if (!rightHasFocus) leftFocus = true
-                                     }
-                                 })
+                                 focusChanged = { if (it) compartment = a },
+                                 perform = { runCatching { right.requestFocus() } })
                 }
                 }
                 // **One entry for requests, reports and the server** (core `profileEntry`): its own row, not an area; OK opens the page.
@@ -278,15 +273,14 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     Spacer(Modifier.height(SettingsLook.sectionGap))
                     SectionRow(if (ManagementEntry.mark(entry) > 0) "${entry.title} ${ManagementEntry.mark(entry)}" else entry.title,
                                if (entry.kind == de.paulherter.swiftly.rustcore.ProfileEntryKind.ADMIN) Glyph.Gauge else Glyph.ArrowDown,
-                               selected = false, rests = false) { open(ManagementEntry.destination) }
+                               selected = false) { open(ManagementEntry.destination) }
                 }
             }
-            // Not active yet means switched off, so that no step to the right leads in, only OK does (tvOS: `.disabled(!inside)`).
-            // The design shows the right column at full brightness: the area list on the left already says which one it is,
-            // so the column is no longer dimmed.
-            Column(Modifier.weight(1f)
-                    .focusProperties { enter = { if (leftFocus) FocusRequester.Cancel else FocusRequester.Default } }
-                    .onFocusChanged { rightHasFocus = it.hasFocus; if (it.hasFocus) leftFocus = false }
+            // **Right goes in, like OK** (tvOS: default focus on the top row): a step in lands on the top row, whichever row
+            // stands level with the section you left.
+            Column(Modifier.weight(1f).alpha(rightAlpha)
+                    .focusProperties { enter = { right } }
+                    .onFocusChanged { inside = it.hasFocus }
                     .onGloballyPositioned { viewportTop = it.positionInRoot().y }
                     .verticalScroll(rightScroll).padding(vertical = TvTheme.edgeTop).focusGroup()) {
                 val first = Modifier.focusRequester(right)
@@ -549,16 +543,15 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
 
 /** A section in the left column. Mirrors `SectionStyle` (tvOS 1.1): symbol and name, 30 pt / 600 always (the weight
  *  stays, so the row does not shift). **Focus is white** with dark type, as on every other control; the accent tint
- *  and accent type are the choice. `rests`: selected but handed off to the right column, so grey type on the calm
- *  surface instead of accent. */
+ *  and accent type are the choice; while focus is in the right column the whole column rests dimmed, the choice
+ *  keeps its accent. */
 @Composable
-private fun SectionRow(title: String, glyph: Glyph, selected: Boolean, rests: Boolean, modifier: Modifier = Modifier,
+private fun SectionRow(title: String, glyph: Glyph, selected: Boolean, modifier: Modifier = Modifier,
                           focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
     FocusArea(modifier.fillMaxWidth().semantics { this.selected = selected }, magnifier = TvTheme.focusMagnifierWide,
               lift = true, liftCorner = TvTheme.corner, focusChanged = focusChanged, perform = perform) { focus ->
         val target = when {
             focus             -> Color.White
-            selected && rests -> Theme.area
             selected          -> Theme.accent.copy(alpha = TvSpec.sectionSelectedOpacity)
             else              -> Color.White.copy(alpha = 0f)
         }
@@ -566,7 +559,6 @@ private fun SectionRow(title: String, glyph: Glyph, selected: Boolean, rests: Bo
         val ink = when {
             focus -> Theme.reason
             !selected -> Theme.font
-            rests -> Theme.fontQuiet
             else -> Theme.accent
         }
         Row(Modifier.fillMaxWidth().height(TvTheme.rowsHeight).clip(smoothRoundedShape(TvTheme.corner))
