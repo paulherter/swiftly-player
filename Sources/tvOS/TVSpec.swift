@@ -40,6 +40,7 @@ enum TVSpec {
     static let toggleKnob: CGFloat = 40
     static let toggleInset: CGFloat = 5
     static let hairline: CGFloat = 2
+    static let focusRim: CGFloat = 2
     static let formWidth: CGFloat = 760
     static let messageWidth: CGFloat = 900
     static let noticeSymbol: CGFloat = 88
@@ -137,10 +138,13 @@ enum TVSpec {
     static let focusMagnifierSmall: CGFloat = 1.1
     static let focusMagnifier: CGFloat = 1.06
     static let focusMagnifierWide: CGFloat = 1.03
+    static let focusMagnifierTile: CGFloat = 1.1
     static let pressScale: CGFloat = 0.97
     static let valueDimmedAlpha: CGFloat = 0.5
 
     static let focusAreaOpacity: Double = 0.12
+    static let focusRimTopOpacity: Double = 0.55
+    static let focusRimBottomOpacity: Double = 0.12
     static let hiddenFieldOpacity: Double = 0.02
     static let sectionSelectedOpacity: Double = 0.15
     static let sectionSelectedFocusedOpacity: Double = 0.26

@@ -30,6 +30,10 @@ struct SeerrTile: View {
     var width: CGFloat? = nil
     /// Poster and text fade in together, same reasoning as `PosterTile`.
     @State private var present = false
+    #if os(tvOS)
+    /// The tile's button on Apple TV (`TileStyle`): the poster shows focus with the edge of light.
+    @Environment(\.isFocused) private var focus
+    #endif
 
     /// From the search hit of the old surfaces (desktop-style routes).
     init(hit: JellyfinKit.SeerrHit, width: CGFloat? = nil) {
@@ -69,6 +73,9 @@ struct SeerrTile: View {
                     .padding(6)
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+            #if os(tvOS)
+            .focusRim(focus, shape: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+            #endif
             Text(verbatim: look.title)
                 .font(Theme.tile)
                 .foregroundStyle(Theme.fontQuiet)

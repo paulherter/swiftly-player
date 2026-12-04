@@ -409,6 +409,11 @@ extension Theme {
     ///     focusMagnifierWide      1.03    from 500       bar row 620,
     ///                                                device row 760                  +19 … +23
     ///
+    /// **Tiles are the exception: `focusMagnifierTile` 1.10.** A poster sits among neighbours of
+    /// the same size and similar colour, so +6 % did not tell it apart from three meters, least of
+    /// all after a jump to another row. It grows like a small thing and adds its edge of light
+    /// (`focusRim`).
+    ///
     /// Small things grow more, large ones less. Before it was the reverse: the
     /// profile circle at 1.12 **and** the tile at 1.08 had the big growth, the chips
     /// at 1.06 the small.
@@ -429,6 +434,15 @@ extension Theme {
     /// Rows and boards from 500 pt wide. Three percent is already twenty points
     /// there, the same visible movement as ten percent on a profile circle.
     static let focusMagnifierWide: CGFloat = TVSpec.focusMagnifierWide
+    /// Tiles (posters, landscape tiles, cast): `TileStyle`. See the ladder above for why
+    /// they leave it.
+    static let focusMagnifierTile: CGFloat = TVSpec.focusMagnifierTile
+    /// **The edge of light on a focused tile** (`View.focusRim`): light catching the edge,
+    /// brighter at the top and fading downwards, so it reads as the tile lifting towards the
+    /// room, not as a white frame drawn around it. Shared with Android TV through `tv-spec.json`.
+    static let focusRim: CGFloat = TVSpec.focusRim
+    static let focusRimTop = Color.white.opacity(TVSpec.focusRimTopOpacity)
+    static let focusRimBottom = Color.white.opacity(TVSpec.focusRimBottomOpacity)
     /// The calm surface that means focus wherever there is no button: list rows,
     /// chips, episode rows. White is reserved for action buttons, where it is the
     /// iPhone's primary button.

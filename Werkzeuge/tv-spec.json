@@ -38,6 +38,7 @@
     "toggleKnob": 40,
     "toggleInset": 5,
     "hairline": 2,
+    "focusRim": 2,
     "formWidth": 760,
     "messageWidth": 900,
     "noticeSymbol": 88,
@@ -137,11 +138,14 @@
     "focusMagnifierSmall": 1.10,
     "focusMagnifier": 1.06,
     "focusMagnifierWide": 1.03,
+    "focusMagnifierTile": 1.10,
     "pressScale": 0.97,
     "valueDimmedAlpha": 0.5
   },
   "opacities": {
     "focusArea": 0.12,
+    "focusRimTop": 0.55,
+    "focusRimBottom": 0.12,
     "hiddenField": 0.02,
     "sectionSelected": 0.15,
     "sectionSelectedFocused": 0.26,
