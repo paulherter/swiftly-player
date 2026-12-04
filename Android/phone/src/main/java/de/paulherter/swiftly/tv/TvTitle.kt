@@ -225,14 +225,15 @@ fun TvStrip(title: String, modifier: Modifier = Modifier, content: androidx.comp
 /** Mirrors `CastTile`: round, 104 dp, name and role below. */
 @Composable
 fun TvCast(p: WithAct, perform: () -> Unit) {
-    // The same focus look as every tile (`TvTile`): magnification plus the lift shadow, and the name steps from quiet to white
-    // and drops with it.
+    // The same focus look as every tile (`TvTile`): growth, the lift shadow and the edge of light on the circle, and the
+    // name steps from quiet to white and drops with it.
     var lit by remember { mutableStateOf(false) }
     val drop by animateFloatAsState(if (lit) TvTheme.captionDrop.value else 0f,
         if (motionReduced()) Motion.fadeReduced() else tween(TvTheme.focusDuration, easing = TvTheme.focusCurve), label = "castDrop")
     Column(Modifier.width(TvTheme.posterWidth), horizontalAlignment = Alignment.CenterHorizontally) {
-        FocusArea(focusChanged = { lit = it }, lift = true, liftCorner = 100.dp, perform = perform) {
-            Box(Modifier.size(TvTheme.posterWidth).clip(CircleShape).background(Theme.area), contentAlignment = Alignment.Center) {
+        FocusArea(magnifier = TvTheme.focusMagnifierTile, focusChanged = { lit = it }, lift = true, liftCorner = 100.dp, perform = perform) { focus ->
+            Box(Modifier.size(TvTheme.posterWidth).clip(CircleShape).background(Theme.area).tvFocusRim(focus, CircleShape),
+                contentAlignment = Alignment.Center) {
                 Symbol(Glyph.PersonFilled, 30.dp, color = Theme.fontVeryQuiet)
                 AsyncImage(model = p.image, contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
