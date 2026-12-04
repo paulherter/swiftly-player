@@ -1,5 +1,7 @@
 package de.paulherter.swiftly.rustcore.host
 
+import de.paulherter.swiftly.rustcore.LegacyHomeOptions
+import de.paulherter.swiftly.rustcore.LegacyLibraryPageRequest
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.ServerKind
@@ -41,12 +43,12 @@ class LegacyPlexParityTest {
             } else if (old == new) null else "text old '${old.take(80)}' new '${new.take(80)}'"
             if (diff != null) failures += "$name: $diff"
         }
-        same("plex-home-default", yieldsTo = "31") { core.legacyHome(a, "en", false, listOf(), listOf(), "", "", listOf(), false, "", false, null, listOf()) }
-        same("plex-home-genres", yieldsTo = "31") { core.legacyHome(a, "en", false, listOf(), listOf(), "", "", listOf("Drama"), false,
-            """[{"id":"1","name":"Filme","sammlung":false},{"id":"2","name":"Serien","sammlung":false}]""", false, null, listOf()) }
-        same("plex-library-movies") { core.legacyLibraryPage(a, "en", "1", "movies", "name", "alle", 0, 50) }
-        same("plex-library-shows") { core.legacyLibraryPage(a, "en", "2", "tvshows", "name", "alle", 0, 50) }
-        same("plex-library-unwatched") { core.legacyLibraryPage(a, "en", "1", "movies", "erscheinung", "ungesehen", 0, 50) }
+        same("plex-home-default", yieldsTo = "31") { core.legacyHome(a, "en", LegacyHomeOptions(false, listOf(), listOf(), "", "", listOf(), false, "", false, null, listOf())) }
+        same("plex-home-genres", yieldsTo = "31") { core.legacyHome(a, "en", LegacyHomeOptions(false, listOf(), listOf(), "", "", listOf("Drama"), false,
+            """[{"id":"1","name":"Filme","sammlung":false},{"id":"2","name":"Serien","sammlung":false}]""", false, null, listOf())) }
+        same("plex-library-movies") { core.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("1", "movies", "name", "alle", 0, 50)) }
+        same("plex-library-shows") { core.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("2", "tvshows", "name", "alle", 0, 50)) }
+        same("plex-library-unwatched") { core.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("1", "movies", "erscheinung", "ungesehen", 0, 50)) }
         same("plex-genres") { core.legacyGenres(a, "en") }
         same("plex-genre-drama") { core.legacyGenre(a, "en", "Drama") }
         same("plex-watchlist") { core.legacyWatchlist(a, "en", "", "neueste", 0, 20) }

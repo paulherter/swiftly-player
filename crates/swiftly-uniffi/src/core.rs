@@ -64,6 +64,39 @@ impl swiftly_vm::NameSource for HostNames {
     }
 }
 
+/// Everything `legacy_home` takes besides the account and the language (one record, see the note there).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyHomeOptions {
+    pub disconnected: bool,
+    /// The stored rail order (names).
+    pub stored: Vec<String>,
+    /// The hidden rails (names).
+    pub hidden: Vec<String>,
+    pub film_library: String,
+    pub series_library: String,
+    pub genres: Vec<String>,
+    pub as_chips: bool,
+    /// The stored choice of own library rows (JSON of `StartLibraries`).
+    pub libraries: String,
+    /// Setting `naechsteWiederschauen` off: leave rewatched series out of "next episode".
+    pub next_up_skip_rewatched: bool,
+    /// Setting `naechsteMaxTage`; `None` = Jellyfin Web's 365.
+    pub next_up_max_days: Option<i64>,
+    /// The libraries switched off (`bibliothekenAus`).
+    pub libraries_off: Vec<String>,
+}
+
+/// What `legacy_library_page` takes besides the account and the language.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyLibraryPageRequest {
+    pub library: String,
+    pub art: String,
+    pub sorting: String,
+    pub filter: String,
+    pub since: i64,
+    pub count: i64,
+}
+
 /// The entry point of the core. One per app.
 #[derive(uniffi::Object)]
 pub struct Core {
@@ -755,36 +788,27 @@ impl Core {
     /// The whole home page as one JSON document with German keys, in the shape the Android
     /// Compose code has always parsed (`Kern.home`): all rails with all their tiles. Same loader
     /// and text rules as `HomeVm`; the Android adapter returns this string unchanged.
+    /// The options travel as one record: an exported function with more than eight FFI arguments
+    /// put the rest on the stack, where JNA on arm64 read them wrong (`Werkzeuge/ffi-arity-check.py`).
     #[uniffi::method(async_runtime = "tokio")]
-    #[allow(clippy::too_many_arguments)]
     pub async fn legacy_home(
         &self,
         account: AccountRef,
         locale: String,
-        disconnected: bool,
-        stored: Vec<String>,
-        hidden: Vec<String>,
-        film_library: String,
-        series_library: String,
-        genres: Vec<String>,
-        as_chips: bool,
-        libraries: String,
-        next_up_skip_rewatched: bool,
-        next_up_max_days: Option<i64>,
-        libraries_off: Vec<String>,
+        options: LegacyHomeOptions,
     ) -> Result<String, CoreError> {
         let args = swiftly_vm::LegacyHomeArgs {
-            libraries_off,
-            next_up_skip_rewatched,
-            next_up_max_days,
-            disconnected,
-            stored,
-            from: hidden,
-            film_library,
-            series_library,
-            genres,
-            as_chips,
-            libraries: libraries.into_bytes(),
+            libraries_off: options.libraries_off,
+            next_up_skip_rewatched: options.next_up_skip_rewatched,
+            next_up_max_days: options.next_up_max_days,
+            disconnected: options.disconnected,
+            stored: options.stored,
+            from: options.hidden,
+            film_library: options.film_library,
+            series_library: options.series_library,
+            genres: options.genres,
+            as_chips: options.as_chips,
+            libraries: options.libraries.into_bytes(),
         };
         let transport = Arc::new(self.transport.clone());
         Ok(swiftly_vm::legacy_home_json(&transport, &self.host(&locale)?, &account, &args).await?)
@@ -792,26 +816,20 @@ impl Core {
 
     /// One page of a library as the old `Kern.libraryPage` answered it (`titel`, `gesamt`).
     #[uniffi::method(async_runtime = "tokio")]
-    #[allow(clippy::too_many_arguments)]
     pub async fn legacy_library_page(
         &self,
         account: AccountRef,
         locale: String,
-        library: String,
-        art: String,
-        sorting: String,
-        filter: String,
-        since: i64,
-        count: i64,
+        request: LegacyLibraryPageRequest,
     ) -> Result<String, CoreError> {
         let args = swiftly_vm::LegacyPageArgs {
-            library,
-            art,
-            sorting,
-            filter,
+            library: request.library,
+            art: request.art,
+            sorting: request.sorting,
+            filter: request.filter,
             genre: String::new(),
-            since,
-            count,
+            since: request.since,
+            count: request.count,
         };
         self.run_legacy_library(account, &locale, swiftly_vm::LegacyLibraryCall::Page, &args)
             .await

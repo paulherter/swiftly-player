@@ -1775,8 +1775,10 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * The whole home page as one JSON document with German keys, in the shape the Android
      * Compose code has always parsed (`Kern.home`): all rails with all their tiles. Same loader
      * and text rules as `HomeVm`; the Android adapter returns this string unchanged.
+     * The options travel as one record: an exported function with more than eight FFI arguments
+     * put the rest on the stack, where JNA on arm64 read them wrong (`Werkzeuge/ffi-arity-check.py`).
      */
-    func legacyHome(account: AccountRef, locale: String, disconnected: Bool, stored: [String], hidden: [String], filmLibrary: String, seriesLibrary: String, genres: [String], asChips: Bool, libraries: String, nextUpSkipRewatched: Bool, nextUpMaxDays: Int64?, librariesOff: [String]) async throws  -> String
+    func legacyHome(account: AccountRef, locale: String, options: LegacyHomeOptions) async throws  -> String
     
     /**
      * The library section state of an account (`sectionOffering`, `sectionPage`, collections, playlists), as the old
@@ -1787,7 +1789,7 @@ public protocol CoreProtocol: AnyObject, Sendable {
     /**
      * One page of a library as the old `Kern.libraryPage` answered it (`titel`, `gesamt`).
      */
-    func legacyLibraryPage(account: AccountRef, locale: String, library: String, art: String, sorting: String, filter: String, since: Int64, count: Int64) async throws  -> String
+    func legacyLibraryPage(account: AccountRef, locale: String, request: LegacyLibraryPageRequest) async throws  -> String
     
     /**
      * The open title of an account as the old `Kern` kept it (plan, tracks, chapters, trickplay). Make a new one after
@@ -2539,13 +2541,15 @@ open func legacyGenres(account: AccountRef, locale: String)async throws  -> Stri
      * The whole home page as one JSON document with German keys, in the shape the Android
      * Compose code has always parsed (`Kern.home`): all rails with all their tiles. Same loader
      * and text rules as `HomeVm`; the Android adapter returns this string unchanged.
+     * The options travel as one record: an exported function with more than eight FFI arguments
+     * put the rest on the stack, where JNA on arm64 read them wrong (`Werkzeuge/ffi-arity-check.py`).
      */
-open func legacyHome(account: AccountRef, locale: String, disconnected: Bool, stored: [String], hidden: [String], filmLibrary: String, seriesLibrary: String, genres: [String], asChips: Bool, libraries: String, nextUpSkipRewatched: Bool, nextUpMaxDays: Int64?, librariesOff: [String])async throws  -> String  {
+open func legacyHome(account: AccountRef, locale: String, options: LegacyHomeOptions)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_swiftly_uniffi_fn_method_core_legacy_home(
-                        self.uniffiCloneHandle(),FfiConverterTypeAccountRef_lower(account),FfiConverterString.lower(locale),FfiConverterBool.lower(disconnected),FfiConverterSequenceString.lower(stored),FfiConverterSequenceString.lower(hidden),FfiConverterString.lower(filmLibrary),FfiConverterString.lower(seriesLibrary),FfiConverterSequenceString.lower(genres),FfiConverterBool.lower(asChips),FfiConverterString.lower(libraries),FfiConverterBool.lower(nextUpSkipRewatched),FfiConverterOptionInt64.lower(nextUpMaxDays),FfiConverterSequenceString.lower(librariesOff)
+                        self.uniffiCloneHandle(),FfiConverterTypeAccountRef_lower(account),FfiConverterString.lower(locale),FfiConverterTypeLegacyHomeOptions_lower(options)
                 )
             },
             pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
@@ -2575,12 +2579,12 @@ open func legacyLibrary(account: AccountRef, locale: String)throws  -> LegacyLib
     /**
      * One page of a library as the old `Kern.libraryPage` answered it (`titel`, `gesamt`).
      */
-open func legacyLibraryPage(account: AccountRef, locale: String, library: String, art: String, sorting: String, filter: String, since: Int64, count: Int64)async throws  -> String  {
+open func legacyLibraryPage(account: AccountRef, locale: String, request: LegacyLibraryPageRequest)async throws  -> String  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_swiftly_uniffi_fn_method_core_legacy_library_page(
-                        self.uniffiCloneHandle(),FfiConverterTypeAccountRef_lower(account),FfiConverterString.lower(locale),FfiConverterString.lower(library),FfiConverterString.lower(art),FfiConverterString.lower(sorting),FfiConverterString.lower(filter),FfiConverterInt64.lower(since),FfiConverterInt64.lower(count)
+                        self.uniffiCloneHandle(),FfiConverterTypeAccountRef_lower(account),FfiConverterString.lower(locale),FfiConverterTypeLegacyLibraryPageRequest_lower(request)
                 )
             },
             pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
@@ -10814,7 +10818,7 @@ public protocol LegacyPlaybackProtocol: AnyObject, Sendable {
     /**
      * `Kern.techTick` (the eleven VLC counters in the old order, then position and whether it runs).
      */
-    func techTick(hasRead: Int64, unpacked: Int64, shown: Int64, discarded: Int64, videoBlocks: Int64, audioBlocks: Int64, audioPlay: Int64, audioLost: Int64, damaged: Int64, jumps: Int64, spot: Double, running: Bool)  -> String
+    func techTick(counters: LegacyTechCounters)  -> String
     
     /**
      * `Kern.trackNames`.
@@ -10824,7 +10828,7 @@ public protocol LegacyPlaybackProtocol: AnyObject, Sendable {
     /**
      * `Kern.tracksSelect`.
      */
-    func tracksSelect(audio: String, subtitle: String, audioNow: Int64, audioWish: String, subtitlePreference: String, automatic: Bool, audioMemory: String, subtitleMemory: String, deviceLanguage: String)  -> String
+    func tracksSelect(request: LegacyTracksSelect)  -> String
     
     /**
      * `Kern.trickplayAddress`.
@@ -11665,23 +11669,12 @@ open func techSource() -> [Double]  {
     /**
      * `Kern.techTick` (the eleven VLC counters in the old order, then position and whether it runs).
      */
-open func techTick(hasRead: Int64, unpacked: Int64, shown: Int64, discarded: Int64, videoBlocks: Int64, audioBlocks: Int64, audioPlay: Int64, audioLost: Int64, damaged: Int64, jumps: Int64, spot: Double, running: Bool) -> String  {
+open func techTick(counters: LegacyTechCounters) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_method_legacyplayback_tech_tick(
             self.uniffiCloneHandle(),
-        FfiConverterInt64.lower(hasRead),
-        FfiConverterInt64.lower(unpacked),
-        FfiConverterInt64.lower(shown),
-        FfiConverterInt64.lower(discarded),
-        FfiConverterInt64.lower(videoBlocks),
-        FfiConverterInt64.lower(audioBlocks),
-        FfiConverterInt64.lower(audioPlay),
-        FfiConverterInt64.lower(audioLost),
-        FfiConverterInt64.lower(damaged),
-        FfiConverterInt64.lower(jumps),
-        FfiConverterDouble.lower(spot),
-        FfiConverterBool.lower(running),uniffiCallStatus
+        FfiConverterTypeLegacyTechCounters_lower(counters),uniffiCallStatus
     )
 })
 }
@@ -11703,20 +11696,12 @@ open func trackNames(audio: String, subtitle: String) -> String  {
     /**
      * `Kern.tracksSelect`.
      */
-open func tracksSelect(audio: String, subtitle: String, audioNow: Int64, audioWish: String, subtitlePreference: String, automatic: Bool, audioMemory: String, subtitleMemory: String, deviceLanguage: String) -> String  {
+open func tracksSelect(request: LegacyTracksSelect) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_method_legacyplayback_tracks_select(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(audio),
-        FfiConverterString.lower(subtitle),
-        FfiConverterInt64.lower(audioNow),
-        FfiConverterString.lower(audioWish),
-        FfiConverterString.lower(subtitlePreference),
-        FfiConverterBool.lower(automatic),
-        FfiConverterString.lower(audioMemory),
-        FfiConverterString.lower(subtitleMemory),
-        FfiConverterString.lower(deviceLanguage),uniffiCallStatus
+        FfiConverterTypeLegacyTracksSelect_lower(request),uniffiCallStatus
     )
 })
 }
@@ -34041,6 +34026,208 @@ public func FfiConverterTypeItemRow_lower(_ value: ItemRow) -> RustBuffer {
 
 
 /**
+ * Everything `legacy_home` takes besides the account and the language (one record, see the note there).
+ */
+public struct LegacyHomeOptions: Equatable, Hashable {
+    public var disconnected: Bool
+    /**
+     * The stored rail order (names).
+     */
+    public var stored: [String]
+    /**
+     * The hidden rails (names).
+     */
+    public var hidden: [String]
+    public var filmLibrary: String
+    public var seriesLibrary: String
+    public var genres: [String]
+    public var asChips: Bool
+    /**
+     * The stored choice of own library rows (JSON of `StartLibraries`).
+     */
+    public var libraries: String
+    /**
+     * Setting `naechsteWiederschauen` off: leave rewatched series out of "next episode".
+     */
+    public var nextUpSkipRewatched: Bool
+    /**
+     * Setting `naechsteMaxTage`; `None` = Jellyfin Web's 365.
+     */
+    public var nextUpMaxDays: Int64?
+    /**
+     * The libraries switched off (`bibliothekenAus`).
+     */
+    public var librariesOff: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(disconnected: Bool, 
+        /**
+         * The stored rail order (names).
+         */stored: [String], 
+        /**
+         * The hidden rails (names).
+         */hidden: [String], filmLibrary: String, seriesLibrary: String, genres: [String], asChips: Bool, 
+        /**
+         * The stored choice of own library rows (JSON of `StartLibraries`).
+         */libraries: String, 
+        /**
+         * Setting `naechsteWiederschauen` off: leave rewatched series out of "next episode".
+         */nextUpSkipRewatched: Bool, 
+        /**
+         * Setting `naechsteMaxTage`; `None` = Jellyfin Web's 365.
+         */nextUpMaxDays: Int64?, 
+        /**
+         * The libraries switched off (`bibliothekenAus`).
+         */librariesOff: [String]) {
+        self.disconnected = disconnected
+        self.stored = stored
+        self.hidden = hidden
+        self.filmLibrary = filmLibrary
+        self.seriesLibrary = seriesLibrary
+        self.genres = genres
+        self.asChips = asChips
+        self.libraries = libraries
+        self.nextUpSkipRewatched = nextUpSkipRewatched
+        self.nextUpMaxDays = nextUpMaxDays
+        self.librariesOff = librariesOff
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LegacyHomeOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLegacyHomeOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LegacyHomeOptions {
+        return
+            try LegacyHomeOptions(
+                disconnected: FfiConverterBool.read(from: &buf), 
+                stored: FfiConverterSequenceString.read(from: &buf), 
+                hidden: FfiConverterSequenceString.read(from: &buf), 
+                filmLibrary: FfiConverterString.read(from: &buf), 
+                seriesLibrary: FfiConverterString.read(from: &buf), 
+                genres: FfiConverterSequenceString.read(from: &buf), 
+                asChips: FfiConverterBool.read(from: &buf), 
+                libraries: FfiConverterString.read(from: &buf), 
+                nextUpSkipRewatched: FfiConverterBool.read(from: &buf), 
+                nextUpMaxDays: FfiConverterOptionInt64.read(from: &buf), 
+                librariesOff: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LegacyHomeOptions, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.disconnected, into: &buf)
+        FfiConverterSequenceString.write(value.stored, into: &buf)
+        FfiConverterSequenceString.write(value.hidden, into: &buf)
+        FfiConverterString.write(value.filmLibrary, into: &buf)
+        FfiConverterString.write(value.seriesLibrary, into: &buf)
+        FfiConverterSequenceString.write(value.genres, into: &buf)
+        FfiConverterBool.write(value.asChips, into: &buf)
+        FfiConverterString.write(value.libraries, into: &buf)
+        FfiConverterBool.write(value.nextUpSkipRewatched, into: &buf)
+        FfiConverterOptionInt64.write(value.nextUpMaxDays, into: &buf)
+        FfiConverterSequenceString.write(value.librariesOff, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyHomeOptions_lift(_ buf: RustBuffer) throws -> LegacyHomeOptions {
+    return try FfiConverterTypeLegacyHomeOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyHomeOptions_lower(_ value: LegacyHomeOptions) -> RustBuffer {
+    return FfiConverterTypeLegacyHomeOptions.lower(value)
+}
+
+
+/**
+ * What `legacy_library_page` takes besides the account and the language.
+ */
+public struct LegacyLibraryPageRequest: Equatable, Hashable {
+    public var library: String
+    public var art: String
+    public var sorting: String
+    public var filter: String
+    public var since: Int64
+    public var count: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(library: String, art: String, sorting: String, filter: String, since: Int64, count: Int64) {
+        self.library = library
+        self.art = art
+        self.sorting = sorting
+        self.filter = filter
+        self.since = since
+        self.count = count
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LegacyLibraryPageRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLegacyLibraryPageRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LegacyLibraryPageRequest {
+        return
+            try LegacyLibraryPageRequest(
+                library: FfiConverterString.read(from: &buf), 
+                art: FfiConverterString.read(from: &buf), 
+                sorting: FfiConverterString.read(from: &buf), 
+                filter: FfiConverterString.read(from: &buf), 
+                since: FfiConverterInt64.read(from: &buf), 
+                count: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LegacyLibraryPageRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.library, into: &buf)
+        FfiConverterString.write(value.art, into: &buf)
+        FfiConverterString.write(value.sorting, into: &buf)
+        FfiConverterString.write(value.filter, into: &buf)
+        FfiConverterInt64.write(value.since, into: &buf)
+        FfiConverterInt64.write(value.count, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyLibraryPageRequest_lift(_ buf: RustBuffer) throws -> LegacyLibraryPageRequest {
+    return try FfiConverterTypeLegacyLibraryPageRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyLibraryPageRequest_lower(_ value: LegacyLibraryPageRequest) -> RustBuffer {
+    return FfiConverterTypeLegacyLibraryPageRequest.lower(value)
+}
+
+
+/**
  * A stop of the playback, for the download's watch state (`StopRemember`).
  */
 public struct LegacyStopped: Equatable, Hashable {
@@ -34118,6 +34305,188 @@ public func FfiConverterTypeLegacyStopped_lift(_ buf: RustBuffer) throws -> Lega
 #endif
 public func FfiConverterTypeLegacyStopped_lower(_ value: LegacyStopped) -> RustBuffer {
     return FfiConverterTypeLegacyStopped.lower(value)
+}
+
+
+/**
+ * The eleven VLC counters in the old order, then position and whether it runs (`tech_tick`).
+ */
+public struct LegacyTechCounters: Equatable, Hashable {
+    public var hasRead: Int64
+    public var unpacked: Int64
+    public var shown: Int64
+    public var discarded: Int64
+    public var videoBlocks: Int64
+    public var audioBlocks: Int64
+    public var audioPlay: Int64
+    public var audioLost: Int64
+    public var damaged: Int64
+    public var jumps: Int64
+    public var spot: Double
+    public var running: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(hasRead: Int64, unpacked: Int64, shown: Int64, discarded: Int64, videoBlocks: Int64, audioBlocks: Int64, audioPlay: Int64, audioLost: Int64, damaged: Int64, jumps: Int64, spot: Double, running: Bool) {
+        self.hasRead = hasRead
+        self.unpacked = unpacked
+        self.shown = shown
+        self.discarded = discarded
+        self.videoBlocks = videoBlocks
+        self.audioBlocks = audioBlocks
+        self.audioPlay = audioPlay
+        self.audioLost = audioLost
+        self.damaged = damaged
+        self.jumps = jumps
+        self.spot = spot
+        self.running = running
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LegacyTechCounters: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLegacyTechCounters: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LegacyTechCounters {
+        return
+            try LegacyTechCounters(
+                hasRead: FfiConverterInt64.read(from: &buf), 
+                unpacked: FfiConverterInt64.read(from: &buf), 
+                shown: FfiConverterInt64.read(from: &buf), 
+                discarded: FfiConverterInt64.read(from: &buf), 
+                videoBlocks: FfiConverterInt64.read(from: &buf), 
+                audioBlocks: FfiConverterInt64.read(from: &buf), 
+                audioPlay: FfiConverterInt64.read(from: &buf), 
+                audioLost: FfiConverterInt64.read(from: &buf), 
+                damaged: FfiConverterInt64.read(from: &buf), 
+                jumps: FfiConverterInt64.read(from: &buf), 
+                spot: FfiConverterDouble.read(from: &buf), 
+                running: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LegacyTechCounters, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.hasRead, into: &buf)
+        FfiConverterInt64.write(value.unpacked, into: &buf)
+        FfiConverterInt64.write(value.shown, into: &buf)
+        FfiConverterInt64.write(value.discarded, into: &buf)
+        FfiConverterInt64.write(value.videoBlocks, into: &buf)
+        FfiConverterInt64.write(value.audioBlocks, into: &buf)
+        FfiConverterInt64.write(value.audioPlay, into: &buf)
+        FfiConverterInt64.write(value.audioLost, into: &buf)
+        FfiConverterInt64.write(value.damaged, into: &buf)
+        FfiConverterInt64.write(value.jumps, into: &buf)
+        FfiConverterDouble.write(value.spot, into: &buf)
+        FfiConverterBool.write(value.running, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyTechCounters_lift(_ buf: RustBuffer) throws -> LegacyTechCounters {
+    return try FfiConverterTypeLegacyTechCounters.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyTechCounters_lower(_ value: LegacyTechCounters) -> RustBuffer {
+    return FfiConverterTypeLegacyTechCounters.lower(value)
+}
+
+
+/**
+ * The arguments of `tracks_select` (one record: more than eight FFI arguments break on arm64 JNA).
+ */
+public struct LegacyTracksSelect: Equatable, Hashable {
+    public var audio: String
+    public var subtitle: String
+    public var audioNow: Int64
+    public var audioWish: String
+    public var subtitlePreference: String
+    public var automatic: Bool
+    public var audioMemory: String
+    public var subtitleMemory: String
+    public var deviceLanguage: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(audio: String, subtitle: String, audioNow: Int64, audioWish: String, subtitlePreference: String, automatic: Bool, audioMemory: String, subtitleMemory: String, deviceLanguage: String) {
+        self.audio = audio
+        self.subtitle = subtitle
+        self.audioNow = audioNow
+        self.audioWish = audioWish
+        self.subtitlePreference = subtitlePreference
+        self.automatic = automatic
+        self.audioMemory = audioMemory
+        self.subtitleMemory = subtitleMemory
+        self.deviceLanguage = deviceLanguage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LegacyTracksSelect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLegacyTracksSelect: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LegacyTracksSelect {
+        return
+            try LegacyTracksSelect(
+                audio: FfiConverterString.read(from: &buf), 
+                subtitle: FfiConverterString.read(from: &buf), 
+                audioNow: FfiConverterInt64.read(from: &buf), 
+                audioWish: FfiConverterString.read(from: &buf), 
+                subtitlePreference: FfiConverterString.read(from: &buf), 
+                automatic: FfiConverterBool.read(from: &buf), 
+                audioMemory: FfiConverterString.read(from: &buf), 
+                subtitleMemory: FfiConverterString.read(from: &buf), 
+                deviceLanguage: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LegacyTracksSelect, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.audio, into: &buf)
+        FfiConverterString.write(value.subtitle, into: &buf)
+        FfiConverterInt64.write(value.audioNow, into: &buf)
+        FfiConverterString.write(value.audioWish, into: &buf)
+        FfiConverterString.write(value.subtitlePreference, into: &buf)
+        FfiConverterBool.write(value.automatic, into: &buf)
+        FfiConverterString.write(value.audioMemory, into: &buf)
+        FfiConverterString.write(value.subtitleMemory, into: &buf)
+        FfiConverterString.write(value.deviceLanguage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyTracksSelect_lift(_ buf: RustBuffer) throws -> LegacyTracksSelect {
+    return try FfiConverterTypeLegacyTracksSelect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLegacyTracksSelect_lower(_ value: LegacyTracksSelect) -> RustBuffer {
+    return FfiConverterTypeLegacyTracksSelect.lower(value)
 }
 
 
@@ -50477,6 +50846,112 @@ public func FfiConverterTypeStartTrackChoice_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeStartTrackChoice_lower(_ value: StartTrackChoice) -> RustBuffer {
     return FfiConverterTypeStartTrackChoice.lower(value)
+}
+
+
+/**
+ * The starting audio and subtitle track of a title, for the streams of one version.
+ * `audio_memory` and `subtitle_memory` are the dictionaries `tonJeTitel` and `utJeTitel`,
+ * `title` the key (`account|series`). `audio_fallback`: the audio track the engine already plays,
+ * used (also for the subtitle rule) when no rule names one. `device_language`: the language of the
+ * device as the system names it (Apple `Locale.preferredLanguages.first`, "de-DE"), `original_language`:
+ * the title's `OriginalLanguage`; the rule takes them after the settings (`track_rule`).
+ */
+public struct StartTrackChoiceRequest: Equatable, Hashable {
+    public var streams: [PlayerStream]
+    public var defaultAudio: Int64?
+    public var defaultSubtitle: Int64?
+    public var audioLanguage: String
+    public var subtitleLanguage: String
+    public var automaticSubtitles: Bool
+    public var audioMemory: [String: String]
+    public var subtitleMemory: [String: String]
+    public var title: String
+    public var ordered: PlayOrderedTracks?
+    public var audioFallback: Int64?
+    public var deviceLanguage: String?
+    public var originalLanguage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(streams: [PlayerStream], defaultAudio: Int64?, defaultSubtitle: Int64?, audioLanguage: String, subtitleLanguage: String, automaticSubtitles: Bool, audioMemory: [String: String], subtitleMemory: [String: String], title: String, ordered: PlayOrderedTracks?, audioFallback: Int64?, deviceLanguage: String?, originalLanguage: String?) {
+        self.streams = streams
+        self.defaultAudio = defaultAudio
+        self.defaultSubtitle = defaultSubtitle
+        self.audioLanguage = audioLanguage
+        self.subtitleLanguage = subtitleLanguage
+        self.automaticSubtitles = automaticSubtitles
+        self.audioMemory = audioMemory
+        self.subtitleMemory = subtitleMemory
+        self.title = title
+        self.ordered = ordered
+        self.audioFallback = audioFallback
+        self.deviceLanguage = deviceLanguage
+        self.originalLanguage = originalLanguage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StartTrackChoiceRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStartTrackChoiceRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StartTrackChoiceRequest {
+        return
+            try StartTrackChoiceRequest(
+                streams: FfiConverterSequenceTypePlayerStream.read(from: &buf), 
+                defaultAudio: FfiConverterOptionInt64.read(from: &buf), 
+                defaultSubtitle: FfiConverterOptionInt64.read(from: &buf), 
+                audioLanguage: FfiConverterString.read(from: &buf), 
+                subtitleLanguage: FfiConverterString.read(from: &buf), 
+                automaticSubtitles: FfiConverterBool.read(from: &buf), 
+                audioMemory: FfiConverterDictionaryStringString.read(from: &buf), 
+                subtitleMemory: FfiConverterDictionaryStringString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                ordered: FfiConverterOptionTypePlayOrderedTracks.read(from: &buf), 
+                audioFallback: FfiConverterOptionInt64.read(from: &buf), 
+                deviceLanguage: FfiConverterOptionString.read(from: &buf), 
+                originalLanguage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StartTrackChoiceRequest, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypePlayerStream.write(value.streams, into: &buf)
+        FfiConverterOptionInt64.write(value.defaultAudio, into: &buf)
+        FfiConverterOptionInt64.write(value.defaultSubtitle, into: &buf)
+        FfiConverterString.write(value.audioLanguage, into: &buf)
+        FfiConverterString.write(value.subtitleLanguage, into: &buf)
+        FfiConverterBool.write(value.automaticSubtitles, into: &buf)
+        FfiConverterDictionaryStringString.write(value.audioMemory, into: &buf)
+        FfiConverterDictionaryStringString.write(value.subtitleMemory, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionTypePlayOrderedTracks.write(value.ordered, into: &buf)
+        FfiConverterOptionInt64.write(value.audioFallback, into: &buf)
+        FfiConverterOptionString.write(value.deviceLanguage, into: &buf)
+        FfiConverterOptionString.write(value.originalLanguage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStartTrackChoiceRequest_lift(_ buf: RustBuffer) throws -> StartTrackChoiceRequest {
+    return try FfiConverterTypeStartTrackChoiceRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStartTrackChoiceRequest_lower(_ value: StartTrackChoiceRequest) -> RustBuffer {
+    return FfiConverterTypeStartTrackChoiceRequest.lower(value)
 }
 
 
@@ -80900,30 +81375,13 @@ public func rememberTrackChoice(kind: String, streams: [PlayerStream], index: In
 })
 }
 /**
- * The starting audio and subtitle track of a title, for the streams of one version.
- * `audio_memory` and `subtitle_memory` are the dictionaries `tonJeTitel` and `utJeTitel`,
- * `title` the key (`account|series`). `audio_fallback`: the audio track the engine already plays,
- * used (also for the subtitle rule) when no rule names one. `device_language`: the language of the
- * device as the system names it (Apple `Locale.preferredLanguages.first`, "de-DE"), `original_language`:
- * the title's `OriginalLanguage`; the rule takes them after the settings (`track_rule`).
+ * One record in, not thirteen arguments: see `Werkzeuge/ffi-arity-check.py`.
  */
-public func startTrackChoice(streams: [PlayerStream], defaultAudio: Int64?, defaultSubtitle: Int64?, audioLanguage: String, subtitleLanguage: String, automaticSubtitles: Bool, audioMemory: [String: String], subtitleMemory: [String: String], title: String, ordered: PlayOrderedTracks?, audioFallback: Int64?, deviceLanguage: String?, originalLanguage: String?) -> StartTrackChoice  {
+public func startTrackChoice(request: StartTrackChoiceRequest) -> StartTrackChoice  {
     return try!  FfiConverterTypeStartTrackChoice_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_func_start_track_choice(
-        FfiConverterSequenceTypePlayerStream.lower(streams),
-        FfiConverterOptionInt64.lower(defaultAudio),
-        FfiConverterOptionInt64.lower(defaultSubtitle),
-        FfiConverterString.lower(audioLanguage),
-        FfiConverterString.lower(subtitleLanguage),
-        FfiConverterBool.lower(automaticSubtitles),
-        FfiConverterDictionaryStringString.lower(audioMemory),
-        FfiConverterDictionaryStringString.lower(subtitleMemory),
-        FfiConverterString.lower(title),
-        FfiConverterOptionTypePlayOrderedTracks.lower(ordered),
-        FfiConverterOptionInt64.lower(audioFallback),
-        FfiConverterOptionString.lower(deviceLanguage),
-        FfiConverterOptionString.lower(originalLanguage),uniffiCallStatus
+        FfiConverterTypeStartTrackChoiceRequest_lower(request),uniffiCallStatus
     )
 })
 }
@@ -82631,7 +83089,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_remember_track_choice() != 57968) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_func_start_track_choice() != 24903) {
+    if (uniffi_swiftly_uniffi_checksum_func_start_track_choice() != 35876) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_track_memory_key() != 62564) {
@@ -83045,13 +83503,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_core_legacy_genres() != 42439) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_core_legacy_home() != 27962) {
+    if (uniffi_swiftly_uniffi_checksum_method_core_legacy_home() != 34466) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_legacy_library() != 5315) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_core_legacy_library_page() != 55433) {
+    if (uniffi_swiftly_uniffi_checksum_method_core_legacy_library_page() != 53530) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_legacy_playback() != 52903) {
@@ -83969,13 +84427,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_tech_source() != 52575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_tech_tick() != 7162) {
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_tech_tick() != 15142) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_track_names() != 33536) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_tracks_select() != 25957) {
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_tracks_select() != 32951) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_trickplay_address() != 51658) {

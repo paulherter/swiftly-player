@@ -1,5 +1,6 @@
 package de.paulherter.swiftly.rustcore.host
 
+import de.paulherter.swiftly.rustcore.LegacyHomeOptions
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.ServerKind
@@ -35,7 +36,7 @@ class LegacyHomeParityTest {
         val core = Core(AndroidPlatform("Golden", null) {}, AndroidSecretStore(Mem, GcmSealer { SecretKeySpec(ByteArray(32), "AES") }),
             AndroidKeyValueStore(Mem), AndroidHttpClient())
         val account = AccountRef(url!!, "u1", "fixture-token", ServerKind.JELLYFIN, "golden-device")
-        val new = core.legacyHome(account, "en", disconnected, stored, hidden, film, series, genres, chips, libs, false, null, listOf())
+        val new = core.legacyHome(account, "en", LegacyHomeOptions(disconnected, stored, hidden, film, series, genres, chips, libs, false, null, listOf()))
         File("/tmp/andscr-new-$name.json").writeText(new)
         assertNull(name, JsonParity.diffHomeEpisodeTilesShowTheSeriesPoster(File(golden!!, "$name.json").readText(), new, "s1"))
     }

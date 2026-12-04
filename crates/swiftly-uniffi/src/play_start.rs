@@ -738,23 +738,41 @@ pub fn remember_track_choice(
 /// used (also for the subtitle rule) when no rule names one. `device_language`: the language of the
 /// device as the system names it (Apple `Locale.preferredLanguages.first`, "de-DE"), `original_language`:
 /// the title's `OriginalLanguage`; the rule takes them after the settings (`track_rule`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct StartTrackChoiceRequest {
+    pub streams: Vec<PlayerStream>,
+    pub default_audio: Option<i64>,
+    pub default_subtitle: Option<i64>,
+    pub audio_language: String,
+    pub subtitle_language: String,
+    pub automatic_subtitles: bool,
+    pub audio_memory: HashMap<String, String>,
+    pub subtitle_memory: HashMap<String, String>,
+    pub title: String,
+    pub ordered: Option<PlayOrderedTracks>,
+    pub audio_fallback: Option<i64>,
+    pub device_language: Option<String>,
+    pub original_language: Option<String>,
+}
+
+/// One record in, not thirteen arguments: see `Werkzeuge/ffi-arity-check.py`.
 #[uniffi::export]
-#[allow(clippy::too_many_arguments)]
-pub fn start_track_choice(
-    streams: Vec<PlayerStream>,
-    default_audio: Option<i64>,
-    default_subtitle: Option<i64>,
-    audio_language: String,
-    subtitle_language: String,
-    automatic_subtitles: bool,
-    audio_memory: HashMap<String, String>,
-    subtitle_memory: HashMap<String, String>,
-    title: String,
-    ordered: Option<PlayOrderedTracks>,
-    audio_fallback: Option<i64>,
-    device_language: Option<String>,
-    original_language: Option<String>,
-) -> StartTrackChoice {
+pub fn start_track_choice(request: StartTrackChoiceRequest) -> StartTrackChoice {
+    let StartTrackChoiceRequest {
+        streams,
+        default_audio,
+        default_subtitle,
+        audio_language,
+        subtitle_language,
+        automatic_subtitles,
+        audio_memory,
+        subtitle_memory,
+        title,
+        ordered,
+        audio_fallback,
+        device_language,
+        original_language,
+    } = request;
     let media = media_streams(streams);
     let memory = swiftly_vm::MemoryDictionaries(HashMap::from([
         (
@@ -907,21 +925,21 @@ mod original_flag_tests {
 
     /// The tracks the start picks for a device that speaks Italian: no Italian track in the file.
     fn started(streams: Vec<PlayerStream>) -> StartTrackChoice {
-        start_track_choice(
+        start_track_choice(StartTrackChoiceRequest {
             streams,
-            Some(1),
-            None,
-            String::new(),
-            String::new(),
-            false,
-            HashMap::new(),
-            HashMap::new(),
-            "acct|title".into(),
-            None,
-            None,
-            Some("it-IT".into()),
-            None,
-        )
+            default_audio: Some(1),
+            default_subtitle: None,
+            audio_language: String::new(),
+            subtitle_language: String::new(),
+            automatic_subtitles: false,
+            audio_memory: HashMap::new(),
+            subtitle_memory: HashMap::new(),
+            title: "acct|title".into(),
+            ordered: None,
+            audio_fallback: None,
+            device_language: Some("it-IT".into()),
+            original_language: None,
+        })
     }
 
     /// Jellyfin 12 marks the original-language track with `IsOriginal`. It reaches the rule through `PlayerStream`, so

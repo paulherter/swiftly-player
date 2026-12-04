@@ -14,6 +14,37 @@ impl swiftly_vm::PendingSink for NoPending {
     fn record(&self, _report: swiftly_vm::PendingReport) {}
 }
 
+/// The arguments of `tracks_select` (one record: more than eight FFI arguments break on arm64 JNA).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyTracksSelect {
+    pub audio: String,
+    pub subtitle: String,
+    pub audio_now: i64,
+    pub audio_wish: String,
+    pub subtitle_preference: String,
+    pub automatic: bool,
+    pub audio_memory: String,
+    pub subtitle_memory: String,
+    pub device_language: String,
+}
+
+/// The eleven VLC counters in the old order, then position and whether it runs (`tech_tick`).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct LegacyTechCounters {
+    pub has_read: i64,
+    pub unpacked: i64,
+    pub shown: i64,
+    pub discarded: i64,
+    pub video_blocks: i64,
+    pub audio_blocks: i64,
+    pub audio_play: i64,
+    pub audio_lost: i64,
+    pub damaged: i64,
+    pub jumps: i64,
+    pub spot: f64,
+    pub running: bool,
+}
+
 /// A stop of the playback, for the download's watch state (`StopRemember`).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct LegacyStopped {
@@ -118,29 +149,17 @@ impl LegacyPlayback {
         self.inner.subtitle_attribute_set(index, &attribute);
     }
     /// `Kern.tracksSelect`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn tracks_select(
-        &self,
-        audio: String,
-        subtitle: String,
-        audio_now: i64,
-        audio_wish: String,
-        subtitle_preference: String,
-        automatic: bool,
-        audio_memory: String,
-        subtitle_memory: String,
-        device_language: String,
-    ) -> String {
+    pub fn tracks_select(&self, request: LegacyTracksSelect) -> String {
         self.inner.tracks_select(
-            &audio,
-            &subtitle,
-            audio_now,
-            &audio_wish,
-            &subtitle_preference,
-            automatic,
-            &audio_memory,
-            &subtitle_memory,
-            &device_language,
+            &request.audio,
+            &request.subtitle,
+            request.audio_now,
+            &request.audio_wish,
+            &request.subtitle_preference,
+            request.automatic,
+            &request.audio_memory,
+            &request.subtitle_memory,
+            &request.device_language,
         )
     }
     /// `Kern.openSubtitle`.
@@ -360,37 +379,22 @@ impl LegacyPlayback {
         self.inner.tech_fixed(measure)
     }
     /// `Kern.techTick` (the eleven VLC counters in the old order, then position and whether it runs).
-    #[allow(clippy::too_many_arguments)]
-    pub fn tech_tick(
-        &self,
-        has_read: i64,
-        unpacked: i64,
-        shown: i64,
-        discarded: i64,
-        video_blocks: i64,
-        audio_blocks: i64,
-        audio_play: i64,
-        audio_lost: i64,
-        damaged: i64,
-        jumps: i64,
-        spot: f64,
-        running: bool,
-    ) -> String {
+    pub fn tech_tick(&self, counters: LegacyTechCounters) -> String {
         self.inner.tech_tick(
             [
-                has_read,
-                unpacked,
-                shown,
-                discarded,
-                video_blocks,
-                audio_blocks,
-                audio_play,
-                audio_lost,
-                damaged,
-                jumps,
+                counters.has_read,
+                counters.unpacked,
+                counters.shown,
+                counters.discarded,
+                counters.video_blocks,
+                counters.audio_blocks,
+                counters.audio_play,
+                counters.audio_lost,
+                counters.damaged,
+                counters.jumps,
             ],
-            spot,
-            running,
+            counters.spot,
+            counters.running,
         )
     }
     /// The frame rate (-1: none) and the average bytes per second (-1: none) of the open file, for the tech badge's measurement.

@@ -1,5 +1,7 @@
 package de.paulherter.swiftly.rustcore.host
 
+import de.paulherter.swiftly.rustcore.LegacyTechCounters
+import de.paulherter.swiftly.rustcore.LegacyTracksSelect
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.ServerKind
@@ -65,7 +67,7 @@ class LegacyPlaybackParityTest {
             p.subtitleAttributeSet(3, "00000000000000000000000000000003")
             p.subtitleAttributeSet(4, "00000000000000000000000000000004")
             same("pl-names-$name", p.trackNames(engineAudio, engineSubtitle))
-            same("pl-select-plain-$name", p.tracksSelect(engineAudio, engineSubtitle, 1, "", "", false, "{}", "{}", ""))
+            same("pl-select-plain-$name", p.tracksSelect(LegacyTracksSelect(engineAudio, engineSubtitle, 1, "", "", false, "{}", "{}", "")))
             same("pl-select-wish-$name", p.tracksSelect(engineAudio, engineSubtitle, 1, "Deutsch", "Deutsch", true, "{}", "{}", ""))
             same("pl-select-off-$name", p.tracksSelect(engineAudio, engineSubtitle, 2, "", "English", true, "{}", """{"g1":""}""", ""))
             val handAudio = p.audioFromHand(engineAudio, 2, "{}")
@@ -96,8 +98,8 @@ class LegacyPlaybackParityTest {
             p.open(id, source)
             same("pl-tech-$name", p.techFixed(false))
             same("pl-tech-measure-$name", p.techFixed(true))
-            same("pl-techtick-$name", p.techTick(5_000_000, 3_000_000, 240, 2, 250, 500, 480, 1, 0, 0, 12.5, true))
-            same("pl-techtick-bad-$name", p.techTick(0, 0, 5_000_000_000, 0, 0, 0, 0, 0, 0, 0, 1.0, true))
+            same("pl-techtick-$name", p.techTick(LegacyTechCounters(5_000_000, 3_000_000, 240, 2, 250, 500, 480, 1, 0, 0, 12.5, true)))
+            same("pl-techtick-bad-$name", p.techTick(LegacyTechCounters(0, 0, 5_000_000_000, 0, 0, 0, 0, 0, 0, 0, 1.0, true)))
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }

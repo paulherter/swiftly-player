@@ -5,6 +5,10 @@ import android.content.Context
 import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
+import de.paulherter.swiftly.rustcore.LegacyHomeOptions
+import de.paulherter.swiftly.rustcore.LegacyLibraryPageRequest
+import de.paulherter.swiftly.rustcore.LegacyTechCounters
+import de.paulherter.swiftly.rustcore.LegacyTracksSelect
 import de.paulherter.swiftly.rustcore.CoreException
 import de.paulherter.swiftly.rustcore.FilterPick
 import de.paulherter.swiftly.rustcore.FilterSheetPart
@@ -299,7 +303,7 @@ class RustKern(private val app: SwiftlyApplication) {
     fun home(disconnected: Boolean, stored: Array<String>, from: Array<String>, filmLibrary: String, seriesLibrary: String,
              genres: Array<String>, asChips: Boolean, libraries: String,
              nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null): CompletableFuture<String> =
-        acct({ c, a -> c.legacyHome(a, language, disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff()) },
+        acct({ c, a -> c.legacyHome(a, language, LegacyHomeOptions(disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff())) },
             { noCore("home") })
 
     /**
@@ -323,7 +327,7 @@ class RustKern(private val app: SwiftlyApplication) {
     // ---- Library -------------------------------------------------------------------------------------------------
 
     fun libraryPage(library: String, art: String, sorting: String, filter: String, since: Long, count: Long): CompletableFuture<String> =
-        acct({ c, a -> c.legacyLibraryPage(a, language, library, art, sorting, filter, since, count) },
+        acct({ c, a -> c.legacyLibraryPage(a, language, LegacyLibraryPageRequest(library, art, sorting, filter, since, count)) },
             { noCore("libraryPage") })
 
     fun genre(name: String): CompletableFuture<String> =
@@ -585,7 +589,7 @@ class RustKern(private val app: SwiftlyApplication) {
     /** `deviceLanguage`: the language of the device as a tag (`Locale.getDefault().toLanguageTag()`), empty when unknown. */
     fun tracksSelect(audio: String, subtitle: String, audioNow: Long, audioWish: String, subtitlePreference: String, automatic: Boolean,
                      audioMemory: String, subtitleMemory: String, deviceLanguage: String): String =
-        playing()?.playback?.tracksSelect(audio, subtitle, audioNow, audioWish, subtitlePreference, automatic, audioMemory, subtitleMemory, deviceLanguage)
+        playing()?.playback?.tracksSelect(LegacyTracksSelect(audio, subtitle, audioNow, audioWish, subtitlePreference, automatic, audioMemory, subtitleMemory, deviceLanguage))
             ?: noCore("tracksSelect")
     fun openSubtitle(subtitle: String): Long = playing()?.playback?.openSubtitle(subtitle) ?: noCore("openSubtitle")
     fun audioFromHand(audio: String, id: Long, memory: String): String = playing()?.playback?.audioFromHand(audio, id, memory) ?: noCore("audioFromHand")
@@ -616,7 +620,7 @@ class RustKern(private val app: SwiftlyApplication) {
     fun techTick(
         hasRead: Long, unpacked: Long, shown: Long, discarded: Long, videoBlocks: Long, audioBlocks: Long, audioPlay: Long,
         audioLost: Long, damaged: Long, jumps: Long, spot: Double, running: Boolean,
-    ): String = playing()?.playback?.techTick(hasRead, unpacked, shown, discarded, videoBlocks, audioBlocks, audioPlay, audioLost, damaged, jumps, spot, running)
+    ): String = playing()?.playback?.techTick(LegacyTechCounters(hasRead, unpacked, shown, discarded, videoBlocks, audioBlocks, audioPlay, audioLost, damaged, jumps, spot, running))
         ?: noCore("techTick")
 
     fun techFixed(measure: Boolean): String = playing()?.playback?.techFixed(measure) ?: noCore("techFixed")

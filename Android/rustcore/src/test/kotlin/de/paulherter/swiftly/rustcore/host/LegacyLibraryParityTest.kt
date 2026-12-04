@@ -1,5 +1,6 @@
 package de.paulherter.swiftly.rustcore.host
 
+import de.paulherter.swiftly.rustcore.LegacyLibraryPageRequest
 import de.paulherter.swiftly.rustcore.AccountRef
 import de.paulherter.swiftly.rustcore.Core
 import de.paulherter.swiftly.rustcore.ServerKind
@@ -35,10 +36,10 @@ class LegacyLibraryParityTest {
         assertNull(name, JsonParity.diff(File(golden!!, "$name.json").readText(), new))
     }
 
-    @Test fun moviesByName() = same("library-movies-name") { c, a -> c.legacyLibraryPage(a, "en", "lib-movies", "movies", "name", "alle", 0, 50) }
-    @Test fun moviesByRatingSecondPage() = same("library-movies-rating-page2") { c, a -> c.legacyLibraryPage(a, "en", "lib-movies", "movies", "bewertung", "ungesehen", 2, 3) }
-    @Test fun unknownSortingFallsBackToName() = same("library-shows-unknown-sorting") { c, a -> c.legacyLibraryPage(a, "en", "lib-shows", "tvshows", "gibtsnicht", "angefangen", 0, 50) }
-    @Test fun noArtMeansNoTypeRestriction() = same("library-noart") { c, a -> c.legacyLibraryPage(a, "en", "lib-movies", "", "erscheinung", "alle", 0, 4) }
+    @Test fun moviesByName() = same("library-movies-name") { c, a -> c.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("lib-movies", "movies", "name", "alle", 0, 50)) }
+    @Test fun moviesByRatingSecondPage() = same("library-movies-rating-page2") { c, a -> c.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("lib-movies", "movies", "bewertung", "ungesehen", 2, 3)) }
+    @Test fun unknownSortingFallsBackToName() = same("library-shows-unknown-sorting") { c, a -> c.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("lib-shows", "tvshows", "gibtsnicht", "angefangen", 0, 50)) }
+    @Test fun noArtMeansNoTypeRestriction() = same("library-noart") { c, a -> c.legacyLibraryPage(a, "en", LegacyLibraryPageRequest("lib-movies", "", "erscheinung", "alle", 0, 4)) }
     @Test fun watchlistAll() = same("watchlist-all") { c, a -> c.legacyWatchlist(a, "en", "", "neueste", 0, 20) }
     @Test fun watchlistMoviesSecondPage() = same("watchlist-movies-page2") { c, a -> c.legacyWatchlist(a, "en", "movies", "name", 1, 20) }
     @Test fun genreTitles() = same("genre-drama") { c, a -> c.legacyGenre(a, "en", "Drama") }

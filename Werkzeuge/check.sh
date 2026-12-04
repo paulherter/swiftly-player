@@ -177,6 +177,12 @@ else
     error=1
 fi
 
+# No exported FFI function with more than 8 arguments: JNA on arm64 read the stack-passed ones wrong (1.1.1 launch crash).
+if ffi=$(python3 Werkzeuge/ffi-arity-check.py 2>&1); then
+    report "FFI-Argumente" "${green}höchstens 8${reset}"
+else
+    report "FFI-Argumente" "${red}ZU VIELE${reset}"; echo "$ffi" | head -5 | sed 's/^/      /'; error=1
+fi
 # The committed Swift bindings (`Generated.swift`) must equal a fresh generation from the Rust exports. A merge once
 # left the regenerated file out: the Rust side had `SeerrEpisodeInfo`, the shared Swift views used it, and the tip did
 # not compile for Apple while every Rust gate was green. (The Kotlin bindings are not committed; Android generates them

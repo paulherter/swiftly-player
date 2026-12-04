@@ -2,6 +2,7 @@ import Foundation
 import JellyfinKit
 import struct SwiftlyCore.PlayOrderedTracks
 import struct SwiftlyCore.PlayerStream
+import struct SwiftlyCore.StartTrackChoiceRequest
 import struct SwiftlyCore.PlayerSubtitleFile
 import func SwiftlyCore.rememberTrackChoice
 import func SwiftlyCore.startTrackChoice
@@ -49,7 +50,7 @@ enum StartTracks {
         let rows = Self.rows(streams)
         // Nothing remembered without a title: the key is empty and matches no entry.
         let key = title ?? ""
-        let answer = startTrackChoice(
+        let answer = startTrackChoice(request: StartTrackChoiceRequest(
             streams: rows, defaultAudio: defaultAudio.map(Int64.init), defaultSubtitle: defaultSubtitle.map(Int64.init),
             audioLanguage: audioLanguage, subtitleLanguage: subtitleLanguage, automaticSubtitles: automatic,
             audioMemory: title == nil ? [:] : dictionary("tonJeTitel", defaults),
@@ -59,7 +60,7 @@ enum StartTracks {
                 PlayOrderedTracks(audio: $0.audio.map(Int64.init), subtitle: $0.subtitle.map(Int64.init))
             },
             audioFallback: audioFallback.map(Int64.init), deviceLanguage: deviceLanguage,
-            originalLanguage: originalLanguage)
+            originalLanguage: originalLanguage))
         return Choice(audio: answer.audio.map(Int.init), subtitle: Int(answer.subtitle))
     }
 
