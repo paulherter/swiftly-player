@@ -400,6 +400,11 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .flatMap(\.windows).first { $0.isKeyWindow }
             if let window { options.matchContentEnabled = window.avDisplayManager.isDisplayCriteriaMatchingEnabled }
+            // **The engine is the only writer of the display criteria** (see `FrameTick`): it switches the output
+            // before the item loads and holds play() until tvOS reports the switch done, so sound and picture start
+            // together. Swiftly's own switch off leaves the output in the mode chosen in tvOS Settings: the engine
+            // then writes nothing and still waits out a switch it finds running.
+            options.displayCriteriaOwner = FrameTick.allowedInSwiftly ? .engine : .host
             #endif
             do {
                 _ = try await self.engine.load(url: self.url, startPosition: start > 0.5 ? start : nil,

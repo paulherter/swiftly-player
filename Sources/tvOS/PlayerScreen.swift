@@ -337,8 +337,8 @@ struct PlayerScreen: View {
             //
             // Before, a bare `Loader()` floated above the running picture. VLC applies the resume position only after the first frame, and in that time the start of the film was visible; the loading screen did not cover it because it covered nothing. The iPhone version has always put black underneath.
             //
-            // The mode switch belongs here and **not** on `firstImagePresent`: that value means "VLC delivers frames" and is read by the shared tick logic, among other things to align `running` with VLC. Repurposing it as a display switch would also stop the aligner on a hanging switch, which may have caused the twisted pause state.
-            if !firstImagePresent || FrameTick.flipsOver, cardsSwitch == nil {
+            // A switch of the output's frame rate needs no rule of its own here: the engine finishes it before it plays (see `FrameTick`), so the first picture already comes after it. Holding the screen for the switch as well would cover a picture whose sound is already playing.
+            if !firstImagePresent, cardsSwitch == nil {
                 ZStack {
                     Color.black
                     if !startFailed { Loader.far }
@@ -620,7 +620,7 @@ struct PlayerScreen: View {
         .onChange(of: phase) { _, new in
             if new != .active { holdStop(); area?.coreScreenLost() }
             // **In a group, leaving means leaving.** Pausing alone would let the others keep playing while this player stands, out of step on return. The badge and the strip lead back in.
-            if new == .background, inGroup { leave(); return }
+            if new == .background, inGroup { close(); return }
             guard new == .background, let area, area.isPlaying else { return }
             // **Report first, then pause.** VLC's confirmation may only arrive after tvOS has frozen the app, leaving the server with "playing" at an old position for up to ten seconds.
             if startReported, !switches {
@@ -640,8 +640,6 @@ struct PlayerScreen: View {
                 bridgeCatchUp()
                 gemeinsam.plugIn(bridge)
             }
-            // **Before the first frame, not after.** The server already knows the frame rate, so the TV can switch while the stream is being set up rather than afterwards. Whatever the server does not say, the tick fills in later from VLC's tracks.
-            FrameTick.adapt(loud: plan.source.flatMap(FileDetails.videoTrack))
             clickRing.observe(begins: holdBegins, ends: holdEnds,
                               middleBegins: holdMiddleBegins, middleEnds: holdMiddleEnds)
         }
@@ -652,8 +650,6 @@ struct PlayerScreen: View {
             BackWatch.disarm()
             sampleTask?.cancel()
             focusPostPull?.cancel()
-            // The output goes back to the UI, which is drawn for 60 Hz.
-            FrameTick.resolve()
             seekTask?.cancel()
             model.remoteCommand = nil
             // Closing means leaving.
@@ -1006,7 +1002,7 @@ struct PlayerScreen: View {
         switch action {
         case let .look(info): model.subtitleLook = SubtitleLook(info)
         case let .techBadge(on): UserDefaults.standard.set(on, forKey: "technikschild")
-        case .leaveGroup: closeMenu(); leave()
+        case .leaveGroup: closeMenu(); close()
         case let .selectSeason(id): AppLog.writeOut("[Staffel] perform selectSeason \(id)"); seasonPicker.chosen = id; seasonMenu.close()
         default: break
         }
@@ -1155,16 +1151,6 @@ struct PlayerScreen: View {
 
     // MARK: - Commands
 
-    /// **Release the output before the view goes away.**
-    ///
-    /// The TV needs a few seconds for the mode switch, during which it is black. If the release sat in `onDisappear`, the black fell onto the already returned UI: you were back in the overview and then the picture vanished. Here it falls into the transition, where the screen is dark anyway.
-    ///
-    /// `resolve` can be called repeatedly; the safeguard in `onDisappear` remains for paths that do not pass here.
-    private func leave() {
-        FrameTick.resolve()
-        close()
-    }
-
     /// **Playback moves to another device** (``Uebergabeabgang``). The position goes to the server at once (the other side waits for it), the controls go, and the picture stops at 0.12 s and leaves as a card.
     private func handIn(an target: String, area: VLCPlayerView) {
         guard !handoverRuns else { return }
@@ -1176,7 +1162,7 @@ struct PlayerScreen: View {
         withTransaction(without) { controlsVisible = false }
         HandoffExit.start(area: area, target: target, title: item, model: model,
                                 halt: { area.pause() },
-                                done: { leave() })
+                                done: { close() })
     }
 
     /// "Das startet nicht" with a way out; focus lands on "Erneut versuchen".
@@ -1196,7 +1182,7 @@ struct PlayerScreen: View {
                 Button("Erneut versuchen") { startNewTry() }
                     .buttonStyle(ThemedButtonStyle())
                     .focused($focus, equals: .startRetry)
-                Button("Schließen") { leave() }
+                Button("Schließen") { close() }
                     .buttonStyle(ThemedButtonStyle())
                     .focused($focus, equals: .startClose)
             }
@@ -1256,7 +1242,7 @@ struct PlayerScreen: View {
             if layer.close() { area?.coreDismissOffer() }
             AppLog.writeOut("[Angebot] Zurück schließt")
         }
-        else { leave() }
+        else { close() }
     }
 
     private func showItem() {
@@ -1800,7 +1786,7 @@ struct PlayerScreen: View {
                                                                      hasNextEpisode: next != nil,
                                                                      remainingWindow: EpisodeCard.remainingWindow)),
                           // Count only while it could be seen, not under the loading screen.
-                          running: OfferingLayer.clocksRun(playing: running && firstImagePresent && !FrameTick.flipsOver, menuOpen: menu.isOpen),
+                          running: OfferingLayer.clocksRun(playing: running && firstImagePresent, menuOpen: menu.isOpen),
                           elapsed: elapsed,
                           countdown: fed?.countdown ?? SectionLogic.countdown(position: position, duration: duration,
                                                                sections: sections,
@@ -1825,7 +1811,7 @@ struct PlayerScreen: View {
             #endif
         }
         fillClock.set(share: countdownShare,
-                             running: OfferingLayer.clocksRun(playing: running && firstImagePresent && !FrameTick.flipsOver, menuOpen: menu.isOpen),
+                             running: OfferingLayer.clocksRun(playing: running && firstImagePresent, menuOpen: menu.isOpen),
                              length: layer.countdownLength)
     }
 
@@ -2091,7 +2077,7 @@ struct PlayerScreen: View {
             case .pause:      if switchgear.running { gemeinsam.bitToggle(runningCurrently: true) }
             case .proceed:     if !switchgear.running { gemeinsam.bitToggle(runningCurrently: false) }
             case .toggle: gemeinsam.bitToggle(runningCurrently: switchgear.running)
-            case .stop:      leave()
+            case .stop:      close()
             case let .jumpOn(seconds): gemeinsam.bitJump(on: seconds)
             case .forward:        jump(Double(model.forwardSeconds))
             case .back:    jump(-Double(model.backSeconds))
@@ -2106,7 +2092,7 @@ struct PlayerScreen: View {
         case .toggle: haltOrNext("Fernbefehl")
         // **Another device takes over** (notice came shortly before): the picture leaves as a card. Otherwise (dashboard, other app) as usual.
         case .stop:
-            if let target = model.handoffTargetTake() { handIn(an: target, area: area) } else { leave() }
+            if let target = model.handoffTargetTake() { handIn(an: target, area: area) } else { close() }
         case .forward:        jump(Double(model.forwardSeconds))
         case .back:    jump(-Double(model.backSeconds))
         case let .jumpOn(seconds):
@@ -2126,7 +2112,7 @@ struct PlayerScreen: View {
         bridge.area = area
         bridge.titleID = item.id
         bridge.isReady = (area?.startReady ?? false) && firstImagePresent
-            && !FrameTick.flipsOver && !switches
+            && !switches
         bridge.jumpShow = { target in jumped(on: target) }
         bridge.switchTitle = { episode, _, since in changeInto(episode, since: since) }
         gemeinsam.playerTick()
@@ -2229,7 +2215,7 @@ struct PlayerScreen: View {
                                showsImage: area.showsImage,
                                seeksToStart: area.seeksToStart,
                                running: area.isPlaying,
-                               // **Read the track list only while it is needed.** `PlaybackTick` asks `hasAudioTracks` alone until the tracks are set; afterwards the value is unused. It was read anyway, twice a second for the whole film. `player.audioTracks` rebuilds the list each time, under the lock of the running player: exactly the constant grip that the comment on `FrameTick.stillPostMeasure` warns about. The `||` short-circuits it once it carries nothing.
+                               // **Read the track list only while it is needed.** `PlaybackTick` asks `hasAudioTracks` alone until the tracks are set; afterwards the value is unused. It was read anyway, twice a second for the whole film. `player.audioTracks` rebuilds the list each time, under the lock of the running player: a constant grip on a medium that is playing. The `||` short-circuits it once it carries nothing.
                                hasAudioTracks: tracksSet || !area.audioTracks.isEmpty),
                 restoring: restoring,
                 // On a TV there is no finger on a slider.

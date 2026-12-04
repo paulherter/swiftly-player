@@ -2130,8 +2130,7 @@ struct PlayerScreen: View {
                                // `hasAudioTracks` alone until the tracks are set; afterwards the value is unused.
                                // It was still being read, twice a second for the whole film.
                                // `player.audioTracks` rebuilds the list each time, under the lock of the running
-                               // player. Exactly the constant access that the comment on
-                               // `FrameTick.stillPostMeasure` a few lines up warns about; the `||` short-circuits
+                               // player, a constant access to a medium that is playing; the `||` short-circuits
                                // it once it carries nothing.
                                hasAudioTracks: state.tracksSet || !area.audioTracks.isEmpty),
                 restoring: false,
