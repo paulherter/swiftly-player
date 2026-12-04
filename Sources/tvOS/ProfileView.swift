@@ -301,6 +301,10 @@ struct ProfileView: View {
                 .frame(maxHeight: .infinity, alignment: .topLeading)
                 .opacity(inside ? TVSpec.settingsColumnRestingOpacity : 1)
                 .focusSection()
+                // **Left comes back to the area you came from**, not to whichever one stands
+                // level with the row you left: landing on an area switches to it, so a step
+                // left from a scrolled list used to open another area.
+                .defaultFocus($left, section, priority: .userInitiated)
 
                 // **The reader is the whole motion.** When a row expands it is scrolled here,
                 // and the scrolling itself is the soft movement tvOS brings anyway. Moving the
