@@ -249,7 +249,8 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                     }
                 }
                 if (i.similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvSection(a, "aehnliche", similarKind)) {
-                    items(i.similar, key = { it.key }) { t ->
+                    // Every title once, like the discover rails (a key used twice crashes the row).
+                    items(i.similar.distinctBy { it.key }, key = { it.key }) { t ->
                         TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f) { run.launch { openSeerrCard(app, t, open) } }
                     }
                 }
