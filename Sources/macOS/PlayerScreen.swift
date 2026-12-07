@@ -696,6 +696,13 @@ struct PlayerScreen: View {
 
     private var screen: some View {
         framed
+        .onChange(of: PlaybackTick.NowPlayingTitle(itemID: title.id, snapshot: state, switching: switches)) { _, entry in
+            guard let entry, let area else { return }
+            hub.report(item: title, position: state.position, duration: entry.duration,
+                       tempo: area.tempo, running: state.running,
+                       jumpDistance: (model.backSeconds, model.forwardSeconds),
+                       imageUrl: model.lockImageURL(for: title))
+        }
         .onChange(of: state.running) { _, new in
             fillSet()
             if runsDisplay == new { runsDisplay = nil }
@@ -2170,11 +2177,6 @@ struct PlayerScreen: View {
             if job.startReport, !switches {
                 model.reportStart(item: title, plan: plan,
                                   seconds: state.position)
-                hub.report(item: title, position: state.position,
-                                duration: state.duration, tempo: area.tempo,
-                                running: state.running,
-                                jumpDistance: (model.backSeconds, model.forwardSeconds),
-                                imageUrl: model.lockImageURL(for: title))
             }
             if job.progressReport, !switches {
                 model.reportProgress(item: title, plan: plan,
