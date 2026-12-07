@@ -27,6 +27,18 @@ public enum PlaybackTick {
     /// How often the server learns the progress.
     public nonisolated static let reportSpacing: Double = 10
 
+    /// Changes that require a new Now Playing entry. The system tracks elapsed time separately.
+    public struct NowPlayingTitle: Equatable, Sendable {
+        public let itemID: String
+        public let duration: Double
+
+        public init?(itemID: String, snapshot: Snapshot, switching: Bool) {
+            guard snapshot.firstImagePresent, !switching else { return nil }
+            self.itemID = itemID
+            duration = snapshot.duration
+        }
+    }
+
     /// What the view shows and the tick updates.
     public struct Snapshot: Sendable {
         public var position: Double = 0
