@@ -96,11 +96,11 @@ struct LookTests {
 
     @Test("The picker order and the ids of all looks")
     func lookOrder() {
-        #expect(Look.all.map(\.id) == ["original", "halloween", "neonNight", "sunset", "aurora",
+        #expect(Look.all.map(\.id) == ["original", "halloween", "newYear", "neonNight", "sunset", "aurora",
                                        "ice", "ember", "gold", "emerald"])
-        #expect(Look.all.map(\.nameKey) == ["Original", "Halloween", "Neon-Nacht", "Sunset", "Aurora",
+        #expect(Look.all.map(\.nameKey) == ["Original", "Halloween", "Neujahr", "Neon-Nacht", "Sunset", "Aurora",
                                             "Eis", "Glut", "Gold", "Smaragd"])
-        #expect(Look.free == [.original, .halloween])
+        #expect(Look.free == [.original, .halloween, .newYear])
         #expect(Set(Look.all.map(\.id)).count == Look.all.count)
         #expect(Set(Look.all.compactMap(\.iconName)).count == Look.all.count - 1)
         for look in Look.all {

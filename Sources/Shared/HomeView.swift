@@ -112,6 +112,10 @@ struct HomeView: View {
                     lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
                 }
 
+            SnowfallLayer(playing: model.playerOpen,
+                          foreground: lifeStatus == .active && sectionActive)
+                .ignoresSafeArea()
+
             if let message {
                 HintStrip(text: message) { self.message = nil }
                     .padding(.bottom, wide ? 0 : Theme.stripHeight)
@@ -817,6 +821,7 @@ private struct Tile: View {
                     }
                 }
             }
+            .seasonSnow(cornerRadius: Theme.cornerTile, seed: item.id)
             #if DEBUG
             // Debug build only: in the shipped version this would be a built address per
             // tile, for nothing.

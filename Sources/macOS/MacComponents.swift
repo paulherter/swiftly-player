@@ -505,6 +505,7 @@ struct ImageArea: View {
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+        .seasonSnow(cornerRadius: Theme.cornerTile, seed: image?.absoluteString ?? "")
     }
 }
 

@@ -8,11 +8,10 @@ import SwiftUI
 import UIKit
 #endif
 
-// **The Halloween gift, and the looks sheet everyone can use** (design "Halloween look",
-// version 2, boards G1 to G3).
+// **Seasonal gifts, and the looks sheet everyone can use** (Halloween and New Year).
 //
 // One system sheet goes through the steps: the offer ("A look for you"), picking it up (the
-// icon springs to the middle, the app turns orange under it), and the looks sheet with the
+// icon springs to the middle, the app takes the look's color under it), and the looks sheet with the
 // original and the gift. The same looks sheet opens from the profile and from Settings →
 // Appearance. Also "What's new" after an update lives in this sheet, so there is only ever
 // one sheet from below.
@@ -307,7 +306,10 @@ final class GiftFlow {
             case "whatsnew":
                 if let entry = WhatsNewPage.bundled(for: "1.0.8") { shared.show(.whatsNew(entry)) }
             case "offer":
-                shared.show(.offer(.halloween))
+                let look = Look.all.first {
+                    $0.isGift && $0.availability?.isActive(at: LookClock.now) == true
+                } ?? .halloween
+                shared.show(.offer(look))
             case "looks":
                 shared.openLooks()
             default:
@@ -581,7 +583,7 @@ private struct GiftOffer: View {
             LookTile(look: look, size: 76)
                 .matchedGeometryEffect(id: "gift", in: icon)
                 .padding(.top, 36)
-            Text("Ein Look für dich 🎃")
+            Text(look.offerTitle)
                 .giftFont(24, .semibold)
                 .foregroundStyle(Theme.font)
                 .accessibilityAddTraits(.isHeader)
@@ -790,7 +792,7 @@ struct LooksPanel: View {
         let season = look.availability.flatMap { $0.isActive(at: LookClock.now) ? $0 : nil }
         VStack(spacing: 0) {
             if season != nil {
-                toggleRow(Text("Fledermäuse und Spinnennetz"),
+                toggleRow(Text(look.effectsTitle),
                           isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                 divider
             }

@@ -294,6 +294,19 @@ impl Look {
         is_gift: true,
         availability: Some(LookSeason::HALLOWEEN),
     };
+    /// New Year, a gift for everyone (20 Dec to 7 Jan), with snow on the video cards.
+    pub const NEW_YEAR: Look = Look {
+        id: "newYear",
+        name_key: "Neujahr",
+        accent: LookAccent::ICE,
+        glow_color: c(0xA9DCFF),
+        default_glow: LookGlow::Soft,
+        background: GROUND,
+        logo_gradient: &[c(0xF2FAFF), c(0x6FB6FF)],
+        icon_name: Some("AppIcon-NewYear"),
+        is_gift: true,
+        availability: Some(LookSeason::NEW_YEAR),
+    };
     /// Sunset.
     pub const SUNSET: Look = Look {
         id: "sunset",
@@ -374,9 +387,10 @@ impl Look {
     };
 
     /// In the order of the looks sheet.
-    pub const ALL: [Look; 9] = [
+    pub const ALL: [Look; 10] = [
         Self::ORIGINAL,
         Self::HALLOWEEN,
+        Self::NEW_YEAR,
         Self::NEON_NIGHT,
         Self::SUNSET,
         Self::AURORA,
@@ -544,6 +558,6 @@ pub mod storage_key {
     pub const OWNED: &str = "look.owned";
     /// The gift pop-ups already shown, `<look>-<year>` ids.
     pub const GIFT_OFFERED: &str = "look.gift.offered";
-    /// "Bats and details"; default on.
+    /// Seasonal effects; default on.
     pub const EFFECTS: &str = "look.effects";
 }

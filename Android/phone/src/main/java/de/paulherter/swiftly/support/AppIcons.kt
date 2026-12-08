@@ -26,6 +26,7 @@ object AppIcons {
     /** One icon per look (`tools/look-icons.py`), as `activity-alias` `.icon.Look<Name>`. */
     val looks = listOf(
         Icon("LookHalloween", R.drawable.ic_launcher_look_halloween_background, R.drawable.ic_launcher_look_halloween_foreground),
+        Icon("LookNewYear", R.drawable.ic_launcher_look_newyear_background, R.drawable.ic_launcher_look_newyear_foreground),
         Icon("LookNeonNight", R.drawable.ic_launcher_look_neonnight_background, R.drawable.ic_launcher_look_neonnight_foreground),
         Icon("LookGold", R.drawable.ic_launcher_look_gold_background, R.drawable.ic_launcher_look_gold_foreground),
         Icon("LookAurora", R.drawable.ic_launcher_look_aurora_background, R.drawable.ic_launcher_look_aurora_foreground),

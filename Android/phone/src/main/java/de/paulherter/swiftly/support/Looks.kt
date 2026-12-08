@@ -27,6 +27,8 @@ class Looks(private val app: SwiftlyApplication) {
                    val logoGradient: List<Color>, val glowTint: Color?, val iconName: String?, val isGift: Boolean,
                    val season: Season?) {
         val name: String get() = translated(nameKey)
+        val effectsTitle: String get() = translated(if (id == "newYear") "Schnee auf den Kacheln" else "Fledermäuse und Spinnennetz")
+        val offerTitle: String get() = translated(if (id == "newYear") "Ein Look für dich ❄️" else "Ein Look für dich 🎃")
     }
 
     class Palette(val look: String, val accent: Accent, val glow: String, val glowOpacity: Float, val glowColor: Color,
@@ -237,7 +239,7 @@ class Looks(private val app: SwiftlyApplication) {
         app.store.remember(OFFERED, JSONArray(all.sorted()).toString())
     }
 
-    /** In the look's season (the bats and the web belong to it). */
+    /** In the look's season; the core says which seasonal effects may show. */
     fun effects(playing: Boolean, reduceMotion: Boolean, foreground: Boolean): JSONObject = JSONObject(KernRules.looksEffects(
         palette.value.look, now(), effectsOn.value, playing, reduceMotion, false, foreground))
 

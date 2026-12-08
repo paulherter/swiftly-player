@@ -104,6 +104,15 @@ public enum LookEffects {
     /// The standing details: the web in the corner of the look card.
     public static func details(on page: Page, _ context: Context, calendar: Calendar = .current) -> Bool {
         guard page == .home || page == .profile, context.switchOn, !context.playing,
+              context.look == .halloween,
+              let season = context.look.availability else { return false }
+        return season.isActive(at: context.now, calendar: calendar)
+    }
+
+    /// Snow on the video cards belongs to New Year alone. The standing caps also work with
+    /// Reduce Motion; only their accumulation and the shake are animated.
+    public static func snow(_ context: Context, calendar: Calendar = .current) -> Bool {
+        guard context.look == .newYear, context.switchOn, !context.playing,
               let season = context.look.availability else { return false }
         return season.isActive(at: context.now, calendar: calendar)
     }
@@ -115,7 +124,7 @@ public enum LookEffects {
     }
 
     public static func batBlock(on page: Page, _ context: Context, calendar: Calendar = .current) -> BatBlock? {
-        guard page == .home else { return .wrongPage }
+        guard page == .home, context.look == .halloween else { return .wrongPage }
         guard context.switchOn else { return .switchOff }
         guard !context.playing else { return .playing }
         guard let season = context.look.availability, season.isActive(at: context.now, calendar: calendar) else {

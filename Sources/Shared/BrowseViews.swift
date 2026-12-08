@@ -82,6 +82,7 @@ struct PosterTile: View {
             // Fixed width: fixed height. If the tile fills its column, the height
             // follows the actual width at 2:3, like every poster.
             poster
+                .seasonSnow(cornerRadius: Theme.cornerTile, seed: item.id)
             // **Three states, three marks.** A bar means started, a checkmark means
             // watched, a number means that many are here. Until now there was only the
             // bar, which says nothing for a series because it shows the state of the

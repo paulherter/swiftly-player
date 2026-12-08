@@ -103,7 +103,8 @@ struct ProfileView: View {
                         if LookProfileEntry.showsLooksRow(entry: lookEntry,
                                                           giftAvailable: LookStore.shared.freeLooks().count > 1) {
                             ProfileRow(symbol: "paintpalette", title: "Looks",
-                                       under: "Original und Halloween") { openLooks() }
+                                       under: LookStore.shared.freeLooks().contains(.newYear)
+                                        ? "Original und Neujahr" : "Original und Halloween") { openLooks() }
                         }
                         ProfileRow(symbol: "gearshape", title: "Allgemein",
                                     under: "Downloads, Server, Sync",

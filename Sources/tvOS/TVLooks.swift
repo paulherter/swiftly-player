@@ -2,7 +2,7 @@ import JellyfinKit
 import struct SwiftlyCore.WhatsNewLine
 import SwiftUI
 
-// **The looks, the Halloween gift and "What's new" on Apple TV.** The flow is the shared one
+// **The looks, seasonal gifts and "What's new" on Apple TV.** The flow is the shared one
 // (`GiftFlow` in `Sources/Shared/LookGiftSheet.swift`: when the gift is due, what "Grab it"
 // stores, what a preview keeps); only the views are drawn here, for distance and a remote.
 //
@@ -129,7 +129,7 @@ private struct TVGiftOffer: View {
     var body: some View {
         VStack(spacing: 0) {
             LookTile(look: look, size: 200)
-            Text("Ein Look für dich 🎃")
+            Text(look.offerTitle)
                 .font(Theme.titleLarge)
                 .foregroundStyle(Theme.font)
                 .padding(.top, 40)
@@ -306,7 +306,7 @@ private struct TVLooksPage: View {
     @FocusState private var focus: Target?
 
     private enum Target: Hashable {
-        case look(String), glow, accent(String), accentRow, use
+        case look(String), glow, effects, accent(String), accentRow, use
     }
 
     private var store: LookStore { .shared }
@@ -382,6 +382,7 @@ private struct TVLooksPage: View {
                                     .padding(10)
                             }
                         }
+                        .seasonSnow(cornerRadius: Theme.cornerTile - 6, seed: "preview\(index)")
                     Capsule().fill(Theme.font.opacity(0.7)).frame(width: 120, height: 8)
                     Capsule().fill(Theme.fontQuiet.opacity(0.6)).frame(width: 76, height: 6)
                 }
@@ -476,6 +477,14 @@ private struct TVLooksPage: View {
     /// be worn yet shows them dimmed.
     private func settings(_ selection: LookSelection, look: Look, wearable: Bool) -> some View {
         VStack(spacing: 0) {
+            if let season = look.availability, season.isActive(at: LookClock.now) {
+                Toggle(look.effectsTitle,
+                       isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
+                    .focused($focus, equals: .effects)
+                    .disabled(!wearable)
+                    .opacity(wearable ? 1 : 0.5)
+                Rectangle().fill(Theme.line).frame(height: 1)
+            }
             Button {
                 var next = selection
                 let all = LookGlow.allCases

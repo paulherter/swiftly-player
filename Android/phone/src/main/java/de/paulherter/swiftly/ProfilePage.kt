@@ -99,7 +99,8 @@ fun ProfilePage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -
             SeparatorLine()
             // A plain way to the looks while a gift can be picked up and nothing above leads there.
             if (looksRow) {
-                ProfileRow(Glyph.Palette, translated("Looks"), translated("Original und Halloween")) {
+                ProfileRow(Glyph.Palette, translated("Looks"),
+                           translated(if (looks.giftAvailable("newYear")) "Original und Neujahr" else "Original und Halloween")) {
                     de.paulherter.swiftly.support.openLooksOnHome(app)
                 }
                 SeparatorLine()
@@ -582,7 +583,7 @@ private fun LooksGroup(app: SwiftlyApplication) {
         de.paulherter.swiftly.support.CurrentLookRow(app)
         if (looks.seasonActive(look)) {
             SeparatorLine()
-            ChoiceRow(Glyph.Funkeln, translated("Fledermäuse und Spinnennetz"),
+            ChoiceRow(Glyph.Funkeln, look.effectsTitle,
                       looks.seasonEnd(look)?.let { translated("Bis %@ dabei. Farbe und Icon bleiben.", it) },
                       looks.effectsOn.value) { looks.setEffects(it) }
         }

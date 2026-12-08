@@ -303,7 +303,11 @@ fn offer(p: &Parts, env: &Env, cx: &Cx, icons: &Icons) -> Node {
     let Some(look) = p.gift else {
         return fill_frame(Node::spacer(), Alignment::CENTER);
     };
-    let title = swiftly_l10n::t("Ein Look für dich 🎃");
+    let title = swiftly_l10n::t(if look.id == "newYear" {
+        "Ein Look für dich ❄️"
+    } else {
+        "Ein Look für dich 🎃"
+    });
     let thanks = swiftly_l10n::t_args(
         swiftly_l10n::tr("Danke, dass du Swiftly benutzt. %@ ist ein Geschenk an alle."),
         &[swiftly_l10n::Arg::Str(swiftly_l10n::t(look.name_key))],

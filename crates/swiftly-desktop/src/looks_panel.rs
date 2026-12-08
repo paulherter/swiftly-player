@@ -362,7 +362,11 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons) -> Node
     if let Some(end) = &p.season_end {
         let _ = end;
         rows.push(line(
-            swiftly_l10n::tr("Fledermäuse und Spinnennetz"),
+            swiftly_l10n::tr(if look.id == Look::NEW_YEAR.id {
+                "Schnee auf den Kacheln"
+            } else {
+                "Fledermäuse und Spinnennetz"
+            }),
             tappable(crate::forms::toggle_switch(p.effects), "look-effects"),
             true,
         ));

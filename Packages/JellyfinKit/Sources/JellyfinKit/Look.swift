@@ -3,7 +3,7 @@ import Foundation
 // **Looks: a thank-you for supporters, and nothing more than a few colors.**
 //
 // A look changes four things and only these: the accent (selection, progress, state
-// symbols), a glow at the top of the home page, the play mark of the wordmark, and the
+// symbols), a glow at the top of the home page, the mark of the wordmark, and the
 // app icon. Surfaces, text and everything in the player stay as they are. The full
 // concept (seasons, effects, tinted surfaces) is in the notes; this is the part that
 // ships first, and it is shaped so the rest can be added without touching it.
@@ -131,7 +131,7 @@ public struct Look: Sendable, Hashable, Identifiable {
     /// The page background. The same for both looks today; here so a later look can
     /// change it in one place.
     public let background: LookColor
-    /// The play mark of the wordmark, top left to bottom right. One color is a flat fill.
+    /// The wordmark's mark, top left to bottom right. One color is a flat fill.
     public let logoGradient: [LookColor]
     /// The second tone of the glow, see `LookPalette.glowTint`.
     public var glowTint: LookColor? { logoGradient.count > 1 ? logoGradient.last : nil }
@@ -179,6 +179,14 @@ public struct Look: Sendable, Hashable, Identifiable {
         logoGradient: [LookColor(0xFF8A2B)], iconName: "AppIcon-Halloween",
         isGift: true, availability: .halloween)
 
+    /// **New Year, a gift for everyone** (20 Dec to 7 Jan). Ice blue, with snow settling
+    /// on the video cards while the season lasts.
+    public static let newYear = Look(
+        id: "newYear", nameKey: "Neujahr", accent: .ice,
+        glowColor: LookColor(0xA9DCFF), defaultGlow: .soft, background: LookColor(0x101010),
+        logoGradient: [LookColor(0xF2FAFF), LookColor(0x6FB6FF)], iconName: "AppIcon-NewYear",
+        isGift: true, availability: .newYear)
+
     /// **Supporter looks**, each a dark ground with its own color: the accent, a soft glow,
     /// the play mark in the icon's gradient and a glass icon of its own (`AppIcon-Look…`).
     public static let sunset = Look(
@@ -218,7 +226,7 @@ public struct Look: Sendable, Hashable, Identifiable {
         iconName: "AppIcon-LookEmerald")
 
     /// In the order of the looks sheet.
-    public static let all: [Look] = [.original, .halloween, .neonNight, .sunset, .aurora, .ice, .ember, .gold, .emerald]
+    public static let all: [Look] = [.original, .halloween, .newYear, .neonNight, .sunset, .aurora, .ice, .ember, .gold, .emerald]
 
     /// **The looks everyone may use**, in the order of the looks sheet: the original and the
     /// gifts. The supporter looks are not in this list.
@@ -291,7 +299,7 @@ public struct LookPalette: Sendable, Hashable {
     /// icon's. `nil` for a flat mark (the original, Halloween): their glow stays one tone.
     public var glowTint: LookColor? { look.glowTint }
 
-    /// **The play mark as one color**, for places that cannot draw a gradient (the launch
+    /// **The mark as one color**, for places that cannot draw a gradient (the launch
     /// animation): the look's color, or the middle of its two.
     public var markColor: LookColor {
         guard let first = logoGradient.first else { return look.accent.main }
@@ -310,7 +318,7 @@ public enum LookStorageKey {
     public static let owned = "look.owned"
     /// The gift pop-ups already shown, as `<look>-<year>` ids.
     public static let giftOffered = "look.gift.offered"
-    /// "Bats and details": the moving and small extras of a seasonal look. Default on.
+    /// Seasonal effects: bats and web for Halloween, snow for New Year. Default on.
     public static let effects = "look.effects"
 }
 

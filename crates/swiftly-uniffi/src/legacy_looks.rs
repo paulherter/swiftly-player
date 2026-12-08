@@ -306,7 +306,7 @@ pub fn legacy_looks_any_gift_available(owned: String, now_ms: i64, utc_offset: i
     })
 }
 
-/// `{"home","profile","batBlock"}` for the look shown (`Kern.looksEffects`).
+/// `{"home","profile","snow","batBlock"}` for the look shown (`Kern.looksEffects`).
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
 pub fn legacy_looks_effects(
@@ -342,6 +342,7 @@ pub fn legacy_looks_effects(
     json!({
         "home": LookEffects::details(EffectPage::Home, &context, calendar),
         "profile": LookEffects::details(EffectPage::Profile, &context, calendar),
+        "snow": LookEffects::snow(&context, calendar),
         "batBlock": block,
     })
     .to_string()

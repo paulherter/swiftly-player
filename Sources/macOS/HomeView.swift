@@ -292,7 +292,13 @@ struct HomeView: View {
         // ourselves.
         .pagesScroll()
         // A bat across the page now and then, in a seasonal look's window.
-        .overlay { MacBatLayer(playing: model.playerOpen || !shown).ignoresSafeArea() }
+        .overlay {
+            ZStack {
+                MacBatLayer(playing: model.playerOpen || !shown)
+                SnowfallLayer(playing: model.playerOpen || !shown, foreground: true)
+            }
+            .ignoresSafeArea()
+        }
         // Two rows in their own shape instead of a ring.
         .overlay(alignment: .topLeading) {
             if !loaded {

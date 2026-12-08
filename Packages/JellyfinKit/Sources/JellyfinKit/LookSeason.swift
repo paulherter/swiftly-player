@@ -38,6 +38,10 @@ public struct LookSeason: Sendable, Hashable {
     public static let halloween = LookSeason(id: "halloween", from: MonthDay(month: 10, day: 24),
                                              to: MonthDay(month: 11, day: 2))
 
+    /// 20 December to 7 January.
+    public static let newYear = LookSeason(id: "newYear", from: MonthDay(month: 12, day: 20),
+                                           to: MonthDay(month: 1, day: 7))
+
     public var crossesNewYear: Bool { to < from }
 
     public func isActive(at date: Date, calendar: Calendar = .current) -> Bool {
