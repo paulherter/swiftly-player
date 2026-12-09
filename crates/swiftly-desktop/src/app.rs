@@ -331,6 +331,9 @@ struct Running {
     player_window: crate::window_rules::PlayerWindow,
     /// The system's media widgets (SMTC, MPRIS); only in the real app.
     media: Option<crate::media_keys::MediaSync<crate::os_media::OsMedia>>,
+    /// Embedded libmpv has no native video window to keep Windows awake for us.
+    #[cfg(windows)]
+    keep_awake: crate::keep_awake::KeepAwake,
     /// The Discord presence worker (the real app only, and only where it can run).
     discord: Option<crate::discord_link::Presence>,
     /// When the presence was last looked at without another reason to draw (ms, app clock).
@@ -1080,6 +1083,8 @@ impl ApplicationHandler<UserEvent> for App {
             cursor_hidden: false,
             player_window: crate::window_rules::PlayerWindow::default(),
             media,
+            #[cfg(windows)]
+            keep_awake: crate::keep_awake::KeepAwake::default(),
             discord: (self.opts.live && !self.opts.offscreen && crate::discord_link::AVAILABLE)
                 .then(crate::discord_link::Presence::real),
             discord_at: 0.0,
@@ -1398,6 +1403,17 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = self.now();
         self.note_quit(event_loop);
+        // This runs even when minimised, when there is no drawable surface. Pausing or closing must still release
+        // the request, and audio/video that continues in the background must still prevent idle sleep.
+        #[cfg(windows)]
+        if let Some(run) = self.run.as_mut() {
+            let playing = self.opts.live
+                && !self.opts.offscreen
+                && run.shell.now_playing().is_some_and(|p| p.playing);
+            if let Err(error) = run.keep_awake.update(playing) {
+                eprintln!("swiftly-desktop: could not keep Windows awake: {error}");
+            }
+        }
         let mut wake: Option<f64> = None;
         if let Some(s) = self.stats.as_mut() {
             if let Some(line) = s.report(now) {
