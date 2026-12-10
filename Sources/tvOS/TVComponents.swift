@@ -84,17 +84,19 @@ struct ThemedButtonStyle: ButtonStyle {
     }
 }
 
-/// The tile: it grows when focused. Nothing else.
+/// The tile: it grows when focused, and its picture catches light at the edge.
 ///
-/// Two earlier attempts were off, an accent ring and then a gray surface around it. Both
-/// **added** something to the tile, and both looked clean on two single tiles but muddy in
-/// a row with six neighbors.
+/// An accent ring and a gray surface around the tile both looked clean on two single tiles
+/// but muddy in a row with six neighbors, and growth alone was too quiet: among posters of
+/// the same size and similar colour the focused one did not stand out from three meters, least
+/// of all right after a jump to another row.
 ///
-/// What remains is distance: the focused tile stands closer. It is also the only option
-/// that needs no decoration, and the design says the artwork should be the only color in
-/// the room.
+/// So the focused tile stands closer (`focusMagnifierTile`) and its picture gets the edge of
+/// light (`View.focusRim`, drawn by the picture's own view since only it knows its shape).
+/// Nothing is dimmed and nothing is added around the tile; the artwork stays the only colour.
 ///
-/// Explicitly not `.buttonStyle(.card)`: Apple's card brings shadow, parallax and a flash.
+/// Explicitly not `.buttonStyle(.card)`: Apple's card brings parallax and a sheen that Android
+/// TV cannot draw the same, and both TVs show focus alike from `tv-spec.json`.
 struct TileStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         ContentBody(configuration: configuration)
@@ -109,7 +111,7 @@ struct TileStyle: ButtonStyle {
             configuration.label
                 // A soft shadow under the focused tile only: it stands closer, it adds no edge.
                 .lift(focus)
-                .scaleEffect(focus ? Theme.focusMagnifier : 1)
+                .scaleEffect(focus ? Theme.focusMagnifierTile : 1)
                 .animation(Theme.focusAnimation, value: focus)
                 // **Fetch the series state before the click**, debounced: swiping through a
                 // row triggers nothing, while someone resting 150 ms on a tile usually has
@@ -151,6 +153,23 @@ extension View {
             .lift(on)
             .scaleEffect(on ? grow : 1)
             .animation(Theme.focusAnimation, value: on)
+    }
+}
+
+extension View {
+    /// **The edge of light on a focused tile**, the one edge focus may draw on tvOS (`Werkzeuge/check.sh` allows it
+    /// here and nowhere else). Light along the picture's own outline, `Theme.focusRimTop` fading to
+    /// `Theme.focusRimBottom`, inside the shape so it never widens the tile. Together with `TileStyle`'s growth it is
+    /// how a tile shows focus; Android TV draws the same from `tv-spec.json`.
+    func focusRim<S: InsettableShape>(_ on: Bool, shape: S) -> some View {
+        overlay {
+            shape.strokeBorder(LinearGradient(colors: [Theme.focusRimTop, Theme.focusRimBottom],
+                                              startPoint: .top, endPoint: .bottom),
+                               lineWidth: Theme.focusRim)
+                .opacity(on ? 1 : 0)
+                .animation(Theme.focusAnimation, value: on)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -537,6 +556,7 @@ struct TileContent: View {
                 .overlay(alignment: .topTrailing) {
                     if let mark { TileBadge(mark: mark) }
                 }
+                .focusRim(focus, shape: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
 
             // **Only the focused tile's title is white and semibold**; the others step back to
             // light gray, so the row reads as images with one named.
@@ -859,12 +879,15 @@ struct CastTile: View {
     let image: URL?
     let name: String
     let role: String?
+    /// The tile's button (`TileStyle`): the picture shows focus with the same edge of light as a poster.
+    @Environment(\.isFocused) private var focus
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Half the edge length means a circle: not a step of the corner ladder but the
             // shape itself, as on iPhone with `corner: 38` at 76.
             Picture(url: image, width: 208, height: 208, corner: 208 / 2)
+                .focusRim(focus, shape: Circle())
 
             Text(name)
                 .font(Theme.tile)

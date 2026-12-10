@@ -41,6 +41,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.composed
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
@@ -136,12 +143,26 @@ object TvTheme {
      *     focusMagnifier        1.06   60 to 250       chip 90, button 125, poster 156, landscape tile 224
      *     focusMagnifierWide   1.03   from 250        bar row 310, device row 380
      *
+     * **Tiles are the exception: `focusMagnifierTile` 1.10** (`TileStyle` on tvOS). A poster sits among
+     * neighbours of the same size and similar colour, so +6 % did not tell it apart from three meters, least
+     * of all after a jump to another row. It grows like a small thing and adds its edge of light (`tvFocusRim`).
+     *
      * Small items grow more, large ones less. No parallax, no flash: Apple's version jumps
      * further and visually pushes the neighbors away in a dense row. The only shadow is `lift`.
      */
     const val focusMagnifierSmall = TvSpec.focusMagnifierSmall
     const val focusMagnifier = TvSpec.focusMagnifier
     const val focusMagnifierWide = TvSpec.focusMagnifierWide
+    /** Tiles (posters, landscape tiles, Seerr, cast, look and plan tiles): what is `TileStyle` on tvOS. See the ladder above. */
+    const val focusMagnifierTile = TvSpec.focusMagnifierTile
+    /**
+     * **The edge of light on a focused tile** (`tvFocusRim`): light catching the edge, brighter at the top and fading
+     * downwards, so it reads as the tile lifting towards the room, not as a white frame drawn around it. Shared with
+     * tvOS (`Theme.focusRim`) through `tv-spec.json`.
+     */
+    val focusRim = TvSpec.focusRim
+    val focusRimTop = Color.White.copy(alpha = TvSpec.focusRimTopOpacity)
+    val focusRimBottom = Color.White.copy(alpha = TvSpec.focusRimBottomOpacity)
     val focusArea = Color.White.copy(alpha = TvSpec.focusAreaOpacity)
     /** `.easeOut(duration: 0.14)`. */
     val focusCurve = TvSpec.focusCurve
@@ -286,6 +307,29 @@ fun tvFocusSurface(focus: Boolean): Color =
     androidx.compose.animation.animateColorAsState(
         if (focus) TvTheme.focusArea else TvTheme.focusArea.copy(alpha = 0f),
         tvTween(TvSpec.focusMs), label = "focusSurface").value
+
+/**
+ * **The edge of light on a focused tile**, the one edge focus may draw on the TV (tvOS: `View.focusRim`). Light along
+ * the picture's own outline, `TvTheme.focusRimTop` fading to `TvTheme.focusRimBottom`, inside the shape so it never
+ * widens the tile, eased in and out with the focus curve. Together with `focusMagnifierTile` it is how a tile shows
+ * focus. Put it on the picture, after its `clip`, since only the picture knows its shape.
+ */
+fun Modifier.tvFocusRim(on: Boolean, shape: Shape): Modifier = composed {
+    val light by animateFloatAsState(if (on) 1f else 0f, tvTween(TvSpec.focusMs), label = "focusRim")
+    drawWithCache {
+        val width = TvTheme.focusRim.toPx()
+        // The stroke is centred on the outline, so the outline is drawn half a stroke in from every side.
+        val outline = shape.createOutline(Size(size.width - width, size.height - width), layoutDirection, this)
+        val gradient = Brush.verticalGradient(listOf(TvTheme.focusRimTop, TvTheme.focusRimBottom),
+                                            startY = -width / 2, endY = size.height - width / 2)
+        val stroke = Stroke(width)
+        onDrawWithContent {
+            drawContent()
+            // Read while drawing only: the animation redraws the picture, it does not recompose the tile.
+            if (light > 0f) translate(width / 2, width / 2) { drawOutline(outline, gradient, alpha = light, style = stroke) }
+        }
+    }
+}
 
 /** Whether the Filme/Serien grid is scrolled under the tabs (`LibraryScroll` on tvOS); the soft shade shows only then. */
 object TvLibraryScroll {
@@ -738,7 +782,8 @@ fun TvMenuRow(text: String, modifier: Modifier = Modifier, symbol: Glyph? = null
 
 /**
  * Mirrors `TileContent`: image, below it title and subtitle, **always there**, never over the
- * image and never only on focus. The magnification is the only focus indicator.
+ * image and never only on focus. Focus is the tile's growth (`focusMagnifierTile`) and the picture's edge of light
+ * (`tvFocusRim`); Seerr tiles are this tile too.
  */
 @Composable
 fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean = false, progress: Double? = null,
@@ -774,9 +819,11 @@ fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean =
         if (motionReduced()) Motion.fadeReduced() else tween(TvTheme.focusDuration, easing = TvTheme.focusCurve), label = "titelsenkung")
     Column(modifier.width(width)) {
         FocusArea(modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = description },
-                  focusChanged = { tileFocus = it; focusChanged(it) }, lengthy = lengthy, lift = true, perform = perform) {
+                  magnifier = TvTheme.focusMagnifierTile,
+                  focusChanged = { tileFocus = it; focusChanged(it) }, lengthy = lengthy, lift = true, perform = perform) { focus ->
+            val shape = smoothRoundedShape(TvTheme.cornerTile)
             Box(Modifier.size(width, if (landscape) TvTheme.landscapeHeight else TvTheme.posterHeight)
-                    .clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area)) {
+                    .clip(shape).background(Theme.area).tvFocusRim(focus, shape)) {
                 // No placeholder drawing of its own: if the image is missing or still loading, `Theme.area`
                 // stays visible, as `Picture` does in `Sources/tvOS/Style.swift` (also just a surface, no icon).
                 if (substitute != null) Box(Modifier.fillMaxSize().alpha(opacity)) { substitute() }

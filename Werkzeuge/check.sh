@@ -47,13 +47,22 @@ fi
 
 # **No focus ring on tvOS** (Paul, 17.11.): focus is lift + growth + the picture brightening (`View.pictureFocus`, TVComponents.swift),
 # never an outline that appears with focus. A stroke within six lines of `if focus` / `focus ? 1` / `on ? 1 : 0` is such a ring.
+# The one edge focus may draw is a tile's edge of light, `View.focusRim` (TVComponents.swift): its body is exempt, every
+# other focus edge goes through it.
 if rings=$(python3 -I - <<'PY'
 import glob, re
 hit = re.compile(r"if\s+(focus|isFocused)\b|\b(focus|isFocused|on)\s*\?\s*1\s*:\s*0")
 for f in sorted(glob.glob("Sources/tvOS/*.swift")):
     if f.endswith(("PlayerLayers.swift", "PlayerScreen.swift")): continue
     lines = open(f).read().splitlines()
+    owner = [None] * len(lines)
     for i, l in enumerate(lines):
+        m = re.search(r"\bfunc\s+(\w+)", l)
+        # A top-level line (closing brace, a new type or extension) ends the function before it.
+        ends = re.match(r"(\}|extension\b|struct\b|enum\b|final\b|class\b|private\b|fileprivate\b)", l)
+        owner[i] = m.group(1) if m else (None if ends or not i else owner[i - 1])
+    for i, l in enumerate(lines):
+        if owner[i] == "focusRim": continue
         if re.search(r"\.strokeBorder\(|\.stroke\(|\.border\(", l) and any(hit.search(x) for x in lines[max(0, i - 6):i + 7]):
             print(f"{f}:{i + 1}: {l.strip()[:90]}")
 PY
