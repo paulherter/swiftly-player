@@ -146,6 +146,7 @@ enum TVSpec {
     static let sectionSelectedFocusedOpacity: Double = 0.26
     static let pickerDimIdleOpacity: Double = 0.35
     static let pickerDimWaitingOpacity: Double = 0.6
+    static let settingsColumnRestingOpacity: Double = 0.5
     static let toggleTrackOffOpacity: Double = 0.16
     static let toggleTrackOffDisabledOpacity: Double = 0.08
     static let toggleTrackOnDisabledOpacity: Double = 0.35

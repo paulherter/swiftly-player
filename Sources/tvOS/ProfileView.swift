@@ -46,15 +46,15 @@ struct ProfileView: View {
     /// is the only one bound to the model.
 
     /// **Look first, then go in.** When focus moves through the areas on the left,
-    /// the right side already shows the respective one, dimmed so it is clear you are
-    /// not in yet. OK goes in, and focus then lands on the top row. Back returns to
-    /// the same area on the left; only a second Back leaves the page.
-    ///
-    /// Before, the press switched the area and everything on the right was focusable
-    /// at once: a step right landed somewhere in the list, geometrically, and the way
-    /// back only worked with Left, because Back left the whole page immediately.
+    /// the right side already shows the respective one. **The column without focus
+    /// rests at half brightness**, either one: the white focus surface alone was too
+    /// small a sign of which side you are on. Right or OK goes in, and focus
+    /// then lands on the top row, never somewhere in the list by geometry. Back returns
+    /// to the same area on the left; only a second Back leaves the page.
     @FocusState private var left: SectionSelection?
-    @State private var inside = false
+    /// Focus is somewhere in the right column. Read from the focus engine, not kept by
+    /// hand, so every way in (Right, OK, a tap) and out (Left, Back) agrees with it.
+    @FocusState private var inside: Bool
     @FocusState private var right: RightTarget?
     /// Only the top row on the right is jumped to deliberately; all others carry
     /// `.proceed` so they have the same binding.
@@ -97,7 +97,6 @@ struct ProfileView: View {
     @State private var mover = HomeRowMoveMode(order: [], visible: [])
 
     private func leaveColumn() {
-        inside = false
         left = section
     }
 
@@ -228,7 +227,6 @@ struct ProfileView: View {
             .onChange(of: left) { _, new in
                 guard let new else { return }
                 section = new
-                inside = false
             }
             .defaultFocus($left, section)
             // Once per visit: the server's genre list for "Add genre".
@@ -286,7 +284,7 @@ struct ProfileView: View {
                                     Text(b.name)
                                 }
                             }
-                            .buttonStyle(SectionStyle(an: section == b, rests: false))
+                            .buttonStyle(SectionStyle(an: section == b))
                             .focused($left, equals: b)
                         }
                     }
@@ -301,7 +299,12 @@ struct ProfileView: View {
                 // reaches the bottom.
                 .frame(width: TVSpec.sectionColumnWidth, alignment: .topLeading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
+                .opacity(inside ? TVSpec.settingsColumnRestingOpacity : 1)
                 .focusSection()
+                // **Left comes back to the area you came from**, not to whichever one stands
+                // level with the row you left: landing on an area switches to it, so a step
+                // left from a scrolled list used to open another area.
+                .defaultFocus($left, section, priority: .userInitiated)
 
                 // **The reader is the whole motion.** When a row expands it is scrolled here,
                 // and the scrolling itself is the soft movement tvOS brings anyway. Moving the
@@ -324,7 +327,7 @@ struct ProfileView: View {
                     .scrollIndicators(.hidden)
                     .scrollClipDisabled()
                     .environment(\.settingsLook, true)
-                    .environment(\.settingsActive, inside)
+                    .opacity(inside ? 1 : TVSpec.settingsColumnRestingOpacity)
                     .onChange(of: opened) { _, new in
                         guard let new else { return }
                         // Same curve and duration as the expansion, otherwise two motions run against
@@ -334,23 +337,15 @@ struct ProfileView: View {
                         }
                     }
                 }
-                // Not active yet means disabled, so that a step right does not already lead in;
-                // OK goes in. The design shows the right column at full brightness when focus
-                // is on it, and the area list on the left already says which one it is, so
-                // the column is no longer dimmed.
-                .disabled(!inside)
+                // **Right goes in, like OK.** The column is always focusable, so the focus
+                // engine finds it beside the area list; the default focus says where a step in
+                // lands: the top row, whichever row stands level with the area you left.
                 .focusSection()
+                .focused($inside)
+                .defaultFocus($right, .top, priority: .userInitiated)
                 .onExitCommand { leaveColumn() }
-                // **The safety net under the jump to the right.** `toInGo` sets focus one
-                // run later, because the column is still disabled in the same run. If it still
-                // has not taken effect one run later, this catches it: `onChange` runs when the
-                // new state stands and sets focus again if nothing on the right has it. Setting
-                // the same thing twice does no harm.
-                .onChange(of: inside) { _, now in
-                    if now, right == nil { right = .top }
-                }
-                .animation(Theme.motion(.easeInOut(duration: TVSpec.valueDimDuration)), value: inside)
             }
+            .animation(Theme.motion(.easeInOut(duration: TVSpec.valueDimDuration)), value: inside)
         }
         .padding(.horizontal, Theme.edgePage)
         .padding(.vertical, Theme.edgeTop)
@@ -396,12 +391,8 @@ struct ProfileView: View {
     }
 
     /// Go in on the right, focus on the top row.
-    ///
-    /// **One run later.** In the same run the right column is still disabled, and
-    /// focus on something disabled goes nowhere.
     private func toInGo() {
-        inside = true
-        DispatchQueue.main.async { right = .top }
+        right = .top
     }
 
     // MARK: Account
@@ -831,21 +822,17 @@ private struct TVGroup<Content: View>: View {
 /// An area in the left column. Selected is accent, focused is the calm surface:
 /// The same rule as everywhere.
 struct SectionStyle: ButtonStyle {
+    /// Selected. While focus is in the rows the whole column rests dimmed (`ProfileView`),
+    /// and the choice keeps its accent inside it.
     let an: Bool
-    /// **Selected but handed off.** Whoever presses OK works on the right; the area
-    /// on the left is then no longer what you are doing, only a note of where you
-    /// came from. If it kept the accent, both columns would stand equally loud and it
-    /// would look as if something on the left were still open.
-    var rests = false
 
     func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, an: an, rests: rests)
+        ContentBody(configuration: configuration, an: an)
     }
 
     private struct ContentBody: View {
         let configuration: ButtonStyleConfiguration
         let an: Bool
-        let rests: Bool
         @Environment(\.isFocused) private var focus
 
         var body: some View {
@@ -876,17 +863,14 @@ struct SectionStyle: ButtonStyle {
         /// surface, and both together the stronger tint.
         private var fontColor: Color {
             if focus { return Theme.reason }
-            guard an else { return Theme.font }
-            return rests ? Theme.fontQuiet : Theme.accent
+            return an ? Theme.accent : Theme.font
         }
 
         private var reason: Color {
             switch (an, focus) {
             // **Focus is white**, as on every other control; the accent tint is the choice.
             case (_, true):      .white
-            // Handed off: the calm surface instead of the tint. The row stays recognizable
-            // as a place but stops pushing forward.
-            case (true, false):  rests ? Theme.area : Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
+            case (true, false):  Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
             case (false, false): .clear
             }
         }
@@ -1056,11 +1040,9 @@ struct ToggleSwitch: View {
     /// enough and there is no second flag that can drift apart.
     @Environment(\.isEnabled) private var operable
     @Environment(\.settingsLook) private var look
-    @Environment(\.settingsActive) private var active
     @Environment(\.isFocused) private var focus
 
-    /// In the settings the column itself is switched off until you go in; that is not a dimmed switch.
-    private var dimmed: Bool { !operable && (!look || active) }
+    private var dimmed: Bool { !operable }
 
     var body: some View {
         ZStack(alignment: an ? .trailing : .leading) {
@@ -1262,18 +1244,12 @@ enum SettingsLook {
 }
 
 private struct SettingsLookKey: EnvironmentKey { static let defaultValue = false }
-private struct SettingsActiveKey: EnvironmentKey { static let defaultValue = true }
 
 extension EnvironmentValues {
     /// The rows are drawn in the settings design (white focus surface over the group, hairline in the row).
     var settingsLook: Bool {
         get { self[SettingsLookKey.self] }
         set { self[SettingsLookKey.self] = newValue }
-    }
-    /// The right column is entered. Before that it is switched off, which must not look dimmed.
-    var settingsActive: Bool {
-        get { self[SettingsActiveKey.self] }
-        set { self[SettingsActiveKey.self] = newValue }
     }
 }
 
@@ -1308,7 +1284,6 @@ struct SettingsRowsStyle: ButtonStyle {
     private struct ContentBody: View {
         let configuration: ButtonStyleConfiguration
         @Environment(\.settingsLook) private var look
-        @Environment(\.settingsActive) private var active
         @Environment(\.isEnabled) private var released
         @Environment(\.isFocused) private var focus
 
@@ -1325,9 +1300,8 @@ struct SettingsRowsStyle: ButtonStyle {
                             .settingsLift(true)
                             .opacity(focus ? 1 : 0)
                     }
-                    // A row that does not apply right now (bitrate with Direct Play) is muted; the
-                    // whole column being switched off before you enter it is not that.
-                    .opacity(released || !active ? 1 : 0.4)
+                    // A row that does not apply right now (bitrate with Direct Play) is muted.
+                    .opacity(released ? 1 : 0.4)
                     .scaleEffect(focus ? Theme.focusMagnifierWide : 1)
                     .animation(Theme.focusAnimation, value: focus)
             } else {
