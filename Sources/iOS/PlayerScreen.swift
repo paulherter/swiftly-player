@@ -2604,9 +2604,8 @@ struct PlayerScreen: View {
                                // **Read the track list only while it is needed.** `PlaybackTick` asks
                                // `hasAudioTracks` alone until the tracks are set; afterwards the value is unused.
                                // It was read anyway, twice per second for the whole film. `player.audioTracks`
-                               // rebuilds the list each time, under the running player's lock. Exactly the
-                               // permanent grab the comment at `FrameTick.stillPostMeasure` a few lines up warns
-                               // about; the `||` short-circuits it once it carries nothing.
+                               // rebuilds the list each time, under the running player's lock, a permanent grab
+                               // on a medium that is playing; the `||` short-circuits it once it carries nothing.
                                hasAudioTracks: tracksSet || !surface.audioTracks.isEmpty),
                 restoring: restoring,
                 atPush: atPush,

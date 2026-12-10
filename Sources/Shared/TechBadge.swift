@@ -453,34 +453,31 @@ struct TechBadge: View {
 
         let word: String
         let fits: Bool
-        if let target = FrameTick.demanded {
-            // **Exact to the decimal, not rounded.** This used `%.0f`, turning 23.976
-            // into "24 Hz", exactly the mix-up this line is about. The real value is
-            // requested; that the screen reports it as 24 is its rounding, not ours.
-            word = String(localized: "angefordert \(TechDetails.frameRate(target) ?? "?") Hz")
+        switch FrameTick.state {
+        case .ready:
+            // The engine requests the film's rate on every load while matching is on
+            // (`DisplayCriteriaOwner.engine`). **Exact to the decimal, not rounded:** `%.0f`
+            // would turn 23.976 into "24 Hz", exactly the mix-up this line is about; that the
+            // screen reports it as 24 is its rounding, not ours.
+            word = claims.map { String(localized: "angefordert \(TechDetails.frameRate($0) ?? "?") Hz") }
+                ?? String(localized: "ohne Wechsel")
+            // A request is intent; whether the screen now fits the film is the measurement.
+            fits = (measured ?? claims).map {
+                abs(($0 * 2).rounded() - $0 * 2) < 0.5
+                    && Int(($0 * 2).rounded()) % 2 == 0
+                    ? Int($0.rounded()) != 0 && tick % Int($0.rounded()) == 0
+                    : tick % 24 == 0
+            } ?? false
+        case .disabled:
+            word = String(localized: "Anpassung aus")
+            fits = false
+        case .inSwiftlyOut:
+            // Not a defect but a choice, hence not orange.
+            word = String(localized: "in Swiftly aus")
             fits = true
-        } else {
-            switch FrameTick.state {
-            case .ready:
-                word = String(localized: "ohne Wechsel")
-                // Without a switch it only works out if the screen fits anyway.
-                fits = (measured ?? claims).map {
-                    abs(($0 * 2).rounded() - $0 * 2) < 0.5
-                        && Int(($0 * 2).rounded()) % 2 == 0
-                        ? Int($0.rounded()) != 0 && tick % Int($0.rounded()) == 0
-                        : tick % 24 == 0
-                } ?? false
-            case .disabled:
-                word = String(localized: "Anpassung aus")
-                fits = false
-            case .inSwiftlyOut:
-                // Not a defect but a choice, hence not orange.
-                word = String(localized: "in Swiftly aus")
-                fits = true
-            case .unreachable:
-                word = String(localized: "Anzeige stumm")
-                fits = false
-            }
+        case .unreachable:
+            word = String(localized: "Anzeige stumm")
+            fits = false
         }
         return measureRow("\(String(localized: "Takt")) \(rate ?? "?") fps"
                          + " · \(word) · \(String(localized: "Schirm")) \(tick) Hz",
