@@ -93,7 +93,7 @@ struct RootView: View {
         .overlay { DiscordHint(opened: $discordSheet) }
         // "Support Swiftly": the sheet and when to ask, see `SupportPresentation`.
         .supportPresentation(model: model)
-        // The Halloween gift and "What's new": one sheet, see `GiftFlow`.
+        // Seasonal gifts and "What's new": one sheet, see `GiftFlow`.
         .giftPresentation(model: model)
         // Connect, sign in, main view is a change of area, not a system default.
         // `.default` was the last motion in the app without a token; now the

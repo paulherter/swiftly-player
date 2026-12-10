@@ -53,7 +53,7 @@ struct RootView: View {
         #endif
         .animation(Theme.timePage, value: model.phase)
         .macSupportPresentation(model: model)
-        // The Halloween gift and "What's new": one sheet, as on iPhone (`GiftFlow`).
+        // Seasonal gifts and "What's new": one sheet, as on iPhone (`GiftFlow`).
         .giftPresentation(model: model)
         // **Once at the root, not on every tile.** A setting decides which tile shows its
         // progress bar, and call sites that pass `progress:` along should not need to

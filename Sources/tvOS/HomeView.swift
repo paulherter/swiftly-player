@@ -91,6 +91,7 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay { SnowfallLayer(playing: model.playerOpen, foreground: true).ignoresSafeArea() }
         // Also on return, not only on appear. `.task` does not cover the player closing: the
         // player is a layer over the home page, which stays in place and does not reappear.
         // That is covered by `AppModel.playbackEnded`. Foregrounding does not cover it

@@ -108,7 +108,7 @@ struct PresentationView: View {
         KitSection {
             currentLookRow(saved.look)
             if let season = saved.look.availability, season.isActive(at: LookClock.now) {
-                ChoiceRow(symbol: "sparkles", title: Text("Fledermäuse und Spinnennetz"),
+                ChoiceRow(symbol: "sparkles", title: Text(saved.look.effectsTitle),
                           under: Text("Bis \(LooksPanel.end(of: season)) dabei. Farbe und Icon bleiben."),
                           an: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                     .row()

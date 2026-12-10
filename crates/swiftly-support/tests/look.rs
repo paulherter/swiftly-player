@@ -151,6 +151,7 @@ fn look_order_ids_and_names() {
         [
             "original",
             "halloween",
+            "newYear",
             "neonNight",
             "sunset",
             "aurora",
@@ -166,6 +167,7 @@ fn look_order_ids_and_names() {
         [
             "Original",
             "Halloween",
+            "Neujahr",
             "Neon-Nacht",
             "Sunset",
             "Aurora",
@@ -175,7 +177,10 @@ fn look_order_ids_and_names() {
             "Smaragd"
         ]
     );
-    assert_eq!(Look::free(), vec![Look::ORIGINAL, Look::HALLOWEEN]);
+    assert_eq!(
+        Look::free(),
+        vec![Look::ORIGINAL, Look::HALLOWEEN, Look::NEW_YEAR]
+    );
     let icons: BTreeSet<_> = Look::ALL.iter().filter_map(|l| l.icon_name).collect();
     assert_eq!(icons.len(), Look::ALL.len() - 1);
     for l in Look::ALL {

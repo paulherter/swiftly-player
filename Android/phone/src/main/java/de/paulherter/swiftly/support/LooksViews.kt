@@ -163,7 +163,7 @@ private fun Settings(app: SwiftlyApplication, shown: JSONObject, look: Looks.Loo
             .alpha(if (wearable) 1f else 0.5f)) {
         val rows = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp)
         if (looks.seasonActive(look)) {
-            ToggleLine(translated("Fledermäuse und Spinnennetz"), looks.effectsOn.value, wearable, rows) { looks.setEffects(it) }
+            ToggleLine(look.effectsTitle, looks.effectsOn.value, wearable, rows) { looks.setEffects(it) }
             Divider()
         }
         ToolLine(translated("Startseiten-Schein"), rows) {
@@ -249,7 +249,7 @@ private fun LookChoice(looks: Looks, look: Looks.LookInfo, chosen: Boolean, lock
 /** "Ein Look für dich" (`GiftOffer`): the offer in the look's own light; "Hol ihn dir" takes it and opens the panel. */
 fun giftOfferShow(app: SwiftlyApplication, look: Looks.LookInfo) {
     val light = app.looks.paletteFor("""{"look":"${look.id}"}""")
-    app.sheet.value = SheetRequest(translated("Ein Look für dich 🎃"), emptyList(), null, dimmed = false, heading = false,
+    app.sheet.value = SheetRequest(look.offerTitle, emptyList(), null, dimmed = false, heading = false,
         backdrop = { CardLightBackdrop(light.glowColor, light.glowTint) },
         content = { close -> GiftOffer(app, look, close) }) { }
 }
@@ -262,7 +262,7 @@ private fun GiftOffer(app: SwiftlyApplication, look: Looks.LookInfo, close: () -
     Box(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = SheetInset).padding(bottom = 16.dp)) {
             LookTileView(looks.tileIcon(look), 76.dp, Modifier.padding(top = 36.dp - HandleSpace))
-            Text(translated("Ein Look für dich 🎃"), style = giftFont(24f, FontWeight.SemiBold), color = Theme.font,
+            Text(look.offerTitle, style = giftFont(24f, FontWeight.SemiBold), color = Theme.font,
                  modifier = Modifier.padding(top = 20.dp).semantics { heading() })
             Text(translated("Danke, dass du Swiftly benutzt. %@ ist ein Geschenk an alle.", look.name),
                  style = giftFont(15f).copy(lineHeight = 21.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 8.dp))

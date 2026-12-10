@@ -22055,6 +22055,29 @@
         }
       }
     },
+    "Ein Look für dich ❄️": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Look für dich ❄️"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A look for you ❄️"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тема для вас ❄️"
+          }
+        }
+      }
+    },
     "Geschenk": {
       "extractionState": "manual",
       "localizations": {
@@ -22120,6 +22143,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "Хеллоуин"
+          }
+        }
+      }
+    },
+    "Neujahr": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neujahr"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Year"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый год"
           }
         }
       }
@@ -22400,6 +22446,29 @@
         }
       }
     },
+    "Original und Neujahr": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original und Neujahr"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original and New Year"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оригинал и Новый год"
+          }
+        }
+      }
+    },
     "Fledermäuse und Spinnennetz": {
       "extractionState": "manual",
       "localizations": {
@@ -22419,6 +22488,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "Летучие мыши и паутина"
+          }
+        }
+      }
+    },
+    "Schnee auf den Kacheln": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schnee auf den Kacheln"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snow on the tiles"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Снег на карточках"
           }
         }
       }

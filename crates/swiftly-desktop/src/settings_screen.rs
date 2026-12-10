@@ -251,7 +251,11 @@ fn looks_group(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
             f,
             "look:effects",
             "sparkle",
-            swiftly_l10n::tr("Fledermäuse und Spinnennetz"),
+            swiftly_l10n::tr(if p.look.look.id == "newYear" {
+                "Schnee auf den Kacheln"
+            } else {
+                "Fledermäuse und Spinnennetz"
+            }),
             Some(&swiftly_l10n::t_args(
                 "Bis %@ dabei. Farbe und Icon bleiben.",
                 &[end.to_owned().into()],

@@ -80233,7 +80233,7 @@ public func legacyLooksCatalog() -> String  {
 })
 }
 /**
- * `{"home","profile","batBlock"}` for the look shown (`Kern.looksEffects`).
+ * `{"home","profile","snow","batBlock"}` for the look shown (`Kern.looksEffects`).
  */
 public func legacyLooksEffects(lookId: String, nowMs: Int64, switchOn: Bool, playing: Bool, reduceMotion: Bool, lowPower: Bool, foreground: Bool, utcOffset: Int64) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
@@ -82816,7 +82816,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_legacy_looks_catalog() != 22180) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_func_legacy_looks_effects() != 20009) {
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_looks_effects() != 3037) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_looks_gift_available() != 25828) {

@@ -140,6 +140,7 @@ impl LookEffects {
         if !matches!(page, EffectPage::Home | EffectPage::Profile)
             || !context.switch_on
             || context.playing
+            || context.look != Look::HALLOWEEN
         {
             return false;
         }
@@ -149,13 +150,24 @@ impl LookEffects {
             .is_some_and(|s| s.is_active(context.now, calendar))
     }
 
+    /// Snow on the video cards belongs to New Year alone.
+    pub fn snow(context: &EffectContext, calendar: Calendar) -> bool {
+        context.look == Look::NEW_YEAR
+            && context.switch_on
+            && !context.playing
+            && context
+                .look
+                .availability
+                .is_some_and(|s| s.is_active(context.now, calendar))
+    }
+
     /// Why no bat flies right now, or `None` when one may.
     pub fn bat_block(
         page: EffectPage,
         context: &EffectContext,
         calendar: Calendar,
     ) -> Option<BatBlock> {
-        if page != EffectPage::Home {
+        if page != EffectPage::Home || context.look != Look::HALLOWEEN {
             return Some(BatBlock::WrongPage);
         }
         if !context.switch_on {

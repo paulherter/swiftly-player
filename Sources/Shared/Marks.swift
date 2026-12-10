@@ -31,6 +31,35 @@ enum Mark {
 
 // MARK: - Views
 
+struct SnowflakeMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) * 0.46
+        for arm in 0..<6 {
+            let angle = CGFloat(arm) * .pi / 3
+            let direction = CGVector(dx: cos(angle), dy: sin(angle))
+            let end = CGPoint(x: center.x + direction.dx * radius,
+                              y: center.y + direction.dy * radius)
+            path.move(to: center)
+            path.addLine(to: end)
+            for share in [0.52, 0.76] as [CGFloat] {
+                let root = CGPoint(x: center.x + direction.dx * radius * share,
+                                   y: center.y + direction.dy * radius * share)
+                for side in [-1.0, 1.0] as [CGFloat] {
+                    let branchAngle = angle + side * .pi / 3
+                    let length = radius * 0.28
+                    let branch = CGPoint(x: root.x + cos(branchAngle) * length,
+                                         y: root.y + sin(branchAngle) * length)
+                    path.move(to: root)
+                    path.addLine(to: branch)
+                }
+            }
+        }
+        return path
+    }
+}
+
 /// The app icon as the first-start and sign-in pages show it above their question.
 ///
 /// The shipped icon's own picture (`AppIconPreview-Standard` in each platform's catalog),
@@ -53,7 +82,7 @@ struct AppIconMark: View {
     }
 }
 
-/// The symbol: rounded square with the play shape.
+/// The symbol: a rounded square with the play shape, or a snowflake for New Year.
 ///
 /// Flat and without extras, just like the template. The surface is a
 /// rounded rectangle instead of a path so the corner stays clean at any
@@ -65,13 +94,21 @@ struct Emblem: View {
         ZStack {
             RoundedRectangle(cornerRadius: size * Mark.emblemCorner, style: .continuous)
                 .fill(Mark.markArea)
-            SVGForm(data: Mark.emblemForm, box: Mark.emblemBox)
-                .fill(LookStore.shared.palette.logoStyle)
-                // Around the center of the shape, not that of the square: a play shape
-                // deliberately sits slightly to the right of it.
-                .scaleEffect(Mark.emblemMagnifier,
-                             anchor: UnitPoint(x: (322 + 755) / 2 / 1024,
-                                               y: (270 + 744) / 2 / 1024))
+            let palette = LookStore.shared.palette
+            if palette.look == .newYear {
+                SnowflakeMark()
+                    .stroke(palette.logoStyle,
+                            style: StrokeStyle(lineWidth: size * 0.065, lineCap: .round, lineJoin: .round))
+                    .frame(width: size * 0.54, height: size * 0.54)
+            } else {
+                SVGForm(data: Mark.emblemForm, box: Mark.emblemBox)
+                    .fill(palette.logoStyle)
+                    // Around the center of the shape, not that of the square: a play shape
+                    // deliberately sits slightly to the right of it.
+                    .scaleEffect(Mark.emblemMagnifier,
+                                 anchor: UnitPoint(x: (322 + 755) / 2 / 1024,
+                                                   y: (270 + 744) / 2 / 1024))
+            }
         }
         .frame(width: size, height: size)
         .accessibilityLabel("Swiftly")

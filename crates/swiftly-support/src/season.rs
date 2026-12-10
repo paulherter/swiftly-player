@@ -22,6 +22,13 @@ impl LookSeason {
         to: MonthDay::new(11, 2),
     };
 
+    /// 20 December to 7 January.
+    pub const NEW_YEAR: LookSeason = LookSeason {
+        id: "newYear",
+        from: MonthDay::new(12, 20),
+        to: MonthDay::new(1, 7),
+    };
+
     /// A window that runs over New Year (1 Dec to 2 Jan).
     pub fn crosses_new_year(&self) -> bool {
         self.to < self.from

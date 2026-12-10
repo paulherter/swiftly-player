@@ -534,6 +534,7 @@ struct TileContent: View {
                 // `opacity` the background showed through, and on a series page tinted by
                 // its image every watched still picked up that tint. This only darkens.
                 .colorMultiply(Color(white: watched ? 0.45 : 1))
+                .seasonSnow(cornerRadius: Theme.cornerTile, seed: image?.absoluteString ?? title)
                 .overlay(alignment: .topTrailing) {
                     if let mark { TileBadge(mark: mark) }
                 }

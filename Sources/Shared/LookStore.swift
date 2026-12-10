@@ -100,7 +100,7 @@ final class LookStore: Observable, Sendable {
         return state.withLock { $0.isSupporter }
     }
 
-    /// "Bats and details" of a seasonal look.
+    /// The current seasonal look's effects.
     var effectsOn: Bool {
         get {
             registrar.access(self, keyPath: \.effectsOn)
@@ -228,7 +228,7 @@ extension LookAccent {
 }
 
 extension LookPalette {
-    /// The play mark of the wordmark. The original is the flat `Mark.markAccent`.
+    /// The wordmark's mark. The original is the flat `Mark.markAccent`.
     var logoStyle: AnyShapeStyle {
         let colors = logoGradient.map(\.color)
         guard colors.count > 1 else {
@@ -245,6 +245,7 @@ extension Look {
         switch id {
         case Look.neonNight.id: String(localized: "Neon-Nacht")
         case Look.halloween.id: String(localized: "Halloween")
+        case Look.newYear.id: String(localized: "Neujahr")
         case Look.sunset.id: String(localized: "Sunset")
         case Look.aurora.id: String(localized: "Aurora")
         case Look.ice.id: String(localized: "Eis")
@@ -255,12 +256,26 @@ extension Look {
         }
     }
 
+    /// The seasonal switch names the current look's own details.
+    var effectsTitle: String {
+        id == Look.newYear.id
+            ? String(localized: "Schnee auf den Kacheln")
+            : String(localized: "Fledermäuse und Spinnennetz")
+    }
+
+    var offerTitle: String {
+        id == Look.newYear.id
+            ? String(localized: "Ein Look für dich ❄️")
+            : String(localized: "Ein Look für dich 🎃")
+    }
+
     /// The tile of the look in the pickers. Alternate app icons cannot be loaded as images,
     /// hence a copy of each as an image set.
     var tileName: String {
         switch id {
         case Look.neonNight.id: "LookIcon-NeonNight"
         case Look.halloween.id: "LookIcon-Halloween"
+        case Look.newYear.id: "LookIcon-NewYear"
         case Look.sunset.id: "LookIcon-Sunset"
         case Look.aurora.id: "LookIcon-Aurora"
         case Look.ice.id: "LookIcon-Ice"
@@ -358,6 +373,7 @@ private struct LookGlowScroll: ViewModifier {
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 min(max(geometry.contentOffset.y + geometry.contentInsets.top, 0), 300).rounded()
             } action: { _, new in
+                SeasonSnow.scrolled(to: new)
                 if new != scrolled { scrolled = new }
             }
             .background(alignment: .top) {

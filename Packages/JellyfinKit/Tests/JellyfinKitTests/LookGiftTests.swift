@@ -245,7 +245,7 @@ struct LookGiftTests {
         #expect(palette.iconName == "AppIcon-Halloween")
         #expect(palette.glow == .soft)
         #expect(Look.halloween.isGift)
-        #expect(Look.free == [.original, .halloween])
+        #expect(Look.free == [.original, .halloween, .newYear])
         #expect(LookAccent.pumpkin.warning != nil)
         #expect(LookAccent.teal.warning == nil)
         // Accent against its text tone, as for every other accent.

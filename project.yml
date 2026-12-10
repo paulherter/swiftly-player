@@ -197,7 +197,7 @@ targets:
         #
         # `AppIcon-NeonNight` and `AppIcon-Halloween` belong to the looks of the same
         # name (`Look.iconName`); the look switches them, not the icon picker.
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-Heart AppIcon-Aurora AppIcon-Gold AppIcon-Light AppIcon-Night AppIcon-Coffee AppIcon-NeonNight AppIcon-Halloween AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-Heart AppIcon-Aurora AppIcon-Gold AppIcon-Light AppIcon-Night AppIcon-Coffee AppIcon-NeonNight AppIcon-Halloween AppIcon-NewYear AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald"
         # Without entitlements the keychain refuses writes (-34018) and the
         # login would be lost on every launch.
         CODE_SIGN_ENTITLEMENTS: Sources/iOS/Swiftly.entitlements
@@ -249,6 +249,7 @@ targets:
       # shared; its views are guarded `#if !os(tvOS)` and Apple TV draws its own
       # (`Sources/tvOS/TVLooks.swift`).
       - path: Sources/Shared/LookGiftSheet.swift
+      - path: Sources/Shared/SeasonDecor.swift
       - path: Sources/Shared/Motion.swift
       # The player menus: data, session and the conversion of the core's pages; Apple TV draws them in `Sources/tvOS/TVPlayerMenus.swift`.
       - path: Sources/Shared/MenuSpec.swift
