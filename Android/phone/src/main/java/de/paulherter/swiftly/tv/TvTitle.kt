@@ -532,7 +532,8 @@ fun TvPerson(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 requestable?.takeIf { it.isNotEmpty() }?.let { list ->
                     TvStrip(translated("Kann angefragt werden"), Modifier.tvSection(a, "anfragbar",
                                if (s?.title.isNullOrEmpty()) TvSectionKind.NearHeader else TvSectionKind.Flush)) {
-                        items(list, key = { it.key }) { t ->
+                        // Every title once (a key used twice crashes the row).
+                        items(list.distinctBy { it.key }, key = { it.key }) { t ->
                             TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f) {
                                 seerrRun.launch { openSeerrCard(app, t, open) }
                             }
