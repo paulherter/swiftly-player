@@ -33,6 +33,35 @@ struct PlaybackTickTests {
                                sinceStart: sinceStart, now: now)
     }
 
+    @Test func nowPlayingFollowsThePictureIndependentlyOfServerReports() throws {
+        var state = PlaybackTick.Snapshot()
+        func entry(_ id: String, switching: Bool = false) -> PlaybackTick.NowPlayingTitle? {
+            PlaybackTick.NowPlayingTitle(itemID: id, snapshot: state, switching: switching)
+        }
+
+        #expect(entry("episode-1") == nil)
+        state.firstImagePresent = true
+        let first = try #require(entry("episode-1"))
+        #expect(first.duration == 0)
+
+        state.duration = 1800
+        let timed = try #require(entry("episode-1"))
+        #expect(timed.duration == 1800)
+        #expect(timed != first)
+        state.position = 60
+        state.running = false
+        #expect(entry("episode-1") == timed)
+
+        PlaybackTick.newTitle(&state, startReported: true)
+        #expect(entry("episode-2") == nil)
+        state.firstImagePresent = true
+        state.duration = timed.duration
+        #expect(entry("episode-2", switching: true) == nil)
+        let next = try #require(entry("episode-2"))
+        #expect(next.itemID == "episode-2")
+        #expect(next != timed)
+    }
+
     // MARK: - Jumps
 
     /// A running title, one minute after opening.
