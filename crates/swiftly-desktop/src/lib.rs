@@ -50,6 +50,8 @@ pub mod home_data;
 pub(crate) mod home_notice;
 pub mod hub;
 pub mod ime;
+#[cfg(all(feature = "window", windows))]
+mod keep_awake;
 pub mod latency;
 pub mod legacy_import;
 pub mod library_screen;
