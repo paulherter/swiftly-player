@@ -396,9 +396,12 @@ private fun DiscoverRails(rails: SeerrDiscoverRails?, focus: SearchFocus, open: 
             Column(verticalArrangement = Arrangement.spacedBy((TvTheme.titleSpacing - TvTheme.railsPadding).coerceAtLeast(0.dp))) {
                 Text(rail.title, style = TvTheme.rail, color = Theme.font)
                 // Room above and below: the focused tile grows beyond its layout size and must not be cut.
+                // **Every title once**: Seerr can list one twice (across its pages), and a key used twice in a lazy row
+                // crashes the app as soon as Search opens. The phone does the same in `tilesWithKey`.
+                val tiles = rail.tiles.distinctBy { it.key }
                 LazyRow(contentPadding = PaddingValues(vertical = TvTheme.railsPadding), horizontalArrangement = Arrangement.spacedBy(TvTheme.gridColumn)) {
-                    items(rail.tiles.size, key = { rail.tiles[it].key }) { i ->
-                        val t = rail.tiles[i]
+                    items(tiles.size, key = { tiles[it].key }) { i ->
+                        val t = tiles[i]
                         TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = if (t.onServer) 1f else 0.45f,
                                modifier = if (firstFocus && r == 0 && i == 0) Modifier.focusRequester(focus.rails) else Modifier) {
                             run.launch { openSeerrCard(app, t, open) }
