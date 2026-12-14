@@ -119,6 +119,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-115 | 4 | Playback | Sponsor and ad segments can be skipped automatically, like intros. (requested by `@skoch13`) | planned |
 | SP-116 | 4 | Android TV | 32-bit Android TV devices are supported. (requested by `foxypuma_`) | planned |
 | SP-152 | 4 | Playback | Skip intro and Next episode follow one rule on every platform: the button shows with a visible focus, with automatic skipping a countdown can be cancelled, without it the button fades out after a few seconds. Automatic intro skipping has its own setting next to the next-episode one. On iPhone the Next episode button also shows at the end chapter without opening the controls. (requested by the team) | planned |
+| SP-160 | 5 | Home | A Home setting merges "Next Up" into "Continue Watching": one row with both, sorted by when you last watched, so the next episode of a show sits where you left off. Switch it off and "Next Up" is its own row again. Planned for the update after 1.2.0. (requested by `2i60p`) | planned |
 | SP-084 | 5 | Settings | Live TV can be switched off in the settings; the tab then disappears. (requested by the team) | in progress |
 | SP-083 | 5 | Settings | The Home layout and the subtitle look can each be reset to their defaults, after a confirmation. (requested by the team) | in progress |
 | SP-029 | 5 | Seerr | Seerr signs in with your Jellyfin account without asking again. (requested by `blissinterface`, `_ishowprime_`) | in progress |
