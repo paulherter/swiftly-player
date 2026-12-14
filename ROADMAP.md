@@ -5,12 +5,12 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-11 01:00 UTC
+Last reviewed: 2026-12-14 21:00 UTC
 
 ## In progress: the new design
 
-The whole app gets a new design, device by device. The iPhone is done, the iPad is being worked on now, then come the
-Mac and Apple TV, then Android and Android TV, and last Windows and Linux. Alongside the redesign we are working on
+The whole app gets a new design, device by device. The iPhone is done. The iPad, the Mac and Apple TV are being worked on now,
+then come Android and Android TV, and last Windows and Linux. Alongside the redesign we are working on
 subtitles that look and behave the same everywhere, settings that sync between all your devices, and translations
 that never show a text in the wrong language. Many reported bugs are already fixed and ship with the next update.
 
@@ -41,15 +41,28 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | ID | Priority | Area | Item | Status |
 | --- | --- | --- | --- | --- |
 | SP-086 | 1 | Apple | The iPad app gets the new design, laid out for the larger screen. Work on it is under way now. (requested by the team) | in progress |
-| SP-087 | 1 | Mac | The Mac app gets the new design. It comes right after the iPad. (requested by the team) | planned |
-| SP-088 | 1 | Apple TV | The Apple TV app gets the new design. It comes after the Mac. (requested by the team) | planned |
-| SP-089 | 1 | Android | Android phones and tablets get the new design. (requested by the team) | planned |
+| SP-087 | 1 | Mac | The Mac app gets the new design. It follows the iPad and is being built and checked in the Mac window now. (requested by the team) | in progress |
+| SP-088 | 1 | Apple TV | The Apple TV app gets the new design, built from the same parts as iPhone, iPad and Mac and sized for the TV. Home and the detail pages come first and are being built now; settings, who is watching, search, the player and Live TV follow, each one only after the one before looks right. (requested by the team) | in progress |
+| SP-089 | 1 | Android | Android phones and tablets get the new design, matching the iPhone one to one. The first pages are being ported now. (requested by the team) | in progress |
 | SP-090 | 1 | Android TV | Android TV gets the new design. (requested by the team) | planned |
 | SP-091 | 1 | Windows | The Windows app gets the new design. (requested by the team) | planned |
 | SP-092 | 1 | Linux | The Linux app gets the new design. (requested by the team) | planned |
 | SP-077 | 1 | Settings | The settings are simpler and easier to scan, Home customization included. (requested by the team, `rocoooking`) | in progress |
 | SP-078 | 1 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. (requested by the team) | in progress |
 | SP-024 | 1 | Settings | The Home settings are cleaner and easier to find. (requested by the team) | in progress |
+| SP-135 | 1 | Apple TV | Apple TV Home and detail pages use the same fonts, weights, glass buttons and icons as iPhone, iPad and Mac, so the apps look like one family. The glow around the focused tile gets softer, so it shows on bright covers without being too strong on dark ones. (requested by the team) | in progress |
+| SP-136 | 1 | Apple TV | On the Apple TV detail page the colours follow the cover again, long episode names are shortened, the description is shorter, and year, length, stars and age rating have balanced sizes. The Watchlist, Watched and More buttons sit in the same row as Play, so moving down goes straight to the episodes. (requested by the team) | in progress |
+| SP-137 | 1 | Apple TV | The Apple TV top bar shows an icon with Home, Movies, Series and Search, and the icons stay readable on the focused item. The soft blur sits only behind the buttons, so covers reach the top edge. The Watchlist icon is filled and the profile picture is a little larger. (requested by the team) | in progress |
+| SP-138 | 1 | Apple TV | Apple TV settings look like the iPad: categories on the left, the settings on the right, in the same order and with the same cards. (requested by the team) | planned |
+| SP-139 | 1 | Apple TV | The "Who is watching" page and the search page on Apple TV use the same parts as the other devices, and the filter buttons are glass buttons like everywhere else. (requested by the team) | planned |
+| SP-140 | 1 | Apple TV | The Apple TV player gets the new design: title at the top, the same glass look, and the menus for settings, audio, subtitles and episodes as full-screen pages. (requested by the team) | planned |
+| SP-141 | 1 | Apple TV | Live TV on Apple TV shows the program guide, "Now" works and you can move through the list in every direction. Moving between the top tabs is always a smooth fade. The "Now playing" row does not appear on Home on Apple TV. (requested by the team) | planned |
+| SP-142 | 1 | Apple TV | Corners on Apple TV are as round as on the other devices, and the "Continue Watching" opening transition returns. (requested by the team) | planned |
+| SP-143 | 1 | Mac | On the Mac, the profile picture in the top bar is as large as the Movies, Series and Search bar, the page gradient has no visible edges from the background picture, and the Watchlist opened from the sidebar has no back button. (requested by the team) | in progress |
+| SP-144 | 1 | Mac | On the Mac, the remote player opens from the bottom and closes downward as on iPhone and iPad, and "Add season" opens a Mac menu instead of a touch menu. (requested by the team) | planned |
+| SP-145 | 1 | Mac | The Mac app (also available as an iPad app on Mac) is checked in a real window page by page: sign-in, search, settings, playback and the menu bar, before the new design update is released. (requested by the team) | in progress |
+| SP-146 | 1 | Apple | The iPad and iPhone pages are checked against each other one by one, for example Settings, Live TV and Add server, so every page has the same header, glow and spacing. (requested by the team) | in progress |
+| SP-147 | 1 | Home | A new transition for "Continue Watching", and all page and player transitions are reworked for the next version. (requested by the team) | planned |
 | SP-085 | 1 | Apple | The iPhone app has the new design on every page, with new animations. (requested by the team) | done |
 | SP-093 | 2 | Languages | Translation: one shared language file in the core holds every text of the app in every language, so all platforms show the same words and nothing appears in the wrong language. English is the base language; a check now stops untranslated text before a release. (requested by the team, `@augustinpasq`, `kadn.`, `rocoooking`) | in progress |
 | SP-026 | 2 | Languages | Times, durations and ratings follow the chosen app language on every platform. (requested by `kadn.`, `rocoooking`) | in progress |
@@ -58,28 +71,32 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-095 | 2 | Apple TV | In the TV settings, pressing Right enters the list, the side without focus is dimmed, and Back returns to where you were. (requested by `@whereareiam`) | planned |
 | SP-036 | 2 | Apple TV | Apple TV has an optional focus outline that can be switched on or off in the settings, and the selected item is larger than today. (requested by `zqqqx`, `@whereareiam`) | done |
 | SP-063 | 3 | Android TV | The audio track menu lists every audio track of the server and switching works, also when the server transcodes. AC-3 audio in MKV files plays with sound and the menu no longer hangs on loading. (requested by `@andrey-lysikov`, `@Oxulyss`, `sosjaosh223823`) | in progress |
-| SP-104 | 3 | Playback | With Direct Play, choosing an audio or subtitle track by hand picks the right one, also when external subtitle files sit next to the video. (requested by `@udondan`) | in progress |
 | SP-097 | 3 | Playback | Playback comes back with picture and sound after a pause with the screen off. (requested by `bybrooklyn`) | planned |
 | SP-005 | 3 | Subtitles | Subtitles are sharp and always appear when selected, and look the same on every platform: on Android a thick outline no longer makes the letters look thin. (requested by the team) | in progress |
 | SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | planned |
 | SP-106 | 3 | Subtitles | Subtitles on Mac and iPad show in the subtitle look you chose in the settings. (requested by `2i60p`) | planned |
 | SP-110 | 3 | Subtitles | The subtitle appearance page in the player shows a live preview next to the settings. (requested by the team) | planned |
-| SP-007 | 3 | Reliability | Leaving the player while a downloaded film plays offline and other downloads are running no longer crashes. (requested by the team) | planned |
 | SP-011 | 3 | Android | Opening a large series no longer crashes on Android TV devices with little memory. (requested by `@yaead777-jpg`, `__veyro__`) | in progress |
-| SP-105 | 3 | Playback | Downloaded titles show their length and can be seeked. (requested by `@malte9799`) | planned |
 | SP-109 | 3 | Android TV | A downloaded movie plays at its full frame rate, and the quality label shows what is actually played. (requested by `rocoooking`) | planned |
 | SP-027 | 3 | Settings | The End time in the player setting stays in sync between devices when settings sync is on. (requested by `kadn.`) | planned |
 | SP-008 | 3 | Apple TV | Autoplay stops when the Apple TV goes to sleep, so it no longer starts the next episode and wakes the TV. The change is built and waits for a check on a real Apple TV. (requested by `@JamesTweak`) | in progress |
 | SP-009 | 3 | Apple TV | Sound from another app does not start again inside Swiftly Player after an episode ends. (requested by `mwansing`) | planned |
-| SP-096 | 3 | Apple TV | The sound starts together with the picture when the TV switches its frame rate, with no sound behind the loading circle. (requested by `@whereareiam`) | planned |
-| SP-101 | 3 | Apple TV | Posters show in Similar Movies and in collection rows on detail pages. (requested by `@andrey-lysikov`) | planned |
 | SP-012 | 3 | Apple | Handoff and AirPlay show up right away instead of after 10 to 60 seconds. (requested by the team) | planned |
 | SP-103 | 3 | Android | The picture no longer flickers when you change pages, open or close the settings, or leave the player. (requested by `@GamarraDiazOscar`) | planned |
-| SP-108 | 3 | Android TV | Opening the search no longer crashes when a title appears twice in the Seerr results. (requested by `@dzsayow`) | planned |
 | SP-099 | 3 | Windows | Seerr requests work on Windows. (requested by `rocoooking`) | planned |
-| SP-100 | 3 | Windows | When adding a server on Windows, the Header value field can be clicked and typed into. (requested by `@taagada`) | planned |
-| SP-098 | 3 | Windows | The screen and the system stay awake during playback on Windows. (requested by `@MukaanDE`) | planned |
 | SP-030 | 3 | Seerr | The season picker sheet has even spacing and clean rounded corners at the bottom, also on phones. (requested by the team) | planned |
+| SP-148 | 3 | Reliability | A crash right when the first 1.2 beta is opened on iPhone is being tracked down. Two reports exist; they wait for a crash log. (requested by the team) | planned |
+| SP-149 | 3 | Library | Series tiles show the number of unwatched episodes correctly, also when the server reports the number of seasons there. (requested by the team) | planned |
+| SP-150 | 3 | Mac | Scrolling on the Mac is smooth on every page. Short stutters at the start and end of a scroll are measured and being removed. (requested by the team) | planned |
+| SP-151 | 3 | Apple | The playback bar of another device shows on Mac and iPad, and "Continue here" in the remote sheet works. (requested by the team) | planned |
+| SP-104 | 3 | Playback | With Direct Play, choosing an audio or subtitle track by hand picks the right one, also when external subtitle files sit next to the video. (requested by `@udondan`) | done |
+| SP-007 | 3 | Reliability | Leaving the player while a downloaded film plays offline and other downloads are running no longer crashes. (1.1.0) (requested by the team) | done |
+| SP-105 | 3 | Playback | Downloaded titles show their length and can be seeked. (requested by `@malte9799`) | done |
+| SP-096 | 3 | Apple TV | The sound starts together with the picture when the TV switches its frame rate, with no sound behind the loading circle. (requested by `@whereareiam`) | done |
+| SP-101 | 3 | Apple TV | Posters show in Similar Movies and in collection rows on detail pages. (requested by `@andrey-lysikov`) | done |
+| SP-108 | 3 | Android TV | Opening the search no longer crashes when a title appears twice in the Seerr results. (requested by `@dzsayow`) | done |
+| SP-100 | 3 | Windows | When adding a server on Windows, the Header value field can be clicked and typed into. (requested by `@taagada`) | done |
+| SP-098 | 3 | Windows | The screen and the system stay awake during playback on Windows. (requested by `@MukaanDE`) | done |
 | SP-064 | 3 | Subtitles | SRT subtitles stay in sync after seeking on Android TV. (requested by `@Stavros75`, `rocoooking`) | done |
 | SP-031 | 3 | Windows | Fullscreen on Windows covers the whole screen without taskbar. A thin light border with rounded corners remains at the edge and is being removed. (requested by `@sml345`) | done |
 | SP-102 | 3 | Apple TV | The fast-scroll indicator no longer covers the letter strip. (requested by `@andrey-lysikov`) | done |
@@ -93,14 +110,15 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-002 | 4 | Playback | The buffer size can be set on every device, and the buffer keeps filling while a video is paused. (requested by `sbly_ssuwance`) | in progress |
 | SP-003 | 4 | Playback | Picture in Picture on the Mac uses the native system player window. (requested by `_jasminemilktea`) | in progress |
 | SP-004 | 4 | Playback | Pressing and holding plays at double speed on every platform, with picture and sound in sync. (requested by the team) | in progress |
-| SP-111 | 4 | Playback | A preview picture shows while you drag along the time bar, on iPhone, iPad, Mac and Apple TV. (requested by `2i60p`) | planned |
-| SP-112 | 4 | Playback | Relative seeking: slide anywhere on the screen to move forward or back, instead of tapping the bar. (requested by `tihu1407`) | planned |
+| SP-111 | 4 | Playback | A preview picture shows while you drag along the time bar, on iPhone, iPad, Mac and Apple TV. It is in the test version. (requested by `2i60p`) | in progress |
+| SP-112 | 4 | Playback | Relative seeking: slide anywhere on the screen to move forward or back, instead of tapping the bar. Done on iPhone and iPad; Android follows. (requested by `tihu1407`) | in progress |
 | SP-054 | 4 | Subtitles | Subtitles can be searched, added, changed and removed inside the app. (requested by `rocoooking`) | planned |
 | SP-041 | 4 | Playback | The Next Episode button in the player can be hidden in the settings. (requested by the team) | planned |
 | SP-113 | 4 | Library | The download language can be chosen, and Original can be picked as the playback language. (requested by `gaetan20`) | planned |
-| SP-114 | 4 | Library | Downloaded titles also show on Home while you are offline, and the download settings are easier to find. (requested by `@robocrax`) | planned |
+| SP-114 | 4 | Library | Downloaded titles show on Home while you are offline, and the download settings are easier to find. Done on iPhone and Android; the other platforms follow. (requested by `@robocrax`) | in progress |
 | SP-115 | 4 | Playback | Sponsor and ad segments can be skipped automatically, like intros. (requested by `@skoch13`) | planned |
 | SP-116 | 4 | Android TV | 32-bit Android TV devices are supported. (requested by `foxypuma_`) | planned |
+| SP-152 | 4 | Playback | Skip intro and Next episode follow one rule on every platform: the button shows with a visible focus, with automatic skipping a countdown can be cancelled, without it the button fades out after a few seconds. Automatic intro skipping has its own setting next to the next-episode one. On iPhone the Next episode button also shows at the end chapter without opening the controls. (requested by the team) | planned |
 | SP-084 | 5 | Settings | Live TV can be switched off in the settings; the tab then disappears. (requested by the team) | in progress |
 | SP-083 | 5 | Settings | The Home layout and the subtitle look can each be reset to their defaults, after a confirmation. (requested by the team) | in progress |
 | SP-029 | 5 | Seerr | Seerr signs in with your Jellyfin account without asking again. (requested by `blissinterface`, `_ishowprime_`) | in progress |
@@ -108,13 +126,11 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-117 | 5 | Seerr | Seerr has a Discover page with popular titles and recommendations. (requested by `__veyro__`, `111izanagi`) | planned |
 | SP-118 | 5 | Seerr | Requests show their download progress, as in Seerr. (requested by `rocoooking`) | planned |
 | SP-119 | 5 | Seerr | You get a notification when a request is added or ready. (requested by `rocoooking`) | planned |
-| SP-120 | 5 | Seerr | Seerr sign-in works without a password where the server allows it, and the button stays inactive until the fields are filled. (requested by `@djandrew2005`) | planned |
-| SP-121 | 5 | Android TV | Seerr is available on Android TV when you sign in through Plex. (requested by `@alvarop1`) | planned |
 | SP-122 | 5 | Seerr | Each profile can use its own Seerr account, and a server administrator sets Seerr up once for everyone. (requested by `blissinterface`, `_ishowprime_`) | planned |
 | SP-074 | 5 | Settings | A setting changed on one device is the same on all your other devices, with Jellyfin, Emby and Plex, in both directions. The Home row order now travels too. (requested by `rocoooking`) | in progress |
 | SP-123 | 5 | Settings | Swiftly switches automatically between a local and an external address of the same server, for example at home and away through a VPN. (requested by `__veyro__`, `melvin`, `.c0rerv`) | planned |
 | SP-082 | 5 | Settings | Jellyfin and Emby profiles can be protected with a four-digit PIN on this device, like a Plex profile PIN. (requested by the team) | planned |
-| SP-124 | 5 | Library | Sorting can be ascending or descending, and the chosen sorting is remembered after a restart. (requested by `zachorybinks`) | planned |
+| SP-124 | 5 | Library | Sorting can be ascending or descending, and the chosen sorting is remembered after a restart. Done on iPhone, iPad and Mac; the other platforms follow. (requested by `zachorybinks`) | in progress |
 | SP-125 | 5 | Settings | Deleting from the server can be switched off, for example on devices used by children. (requested by `stormbreaker976`) | planned |
 | SP-126 | 5 | Library | Collections from the Jellyfin Home Sections plugin show on Home. (requested by `gaetan20`) | planned |
 | SP-127 | 5 | Library | Watching progress can be synced to AniList. (requested by `@whereareiam`) | planned |
@@ -122,8 +138,6 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-015 | 5 | Library | Libraries can be switched off in the Appearance settings, so they no longer show up in the app. (requested by the team) | in progress |
 | SP-021 | 5 | Apple TV | Page transitions on Apple TV are smooth, for example from Home to a series page. (requested by `mwansing`) | in progress |
 | SP-022 | 5 | Home | On a cold start the visible rows (Continue Watching, Next Up, newest series) are ready with their pictures before the first frame. (requested by the team) | planned |
-| SP-072 | 5 | Home | Pinned library names on Home follow a rename on the server. (requested by `@andrey-lysikov`) | planned |
-| SP-075 | 5 | Playback | Very long episode and version titles, for example in the version picker after pressing and holding Play, are shortened so the list stays readable, and the full title is still one tap away. (requested by the team) | planned |
 | SP-025 | 5 | Languages | The audio and subtitle language you picked for a series is remembered across devices, with one rule shared by every platform. (requested by the team) | planned |
 | SP-028 | 5 | Settings | The player options (settings, episode list, subtitles and audio) are simpler. (requested by the team) | planned |
 | SP-035 | 5 | Desktop | The desktop player menu matches the Mac, with the same groups, Watch Together and Report a Problem. (requested by the team) | planned |
@@ -131,10 +145,21 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-038 | 5 | Distribution | The new app is available in every store on all platforms. (requested by the team) | planned |
 | SP-053 | 5 | Linux | An AUR package for Arch Linux and CachyOS. The package files are ready and wait for the first upload. (requested by the team) | in progress |
 | SP-071 | 5 | Mac | The director line on the Mac detail page matches the iPhone in size and spacing. (requested by the team) | planned |
+| SP-154 | 5 | Settings | A free Winter look from 20 December to 15 January, with snowfall on Home (idea by `@andrey-lysikov`, pull request #97). Seasonal looks come and go by date. (requested by the team) | planned |
+| SP-155 | 5 | Settings | A new list of looks with new names, colours and app icons, on every platform. (requested by the team) | planned |
+| SP-158 | 5 | Distribution | The iPhone, iPad and Mac versions with the new design reach everyone first as a beta, then in the stores. Apple TV, Android and the desktop apps follow once their design is finished. (requested by the team) | in progress |
+| SP-159 | 5 | Distribution | Store pages and screenshots show Live TV and describe Swiftly as a player for Jellyfin, Plex and Emby. (requested by the team) | planned |
+| SP-120 | 5 | Seerr | Seerr sign-in works without a password where the server allows it, and the button stays inactive until the fields are filled. (requested by `@djandrew2005`) | done |
+| SP-121 | 5 | Android TV | Seerr is available on Android TV when you sign in through Plex. (requested by `@alvarop1`) | done |
+| SP-072 | 5 | Home | Pinned library names on Home follow a rename on the server. (1.1.2) (requested by `@andrey-lysikov`) | done |
+| SP-075 | 5 | Playback | Very long episode and version titles, for example in the version picker after pressing and holding Play, are shortened so the list stays readable, and the full title is still one tap away. (requested by the team) | done |
 | SP-073 | 5 | Playback | Live TV: watch the TV channels of your server and browse the program guide. (requested by `@ionuttbara`, `blissinterface`) | done |
 | SP-042 | 5 | Library | A switch shows missing episodes. (requested by the team) | done |
 | SP-043 | 5 | Home | New in Series and New in Anime are separate rows on Home. (requested by `@WimWamWom`) | done |
 | SP-070 | 5 | Library | Episodes in lists can show their own episode image instead of the series poster. (requested by `moeamen1`) | done |
+| SP-153 | 5 | Mac | Double-clicking the titlebar strip of the Mac window zooms or minimises it, as the system setting says (issue #102). The menu bar of the Mac app is translated completely (issue #103). (requested by the team) | done |
+| SP-156 | 5 | Settings | The support note is smaller, appears later and less often, and goes away with one tap (issue #78). (requested by the team) | done |
+| SP-157 | 5 | Desktop | On Windows and Linux the size of the interface can be set (90, 100, 115 or 130 percent), and the mouse wheel over the picture changes the volume on Linux. (requested by the team) | done |
 | SP-040 | 6 | Library | Mac, Windows and Linux let you choose and reorder the libraries in the sidebar by dragging. (requested by the team) | planned |
 | SP-044 | 6 | Apple TV | Apple TV and Android TV can share the app log, for example through a QR code. (requested by the team) | planned |
 | SP-045 | 6 | Android | After a crash the app offers to share the report. (requested by the team) | planned |
