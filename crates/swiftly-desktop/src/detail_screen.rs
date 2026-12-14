@@ -337,7 +337,7 @@ pub(crate) fn mood_strips(
     w: f32,
     alpha: impl Fn(f32) -> f32,
 ) -> Node {
-    let mesh = swiftly_images::mood::detail_mesh(tones, f64::from(since));
+    let mesh = swiftly_images::mood::title_mesh(tones, f64::from(since));
     let total = since + swiftly_images::mood::RUN_OUT as f32;
     let at = |r: usize, c: usize| mesh.points[r * mesh.columns + c].color;
     let mut strips = Vec::new();
@@ -953,16 +953,6 @@ pub(crate) struct Head {
     /// The core lists two or more versions to play: only then Play takes the long press (the version menu). With one
     /// version (or none known yet) a press of any length is a tap.
     pub versions: bool,
-}
-
-/// "12", "12+" and "FSK 12" all read "ab 12"; names of other systems ("PG-13") stay (`DetailView.ageText`).
-pub(crate) fn age_text(raw: &str) -> String {
-    let bare = raw.replace("FSK ", "").replace('+', "");
-    if !bare.is_empty() && bare.chars().all(|c| c.is_ascii_digit()) {
-        format!("ab {bare}")
-    } else {
-        raw.to_owned()
-    }
 }
 
 pub(crate) struct Kit<'a> {
@@ -1677,7 +1667,7 @@ pub(crate) fn curve_at(c: &[(f32, f32)], t: f32) -> f32 {
 pub(crate) fn mood_sampler(tones: &[f64], since: f32) -> impl Fn(f32, f32) -> Color {
     let ground = color(color::SURFACE_BASE);
     let mesh =
-        (!tones.is_empty()).then(|| swiftly_images::mood::detail_mesh(tones, f64::from(since)));
+        (!tones.is_empty()).then(|| swiftly_images::mood::title_mesh(tones, f64::from(since)));
     let total = since + swiftly_images::mood::RUN_OUT as f32;
     move |xf: f32, y: f32| {
         let Some(mesh) = &mesh else { return ground };
@@ -2156,6 +2146,35 @@ pub(crate) fn segment(
 ) -> Node {
     let edge = k.lk.edge;
     let row = Node::hstack(Align::Start, Some(spacing), kids).padding(ins(0.0, edge, 0.0, edge));
+    segment_row(k, key, title, row, height)
+}
+
+/// [`segment`] whose `count` tiles of one `item` size are built only when they near the window (`build(i)` makes tile
+/// `i`), like the home rails: a tile asks for its picture when it is built, so an eager row asks for every picture at
+/// once and each arrival rebuilds the whole page while it scrolls. The tv keeps every tile (focus moves by the tree).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn segment_lazy(
+    k: &Kit,
+    key: &str,
+    title: &str,
+    count: usize,
+    item: Size,
+    spacing: f32,
+    height: f32,
+    build: impl Fn(usize) -> Node + 'static,
+) -> Node {
+    let edge = k.lk.edge;
+    let row = if k.lk.form == Form::Tv {
+        Node::hstack(Align::Start, Some(spacing), (0..count).map(build).collect())
+            .padding(ins(0.0, edge, 0.0, edge))
+    } else {
+        Node::lazy_stack(Axis::Horizontal, spacing, count, item, edge, edge, build)
+    };
+    segment_row(k, key, title, row, height)
+}
+
+fn segment_row(k: &Kit, key: &str, title: &str, row: Node, height: f32) -> Node {
+    let edge = k.lk.edge;
     let headroom = if k.lk.form == Form::Tv {
         swiftly_ui::tuning::FOCUS_HEADROOM_PT
     } else {
@@ -3153,7 +3172,7 @@ fn head_of(h: &HeroPart, a: &ActionsPart, trailer: bool) -> Head {
                 a.proof.direct_play,
                 a.proof.hint.clone(),
                 a.proof.rating.clone(),
-                a.proof.age_rating.as_deref().map(age_text),
+                a.proof.age_rating.clone(),
             ))
         } else {
             None
@@ -4341,7 +4360,6 @@ mod backdrop_edge_tests {
 
 #[cfg(test)]
 mod round2_tests {
-    use super::age_text;
     use super::*;
 
     fn demo() -> DetailScreen {
@@ -4599,12 +4617,13 @@ mod round2_tests {
     }
 
     #[test]
-    fn age_ratings_read_ab_n_and_foreign_systems_stay() {
-        assert_eq!(age_text("12"), "ab 12");
-        assert_eq!(age_text("12+"), "ab 12");
-        assert_eq!(age_text("FSK 16"), "ab 16");
-        assert_eq!(age_text("PG-13"), "PG-13");
-        assert_eq!(age_text(""), "");
+    fn age_ratings_come_worded_from_the_core_and_stay_as_they_are() {
+        // The proof row shows what `swiftly_vm` words ("ab 12" for a bare number, "FSK 16" as it is); the screen adds nothing.
+        use swiftly_rules::info_line::{AgeBadge, age_badge};
+        assert_eq!(age_badge(Some("12")), Some(AgeBadge::FromAge("12".into())));
+        assert_eq!(age_badge(Some("FSK 16")), Some(AgeBadge::Text("FSK 16".into())));
+        assert_eq!(age_badge(Some("PG-13")), Some(AgeBadge::Text("PG-13".into())));
+        assert_eq!(age_badge(Some("")), None);
     }
 }
 

@@ -105,6 +105,8 @@ pub enum RailKind {
     NewMovies,
     /// New series (split rail).
     NewSeries,
+    /// New anime (split rail, next to the new series).
+    NewAnime,
     /// Recently added (shared rail).
     NewArrivals,
     /// A genre chosen by the user.

@@ -151,6 +151,20 @@ pub enum Paint {
         /// End in turns (0..1).
         to: f32,
     },
+    /// A trimmed outline of the node's rounded rectangle, inside it, from the end of the top-left corner clockwise, round
+    /// caps (SVG `rect` with `pathLength` and a `stroke-dasharray`); `from`..`to` in turns of the outline (0..1).
+    TrimStroke {
+        /// Colour.
+        color: Color,
+        /// Line width.
+        width: f32,
+        /// Corner radius.
+        radius: f32,
+        /// Start in turns (0..1).
+        from: f32,
+        /// End in turns (0..1).
+        to: f32,
+    },
     /// An analytic shadow of the node's rounded rectangle.
     Shadow {
         /// Shadow parameters.

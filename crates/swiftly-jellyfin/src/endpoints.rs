@@ -83,6 +83,13 @@ pub struct ItemsQuery {
     /// Only id, name and sort name, all of them (alphabet index): `Limit`, `StartIndex` and
     /// the list fields are dropped.
     pub slim: bool,
+    /// `ArtistIds`: tracks and albums on which these artists appear (music).
+    pub artist_ids: Vec<String>,
+    /// `AlbumArtistIds`: albums and tracks whose album artist is one of these (music).
+    pub album_artist_ids: Vec<String>,
+    /// More names for `Fields`, after the usual ones, e.g. [`crate::TRACK_FIELDS`] split by comma (`MediaSources` for the
+    /// audio format of a track). Not applied to a `slim` query.
+    pub extra_fields: Vec<String>,
 }
 
 impl Default for ItemsQuery {
@@ -102,6 +109,9 @@ impl Default for ItemsQuery {
             genres: Vec::new(),
             years: Vec::new(),
             slim: false,
+            artist_ids: Vec::new(),
+            album_artist_ids: Vec::new(),
+            extra_fields: Vec::new(),
         }
     }
 }
@@ -117,20 +127,25 @@ struct AuthBody<'a> {
 /// serialisable value: `DeviceProfile` is not in `swiftly-model` yet (see NOTES.md).
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct PlaybackInfoBody<'a, P: Serialize> {
-    user_id: &'a str,
-    device_profile: &'a P,
-    max_streaming_bitrate: i64,
-    auto_open_live_stream: bool,
-    enable_direct_play: bool,
-    enable_direct_stream: bool,
-    enable_transcoding: bool,
+pub(crate) struct PlaybackInfoBody<'a, P: Serialize> {
+    /// Live TV sends the user in the query instead.
     #[serde(skip_serializing_if = "Option::is_none")]
-    audio_stream_index: Option<i64>,
+    pub(crate) user_id: Option<&'a str>,
+    pub(crate) device_profile: &'a P,
+    pub(crate) max_streaming_bitrate: i64,
+    pub(crate) auto_open_live_stream: bool,
+    /// Only live TV sends it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    subtitle_stream_index: Option<i64>,
+    pub(crate) is_playback: Option<bool>,
+    pub(crate) enable_direct_play: bool,
+    pub(crate) enable_direct_stream: bool,
+    pub(crate) enable_transcoding: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    media_source_id: Option<&'a str>,
+    pub(crate) audio_stream_index: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) subtitle_stream_index: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) media_source_id: Option<&'a str>,
 }
 
 impl<T: HttpTransport> JellyfinClient<T> {
@@ -242,6 +257,12 @@ impl<T: HttpTransport> JellyfinClient<T> {
         if !a.person_ids.is_empty() {
             q.push("PersonIds", a.person_ids.join(","));
         }
+        if !a.artist_ids.is_empty() {
+            q.push("ArtistIds", a.artist_ids.join(","));
+        }
+        if !a.album_artist_ids.is_empty() {
+            q.push("AlbumArtistIds", a.album_artist_ids.join(","));
+        }
         if !a.genres.is_empty() {
             q.push("Genres", a.genres.join("|"));
         }
@@ -256,6 +277,17 @@ impl<T: HttpTransport> JellyfinClient<T> {
             // Grids show posters; the detail page opened from a tile also seeds from its backdrop and logo tags.
             q.push("EnableImageTypes", TILE_IMAGE_TYPES);
             q.push("ImageTypeLimit", 1);
+        }
+        if !a.extra_fields.is_empty()
+            && !a.slim
+            && let Some((_, fields)) = q.0.iter_mut().find(|(n, _)| n == "Fields")
+        {
+            for name in &a.extra_fields {
+                if !fields.split(',').any(|f| f == name) {
+                    fields.push(',');
+                    fields.push_str(name);
+                }
+            }
         }
         if a.slim {
             q.0.retain(|(n, _)| !matches!(n.as_str(), "Limit" | "StartIndex" | "Fields"));
@@ -381,10 +413,15 @@ impl<T: HttpTransport> JellyfinClient<T> {
         if let Some(w) = is_watched {
             q.push("IsPlayed", w);
         }
+        // A placeholder the server lists without a file (`LocationType: Virtual`, a missing movie) is not on any page:
+        // it must not be in the count above the tiles either.
         Ok(self
             .send::<ItemsResponse>(self.get("Items", &q)?)
             .await?
-            .items)
+            .items
+            .into_iter()
+            .filter(|i| i.location_type.as_deref() != Some("Virtual"))
+            .collect())
     }
 
     /// Exactly these entries: id, name, kind, provider ids (:572). Empty input, no request.
@@ -521,10 +558,11 @@ impl<T: HttpTransport> JellyfinClient<T> {
     ) -> Result<PlaybackInfoResponse, ErrorKind> {
         let s = self.require_session()?;
         let body = Self::json_body(&PlaybackInfoBody {
-            user_id: &s.user_id,
+            user_id: Some(&s.user_id),
             device_profile: profile,
             max_streaming_bitrate,
             auto_open_live_stream: true,
+            is_playback: None,
             enable_direct_play: allow_direct,
             enable_direct_stream: allow_direct,
             enable_transcoding: true,
@@ -760,30 +798,74 @@ impl<T: HttpTransport> JellyfinClient<T> {
 
     // ---- Series ---------------------------------------------------------------------------
 
-    /// `GET Shows/{id}/Seasons` (:898).
+    /// `GET Shows/{id}/Seasons` (:898): only seasons that exist on disk.
     pub async fn seasons(&self, series_id: &str) -> Result<Vec<Item>, ErrorKind> {
+        self.seasons_with(series_id, false).await
+    }
+
+    /// The seasons a series page lists: as [`Client::seasons`], and with the placeholders the server knows without a
+    /// file too while "Fehlende Folgen zeigen" is on (`switches::shows_missing_episodes`).
+    pub async fn seasons_listing(&self, series_id: &str) -> Result<Vec<Item>, ErrorKind> {
+        self.seasons_with(series_id, swiftly_model::switches::shows_missing_episodes())
+            .await
+    }
+
+    async fn seasons_with(
+        &self,
+        series_id: &str,
+        with_missing: bool,
+    ) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
-        let q = Query::new()
-            .add("userId", &s.user_id)
-            .add("isMissing", "false")
-            .add("Fields", "Overview");
+        let mut q = Query::new().add("userId", &s.user_id);
+        // Without `isMissing` the server answers placeholders too; `false` leaves them out.
+        if !with_missing {
+            q.push("isMissing", "false");
+        }
+        q.push("Fields", "Overview");
         Ok(self
             .send::<ItemsResponse>(self.get(&format!("Shows/{series_id}/Seasons"), &q)?)
             .await?
             .items)
     }
 
-    /// `GET Shows/{id}/Episodes[?seasonId]` (:909). Without a season, all episodes.
+    /// `GET Shows/{id}/Episodes[?seasonId]` (:909). Without a season, all episodes. Only episodes that exist on disk:
+    /// playback, "next episode" and shuffle all use this one.
     pub async fn episodes(
         &self,
         series_id: &str,
         season_id: Option<&str>,
     ) -> Result<Vec<Item>, ErrorKind> {
+        self.episodes_with(series_id, season_id, false).await
+    }
+
+    /// The episodes a series page lists: as [`Client::episodes`], and with the placeholders the server knows without a
+    /// file (`LocationType: Virtual`) too while "Fehlende Folgen zeigen" is on. The rows say so
+    /// ([`Item::is_missing_placeholder`]); nothing in them plays.
+    pub async fn episodes_listing(
+        &self,
+        series_id: &str,
+        season_id: Option<&str>,
+    ) -> Result<Vec<Item>, ErrorKind> {
+        self.episodes_with(
+            series_id,
+            season_id,
+            swiftly_model::switches::shows_missing_episodes(),
+        )
+        .await
+    }
+
+    async fn episodes_with(
+        &self,
+        series_id: &str,
+        season_id: Option<&str>,
+        with_missing: bool,
+    ) -> Result<Vec<Item>, ErrorKind> {
         let s = self.require_session()?;
-        let mut q = Query::new()
-            .add("userId", &s.user_id)
-            .add("isMissing", "false")
-            .add("Fields", "Overview,MediaSources");
+        let mut q = Query::new().add("userId", &s.user_id);
+        if !with_missing {
+            q.push("isMissing", "false");
+        }
+        q.push("Fields", "Overview,MediaSources");
         if let Some(season) = season_id {
             q.push("seasonId", season);
         }

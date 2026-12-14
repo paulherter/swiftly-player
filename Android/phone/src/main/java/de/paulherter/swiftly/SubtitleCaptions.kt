@@ -46,9 +46,8 @@ import kotlin.math.roundToInt
  * typeface, so on a big picture the outline was thin next to the Apple one and the letters lighter
  *. This view draws the same recipe as the shared overlay:
  * Inter SemiBold; size = picture height x 6.25 % x the look's scale; the outline is the look's percent of
- * the font size (the Apple stroke width is `2 x percent`, centred on the edge, drawn over the fill, black
- * at 90 %); Hebrew, Indic and South-East-Asian runs get 75 %, Arabic-like runs 60 % of it, stroke behind the
- * letters (`SubtitleScript`). Bitmap cues (PGS, VobSub) stay with Media3's own view.
+ * the font size (the Apple stroke width is `2 x percent`, centred on the edge, drawn behind the fill, black
+ * at 90 %); Hebrew, Indic and South-East-Asian runs get 75 %, Arabic-like runs 60 % of it (`SubtitleScript`). Bitmap cues (PGS, VobSub) stay with Media3's own view.
  */
 @OptIn(UnstableApi::class)
 class CaptionLayer @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
@@ -188,6 +187,7 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
     private var thickness = 3
     private var shadow = false
     private var background = false
+    private var boxAlpha = 160
     private var keepFileStyle = true
     private var raised = false
 
@@ -210,6 +210,7 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
             thickness = if (f.optString("edge") == "outline") f.optInt("thickness", 3) else 0
             shadow = f.optString("edge") == "shadow"
             background = f.optBoolean("background")
+            boxAlpha = f.optInt("boxAlpha", 160)
             keepFileStyle = f.optBoolean("keepFileStyle", true)
             raised = f.optBoolean("raised")
         }
@@ -229,9 +230,12 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
             val x = (w - layouts.fill.width) / 2f
             canvas.translate(x, top)
             if (background) drawBackground(canvas, layouts.fill, size)
+            // **Both outline passes lie behind the letters** (as on Apple since the thin-letter fix, and as VLC and
+            // libass draw it): a stroke centred on the edge and painted over the fill ate half its width out of
+            // every Latin letter, so a thick outline left thin letters.
             layouts.behind?.draw(canvas)
+            layouts.latin?.draw(canvas)
             layouts.fill.draw(canvas)
-            layouts.over?.draw(canvas)
             canvas.restore()
             bottom = top - size * 0.25f
         }
@@ -248,7 +252,7 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
         return bmp
     }
 
-    private class Layouts(val behind: StaticLayout?, val fill: StaticLayout, val over: StaticLayout?)
+    private class Layouts(val behind: StaticLayout?, val fill: StaticLayout, val latin: StaticLayout?)
 
     private fun paintOf(size: Float, style: Paint.Style = Paint.Style.FILL) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         this.typeface = this@TextCaptionView.typeface
@@ -305,12 +309,12 @@ class TextCaptionView @JvmOverloads constructor(context: Context, attrs: Attribu
             }
             return if (any) make(s, paintOf(size), width) else null
         }
-        return Layouts(behind = pass(true), fill = fillLayout, over = pass(false))
+        return Layouts(behind = pass(true), fill = fillLayout, latin = pass(false))
     }
 
     /** One box behind the whole text, a quarter of the font size wider on each side (the Apple layer: text + `size` wide). */
     private fun drawBackground(canvas: Canvas, layout: StaticLayout, size: Float) {
-        val p = Paint().apply { color = Color.argb(160, 0, 0, 0) }
+        val p = Paint().apply { color = Color.argb(boxAlpha, 0, 0, 0) }
         canvas.drawRect(-size / 4, 0f, layout.width + size / 4, layout.height.toFloat(), p)
     }
 

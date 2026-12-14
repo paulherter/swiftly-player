@@ -429,42 +429,42 @@ final class PlaybackHub {
         // command is right there anyway.
         hub.playCommand.removeTarget(nil)
         hub.playCommand.isEnabled = true
-        hub.playCommand.addTarget { [weak self] _ in
+        hub.playCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.toggle() }
             return .success
         }
 
         hub.pauseCommand.removeTarget(nil)
         hub.pauseCommand.isEnabled = true
-        hub.pauseCommand.addTarget { [weak self] _ in
+        hub.pauseCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.toggle() }
             return .success
         }
 
         hub.togglePlayPauseCommand.removeTarget(nil)
         hub.togglePlayPauseCommand.isEnabled = true
-        hub.togglePlayPauseCommand.addTarget { [weak self] _ in
+        hub.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.toggle() }
             return .success
         }
 
         hub.skipForwardCommand.removeTarget(nil)
         hub.skipForwardCommand.isEnabled = true
-        hub.skipForwardCommand.addTarget { [weak self] _ in
+        hub.skipForwardCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.handles?.forward() }
             return .success
         }
 
         hub.skipBackwardCommand.removeTarget(nil)
         hub.skipBackwardCommand.isEnabled = true
-        hub.skipBackwardCommand.addTarget { [weak self] _ in
+        hub.skipBackwardCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.handles?.back() }
             return .success
         }
 
         hub.changePlaybackPositionCommand.removeTarget(nil)
         hub.changePlaybackPositionCommand.isEnabled = true
-        hub.changePlaybackPositionCommand.addTarget { [weak self] command in
+        hub.changePlaybackPositionCommand.addTarget { @Sendable [weak self] command in
             guard let target = command as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
@@ -479,7 +479,7 @@ final class PlaybackHub {
         // system's thread - the episode change sets SwiftUI state. Whether there is a
         // next episode is already told by `isEnabled`; it is still checked, but only on
         // the main thread.
-        hub.nextTrackCommand.addTarget { [weak self] _ in
+        hub.nextTrackCommand.addTarget { @Sendable [weak self] _ in
             Task { @MainActor in self?.handles?.next?() }
             return .success
         }

@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 import enum SwiftlyCore.HomeRowOrder
 
 /// **Profile → Appearance.** How things look and what is on the home page,
@@ -21,7 +22,10 @@ import enum SwiftlyCore.HomeRowOrder
 /// right the genres.
 struct PresentationView: View {
     let model: AppModel
+    /// `true`: the "Kacheln und Listen" page of Settings R5; `false`: the "Startseite" page.
+    var tiles = false
     let back: () -> Void
+    @State private var resetAsk = false
 
     @Environment(Navigator.self) private var navigator
     @Environment(\.section) private var section
@@ -38,7 +42,7 @@ struct PresentationView: View {
 
     @ViewBuilder private func switchRow(_ key: String, _ symbol: String) -> some View {
         if let row = feed.row(key) {
-            ToggleRow(symbol: symbol, title: feed.title(key), under: feed.under(key), an: feed.binding(key))
+            SwiftlyRow(.toggle, symbol: symbol, title: feed.title(key), under: feed.under(key), isOn: feed.binding(key))
                 .disabled(!row.enabled)
         }
     }
@@ -46,20 +50,27 @@ struct PresentationView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                SubpageHeader(title: "Darstellung", back: back)
+                SubpageHeader(title: tiles ? "Kacheln und Listen" : "Startseite", back: back)
 
                 HStack(alignment: .top, spacing: Theme.edgeSpacing * 2) {
-                    VStack(alignment: .leading, spacing: 0) { general; looks; rails }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 0) { genres }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if tiles {
+                        VStack(alignment: .leading, spacing: 0) { general }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 0) { lists }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) { rails }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 0) { genres; resetGroup }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             .frame(maxWidth: Theme.settingWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -72,15 +83,43 @@ struct PresentationView: View {
     /// orientation to lock. That is not an omission but a setting with no
     /// counterpart.
     private var general: some View {
-        SettingGroup(title: "Allgemein") {
+        SettingGroup(title: "Kacheln") {
             switchRow("fortschritt", "chart.bar.fill")
             switchRow("merklisteAn", "bookmark")
             if feed.row("gesehenVonAn") != nil {
                 switchRow("gesehenVonAn", "eye")
             }
-            switchRow("alphabetAn", "textformat.abc")
             switchRow("titelAlsLogo", "textformat")
+        }
+    }
+
+    private var lists: some View {
+        SettingGroup(title: "Listen") {
+            switchRow("alphabetAn", "textformat.abc")
             switchRow("leereSerienAusblenden", "rectangle.stack.badge.minus")
+            if feed.row("fehlendeFolgenAn") != nil {
+                switchRow("fehlendeFolgenAn", "rectangle.dashed")
+            }
+            if feed.row("folgenbildInListen") != nil {
+                switchRow("folgenbildInListen", "photo")
+            }
+        }
+    }
+
+    /// The reset of the Startseite, with the core's question (`startZuruecksetzen`).
+    @ViewBuilder private var resetGroup: some View {
+        do {
+            SettingGroup(title: "") {
+                SwiftlyRow(.action, symbol: "arrow.counterclockwise", title: feed.row("startZuruecksetzen")?.titleText ?? Text("Startseite zurücksetzen"), action: { resetAsk = true })
+            }
+            .padding(.top, SwiftlyTokens.Spacing.lg)
+            #if DEBUG
+            .onReceive(NotificationCenter.default.publisher(for: .proofResetAsk)) { _ in resetAsk = true }
+            #endif
+            .swiftlyActionList(Text("Startseite zurücksetzen?"), isPresented: $resetAsk) {
+                Button("Zurücksetzen", role: .destructive) { try? feed.core.confirm(.resetHome, yes: true) }
+                Button("Abbrechen", role: .cancel) {}
+            } message: { Text("Reihenfolge und eigene Reihen gehen auf den Anfang zurück.") }
         }
     }
 
@@ -95,13 +134,13 @@ struct PresentationView: View {
         SettingGroup(title: "Looks") {
             CurrentLookRow(look: saved.look)
                 if let season = saved.look.availability, season.isActive(at: LookClock.now) {
-                    ToggleRow(symbol: "sparkles", title: Text("Fledermäuse und Spinnennetz"),
+                    SwiftlyRow(.toggle, symbol: "sparkles", title: Text("Fledermäuse und Spinnennetz"),
                               under: Text("Bis \(LooksPanel.end(of: season)) dabei. Farbe und Icon bleiben."),
-                              an: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
+                              isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                 }
                 if saved.look.iconName != nil {
-                    ToggleRow(symbol: "app", title: Text("App-Icon"),
-                              an: Binding(get: { saved.usesLookIcon != false },
+                    SwiftlyRow(.toggle, symbol: "app", title: Text("App-Icon"),
+                              isOn: Binding(get: { saved.usesLookIcon != false },
                                           set: { on in
                                               var next = store.saved
                                               next.usesLookIcon = on ? nil : false
@@ -129,15 +168,17 @@ struct PresentationView: View {
     /// keys on the focused row). Keyboard moves do not animate.
     private var rails: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingGroup(title: "Startseite") {
+            SettingGroup(title: "Reihen") {
+                liveRow
+                if feed.row("liveAktiv") != nil { SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard) }
                 let shown = visibleRows
                 ForEach(Array(shown.enumerated()), id: \.element) { spot, id in
-                    if spot > 0 { SheetLine().padding(.leading, Theme.separatorInsetCard) }
+                    if spot > 0 { SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard) }
                     row(id, shown: shown)
                         .dragBar(id, over: $over) { source in
                             withAnimation(Theme.reveal) { model.dropRow(source, onto: id) }
                         }
-                        .contextMenu {
+                        .swiftlyContextMenu {
                             Button("Nach oben") { model.shiftRow(id, by: -1, among: shown) }
                                 .disabled(spot == 0)
                             Button("Nach unten") { model.shiftRow(id, by: 1, among: shown) }
@@ -155,24 +196,24 @@ struct PresentationView: View {
                             model.shiftRow(id, by: 1, among: shown); return .handled
                         }
                 }
-                SheetLine().padding(.leading, Theme.separatorInsetCard)
+                SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
                 Button { navigator.openIt(.librarySelection, in: section) } label: {
-                    ValuesRow(symbol: "plus", title: Text("Bibliothek hinzufügen"),
-                               accent: true, arrow: true, hoverable: true)
+                    SwiftlyRow(.navigation, symbol: "plus", title: Text("Bibliothek hinzufügen"))
                 }
                 .buttonStyle(Theme.PressRow())
-                SheetLine().padding(.leading, Theme.separatorInsetCard)
+                SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
                 switchRow("neuGetrennt", "square.split.2x1")
+                SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
+                switchRow("weiterschauenEineReihe", "rectangle.stack")
             }
 
             // Jellyfin's "Next Up" options, synced; asked of the server with the next home load.
             SettingGroup(title: "Nächste Folge") {
                 switchRow("naechsteWiederschauen", "arrow.counterclockwise")
-                SheetLine().padding(.leading, Theme.separatorInsetCard)
+                SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
                 if let row = feed.row("naechsteMaxTage") {
-                    ValuesRow(symbol: "calendar", title: feed.title("naechsteMaxTage"),
-                              under: feed.under("naechsteMaxTage"), value: feed.shown("naechsteMaxTage"),
-                              arrow: true, action: { daysOpen.toggle() })
+                    SwiftlyRow(.navigation, symbol: "calendar", title: feed.title("naechsteMaxTage"),
+                              under: feed.under("naechsteMaxTage"), value: feed.shown("naechsteMaxTage"), action: { daysOpen.toggle() })
                         .disabled(!row.enabled)
                     if daysOpen {
                         ValuesList(entries: feed.choices("naechsteMaxTage"), label: { $0.label },
@@ -184,6 +225,19 @@ struct PresentationView: View {
         }
     }
 
+    /// The Live TV switch of the Startseite: dimmed with the core's line when the server has no Live TV.
+    @ViewBuilder private var liveRow: some View {
+        if let row = feed.row("liveAktiv") {
+            VStack(alignment: .leading, spacing: 0) {
+                SwiftlyRow(.toggle, symbol: "tv", title: row.titleText,
+                          under: model.liveTvOffered ? row.underText : Text("Dieser Server hat kein Live TV."),
+                          isOn: feed.binding("liveAktiv"))
+                    .disabled(!model.liveTvOffered || !row.enabled)
+                    .opacity(model.liveTvOffered ? 1 : 0.4)
+            }
+        }
+    }
+
     @ViewBuilder private func row(_ id: String, shown: [String]) -> some View {
         if let library = HomeRowOrder.library(of: id) {
             let entry = model.startLibraries.first { $0.id == library }
@@ -191,15 +245,17 @@ struct PresentationView: View {
                 withAnimation(Theme.reveal) { model.startLibraries.removeAll { $0.id == library } }
             }
         } else if id == HomeRowOrder.seerrArrival {
-            ChoiceRow(symbol: "arrow.down.circle", title: Text("Anfrage ist da"), an: $arrivalOn)
+            HandledRow { SwiftlyRow(.toggle, symbol: "arrow.down.circle", title: Text("Anfrage ist da"), isOn: $arrivalOn) }
         } else if id == HomeRowOrder.seerrRequests {
-            ChoiceRow(symbol: "tray.and.arrow.down", title: Text("Meine Anfragen"), an: $requestsOn)
+            HandledRow { SwiftlyRow(.toggle, symbol: "tray.and.arrow.down", title: Text("Meine Anfragen"), isOn: $requestsOn) }
         } else if let rail = StartRail(rawValue: id) {
-            ChoiceRow(symbol: rail.symbol, title: Text(rail.name),
-                      an: Binding(get: { !model.startOut.contains(rail) },
-                                  set: { an in
-                                      if an { model.startOut.remove(rail) } else { model.startOut.insert(rail) }
-                                  }))
+            HandledRow {
+                SwiftlyRow(.toggle, symbol: rail.symbol, title: Text(rail.name),
+                          isOn: Binding(get: { !model.startOut.contains(rail) },
+                                      set: { an in
+                                          if an { model.startOut.remove(rail) } else { model.startOut.insert(rail) }
+                                      }))
+            }
         }
     }
 
@@ -214,13 +270,13 @@ struct PresentationView: View {
             SettingGroup(title: "Genres") {
                 // The two forms are the core's options of "genreChips" (`rails`, `chips`).
                 ForEach(feed.choices("genreChips")) { choice in
-                    if choice.value != "rails" { SheetLine().padding(.leading, Theme.separatorInsetCard) }
+                    if choice.value != "rails" { SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard) }
                     form(choice.label, symbol: choice.value == "chips" ? "capsule" : "rectangle.grid.1x2",
                          an: choice.selected) { feed.choose("genreChips", choice.value) }
                 }
 
                 ForEach(model.startGenres, id: \.self) { name in
-                    SheetLine().padding(.leading, Theme.separatorInsetCard)
+                    SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
                     GenreRow(name: name) {
                         withAnimation(Theme.reveal) {
                             model.startGenres.removeAll { $0 == name }
@@ -231,10 +287,8 @@ struct PresentationView: View {
                     }
                 }
 
-                SheetLine()
                 Button { navigator.openIt(.genreSelection, in: section) } label: {
-                    ValuesRow(symbol: "plus", title: Text("Genre hinzufügen"),
-                               accent: true, arrow: true, hoverable: true)
+                    SwiftlyRow(.navigation, symbol: "plus", title: Text("Genre hinzufügen"))
                 }
                 .buttonStyle(Theme.PressRow())
             }
@@ -255,7 +309,7 @@ struct PresentationView: View {
     /// Like the rows above: icon, title, checkmark, not smaller.
     private func form(_ title: String, symbol: String, an: Bool,
                       select: @escaping () -> Void) -> some View {
-        ValuesRow(symbol: symbol, title: Text(verbatim: title), action: select, checkmark: an)
+        SwiftlyRow(.listEntry, symbol: symbol, title: Text(verbatim: title), selected: an, action: select)
             .accessibilityAddTraits(an ? .isSelected : [])
     }
 
@@ -265,6 +319,7 @@ struct PresentationView: View {
 ///
 /// **No swipe to delete.** That is a finger gesture; with a pointer there is
 /// a button, as everywhere else in the window.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 private struct GenreRow: View {
     let name: String
     var symbol = "tag"
@@ -273,7 +328,7 @@ private struct GenreRow: View {
     @State private var hovers = false
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Image(icon: symbol)
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
@@ -299,7 +354,7 @@ private struct GenreRow: View {
             .accessibilityLabel(Text("Entfernen"))
             Handle()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(hovers ? Theme.hoverArea : .clear)
         .contentShape(Rectangle())
@@ -308,41 +363,17 @@ private struct GenreRow: View {
     }
 }
 
-/// A row with a switch and a handle, **deliberately not a button.**
-///
-/// A `Button` and a drag gesture fight over the same click on the Mac: with
-/// `ToggleRow` the row could not be moved. A tap recognizer does not
-/// fight, and the row toggles just the same.
-private struct ChoiceRow: View {
-    let symbol: String
-    let title: Text
-    @Binding var an: Bool
+/// A switch row with the move handle at its end; the row is a tap recognizer, not a button, so the drag still works.
+private struct HandledRow<Row: View>: View {
+    @ViewBuilder let row: Row
 
-    @State private var hovers = false
+    init(@ViewBuilder row: () -> Row) { self.row = row() }
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image(icon: symbol)
-                .font(Theme.body)
-                .foregroundStyle(Theme.fontQuiet)
-                .frame(width: 20)
-            title
-                .font(Theme.listTitle)
-                .foregroundStyle(Theme.font)
-            Spacer(minLength: 12)
-            ToggleSwitch(an: an)
-            Handle()
+        HStack(spacing: 0) {
+            row
+            Handle().padding(.trailing, SwiftlyTokens.Spacing.md)
         }
-        .padding(.horizontal, 12)
-        // **The whole row, not just its content.** In Apple's list the hover surface
-        // was only as wide as the text and did not fill the card.
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .background(hovers ? Theme.hoverArea : .clear)
-        .contentShape(Rectangle())
-        .onHover { hovers = $0 }
-        .animation(Theme.timeFloat, value: hovers)
-        .onTapGesture { an.toggle() }
-        .accessibilityRepresentation { Toggle(isOn: $an) { title } }
     }
 }
 
@@ -392,8 +423,7 @@ private struct Footer: View {
             .font(Theme.small)
             .foregroundStyle(Theme.fontVeryQuiet)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 8)
-            .padding(.horizontal, 2)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
     }
 }
 
@@ -424,17 +454,16 @@ struct GenreSelectionView: View {
                                       : "Alle Genres stehen schon auf der Startseite.")
                         .font(Theme.body)
                         .foregroundStyle(Theme.fontQuiet)
-                        .padding(.top, 22)
+                        .padding(.top, SwiftlyTokens.Spacing.xl)
                 } else if !free.isEmpty {
                     SettingGroup(title: "Auf deinem Server") {
                         ForEach(Array(free.enumerated()), id: \.element) { spot, name in
-                            if spot > 0 { SheetLine().padding(.leading, Theme.separatorInsetCard) }
+                            if spot > 0 { SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard) }
                             Button {
                                 model.startGenres.append(name)
                                 back()
                             } label: {
-                                ValuesRow(symbol: "tag", title: Text(verbatim: name),
-                                           hoverable: true)
+                                SwiftlyRow(.value, symbol: "tag", title: Text(verbatim: name))
                             }
                             .buttonStyle(Theme.PressRow())
                         }
@@ -445,7 +474,7 @@ struct GenreSelectionView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -480,17 +509,17 @@ struct LibrarySelectionView: View {
                                              : "Alle Bibliotheken und Sammlungen stehen schon auf der Startseite.")
                         .font(Theme.body)
                         .foregroundStyle(Theme.fontQuiet)
-                        .padding(.top, 22)
+                        .padding(.top, SwiftlyTokens.Spacing.xl)
                 } else if !pick.isEmpty {
                     SettingGroup(title: "Auf deinem Server") {
                         ForEach(Array(pick.enumerated()), id: \.element.id) { spot, item in
-                            if spot > 0 { SheetLine().padding(.leading, Theme.separatorInsetCard) }
+                            if spot > 0 { SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard) }
                             Button {
                                 model.startLibraries.append(StartLibrary(item))
                                 back()
                             } label: {
-                                ValuesRow(symbol: item.type == "BoxSet" ? "square.stack" : "rectangle.stack",
-                                           title: Text(verbatim: item.name), hoverable: true)
+                                SwiftlyRow(.value, symbol: item.type == "BoxSet" ? "square.stack" : "rectangle.stack",
+                                           title: Text(verbatim: item.name))
                             }
                             .buttonStyle(Theme.PressRow())
                         }
@@ -501,7 +530,7 @@ struct LibrarySelectionView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -513,14 +542,15 @@ struct LibrarySelectionView: View {
 }
 
 /// The look being worn, its name and "Change" in the accent, on one row.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 private struct CurrentLookRow: View {
     let look: Look
     @State private var hovers = false
 
     var body: some View {
         Button { GiftFlow.shared.openLooksOnHome() } label: {
-            HStack(spacing: 14) {
-                LookTile(look: look, size: 32)
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
+                SwiftlyLookCard(look: look, size: 32)
                 Text(look.name)
                     .font(Theme.listTitle)
                     .foregroundStyle(Theme.font)
@@ -529,7 +559,7 @@ private struct CurrentLookRow: View {
                     .font(Theme.listTitle)
                     .foregroundStyle(Theme.accent)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.md)
             .frame(maxWidth: .infinity, minHeight: 52)
             .background(hovers ? Theme.hoverArea : .clear)
             .contentShape(Rectangle())

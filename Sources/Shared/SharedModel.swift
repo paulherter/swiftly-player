@@ -65,6 +65,10 @@ final class SharedModel {
     var mayJoin: Bool { page?.mayJoin ?? false }
     /// Groups on the server that you are not in.
     var offerings: [SharedGroup] { page?.groups ?? [] }
+    /// The groups the header badge offers: those on the server while you are in none and may join. Kept as a stored copy, set
+    /// when the page changes: the badge is read by every header redraw (on each scroll step), and each read of the page's
+    /// groups, the group you are in and the right to join copied the whole page.
+    private(set) var badgeGroups: [SharedGroup] = []
     /// The group you are in.
     var group: SyncPlayCurrent? { page?.current }
     /// For the strip "Leave movie night · Rejoin": the name of the group you left last.
@@ -101,10 +105,31 @@ final class SharedModel {
     }
 
     /// The "Watch together" sheet for this title is open.
-    var createFor: Item?
+    var createFor: Item? {
+        didSet { if createFor == nil { createStage = .pages } }
+    }
+    /// Who draws a sheet: the page stack (``SharedFlows`` in `MainView`) or the player's own sheet host (`PlayerScreen`).
+    /// On iPhone the player is a UIKit frame presented over the pages: a sheet drawn by the pages sits UNDER it, unseen
+    /// and unreachable, and the player behind the invisible scrim takes no taps. Whatever starts from the
+    /// player opens on the player's stage.
+    enum SheetStage: Equatable { case pages, player }
+    /// The stage of the open "Watch together" sheet; back to `.pages` when it closes.
+    private(set) var createStage: SheetStage = .pages
+    /// Opens "Watch together" for `item` on `stage`. The player calls this with `.player`; pages assign `createFor`.
+    func openCreate(for item: Item, on stage: SheetStage) {
+        createStage = stage
+        createFor = item
+    }
     /// The sheet for joining, or the picker with "Continue watching here".
     enum Sheet: Equatable { case join(SharedGroup), pick }
     var sheet: Sheet?
+    /// A card of ``SharedFlows`` is up over the pages (create on the pages' stage, or join): the pages hide for
+    /// accessibility meanwhile, so the card's rows are the only elements in the order.
+    var pagesCardOpen: Bool {
+        if createFor != nil, createStage == .pages { return true }
+        if case .join? = sheet { return true }
+        return false
+    }
 
     /// What the player should start; picked up by ``MainView``.
     var wish: PlayRequest?
@@ -174,6 +199,7 @@ final class SharedModel {
         seenAccepted = controller.page.detail.accepted
         seenErrors = controller.page.detail.errorCount
         together = TogetherState.reduce(.off, .page(controller.page))
+        refreshBadgeGroups(controller.page)
         pumps.append(Task { @MainActor in await controller.observe() })
         if let remote = try? RemoteController(core: core, account: account) {
             self.remote = remote
@@ -190,6 +216,7 @@ final class SharedModel {
         remote?.stop()
         remote = nil
         controller = nil
+        refreshBadgeGroups(nil)
     }
 
     /// Re-arms itself: one reaction per page change of the core.
@@ -206,8 +233,14 @@ final class SharedModel {
         }
     }
 
+    private func refreshBadgeGroups(_ page: SyncPlayPage?) {
+        let new = page.map { $0.current == nil && $0.mayJoin ? $0.groups : [] } ?? []
+        if new != badgeGroups { badgeGroups = new }
+    }
+
     /// What the page's counters mean for the sheets and the strip.
     private func pageChanged(_ page: SyncPlayPage) {
+        refreshBadgeGroups(page)
         together = TogetherState.reduce(together, .page(page))
         if page.detail.accepted != seenAccepted {
             seenAccepted = page.detail.accepted

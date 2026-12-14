@@ -12,7 +12,8 @@ pub(crate) const ALL_KINDS: [ServerKind; 3] =
 /// Where the bundle of a kind is kept: `konten` stays the Jellyfin bundle.
 pub fn bundle_storage_key(kind: ServerKind) -> &'static str {
     match kind {
-        ServerKind::Jellyfin => "konten",
+        // Swiftly Engine accounts live in the Jellyfin bundle; their session blob carries `kind`.
+        ServerKind::Jellyfin | ServerKind::Swiftly => "konten",
         ServerKind::Emby => "konten.emby",
         ServerKind::Plex => "konten.plex",
     }
@@ -66,6 +67,12 @@ pub(crate) enum Held {
 }
 
 fn slot(kind: ServerKind) -> usize {
+    // Swiftly Engine shares the Jellyfin slot.
+    let kind = if kind == ServerKind::Swiftly {
+        ServerKind::Jellyfin
+    } else {
+        kind
+    };
     ALL_KINDS.iter().position(|k| *k == kind).unwrap_or(0)
 }
 

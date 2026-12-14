@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 class UnreadableAccountsListTest {
     @get:Rule val rule = createComposeRule()
 
-    private val core = UnreadableAccounts("Dein Konto bei Emby konnte nicht gelesen werden. Melde dich neu an.", listOf("emby"), "Neu anmelden nötig")
+    private val core = UnreadableAccounts("Dein Konto bei Emby konnte nicht gelesen werden.", listOf("emby"), "Neu anmelden nötig")
 
     @Test fun showsTheNoticeAndTheRowFromTheCoreState() {
         rule.setContent { UnreadableAccountsList(core) { _, _, _ -> } }

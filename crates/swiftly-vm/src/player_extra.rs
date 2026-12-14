@@ -31,7 +31,23 @@ impl Failure {
         primary: "Erneut versuchen",
         quiet: "Schließen",
     };
+
+    /// A stream that breaks off after the first picture: the same page over the dimmed last picture; the retry
+    /// resumes at the last good position.
+    pub const MID: Self = Self {
+        header: "Verbindung unterbrochen",
+        text: "Prüf die Verbindung und versuch es noch einmal.",
+        primary: "Erneut versuchen",
+        quiet: "Schließen",
+    };
 }
+
+/// Seconds a stall after the first picture stays quiet before the loader shows: a plain seek lands within this, so
+/// the loader does not flicker on every jump.
+pub const STALL_LOADER_SECONDS: f64 = 0.4;
+
+/// Seconds of a stall before the connection hint joins the loader.
+pub const STALL_HINT_SECONDS: f64 = 8.0;
 
 /// Seconds without a picture before a start counts as failed: the ONE start timeout (the engine watchdog of the
 /// core's player state and the start veil of a host that keeps its own engine are the same number).

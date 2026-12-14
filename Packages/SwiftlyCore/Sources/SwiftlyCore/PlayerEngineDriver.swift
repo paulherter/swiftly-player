@@ -22,9 +22,18 @@ public protocol PlayerEnginePort: AnyObject {
     func selectAudio(_ serverIndex: Int32)
     func selectSubtitle(_ serverIndex: Int32)
     func setFill(_ on: Bool)
+    /// The picture format (original, zoom, fill). The default keeps the whole picture for zoom.
+    func setPicture(_ mode: PlayerPictureMode)
     func place(_ rect: PlayerRect)
     func stop(resetDisplay: Bool)
     func pip(_ command: PlayerPip)
+    /// Jump to the live edge of a live channel. Engines without a back buffer have nothing to do (the default does nothing).
+    func liveEdge()
+}
+
+extension PlayerEnginePort {
+    public func liveEdge() {}
+    public func setPicture(_ mode: PlayerPictureMode) { setFill(mode == .fill) }
 }
 
 /// **The `PlayerEngine` the core talks to, as a thin driver.**
@@ -53,9 +62,11 @@ public final class PlayerEngineDriver: PlayerEngine, @unchecked Sendable {
         case audio(Int32)
         case subtitle(Int32)
         case fill(Bool)
+        case picture(PlayerPictureMode)
         case place(PlayerRect)
         case stop(Bool)
         case pip(PlayerPip)
+        case liveEdge
     }
 
     /// What the engine reported last; read by the two answering commands.
@@ -106,9 +117,11 @@ public final class PlayerEngineDriver: PlayerEngine, @unchecked Sendable {
                 case .audio(let i): port.selectAudio(i)
                 case .subtitle(let i): port.selectSubtitle(i)
                 case .fill(let on): port.setFill(on)
+                case .picture(let m): port.setPicture(m)
                 case .place(let r): port.place(r)
                 case .stop(let reset): port.stop(resetDisplay: reset)
                 case .pip(let c): port.pip(c)
+                case .liveEdge: port.liveEdge()
                 }
             }
         }
@@ -156,9 +169,11 @@ public final class PlayerEngineDriver: PlayerEngine, @unchecked Sendable {
     public func setAudioDelay(milliseconds: Int32) { commands.yield(.audioDelay(milliseconds)) }
     public func setSubtitleDelay(milliseconds: Int32) { commands.yield(.subtitleDelay(milliseconds)) }
     public func setFill(on: Bool) { commands.yield(.fill(on)) }
+    public func setPicture(mode: PlayerPictureMode) { commands.yield(.picture(mode)) }
     public func place(rect: PlayerRect) { commands.yield(.place(rect)) }
     public func stop(resetDisplay: Bool) { commands.yield(.stop(resetDisplay)) }
     public func pip(command: PlayerPip) { commands.yield(.pip(command)) }
+    public func liveEdge() { commands.yield(.liveEdge) }
 
     /// `false` only if the engine already listed its audio tracks and this one is not among them
     /// (before the list is there the selection is queued and the engine checks it itself, as the

@@ -1,5 +1,7 @@
+import SwiftlyDesign
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// The header of the detail pages in the **wide** version, composed
 /// horizontally.
@@ -45,12 +47,12 @@ struct HeroHeader<ContentBody: View>: View {
     /// **Is the color of the header image under the page?** Then the header does not
     /// paint its scrims in `reason` but fades the image out with a mask, so what lies
     /// underneath, the ``Stimmungsgrund``, shows through. The same computation as the
-    /// backdrop on the Mac (`BackdropsFade`): a paint presupposes that `reason` is
+    /// backdrop on the Mac (`swiftlyBackdropFade`): a paint presupposes that `reason` is
     /// behind it.
     @Environment(\.onImageTint) private var onImage
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 32) {
+        HStack(alignment: .bottom, spacing: (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)) {
             Picture(url: poster,
                  width: Theme.heroPosterWidth, height: Theme.heroPosterHeight,
                  corner: Theme.cornerTile, progress: progress) {
@@ -88,7 +90,7 @@ struct HeroHeader<ContentBody: View>: View {
                         .font(Theme.small)
                         .foregroundStyle(Theme.fontQuiet)
                         .lineLimit(1)
-                        .padding(.top, 8)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
                 }
                 .accessibilityElement(children: .combine)
                 // Only from one percent: "zero percent watched" is no information, just noise
@@ -98,14 +100,14 @@ struct HeroHeader<ContentBody: View>: View {
                 } ?? Text(""))
 
                 content()
-                    .padding(.top, 12)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
             }
 
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Theme.edgePageWide)
-        .padding(.top, 40)
-        .padding(.bottom, 40)
+        .padding(.top, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
+        .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
         // **Minimum height, not fixed.** 420 was computed for the horizontal button row.
         // Once it stacks (portrait, half window) the block is clearly taller, and a
         // fixed height cut it off: poster gone at the bottom, buttons completely. Now the
@@ -125,23 +127,7 @@ struct HeroHeader<ContentBody: View>: View {
             // The same steps as below, only as transparency: where `reason` lies there with
             // opacity a, the image shows 1 − a here.
             NetworkImage(url: image, preRank: true)
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.04), location: 0),
-                        .init(color: .black.opacity(0.18), location: 0.32),
-                        .init(color: .black.opacity(0.82), location: 0.62),
-                        .init(color: .black,               location: 1),
-                    ], startPoint: .leading, endPoint: .trailing)
-                }
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .clear,               location: 0),
-                        .init(color: .black.opacity(0.05), location: 0.26),
-                        .init(color: .black.opacity(0.28), location: 0.44),
-                        .init(color: .black.opacity(0.70), location: 0.60),
-                        .init(color: .black,               location: 0.78),
-                    ], startPoint: .bottom, endPoint: .top)
-                }
+                .swiftlyBackdropFade(.hero)
                 .allowsHitTesting(false)
         } else {
             painted
@@ -197,27 +183,7 @@ struct HeroHeader<ContentBody: View>: View {
 
 // MARK: - Actions as a panel
 
-/// Where the More button is. The panel hangs on it.
-///
-/// Via an anchor preference and not fixed coordinates: on movie and series pages
-/// the button sits in button rows ending at different distances to the right, and
-/// the row shifts with the label length ("Resume from 1:42:10" vs. "Play").
-struct ActionAnchor: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?,
-                       nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-extension View {
-    /// Remembers this button as the attachment point for the action panel.
-    func asActionAnchor() -> some View {
-        anchorPreference(key: ActionAnchor.self, value: .bounds) { $0 }
-    }
-}
-
-/// The same actions as in `ActionSheet`, but as a panel at the trigger.
+/// The same actions as in `SwiftlySheet`, but as a panel at the trigger.
 ///
 /// At 1024 pt width a sheet from below is wrong: an entry would be 50 pt tall and
 /// 1000 wide, and the way from the button to the bottom edge is the whole screen.
@@ -285,8 +251,8 @@ struct ActionPanel: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.top, 18)
-                .padding(.bottom, 12)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
+                .padding(.bottom, SwiftlyTokens.Spacing.md)
 
             // **By position, not by `TitleAction.id`.** That id is a fresh UUID every time the
             // list is built, and the page builds it on every redraw (the play-on poll redraws it
@@ -294,20 +260,20 @@ struct ActionPanel: View {
             // row does not ride along with the card: it stands at its end place and fades in.
             ForEach(Array(actions.enumerated()), id: \.offset) { pair in
                 if pair.offset > 0 {
-                    // The same hairline as in `ActionSheet`: continuous.
-                    SheetLine()
+                    // The same hairline as in `SwiftlySheet`: continuous.
+                    SwiftlySheetLine()
                 }
                 Button {
                     close()
                     pair.element.perform()
                 } label: {
-                    HStack(spacing: 14) {
-                        Image(icon: pair.element.symbol, size: 17)
-                            .font(.app(size: 17))
-                            .frame(width: 20)
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
+                        Image(icon: pair.element.symbol, size: SwiftlyTokens.TypeScale.labelField.size)
+                            .font(.app(size: SwiftlyTokens.TypeScale.labelField.size))
+                            .frame(width: SwiftlyPartsTheme.rowIconSize)
                             .accessibilityHidden(true)
                         pair.element.label
-                            // Row of an action list: 15, as in `ActionSheet`. 16 is on no scale, and the
+                            // Row of an action list: 15, as in `SwiftlySheet`. 16 is on no scale, and the
                             // same row in two sizes is exactly why the scale exists.
                             .font(Theme.body)
                         Spacer(minLength: 0)
@@ -317,7 +283,7 @@ struct ActionPanel: View {
                     // **`minHeight`, not `height`.** The same bug as once with `Schalter`: a fixed
                     // height on a text line cuts the text off once someone enlarges the system font.
                     // The dimension remains the minimum.
-                    .frame(minHeight: 50)
+                    .frame(minHeight: SwiftlyPending.actionRowMin)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(Theme.PressRow())

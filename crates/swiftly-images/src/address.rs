@@ -185,6 +185,36 @@ impl ImageAddress {
         build(&self.base, "photo/:/transcode", &values)
     }
 
+    /// A server image named by the path (and tag) a Live TV provider returned: Jellyfin and Emby
+    /// `Items/<id>/Images/Primary` with the image fingerprint, Plex the `thumb` / `art` path.
+    /// The address is complete: the server base is resolved and the access token is in the query,
+    /// so a view loads it as it is. A path that is already a full address stays one.
+    pub fn server_image(&self, path: &str, tag: Option<&str>, mass: ImageMetric) -> Option<Url> {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            return Url::parse(path).ok();
+        }
+        if self.kind == ServerKind::Plex {
+            return self.plex_image("", ImageKind::Poster, Some(path), mass, 90);
+        }
+        let mut values: Vec<(&str, String)> = Vec::new();
+        if let Some(tag) = tag {
+            values.push(("tag", tag.to_string()));
+        }
+        match mass {
+            ImageMetric::AtMostHigh(h) => values.push(("maxHeight", h.to_string())),
+            ImageMetric::AtMostWide(w) => values.push(("maxWidth", w.to_string())),
+            ImageMetric::Filling { wide, up } => {
+                values.push(("fillWidth", wide.to_string()));
+                values.push(("fillHeight", up.to_string()));
+            }
+        }
+        values.push(("quality", "90".into()));
+        if let Some(token) = &self.token {
+            values.push((self.token_name, token.clone()));
+        }
+        build(&self.base, path.trim_start_matches('/'), &values)
+    }
+
     /// A user's profile picture. Plex has none: its profile picture is a full address from
     /// plex.tv.
     pub fn user(&self, user_id: &str, mark: Option<&str>, border: i64) -> Option<Url> {

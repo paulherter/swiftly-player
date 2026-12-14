@@ -87,6 +87,7 @@ import Testing
             Old(key: "utAussehen", title: "Aussehen der Untertitel", value: ""),
             Old(key: "naechsteAuto", title: "Nächste Folge automatisch"),
             Old(key: "introAbspannAuto", title: "Intro und Abspann automatisch überspringen"),
+            Old(key: "naechsteKnopfAus", title: "Nächste-Folge-Knopf ausblenden"),
             Old(key: "zurueckSek", title: "Zurückspulen", value: "10 s"),
             Old(key: "vorSek", title: "Vorspulen", value: "30 s"),
             Old(key: "endzeitImPlayer", title: "Endzeit im Player"),
@@ -130,6 +131,7 @@ import Testing
             Old(key: "utAussehen", title: "Aussehen der Untertitel", value: ""),
             Old(key: "naechsteAuto", title: "Nächste Folge automatisch"),
             Old(key: "introAbspannAuto", title: "Intro und Abspann automatisch überspringen"),
+            Old(key: "naechsteKnopfAus", title: "Nächste-Folge-Knopf ausblenden"),
             Old(key: "technikschild", title: "Technische Daten im Player"),
             Old(key: "endzeitImPlayer", title: "Endzeit im Player"),
             Old(key: "zurueckSek", title: "Zurückspulen", value: "10 s"),
@@ -149,8 +151,10 @@ import Testing
             // The core says "Gerät" on every desktop (the same app runs on Linux and Windows), no longer "Mac".
             Old(key: "downloadsSpeicher", title: "Speicher", under: "3 Titel auf diesem Gerät", value: "2,31 GB"),
             Old(key: "seerr", title: "Seerr", under: "Anfragen, was noch nicht da ist"),
-            Old(key: "eigeneHeader", title: "Eigene Header", under: "Für einen Dienst vor dem Server"),
-            Old(key: "einstellungenSync", title: "Auf allen Geräten gleich", under: "Liegt auf deinem Server"),
+            // Says "Keine" at zero since e6b70255f.
+            Old(key: "eigeneHeader", title: "Eigene Header", under: "Für einen Dienst vor dem Server", value: "Keine"),
+            // No second line since 03e1379779 / 9fd2a8e931.
+            Old(key: "einstellungenSync", title: "Auf allen Geräten gleich"),
         ])
     }
 

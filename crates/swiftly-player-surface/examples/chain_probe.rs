@@ -36,6 +36,7 @@ fn main() -> Result<(), String> {
         software_decode: false,
         buffer_level: BufferLevel::Normal,
         frame_rate_match: false,
+        live: None,
     });
     let mut buf = FrameBuffer::default();
     let mut first: Option<Instant> = None;

@@ -13,6 +13,8 @@ source Werkzeuge/android-environment.sh >/dev/null 2>&1
 python3 Werkzeuge/jna-version-guard.py   # refuses JNA < 5.18.1 (launch crash u9-c1)
 BASE=build/android-core
 mode="${1:-all}"
+# Host library for bindgen and JNA unit tests: .dylib on the Mac, .so on Linux.
+HOSTLIB=libswiftly_uniffi.dylib; [[ $(uname) == Linux ]] && HOSTLIB=libswiftly_uniffi.so
 flavors="${2:-both}"; [[ $flavors == both ]] && flavors="play direct"
 # ANDROID_ABIS="x86_64" builds only the emulator ABI (default: all three).
 ABI_ARGS=""; for a in ${ANDROID_ABIS:-arm64-v8a armeabi-v7a x86_64}; do ABI_ARGS="$ABI_ARGS -t $a"; done
@@ -29,17 +31,18 @@ for flavor in $flavors; do
     done
   fi
   if [[ $mode == host || $mode == all || $mode == bindings ]]; then
-    if [[ $mode != bindings || ! -f $OUT/host/libswiftly_uniffi.dylib ]]; then
+    if [[ $mode != bindings || ! -f $OUT/host/$HOSTLIB ]]; then
       mkdir -p "$OUT/host"
-      cargo rustc -p swiftly-uniffi --lib --release ${KEYFEATURE[@]+"${KEYFEATURE[@]}"} --crate-type cdylib
-      cp target/release/libswiftly_uniffi.dylib "$OUT/host/"
+      # Unstripped: on Linux the release strip removes the UniFFI metadata bindgen reads from the .so.
+      CARGO_PROFILE_RELEASE_STRIP=none cargo rustc -p swiftly-uniffi --lib --release ${KEYFEATURE[@]+"${KEYFEATURE[@]}"} --crate-type cdylib
+      cp "${CARGO_TARGET_DIR:-target}"/release/$HOSTLIB "$OUT/host/"
     fi
   fi
   if [[ $mode == bindings || $mode == all ]]; then
     rm -rf "${OUT:?}/kotlin"; mkdir -p "${OUT:?}/kotlin"
-    cargo run -q -p xtask --bin uniffi-bindgen -- generate "$OUT/host/libswiftly_uniffi.dylib" --language kotlin --no-format --out-dir "$OUT/kotlin"
+    cargo run -q -p xtask --bin uniffi-bindgen -- generate "$OUT/host/$HOSTLIB" --language kotlin --no-format --out-dir "$OUT/kotlin"
     # JNA on ART does not see `@JvmField internal` fields of Structure subclasses (the app died with "Structure.getFieldOrder()
     # ... do not match declared field names" on the first foreign async call); public fields work.
-    sed -i '' 's/@JvmField internal var/@JvmField var/g' "$OUT"/kotlin/de/paulherter/swiftly/rustcore/*.kt
+    perl -pi -e 's/\@JvmField internal var/\@JvmField var/g' "$OUT"/kotlin/de/paulherter/swiftly/rustcore/*.kt
   fi
 done

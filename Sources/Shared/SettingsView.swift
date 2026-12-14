@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// App settings.
 ///
@@ -12,11 +13,15 @@ import SwiftlyCore
 /// appear in two places.
 struct SettingsView: View {
     let model: AppModel
+    /// R5 splits the old Allgemein page: Downloads (the offline switches) and Server und Abgleich.
+    /// There is no combined "Allgemein" page any more (nothing in the real app opened it; the Profil split lists these two).
+    enum Page { case downloads, server }
+    let page: Page
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
-    @State private var verification: String?
-    @State private var examine = false
+    /// The server's answer time for the "Verbindung" row, measured once when the page opens; `nil` until then.
+    @State private var connectionMs: Int?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -35,13 +40,14 @@ struct SettingsView: View {
                 ScrollView { content.padding(.top, -Theme.firstGroupTrim) }
                     .scrollIndicators(.hidden)
             }
-            .fadingUnderSubpageHeader(title: String(localized: "Allgemein")) { back() }
+            .fadingUnderSubpageHeader(title: page == .downloads ? String(localized: "Downloads")
+                                                                                            : String(localized: "Server und Abgleich")) { back() }
         }
         .overlay(alignment: .topTrailing) {
             // **turning it off deletes nothing unasked.** Silently deleting forty
             // gigabytes someone downloaded over a week would be the worst variant. Kept
             // files reappear as soon as the switch is flipped again.
-            ActionSheet(opened: Binding(get: { feed.asksAboutDownloads },
+            SwiftlySheet(opened: Binding(get: { feed.asksAboutDownloads },
                                         set: { if !$0 { feed.dismissQuestion() } }),
                         title: disableTitle, actions: [
                 TitleAction(symbol: "tray.and.arrow.down", text: "Behalten") {
@@ -71,44 +77,28 @@ struct SettingsView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Side by side. Both groups are short; stacked in one column they would leave
-            // two thirds of the page empty.
-            //
-            // Explicitly **not** merged with playback and profile into one page, as the TV
-            // does. There the reason is the remote: every saved hop is a saved trip. A tap
-            // on the iPad costs nothing.
-            if wide {
-                // **Zero, since the groups are cards.** Each card already carries
-                // `Theme.rand` left and right; with 56 in between, 112 points stood between two
-                // cards, which is too narrow for them. The cards carry the spacing themselves
-                // now.
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 0) { offline }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 0) { server; sync }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
+            // One column on every width, like "Server und Abgleich": the old side-by-side split left half the page empty
+            // as soon as a group had no rows (Mac, downloads off).
+            if page == .downloads {
                 offline
-                server
-                sync
+            } else {
+                serverCard
+                syncCard
+                advanced
             }
-            // **Support, always reachable.** Below the device settings, before the
-            // version line: it concerns the app, not this device or the server.
-            SupportSettingsGroup()
 
             // **Not typed.** This used to say "Swiftly 1.0", a number that became wrong
             // long ago and that nobody updates. The Mac already read it from the bundle;
             // this was the last copy. Use the component, not a third copy: degree, color
             // and scaling live in `Footer`.
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Footer(Text(verbatim: Version.withBase))
                 SupporterMark()
             }
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.top, 28)
+                .padding(.top, SwiftlyTokens.Spacing.pageWide)
         }
-        .padding(.bottom, 40)
+        .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
     }
 
     // MARK: Gruppen
@@ -124,11 +114,12 @@ struct SettingsView: View {
     /// not that one.
     ///
     /// **** off by default, and then exactly one row appears here.
-    private var offline: some View {
-        SettingGroup(title: "Offline") {
-            if let rows = feed.section("Offline")?.rows {
+    /// No rows from the core (the feed is still loading, or the platform has none): no group, so
+    /// the page never shows a lone "Offline" heading.
+    @ViewBuilder private var offline: some View {
+        if let rows = feed.section("Offline")?.rows, !rows.isEmpty {
+            SettingGroup(title: "Offline") {
                 ForEach(Array(rows.enumerated()), id: \.element.key) { index, row in
-                    if index > 0 { SheetLine() }
                     coreRow(row)
                 }
             }
@@ -140,28 +131,35 @@ struct SettingsView: View {
     @ViewBuilder private func coreRow(_ row: SwiftlyCore.SettingsRow) -> some View {
         switch row.control {
         case .switch:
-            ChoiceRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
-                      under: row.underText, an: feed.binding(row.key))
+            SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                      under: row.underText, isOn: feed.binding(row.key))
                 .disabled(!row.enabled)
         default:
-            ValueRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
-                     under: row.underText, value: feed.shown(row.key), dimmedDown: !row.enabled)
+            SwiftlyRow(.value, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                     under: row.underText, value: feed.shown(row.key), dimmed: !row.enabled)
         }
     }
 
+    /// One public info request; its time is the row's value. A failure leaves the row at "…" (the check below says why).
+    private func measureConnection() async {
+        guard let client = model.client else { return }
+        let start = ContinuousClock.now
+        guard (try? await client.checkReachability()) != nil else { return }
+        let took = ContinuousClock.now - start
+        connectionMs = Int(took.components.seconds * 1000 + took.components.attoseconds / 1_000_000_000_000_000)
+    }
+
     private var server: some View {
-        let trigger: (() -> Void)? = examine ? nil : { check() }
+        let trigger: (() -> Void)? = (feed.row("verbindungPruefen")?.enabled ?? true) ? { feed.checkServer(model) } : nil
 
         return SettingGroup(title: "Server und Dienste") {
-            ValueRow(symbol: "externaldrive.connected.to.line.below",
+            SwiftlyRow(.value, symbol: "externaldrive.connected.to.line.below",
                       title: Text(verbatim: model.serverName ?? "Server"),
                       value: model.serverVersion ?? "?")
-            SheetLine()
-            ValueRow(symbol: "wifi", title: Text("Verbindung prüfen"),
-                      under: verification.map { Text(verbatim: $0) },
-                      value: examine ? String(localized: "Moment…") : nil,
-                      action: trigger, inPlace: true)
-            SheetLine()
+            SwiftlyRow(.action, symbol: "wifi", title: Text("Verbindung prüfen"),
+                      under: feed.row("verbindungPruefen")?.under.map { Text(verbatim: $0) },
+                      value: checkValue,
+                      action: trigger)
             // **Custom headers, issue #4.** Only for servers behind a service like
             // Cloudflare Access; everyone else never enters.
             NavigationLink {
@@ -173,7 +171,6 @@ struct SettingsView: View {
             // Seerr signs in with the media server's user name and password; not every kind
             // has that (`ServerCapability.seerr`).
             if feed.row("seerr") != nil {
-                SheetLine()
                 NavigationLink(value: SeerrRoute()) {
                     linkRow("seerr")
                 }
@@ -181,7 +178,6 @@ struct SettingsView: View {
             }
             // The core's switch (only where Seerr exists): every "Vom Server löschen" entry asks it.
             if let row = feed.row("loeschenSperren") {
-                SheetLine()
                 coreRow(row)
             }
         }
@@ -189,8 +185,8 @@ struct SettingsView: View {
 
     @ViewBuilder private func linkRow(_ key: String) -> some View {
         if let row = feed.row(key) {
-            ValueRow(symbol: SettingsRowsFeed.symbol(key), title: row.titleText, under: row.underText,
-                     value: feed.shown(key), chevron: true)
+            SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol(key), title: row.titleText, under: row.underText,
+                     value: feed.shown(key))
         }
     }
 
@@ -205,17 +201,82 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Server und Abgleich (R5)
+
+    /// "Server": the connected server with its version; tapping the row checks it and the answer
+    /// replaces the version line (Moment... then reachable or the error). Seerr follows with its state.
+    private var serverCard: some View {
+        SettingGroup(title: "Server") {
+            Button { if feed.row("verbindungPruefen")?.enabled ?? true { feed.checkServer(model) } } label: {
+                SwiftlyRow(.action, symbol: "server.rack", title: Text(verbatim: model.serverName ?? "Server"),
+                           under: Text(verbatim: checkLine), trailingSymbol: "arrow.clockwise")
+            }
+            .buttonStyle(Theme.PressRow())
+            .accessibilityHint(Text("Verbindung prüfen"))
+            // "Verbindung: 38 ms · Swiftly/Jellyfin", plainly, without a comparison.
+            SwiftlyRow(.value, symbol: "speedometer", title: Text("Verbindung"),
+                      value: connectionMs.map { "\($0) ms · \(model.session?.serverKindName ?? "")" } ?? "…")
+                .task { await measureConnection() }
+            if feed.row("seerr") != nil {
+                NavigationLink(value: SeerrRoute()) { linkRow("seerr") }
+                    .buttonStyle(Theme.PressRow())
+            }
+        }
+    }
+
+    /// The core's check state: "Moment…", then its result text; before that the kind and version.
+    private var checkValue: String? {
+        feed.shown("verbindungPruefen")
+    }
+
+    private var checkLine: String {
+        let row = feed.row("verbindungPruefen")
+        if let value = feed.shown("verbindungPruefen") { return value }
+        return row?.under ?? "\(model.session?.serverKindName ?? ServerKind.jellyfin.displayName) \(model.serverVersion ?? "?")"
+    }
+
+    @ViewBuilder private var syncCard: some View {
+        if let rows = feed.section("Synchronisierung")?.rows {
+            SettingGroup(title: "Abgleich") {
+                // The design's switch row has no second line: the footer under the card says where it lives.
+                ForEach(rows, id: \.key) { row in
+                    SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText, under: nil, isOn: feed.binding(row.key))
+                        .disabled(!row.enabled)
+                }
+            }
+            if let line = feed.syncFooter(model) {
+                Footer(Text(verbatim: line))
+                    .padding(.horizontal, Theme.margin(wide: wide)).padding(.top, SwiftlyTokens.Spacing.sm)
+            }
+        }
+    }
+
+    @State private var advancedOpen = false
+
+    /// "Erweitert": what hardly anyone needs, folded away (own headers, delete lock).
+    private var advanced: some View {
+        CardView {
+            Button { withAnimation(Theme.reveal) { advancedOpen.toggle() } } label: {
+                SwiftlyRow(.action, symbol: "slider.horizontal.3", title: Text("Erweitert"),
+                           under: Text("Netzwerk, Header, Löschen"),
+                           trailingSymbol: advancedOpen ? "chevron.up" : "chevron.down")
+            }
+            .buttonStyle(Theme.PressRow())
+            .accessibilityAddTraits(.isButton)
+            if advancedOpen {
+                SwiftlySheetLine()
+                NavigationLink { OwnHeadersPage(model: model) } label: { linkRow("eigeneHeader") }
+                    .buttonStyle(Theme.PressRow())
+                if let row = feed.row("loeschenSperren") {
+                    SwiftlySheetLine()
+                    coreRow(row)
+                }
+            }
+        }
+        .padding(.top, Theme.cardGap)
+    }
+
     // MARK: Kleinkram
 
     @Environment(\.openURL) private var open
-
-
-
-    private func check() {
-        examine = true
-        Task {
-            verification = await model.connectionCheck(deadline: .seconds(12))
-            examine = false
-        }
-    }
 }

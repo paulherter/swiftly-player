@@ -4,6 +4,22 @@ import JellyfinKit
 #if canImport(SwiftlyCore)
 import SwiftlyCore
 
+/// Holds a page's core object, made **once** on first use. `State(initialValue:)` would build it (a core call on the
+/// main thread) on every re-init of the page struct and throw all but the first away.
+@MainActor
+final class PageCoreHolder<Core: AnyObject> {
+    private var made = false
+    private var value: Core?
+
+    func core(_ make: () -> Core?) -> Core? {
+        if !made {
+            made = true
+            value = make()
+        }
+        return value
+    }
+}
+
 /// **The series page's data owner: the core's `SeriesVm`.**
 ///
 /// Like `DetailCore` for the movie page: the screens draw what the model's parts say (seasons, episode rows, the
@@ -48,20 +64,35 @@ final class SeriesCore {
     /// An episode (or season) the page knows, as the player takes it.
     func item(_ id: String) -> Item? { decode(model.itemJSON(id)) }
 
-    /// The rows of the open season as `Item`s, decoded once per change of the list.
-    func episodeItems() -> [String: Item] {
+    /// One row of the open season as an `Item`, decoded on first ask and kept until the list changes. A lazy row
+    /// decodes only itself, so a season switch no longer decodes every episode in the push frame.
+    func episodeItem(_ id: String) -> Item? {
         let key = model.episodes.version
-        if let episodeCache, episodeCache.key == key { return episodeCache.items }
-        var out: [String: Item] = [:]
-        for row in model.episodes.rows {
-            if let one = item(row.id) { out[row.id] = one }
-        }
-        episodeCache = (key, out)
-        return out
+        if episodeCache?.key != key { episodeCache = (key, [:]) }
+        if let one = episodeCache?.items[id] { return one }
+        guard let one = item(id) else { return nil }
+        episodeCache?.items[id] = one
+        return one
+    }
+
+    /// All rows of the open season as `Item`s (download selection, macOS/tvOS lists), decoded once per list change.
+    func episodeItems() -> [String: Item] {
+        for row in model.episodes.rows { _ = episodeItem(row.id) }
+        return episodeCache?.items ?? [:]
     }
 
     /// The next episode (the one the main button plays), if the core has found it.
-    var next: Item? { model.button.nextEpisode.flatMap { item($0) } }
+    /// Decoded once per change of the button part: the page body reads it for the sheet title and the start.
+    var next: Item? {
+        let button = model.button
+        guard let id = button.nextEpisode else { return nil }
+        let key = button.version &+ (model.episodes.version << 20)
+        if let nextCache, nextCache.key == key, nextCache.id == id { return nextCache.item }
+        let one = item(id)
+        nextCache = (key, id, one)
+        return one
+    }
+    @ObservationIgnored private var nextCache: (key: UInt64, id: String, item: Item?)?
 
     /// The plan of the next episode, if the core holds one; saves the request on press.
     func plan(app: AppModel, for id: String) -> PlaybackPlan? {
@@ -103,7 +134,8 @@ extension RustEpisodeLook {
             secondaryLine: row.remaining ?? row.runtime ?? "",
             image: row.image.flatMap { URL(string: $0.address) },
             progress: row.progress.map { Double($0) }, watched: row.watched,
-            blur: row.imageBlurHash)
+            blur: row.imageBlurHash, missing: row.missing,
+            overview: row.overview, rating: row.rating)
     }
 }
 #endif

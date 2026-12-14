@@ -18,4 +18,8 @@ public enum LogShareText {
     public static func systemIOS(_ v: OperatingSystemVersion, model: String) -> String {
         logShareSystemIos(major: Int64(v.majorVersion), minor: Int64(v.minorVersion), patch: Int64(v.patchVersion), model: model)
     }
+
+    public static func systemTvOS(_ v: OperatingSystemVersion) -> String {
+        logShareSystemTvos(major: Int64(v.majorVersion), minor: Int64(v.minorVersion), patch: Int64(v.patchVersion))
+    }
 }

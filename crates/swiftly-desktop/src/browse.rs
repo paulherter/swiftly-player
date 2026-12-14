@@ -76,6 +76,7 @@ pub fn host() -> Host {
         locale: swiftly_l10n::current_locale(),
         device_name: "Demo".into(),
         client_version: "0.0.0".into(),
+        zone: swiftly_vm::system_zone(),
         cache: None,
     }
 }
@@ -93,6 +94,7 @@ pub fn account() -> AccountRef {
     }
 }
 
+// l10n:demo-begin (made-up titles of the `--demo library|search` server, never shown by the real app)
 const TITLES: [&str; 14] = [
     "Nordlicht",
     "Sommerregen",
@@ -186,7 +188,12 @@ pub fn list(count: usize, series: bool) -> String {
 
 /// The scripted server: `count` titles for `/Items`, or the failure/empty answers.
 pub fn transport(scenario: Scenario, count: usize, series: bool) -> MockTransport {
-    let views = r#"{"Items":[{"Id":"lib-movies","Name":"Filme","Type":"CollectionFolder","CollectionType":"movies"},{"Id":"lib-shows","Name":"Serien","Type":"CollectionFolder","CollectionType":"tvshows"}],"TotalRecordCount":2}"#;
+    // The demo server's libraries are named like an English server names them; the library title shows this name.
+    let (movies, shows) = (swiftly_l10n::tr("Filme"), swiftly_l10n::tr("Serien"));
+    let views = format!(
+        r#"{{"Items":[{{"Id":"lib-movies","Name":"{movies}","Type":"CollectionFolder","CollectionType":"movies"}},{{"Id":"lib-shows","Name":"{shows}","Type":"CollectionFolder","CollectionType":"tvshows"}}],"TotalRecordCount":2}}"#
+    );
+    let views = views.as_str();
     match scenario {
         Scenario::Offline => ["UserViews", "/Items"]
             .iter()
@@ -216,6 +223,8 @@ pub fn transport(scenario: Scenario, count: usize, series: bool) -> MockTranspor
             .route("/Items", 200, &list(count, series)),
     }
 }
+
+// l10n:demo-end
 
 // ---- sizes ---------------------------------------------------------------------------------------------------------
 
@@ -447,9 +456,9 @@ pub(crate) fn tile_mark(cx: &Cx, icons: &Icons, tile: &Tile) -> Option<Node> {
         None
     } else {
         tile.badges.iter().find_map(|b| match b {
-            Badge::Unplayed { count } => Some(format!("{count} offen")),
+            Badge::Unplayed { count } => Some(swiftly_l10n::t_args("%lld offen", &[swiftly_l10n::Arg::Int(i64::from(*count))])),
             Badge::Seasons { count: 1 } => Some(swiftly_l10n::tr("1 Staffel").to_owned()),
-            Badge::Seasons { count } => Some(format!("{count} Staffeln")),
+            Badge::Seasons { count } => Some(swiftly_l10n::plural("%lld Staffeln", i64::from(*count), &[swiftly_l10n::Arg::Int(i64::from(*count))])),
             _ => None,
         })
     };

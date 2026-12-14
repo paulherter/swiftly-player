@@ -31,6 +31,14 @@ pub fn since(position: Option<f64>, runtime: Option<f64>) -> Option<f64> {
     Some(position)
 }
 
+/// [`since`] for a title that may be a live channel: a channel has no resume point, it joins at the live edge.
+pub fn since_playback(live: bool, position: Option<f64>, runtime: Option<f64>) -> Option<f64> {
+    if live {
+        return None;
+    }
+    since(position, runtime)
+}
+
 // ---------------------------------------------------------------------------
 // JumpTarget.swift
 // ---------------------------------------------------------------------------
@@ -51,6 +59,16 @@ pub fn seconds(value: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_never_resumes() {
+        assert_eq!(since_playback(true, Some(500.0), Some(3600.0)), None);
+        assert_eq!(since_playback(true, Some(500.0), None), None);
+        assert_eq!(
+            since_playback(false, Some(500.0), Some(3600.0)),
+            Some(500.0)
+        );
+    }
 
     // ResumePointTests.swift
 

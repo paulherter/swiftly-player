@@ -52,7 +52,7 @@ class SettingsSyncAdapterTest {
         assertEquals("push", a.getString("decision")); assertEquals("push", a.getString("seerr"))
         assertTrue(a.getDouble("stamp") > 0 && a.getDouble("seerrStamp") > 0)
         assertEquals(1, posts.size)
-        assertTrue(posts[0], posts[0].contains("swiftly.tonSprache") && posts[0].contains("connect.sid=abc"))
+        assertTrue(posts[0], posts[0].contains("swiftly.tonSprache") && posts[0].contains("swiftly.seerr") && !posts[0].contains("connect.sid=abc"))
     }
 
     @Test fun newerServerValuesAreHandedBackInTheOldShape() = runBlocking {

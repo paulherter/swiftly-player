@@ -142,6 +142,8 @@ struct BatLayer: View {
         let context = LookEffects.Context(look: store.palette.look, now: LookClock.now, switchOn: store.effectsOn,
                                           playing: playing, reduceMotion: reduceMotion, lowPower: lowPower,
                                           foreground: foreground)
+        // Only Halloween brings bats; Winter snows instead (``SnowLayer``).
+        guard LookEffects.kind(of: store.palette.look) == .bats else { return .outsideWindow }
         return LookEffects.batBlock(on: .home, context)
     }
 
@@ -229,6 +231,7 @@ enum BatShape {
         var transform = CGAffineTransform(translationX: point.x, y: point.y)
         if !facingRight { transform = transform.scaledBy(x: -1, y: 1) }
         // Light, not black: the page is nearly black, and a dark bat vanished on it.
+        // lint-components: allow illustration colour of the season decoration, not a UI colour
         context.fill(path.applying(transform), with: .color(Color(white: 0.84).opacity(0.92)))
     }
 }

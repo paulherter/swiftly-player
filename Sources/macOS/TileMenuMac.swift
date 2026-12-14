@@ -1,6 +1,7 @@
 import JellyfinKit
 import Observation
 import SwiftUI
+import SwiftlyDesign
 
 /// **Right-click on a tile: the same menu everywhere**, like the long press on
 /// iPhone (`Sources/Shared/TileMenu.swift`): play or resume, for "Weiterschauen"
@@ -46,7 +47,7 @@ struct TileMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         if Self.carries(item) {
-            content.contextMenu { entries }
+            content.swiftlyContextMenu { entries }
         } else {
             content
         }
@@ -107,7 +108,7 @@ struct TileMenu: ViewModifier {
         if !isSeries, !inPlayer {
             let targets = PlayOutputs.shared.targets.compactMap(PlayOutput.init(session:))
             if !targets.isEmpty {
-                Menu {
+                SwiftlyPopupMenu {
                     ForEach(targets, id: \.deviceID) { target in
                         Button {
                             let item = item, model = model
@@ -245,13 +246,13 @@ final class TileMessage {
 
 /// The strip for it. A click or four seconds dismisses it, like
 /// ``Gemeinsamfehler``.
-struct TileMessageStrip: View {
+struct MessageStripHost: View {
     @State private var message = TileMessage.shared
 
     var body: some View {
         ZStack {
             if let text = message.text {
-                HintStrip(text: text)
+                SwiftlyToast(text: text)
                     .contentShape(Capsule())
                     .onTapGesture { message.text = nil }
                     .accessibilityAddTraits(.isButton)

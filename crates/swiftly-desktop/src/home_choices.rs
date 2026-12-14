@@ -25,6 +25,10 @@ pub trait HomeChoices {
     fn libraries(&self) -> Offer<StartLibrary>;
     /// The genre names of the server.
     fn genres(&self) -> Offer<String>;
+    /// The account's views as the server listed them (for the libraries switches); empty while unknown.
+    fn views(&self) -> Vec<swiftly_model::Item> {
+        Vec::new()
+    }
     /// Asks the server for the libraries (every time the page opens).
     fn load_libraries(&self);
     /// Asks the server for the genres.
@@ -75,6 +79,7 @@ pub struct LiveChoices {
     core: Arc<crate::live::Core>,
     libraries: Arc<Mutex<Offer<StartLibrary>>>,
     genres: Arc<Mutex<Offer<String>>>,
+    views: Arc<Mutex<Vec<swiftly_model::Item>>>,
 }
 
 impl LiveChoices {
@@ -84,6 +89,7 @@ impl LiveChoices {
             core,
             libraries: Arc::default(),
             genres: Arc::default(),
+            views: Arc::default(),
         }
     }
 }
@@ -102,8 +108,13 @@ impl HomeChoices for LiveChoices {
         read(&self.genres)
     }
 
+    fn views(&self) -> Vec<swiftly_model::Item> {
+        self.views.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
     fn load_libraries(&self) {
         let (core, out) = (Arc::clone(&self.core), Arc::clone(&self.libraries));
+        let all_views = Arc::clone(&self.views);
         let Some(account) = core.account() else {
             set(&out, Offer::Failed);
             return;
@@ -115,6 +126,9 @@ impl HomeChoices for LiveChoices {
                 Ok(server) => crate::live_server::views_and_shares(&server)
                     .await
                     .map(|(views, _)| {
+                        if let Ok(mut g) = all_views.lock() {
+                            *g = views.clone();
+                        }
                         views
                             .iter()
                             .filter(|v| StartLibraries::selectable(v))

@@ -185,8 +185,8 @@ impl Catalog {
         langs
     }
 
-    /// Resolves a key: own language, then English, then German; a key that is not in
-    /// the catalogue yields `Resolution::Missing`. Never panics.
+    /// Resolves a key: own language, then English (never German unless the locale is
+    /// German); a key that is in neither yields `Resolution::Missing`. Never panics.
     pub fn lookup(&self, locale: &Locale, key: &str) -> Lookup {
         let Some(entry) = self.get(key) else {
             return Lookup {
@@ -209,17 +209,11 @@ impl Catalog {
                 };
             }
         }
-        match entry.langs.first() {
-            Some((l, text)) => Lookup {
-                text: Some(text),
-                lang: l,
-                resolution: Resolution::Fallback(l),
-            },
-            None => Lookup {
-                text: None,
-                lang: Locale::SOURCE_LANGUAGE,
-                resolution: Resolution::Missing,
-            },
+        // Not in the language and not in English: never fall back to another language (German), the key shows.
+        Lookup {
+            text: None,
+            lang: Locale::SOURCE_LANGUAGE,
+            resolution: Resolution::Missing,
         }
     }
 

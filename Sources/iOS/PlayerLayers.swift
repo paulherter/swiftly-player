@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftlyCore
+import SwiftlyDesign
 import SwiftUI
 
 /// Player dimensions on iPhone and iPad, **in one place**, so a layer's X
@@ -21,16 +22,56 @@ struct PlayerMetric {
     /// episode list line up.
     var page: CGFloat { Theme.margin(wide: pad) }
     /// Spacing at the top; in a window, the iPadOS traffic lights sit above.
-    var top: CGFloat { (pad ? 24 : 16) + (inWindow ? WindowButtons.height : 0) }
+    var top: CGFloat { (pad ? 24 : SwiftlyPending.playerTop) + (inWindow ? WindowButtons.height : 0) }
     /// Above the bottom safe area. On iPhone **directly on it**: the bar sits
     /// just above the home indicator, and since the hit area never reaches
     /// into the safe area, a swipe from the very bottom does not catch the
     /// scrubber. At 12 the bar sat too high and looked floating; at -10 it
     /// reached into the home zone.
     var bottom: CGFloat { pad ? 22 : 0 }
+    /// The window's safe area (the island at the top, the home indicator at the bottom, the island's width at the sides in
+    /// landscape); the header reads it so the X sits where the menu's X sits.
+    var safe = EdgeInsets()
+    /// The row of glass buttons under the timeline: the gap over it, its height and the bottom margin (frame A, v2 Design-Chat).
+    /// The gap is the design's: the timeline's bottom edge sits `playerTimelineLift` over the screen's edge, the row
+    /// `playerBottom` + its glass height, so 2 pt lie between the time row's hit area and the row. The time row is 44 pt tall
+    /// around a 16 pt line, so the visible gap is 16 (`Spacing.lg`), as in the Apple TV app. iPhone and iPad alike: the phone
+    /// used to keep 38 pt here (so the row would not sit nearer the timeline than the edge, 07.12.), which put the bar
+    /// mid-screen in landscape. The row itself stays `playerRowBottom` over the
+    /// home indicator.
+    var rowTop: CGFloat { SwiftlyPending.playerTimelineLift - SwiftlyPending.playerBottom - SwiftlyTokens.Size.playerGlass }
+    var rowHeight: CGFloat { SwiftlyPlayerPill.height }
+    /// Never nearer the bottom edge than the title sits to the top edge. On iPhone and iPad the home indicator's safe area already gives that room, so the row stays at
+    /// `playerRowBottom` there; a window without one (the Mac) gets the rest.
+    var rowBottom: CGFloat {
+        if pad { return SwiftlyPending.playerBottom }
+        // The Mac window (Catalyst) has no home indicator and measures phone-like (`pad` is false there too): the row gets the
+        // distance the title keeps from the top edge, safe area included (Emil pass 11.12.: row 4 pt over the edge, title 43 under it).
+        if ProcessInfo.processInfo.isMacCatalystApp {
+            let wanted = SwiftlyPending.playerTop + (inWindow ? WindowButtons.height : 0)
+            let fromTop = portrait ? max(safe.top, wanted) : wanted
+            return max(SwiftlyPending.playerRowBottom, fromTop - safe.bottom)
+        }
+        return max(SwiftlyPending.playerRowBottom, headTop - safe.bottom)
+    }
+    /// Everything the row takes below the timeline.
+    var rowBlock: CGFloat { rowTop + rowHeight + rowBottom }
+    /// **The header's margins, the menu's grid**: the player menu's header lies `playerTop` under the top edge or on the safe
+    /// area's edge, whichever is lower, and `playerMenuSide` from the sides or on the safe area's edge. The player's title and X
+    /// take the same spots, so the X does not jump when a menu opens. The header lies inside the safe area in
+    /// portrait and outside it at the top in landscape (`topSkip`), hence the subtraction.
+    var headTop: CGFloat {
+        guard !pad else { return top }
+        let wanted = SwiftlyPending.playerTop + (inWindow ? WindowButtons.height : 0)
+        return portrait ? max(0, wanted - safe.top) : wanted
+    }
+    var headLeading: CGFloat { pad ? page : max(0, SwiftlyPending.playerMenuSide - safe.leading) }
+    var headTrailing: CGFloat { pad ? page : max(0, SwiftlyPending.playerMenuSide - safe.trailing) }
     /// Hit area of the icon buttons.
     let button: CGFloat = 44
     var symbol: CGFloat { pad ? 21 : 19 }
+    /// The check or person glyph of a layer's pick row.
+    var layerGlyph: CGFloat { pad ? 15 : 14 }
     /// **The app's scale, not an own one.**
     ///
     /// This used to have four values that do not exist in `Theme`: title 19 on
@@ -44,6 +85,8 @@ struct PlayerMetric {
     /// above (margin, hit area, symbol size) still split, since they depend on
     /// the device, not the type.
     let title: CGFloat = 20
+    /// The title in the player's header: on the iPhone one step above the row heading, so it outweighs the quiet glass buttons under it (Q4: title and time matter more).
+    var head: CGFloat { pad ? title : SwiftlyPending.playerHeadSize }
     let meta: CGFloat = 12
     /// Runtime left and right of the bar. 13, like the tile title: the
     /// smallest step still safely legible over a picture.
@@ -63,31 +106,6 @@ struct PlayerMetric {
 /// The three layers above the picture.
 enum PlayerLayer: Equatable {
     case tracks, episodes, settings, chapters
-}
-
-/// One of the round icon buttons at the top right, in the player and on
-/// the layers.
-struct IconButton: View {
-    let symbol: String
-    let label: LocalizedStringKey
-    let mass: PlayerMetric
-    /// A menu of this button is open: the button wears a light surface (white 12 %), faded in over 120 ms.
-    var open = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(icon: symbol, size: mass.symbol)
-                .font(.app(size: mass.symbol, weight: Theme.overlayWeight))
-                .foregroundStyle(.white)
-                .frame(width: mass.button, height: mass.button)
-                .background(Circle().fill(Color.white.opacity(open ? 0.12 : 0)))
-                .animation(.easeOut(duration: 0.12), value: open)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(Text(label))
-    }
 }
 
 /// **Background of every layer:** pure black at 0.72. Accepts every tap so
@@ -110,9 +128,9 @@ private struct LayersReason: View {
             // **Beyond the edge.** A blur ending at the screen edge pulls in emptiness
             // there: the corners flashed bright when fading in. Drawn larger, the
             // edge lies outside the screen.
-            Blur(strength: 1)
-                .padding(-60)
-            Color.black.opacity(0.45)
+            SwiftlyBlurLayer(strength: 1)
+                .padding(-SwiftlyPending.blurOverdraw)
+            SwiftlyPending.scrimPicture.color
         }
         .ignoresSafeArea()
         .contentShape(Rectangle())
@@ -128,16 +146,17 @@ struct LayersHeader<Left: View>: View {
     @ViewBuilder let left: Left
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
             left
             Spacer(minLength: 0)
             // The same glass circle at the same spot as the player bar's X (design: 745 / 8), so the X does not move
             // when the panel opens.
-            PlayerCloseButton(mass: mass, label: "Schließen", action: close)
+            PlayerCloseEntry(mass: mass, label: "Schließen", action: close)
                 .offset(y: -8)
         }
-        .padding(.horizontal, mass.page)
-        .padding(.top, mass.top)
+        .padding(.leading, mass.headLeading)
+        .padding(.trailing, mass.headTrailing)
+        .padding(.top, mass.headTop)
     }
 }
 
@@ -163,92 +182,37 @@ private struct SelectionColumn<ContentBody: View>: View {
                 // at the page title.
                 .font(.app(size: mass.title, weight: .semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.8)
                 // Used to be raw `.white`; `font` is what is read.
                 .foregroundStyle(Theme.font)
                 .padding(.horizontal, PlayerMetric.inset)
-                .padding(.bottom, 8)
+                .padding(.bottom, SwiftlyTokens.Spacing.sm)
                 .accessibilityAddTraits(.isHeader)
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) { content }
-                    .padding(.bottom, 12)
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .padding(.bottom, SwiftlyTokens.Spacing.md)
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
         }
         .frame(maxWidth: wide ? (mass.pad ? Theme.trackColumnWidthPad : Theme.trackColumnWidth)
-                              : (mass.pad ? 260 : 210),
+                              : (mass.pad ? SwiftlyPending.layerColumnPad : SwiftlyPending.layerColumn),
                alignment: .leading)
     }
 }
 
-/// Checkmark and name. Selected: `Theme.font` and semibold, otherwise
-/// `Theme.schriftLeise`. This used to be "62 % white"; over a picture an
-/// opacity is not a text color, it gets lighter and darker with the scene.
-private struct LayersRow: View {
-    let text: String
-    let selected: Bool
-    let mass: PlayerMetric
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(icon: "checkmark", size: mass.pad ? 15 : 14)
-                    .font(.app(size: mass.pad ? 15 : 14, weight: .semibold))
-                    .opacity(selected ? 1 : 0)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                // Track names come from the file: verbatim, do not look up.
-                Text(verbatim: text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            // **One grade, one weight.**
-            //
-            // This had `pad ? 17 : 15` and `selected ? .semibold : .regular`. The first
-            // part was a second scale: 15 is the list row, on iPad as on iPhone
-            //. The second was worse: the column is narrow and the row
-            // carries `lineLimit(1)`, so **a long track name truncated more on
-            // selection than before**. Selected is now expressed by tone.
-            .font(Theme.listTitle)
-            .foregroundStyle(selected ? Theme.font : Theme.fontQuiet)
-            // The checkmark glides from row to row instead of jumping.
-            .animation(Theme.toggle, value: selected)
-            .padding(.horizontal, PlayerMetric.inset)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressRow())
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
+/// Checkmark and name: the package's pick row with the player's colours. Selected is `Theme.font`,
+/// otherwise `Theme.fontQuiet` (this used to be "62 % white"; over a picture an opacity is not a text
+/// colour, it gets lighter and darker with the scene).
+@MainActor private func layersRow(text: String, selected: Bool, mass: PlayerMetric, action: @escaping () -> Void) -> some View {
+    SwiftlyPlayerPickRow(.pick(selected: selected), text: text, title: Theme.font, quiet: Theme.fontQuiet,
+                         glyphSize: mass.layerGlyph, inset: PlayerMetric.inset, icon: playerIcon, action: action)
 }
 
 /// A name in the "Together" column: information, not a button.
-private struct ParticipantRow: View {
-    let name: String
-    let mass: PlayerMetric
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(icon: "person.fill", size: mass.pad ? 15 : 14)
-                .font(.app(size: mass.pad ? 15 : 14))
-                .foregroundStyle(Theme.font)
-                .frame(width: 18)
-            // A username from the server, verbatim.
-            Text(verbatim: name)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .font(Theme.listTitle)
-        .foregroundStyle(Theme.fontQuiet)
-        .padding(.horizontal, PlayerMetric.inset)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
+@MainActor private func participantRow(name: String, mass: PlayerMetric) -> some View {
+    SwiftlyPlayerPickRow(.participant, text: name, title: Theme.font, quiet: Theme.fontQuiet,
+                         glyphSize: mass.layerGlyph, inset: PlayerMetric.inset, icon: playerIcon)
 }
 
 /// Columns side by side, centered, under the header. Each scrolls on its
@@ -260,11 +224,12 @@ private struct ColumnsRail<ContentBody: View>: View {
     var body: some View {
         // In portrait the width is tight: closer together, otherwise three
         // columns do not fit side by side.
-        HStack(alignment: .top, spacing: mass.pad ? 56 : (mass.portrait ? 16 : 40)) { content }
+        HStack(alignment: .top, spacing: mass.pad ? SwiftlyPending.layerColumnGapPad
+                                            : (mass.portrait ? SwiftlyTokens.Spacing.lg : SwiftlyPending.layerColumnGap)) { content }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, mass.page)
             // Below the X row so no heading runs past it.
-            .padding(.top, mass.top + mass.button + 6)
+            .padding(.top, mass.top + mass.button + SwiftlyPending.layerColumnsDrop)
     }
 }
 
@@ -275,14 +240,14 @@ private struct ColumnsRail<ContentBody: View>: View {
 /// they repeat and speed up (`Delay.Haltezaehler`); the circular
 /// arrow symbol resets to zero. For VoiceOver the row is one element that
 /// is swiped up and down.
-struct DelayRow: View {
+struct DelayControls: View {
     let value: Delay
     let mass: PlayerMetric
     let setDown: (Delay) -> Void
     @State private var hold = Delay.HoldCounter()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             Text("Verzögerung")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
@@ -354,7 +319,7 @@ private struct SpeedColumn: View {
         if let menu = surface?.playerMenu() {
             SelectionColumn(title: LocalizedStringKey(menu.speedTitle), mass: mass) {
                 ForEach(menu.speeds, id: \.value) { row in
-                    LayersRow(text: row.label == "Normal" ? String(localized: "Normal") : row.label,
+                    layersRow(text: row.label == "Normal" ? String(localized: "Normal") : row.label,
                               selected: row.selected, mass: mass) {
                         surface?.tempo = row.value
                         refresh += 1
@@ -366,7 +331,7 @@ private struct SpeedColumn: View {
 }
 
 /// The "Untertitel-Versatz" rows: current value, four step buttons and the reset, all from the core's menu.
-private struct SubtitleOffsetRows: View {
+private struct SubtitleOffsetControls: View {
     let surface: VLCPlayerView?
     let mass: PlayerMetric
     @State private var refresh = 0
@@ -374,7 +339,7 @@ private struct SubtitleOffsetRows: View {
     var body: some View {
         let _ = refresh
         if let menu = surface?.playerMenu() {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(LocalizedStringKey(menu.offsetTitle))
                         .font(Theme.small)
@@ -395,7 +360,7 @@ private struct SubtitleOffsetRows: View {
                                 .font(Theme.listTitle.monospacedDigit())
                                 .foregroundStyle(Theme.font)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                                .minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity, minHeight: mass.button)
                                 .contentShape(Rectangle())
                         }
@@ -467,13 +432,13 @@ struct TracksLayer: View {
             ColumnsRail(mass: mass) {
                 SelectionColumn(title: "Audio", mass: mass, wide: true) {
                     ForEach(surface?.audioTracks ?? [], id: \.trackId) { track in
-                        LayersRow(text: surface?.audioLabel(track) ?? track.prettyName, selected: audioNow == track.trackId,
+                        layersRow(text: surface?.audioLabel(track) ?? track.prettyName, selected: audioNow == track.trackId,
                                   mass: mass) {
                             audioSelection = track.trackId
                             surface?.selectAudioTrack(track)
                         }
                     }
-                    DelayRow(value: audioLag ?? surface?.audioDelay ?? .null,
+                    DelayControls(value: audioLag ?? surface?.audioDelay ?? .null,
                                        mass: mass) { new in
                         audioLag = new
                         surface?.audioDelay = new
@@ -481,25 +446,25 @@ struct TracksLayer: View {
                     .padding(.top, Theme.tileSpacing)
                 }
                 SelectionColumn(title: "Untertitel", mass: mass, wide: true) {
-                    LayersRow(text: String(localized: "Aus"), selected: subtitleNow == nil,
+                    layersRow(text: String(localized: "Aus"), selected: subtitleNow == nil,
                               mass: mass) {
                         subtitleSelection = .some(nil)
                         surface?.selectSubtitle(nil)
                     }
                     let names = surface?.subtitleNames() ?? [:]
                     ForEach(surface?.subtitleTracks ?? [], id: \.trackId) { track in
-                        LayersRow(text: names[track.trackId] ?? track.trackName,
+                        layersRow(text: names[track.trackId] ?? track.trackName,
                                   selected: subtitleNow == track.trackId, mass: mass) {
                             subtitleSelection = .some(track.trackId)
                             surface?.selectSubtitle(track)
                         }
                     }
                     if let search {
-                        LayersRow(text: String(localized: "Untertitel suchen …"), selected: false, mass: mass) {
+                        layersRow(text: String(localized: "Untertitel suchen …"), selected: false, mass: mass) {
                             searchVm = search.make()
                         }
                     }
-                    SubtitleOffsetRows(surface: surface, mass: mass)
+                    SubtitleOffsetControls(surface: surface, mass: mass)
                         .padding(.top, Theme.tileSpacing)
                 }
             }
@@ -546,20 +511,20 @@ private struct SubtitleSearchPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             Text(verbatim: part.title)
                 .font(.app(size: mass.title, weight: .semibold))
                 .foregroundStyle(Theme.font)
                 .padding(.horizontal, PlayerMetric.inset)
                 .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 ForEach(part.languages, id: \.value) { language in
                     Button { vm.send(intent: .search(language: language.value)) } label: {
                         Text(verbatim: language.label)
                             .font(Theme.listTitle)
                             .foregroundStyle(language.selected ? Theme.font : Theme.fontQuiet)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(language.selected ? Color.white.opacity(0.18) : .clear, in: Capsule())
+                            .padding(.horizontal, SwiftlyTokens.Spacing.md).padding(.vertical, SwiftlyTokens.Spacing.xs)
+                            .background(language.selected ? SwiftlyPending.chipSelectedOnPicture.color : .clear, in: Capsule())
                     }
                     .buttonStyle(Theme.PressButton())
                     .accessibilityAddTraits(language.selected ? .isSelected : [])
@@ -570,12 +535,12 @@ private struct SubtitleSearchPanel: View {
                 VStack(alignment: .leading, spacing: 0) {
                     switch part.phase {
                     case .idle, .loading:
-                        ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 24)
+                        SwiftlySpinner(color: .white).frame(maxWidth: .infinity).padding(.top, SwiftlyTokens.Spacing.xl)
                     case .results, .downloading:
                         ForEach(part.rows, id: \.id) { row in
                             Button { vm.send(intent: .download(id: row.id)) } label: {
-                                HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: SwiftlyTokens.Spacing.railTitle) {
+                                    VStack(alignment: .leading, spacing: 0) {
                                         Text(verbatim: row.title).font(Theme.listTitle).foregroundStyle(Theme.font).lineLimit(1)
                                         Text(verbatim: row.sourceLine).font(Theme.small).foregroundStyle(Theme.fontQuiet).lineLimit(1)
                                         if !row.metaLine.isEmpty {
@@ -583,9 +548,9 @@ private struct SubtitleSearchPanel: View {
                                         }
                                     }
                                     Spacer(minLength: 0)
-                                    if row.busy { ProgressView().tint(.white) }
+                                    SwiftlySpinner(color: .white).opacity(row.busy ? 1 : 0)
                                 }
-                                .padding(.horizontal, PlayerMetric.inset).padding(.vertical, 8)
+                                .padding(.horizontal, PlayerMetric.inset).padding(.vertical, SwiftlyTokens.Spacing.sm)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
@@ -595,7 +560,7 @@ private struct SubtitleSearchPanel: View {
                     case .empty, .noProvider, .failed, .done:
                         Text(verbatim: part.message ?? "")
                             .font(Theme.listTitle).foregroundStyle(Theme.fontQuiet)
-                            .padding(.horizontal, PlayerMetric.inset).padding(.top, 16)
+                            .padding(.horizontal, PlayerMetric.inset).padding(.top, SwiftlyTokens.Spacing.lg)
                     }
                 }
             }
@@ -647,7 +612,7 @@ struct SettingLayer: View {
     let close: () -> Void
 
     @AppStorage("technikschild") private var techBadge = false
-    @AppStorage("bildfuellend") private var fillFrame = false
+    @State private var pictureMode = PictureModeStore.load()
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -658,19 +623,19 @@ struct SettingLayer: View {
                 if let gemeinsam, let group = gemeinsam.group {
                     SelectionColumn(title: "Gemeinsam · \(group.name)", mass: mass) {
                         ForEach(Array(gemeinsam.participants.enumerated()), id: \.offset) { pair in
-                            ParticipantRow(name: pair.element, mass: mass)
+                            participantRow(name: pair.element, mass: mass)
                         }
                         Button(action: groupLeave) {
-                            HStack(spacing: 8) {
+                            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                                 Image(icon: "rectangle.portrait.and.arrow.right", size: 14)
-                                    .font(.app(size: 14, weight: .semibold))
+                                    .font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelActionSmall))
                                     .frame(width: 18)
                                 Text("Gruppe verlassen")
                             }
                             .font(Theme.listTitle)
                             .foregroundStyle(Theme.accent)
                             .padding(.horizontal, PlayerMetric.inset)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, SwiftlyTokens.Spacing.sm)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
@@ -678,37 +643,43 @@ struct SettingLayer: View {
                         .clipShape(RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
                     }
                 }
-                // **Two picture formats, not three.** The player knows the whole picture
-                // and fill-screen (also via two-finger gesture); a stretched picture does
-                // not exist.
+                // **Three picture formats**: the whole picture, zoomed onto the real picture (burnt-in bars cut
+                // away) and fill-screen (also via two-finger gesture); a stretched picture does not exist.
                 SpeedColumn(surface: surface, mass: mass)
                 SelectionColumn(title: "Bild", mass: mass) {
-                    LayersRow(text: String(localized: "Original"), selected: !fillFrame, mass: mass) {
-                        fillFrame = false
-                        surface?.fillFrame(false)
+                    layersRow(text: String(localized: "Original"), selected: pictureMode == .original, mass: mass) {
+                        pictureMode = .original
+                        PictureModeStore.save(.original)
+                        surface?.pictureFormat(.original)
                     }
-                    LayersRow(text: String(localized: "Füllen"), selected: fillFrame, mass: mass) {
-                        fillFrame = true
-                        surface?.fillFrame(true)
+                    layersRow(text: String(localized: "Zoomen"), selected: pictureMode == .zoom, mass: mass) {
+                        pictureMode = .zoom
+                        PictureModeStore.save(.zoom)
+                        surface?.pictureFormat(.zoom)
+                    }
+                    layersRow(text: String(localized: "Füllen"), selected: pictureMode == .fill, mass: mass) {
+                        pictureMode = .fill
+                        PictureModeStore.save(.fill)
+                        surface?.pictureFormat(.fill)
                     }
                 }
                 SelectionColumn(title: "Schlafzeit", mass: mass) {
                     SleepRemainingLabel(deadlineMs: sleepDeadlineMs)
-                    LayersRow(text: String(localized: "Aus"), selected: sleepMinutes == nil, mass: mass) {
+                    layersRow(text: String(localized: "Aus"), selected: sleepMinutes == nil, mass: mass) {
                         onSleep(nil)
                     }
                     ForEach(SleepTimes.values, id: \.self) { minutes in
-                        LayersRow(text: String(localized: "\(minutes) Min."),
+                        layersRow(text: String(localized: "\(minutes) Min."),
                                   selected: sleepMinutes == minutes, mass: mass) {
                             onSleep(minutes)
                         }
                     }
                 }
                 SelectionColumn(title: "Technikschild", mass: mass) {
-                    LayersRow(text: String(localized: "Aus"), selected: !techBadge, mass: mass) {
+                    layersRow(text: String(localized: "Aus"), selected: !techBadge, mass: mass) {
                         techBadge = false
                     }
-                    LayersRow(text: String(localized: "An"), selected: techBadge, mass: mass) {
+                    layersRow(text: String(localized: "An"), selected: techBadge, mass: mass) {
                         techBadge = true
                     }
                 }
@@ -716,7 +687,7 @@ struct SettingLayer: View {
                 // (season, episode, the position now) is filled in by the player.
                 if let report {
                     SelectionColumn(title: "Problem", mass: mass) {
-                        LayersRow(text: String(localized: "Problem melden"), selected: false, mass: mass, action: report)
+                        layersRow(text: String(localized: "Problem melden"), selected: false, mass: mass, action: report)
                     }
                 }
                 // **Quality: Direct Play or a cap.** A cap means the server may convert;
@@ -724,12 +695,12 @@ struct SettingLayer: View {
                 // reloads the film at the same position.
                 if let quality {
                     SelectionColumn(title: "Qualität", mass: mass) {
-                        LayersRow(text: String(localized: "Direct Play"),
+                        layersRow(text: String(localized: "Direct Play"),
                                     selected: quality.directPlay, mass: mass) {
                             quality.select(nil)
                         }
                         ForEach(Bitrate.levels) { rung in
-                            LayersRow(text: Bitrate.text(rung.value),
+                            layersRow(text: Bitrate.text(rung.value),
                                         selected: !quality.directPlay && quality.limit == rung.value,
                                         mass: mass) {
                                 quality.select(rung.value)
@@ -774,7 +745,15 @@ struct EpisodesLayer: View {
     var jumpToChapter: (Int) -> Void = { _ in }
     /// Design option C: the panel as a 372 x 321 box under the Folgen button (like the other menus) instead of the full layer.
     var boxed = false
-    @Environment(\.menuMaxHeight) private var menuMaxHeight
+    /// The panel as the content of the player's glass sheet (v2): its own header row (tabs, season button) over one strip of tiles.
+    var sheet = false
+    /// Where the running episode stands (seconds): its card's progress and "Noch … Min." follow the picture, not the server's
+    /// last report.
+    var position: Double? = nil
+    @Environment(\.swiftlyMenuMaxHeight) private var menuMaxHeight
+    @Environment(\.swiftlyMenuBottomInset) private var menuBottomInset
+    @Environment(\.swiftlyMenuBleed) private var menuBleed
+    @Environment(\.swiftlySheetCentred) private var sheetCentred
     @State private var tab: PlayerMenuPanelTab
     @Namespace private var tabLine
     private var seasons: [Item] { get { picker.seasons } nonmutating set { picker.seasons = newValue } }
@@ -790,9 +769,11 @@ struct EpisodesLayer: View {
          seasonButton: PlayerMenuValueRow?, anchors: Binding<PlayerMenuAnchors>, openSeasons: @escaping () -> Void,
          tabs: [PlayerMenuPanelTab] = [.episodes], startTab: PlayerMenuPanelTab = .episodes, chapters: PlayerChapters? = nil,
          chapterPreview: @escaping (Double, PlayerPreview?) -> CGImage? = { _, _ in nil },
-         jumpToChapter: @escaping (Int) -> Void = { _ in }, boxed: Bool = false,
+         jumpToChapter: @escaping (Int) -> Void = { _ in }, boxed: Bool = false, sheet: Bool = false, position: Double? = nil,
          close: @escaping () -> Void, start: @escaping (Item) -> Void) {
         self.boxed = boxed
+        self.sheet = sheet
+        self.position = position
         self.tabs = tabs
         self.chapters = chapters
         self.chapterPreview = chapterPreview
@@ -837,14 +818,14 @@ struct EpisodesLayer: View {
             VStack(alignment: .leading, spacing: 0) {
                 LayersHeader(mass: mass, close: close) {
                     // Design (Player-Menüs, runde 2): title, then one row with the tabs and, on the Folgen tab, the season button.
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.railTitle) {
                         // Placeholder: the title itself is in the player (`stateTitle`) and
                         // does not fade along.
                         Text(verbatim: title)
                             .font(.app(size: mass.title, weight: .semibold))
                             .lineLimit(1)
                             .hidden()
-                        HStack(alignment: .center, spacing: 16) {
+                        HStack(alignment: .center, spacing: SwiftlyTokens.Spacing.lg) {
                             panelTabs
                         }
                         if tab == .episodes, seasonButton == nil, !seasons.isEmpty {
@@ -877,11 +858,10 @@ struct EpisodesLayer: View {
                 } else {
                 ScrollViewReader { reader in
                     ScrollView(.horizontal) {
-                        LazyHStack(alignment: .bottom, spacing: 12) {
+                        LazyHStack(alignment: .bottom, spacing: SwiftlyTokens.Spacing.md) {
                             ForEach(episodes) { episode in
-                                Button { start(episode) } label: {
-                                    EpisodeStripTile(model: model, episode: episode,
-                                                     ongoing: episode.id == item.id, pad: mass.pad)
+                                Button { if !SwiftlyPressGate.swallowsTap { start(episode) } } label: {
+                                    stripTile(episode, ongoing: episode.id == item.id)
                                 }
                                 .buttonStyle(Theme.PressButton())
                                 // Long press: the tile menu, in the player with watch state only
@@ -905,7 +885,7 @@ struct EpisodesLayer: View {
                         if alt == ids || alt.isEmpty || Theme.motionReduced {
                             reader.scrollTo(item.id, anchor: .center)
                         } else {
-                            withAnimation(.smooth(duration: 0.35)) {
+                            withAnimation(Motion.sheet) {
                                 reader.scrollTo(item.id, anchor: .center)
                             }
                         }
@@ -917,9 +897,9 @@ struct EpisodesLayer: View {
                 .transition(.opacity)
                 }
                 }
-                .animation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: 0.15), value: tab)
+                .animation(Theme.toggle, value: tab)
                 // Design: the running tile's top sits 36 below the tab row.
-                .padding(.top, 36)
+                .padding(.top, SwiftlyTokens.Spacing.railGap)
 
                 Spacer(minLength: 0)
             }
@@ -933,8 +913,8 @@ struct EpisodesLayer: View {
     }
 
     var body: some View {
-        Group { if boxed { boxContent } else { fullContent } }
-        .ignoresSafeArea(edges: boxed ? [] : mass.topSkip)
+        Group { if sheet { sheetContent } else if boxed { boxContent } else { fullContent } }
+        .ignoresSafeArea(edges: boxed || sheet ? [] : mass.topSkip)
         .environment(\.wide, mass.pad)
         .accessibilityAction(.escape, close)
         .task { await load() }
@@ -953,14 +933,143 @@ struct EpisodesLayer: View {
         }
     }
 
+    // MARK: Sheet (player frame A, v2)
+
+    /// **Folgen**: the head holds Folgen | Kapitel as a switch (only where the
+    /// title has chapters) and the season button beside it (only with more than one season). The row of cards stands right under
+    /// it, every card the same size; the running one first with „Läuft“ and its progress, the one before it cut at the edge so the
+    /// row reads as going on to the left. Under each card number and title, then the length or „Noch … Min.“; a watched one
+    /// carries the check. Under the row the running episode's description, one quiet paragraph instead of empty glass.
+    private var sheetContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SwiftlyPlayerSheetBar {
+                if tabs.count > 1 {
+                    SwiftlyPlayerSheetTabs(tabs: tabs.map { SwiftlyPlayerSheetTab(id: "\($0)", label: tabLabel($0)) },
+                                           selected: "\(tab)") { id in
+                        if let next = tabs.first(where: { "\($0)" == id }) { withAnimation(Motion.select) { tab = next } }
+                    }
+                } else {
+                    Text(verbatim: tabLabel(tab)).partFont(SwiftlyPending.playerSheetTitle).lineLimit(1)
+                }
+                if tab == .episodes, seasons.count > 1 {
+                    SwiftlyPlayerSheetDrop(label: seasonButton?.value.text ?? selectedSeason?.name ?? String(localized: "Staffel"), action: openSeasons)
+                        .background { Color.clear.menuAnchor(.seasons, into: $anchors) }
+                        .transition(.opacity)
+                }
+            }
+            .padding(.bottom, sheetTight ? 10 : SwiftlyPending.playerSheetHeaderGap)
+            ZStack(alignment: .topLeading) {
+                if tab == .chapters {
+                    sheetStrip(focus: chapters?.rows.first(where: \.current).map { AnyHashable(Int($0.index)) }, count: chapters?.rows.count ?? 0,
+                               lines: 1) { width in
+                        ForEach(chapters?.rows ?? [], id: \.index) { row in
+                            Button { jumpToChapter(Int(row.index)); close() } label: { chapterTile(row, width: width) }
+                                .buttonStyle(Theme.PressButton())
+                                .accessibilityAddTraits(row.current ? .isSelected : [])
+                                .id(Int(row.index))
+                        }
+                    }
+                    .transition(.opacity)
+                } else {
+                    // The same card as Weiterschauen and every other episode list (`SwiftlyTile`).
+                    sheetStrip(focus: episodes.contains(where: { $0.id == item.id }) ? AnyHashable(item.id) : nil, count: episodes.count,
+                               lines: 2) { width in
+                        ForEach(episodes) { episode in
+                            Button { if !SwiftlyPressGate.swallowsTap { start(episode) } } label: {
+                                stripTile(episode, ongoing: episode.id == item.id, width: width)
+                            }
+                            .buttonStyle(Theme.PressButton())
+                            .tileMenu(episode, model: model, landscape: true, inPlayer: true, afterwards: { await episodesLoad() })
+                            .accessibilityAddTraits(episode.id == item.id ? .isSelected : [])
+                            .id(episode.id)
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(Theme.toggle, value: tab)
+        }
+        // The whole panel stands in the room the glass leaves (no scrolling of the sheet).
+        .frame(maxWidth: .infinity, minHeight: sheetRoom, maxHeight: sheetRoom, alignment: .topLeading)
+    }
+
+    /// The running episode's description under the row, when it is in the open season.
+    private var runningOverview: String? {
+        guard tab == .episodes, episodes.contains(where: { $0.id == item.id }) else { return nil }
+        let text = (episodes.first { $0.id == item.id }?.overview ?? item.overview)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text?.isEmpty == false ? text : nil
+    }
+
+    /// **The row of the sheet, edge to edge, at the top**: the scroll view reaches over the sheet's side margins (`swiftlyMenuBleed`)
+    /// and puts them back as content insets, so cards slide to the screen's edge. Every card the same size, as large as the room
+    /// leaves after the captions and the description (the Weiterschauen size at most); the running one stands first, the one before
+    /// it cut at the left edge.
+    private func sheetStrip<Tiles: View>(focus: AnyHashable?, count: Int, lines: Int,
+                                         @ViewBuilder tiles: @escaping (CGFloat) -> Tiles) -> some View {
+        GeometryReader { room in
+            let overview = lines == 2 ? runningOverview : nil
+            let base = mass.pad ? Theme.railsLandscapeWidth(wide: true) : CGFloat(260)
+            // Picture, the caption's lines and the description must fit under the head.
+            let caption = CGFloat(lines == 2 ? 46 : 28)
+            let below = overview == nil ? 0 : CGFloat(54)
+            let fit = max(120, (room.size.height - caption - below) * 16 / 9)
+            let width = min(base, fit)
+            VStack(alignment: .leading, spacing: SwiftlyPending.playerStripCaptionGap) {
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal) {
+                        LazyHStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) { tiles(width) }
+                            .scrollTargetLayout()
+                    }
+                    .contentMargins(.horizontal, menuBleed, for: .scrollContent)
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onAppear { if let focus { reader.scrollTo(focus, anchor: Self.firstSpot) } }
+                    .onChange(of: count) { _, _ in if let focus { reader.scrollTo(focus, anchor: Self.firstSpot) } }
+                }
+                .frame(width: room.size.width + 2 * menuBleed, alignment: .topLeading)
+                .offset(x: -menuBleed)
+                if let overview {
+                    Text(verbatim: overview)
+                        .partFont(SwiftlyPending.playerSheetRowText)
+                        .foregroundStyle(SwiftlyPending.playerSheetDim.color)
+                        .lineLimit(2)
+                        .frame(maxWidth: 560, alignment: .leading)
+                        .transition(.opacity)
+                }
+            }
+            // iPad: the row in the middle of the room under the head, not at its top (`swiftlySheetCentred`).
+            .frame(width: room.size.width, height: room.size.height, alignment: sheetCentred ? .leading : .topLeading)
+        }
+    }
+
+    /// Where the running card lands: first in the row, a little in, so the card before it shows cut at the edge.
+    private static let firstSpot = UnitPoint(x: 0.04, y: 0.5)
+
+    /// The height between the sheet's top and the glass's bottom margin.
+    private var sheetRoom: CGFloat { max(0, menuMaxHeight - menuBottomInset) }
+
+    /// A sideways phone: the header's gaps shrink so the cards keep a size worth tapping.
+    private var sheetTight: Bool { sheetRoom < 330 }
+
+    /// "3. Name" under a tile (v2 `.ep .n`).
+    private func sheetEpisodeName(_ episode: Item) -> String {
+        guard let number = episode.indexNumber else { return episode.name }
+        return "\(number). \(episode.name)"
+    }
+
+    private func tabLabel(_ t: PlayerMenuPanelTab) -> String {
+        t == .episodes ? String(localized: "Folgen") : String(localized: "Kapitel")
+    }
+
     // MARK: Box (design option C)
 
     private var boxContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             panelTabs
-                .padding(.leading, 10)
-                .frame(height: 46, alignment: .bottomLeading)
-                .padding(.bottom, 4)
+                .padding(.leading, SwiftlyTokens.Spacing.railTitle)
+                .frame(height: SwiftlyPending.panelTabsHeight, alignment: .bottomLeading)
+                .padding(.bottom, SwiftlyTokens.Spacing.xs)
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -968,15 +1077,15 @@ struct EpisodesLayer: View {
                             ForEach(chapters?.rows ?? [], id: \.index) { row in
                                 boxRow(id: Int(row.index), now: row.current,
                                        title: row.title(numberTitle: chapters?.numberTitle ?? "Kapitel %lld"),
-                                       line: row.current ? "\(String(localized: "Läuft")) · \(row.startText)" : row.startText,
+                                       line: row.line,
                                        action: { jumpToChapter(Int(row.index)); close() }) {
                                     Group {
                                         if let image = chapterPreview(row.start, row.preview) {
                                             Image(decorative: image, scale: 1).resizable().scaledToFill()
                                         } else { Theme.area }
                                     }
-                                    .frame(width: 100, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .frame(width: SwiftlyPending.panelStillWidth, height: SwiftlyPending.panelStillHeight)
+                                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
                                 }
                             }
                         } else {
@@ -991,8 +1100,8 @@ struct EpisodesLayer: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 20)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                    .padding(.bottom, SwiftlyTokens.Spacing.page)
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: episodes.map(\.id), initial: true) { _, ids in
@@ -1004,29 +1113,29 @@ struct EpisodesLayer: View {
             }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
-            .animation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: 0.15), value: tab)
+            .animation(Theme.toggle, value: tab)
         }
-        // The surface, edge and shadow are the menu box's (`MenuBox`): this is only what lies inside it.
+        // The surface, edge and shadow are the menu box's (`SwiftlyMenuBox`): this is only what lies inside it.
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: min(MenuMetric.folgenHeight, menuMaxHeight))
+        .frame(height: min(SwiftlyMenuMetric.folgenHeight, menuMaxHeight))
     }
 
     private func boxRow<Still: View, ID: Hashable>(id: ID, now: Bool, title: String, line: String?, action: @escaping () -> Void,
                                                    @ViewBuilder still: () -> Still) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                still().frame(width: 100, height: 56)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title).font(.app(size: 13, weight: .semibold)).foregroundStyle(Theme.font)
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
+                still().frame(width: SwiftlyPending.panelStillWidth, height: SwiftlyPending.panelStillHeight)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: title).font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelGroup)).foregroundStyle(Theme.font)
                         .lineLimit(2).multilineTextAlignment(.leading)
                     if let line, !line.isEmpty {
-                        Text(verbatim: line).font(.app(size: 12)).foregroundStyle(now ? Theme.accent : Theme.fontVeryQuiet).lineLimit(1)
+                        Text(verbatim: line).font(.swiftlyFixed(SwiftlyTokens.TypeScale.captionSmall)).foregroundStyle(now ? Theme.accent : Theme.fontVeryQuiet).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .padding(8)
-            .background(now ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(SwiftlyTokens.Spacing.sm)
+            .background(now ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressButton())
@@ -1037,30 +1146,30 @@ struct EpisodesLayer: View {
     /// Tabs "Folgen | Kapitel": 15 semibold, the open one white with a 2 pt line under it that glides to the other tab
     /// (smooth 0.25), the other grey; 20 between the tabs, 5 between label and line.
     private var panelTabs: some View {
-        HStack(alignment: .top, spacing: 20) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.page) {
             ForEach(tabs, id: \.self) { t in
                 let on = t == tab
                 Button {
                     // The first tab IS the season button: it opens the season list; from another tab it first comes back.
                     if t == .episodes, seasonButton != nil, !seasons.isEmpty, on { openSeasons(); return }
                     guard !on else { return }
-                    withAnimation(Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.25)) { tab = t }
+                    withAnimation(Motion.select) { tab = t }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
                         if t == .episodes, let seasonButton {
                             // "Staffel N ⌄" (the open season) in place of the word "Folgen", like the detail page's season picker.
                             Text(verbatim: seasonButton.value.text)
                                 .contentTransition(.opacity)
-                            Image(icon: "chevron.down", size: 11).font(.app(size: 11, weight: .semibold))
+                            Image(icon: "chevron.down", size: 11).font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelIndex))
                         } else {
                             Text(t == .episodes ? LocalizedStringKey("Folgen") : LocalizedStringKey("Kapitel"))
                         }
                     }
-                    .font(.app(size: 15, weight: .semibold))
+                    .font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelButton))
                     .foregroundStyle(on ? Theme.font : Theme.fontVeryQuiet)
-                    .padding(.bottom, 7)
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
                     .overlay(alignment: .bottom) {
-                        if on { Theme.font.frame(height: 2).matchedGeometryEffect(id: "tabline", in: tabLine) }
+                        if on { Theme.font.frame(height: SwiftlyPending.panelTabLine).matchedGeometryEffect(id: "tabline", in: tabLine) }
                     }
                     .contentShape(Rectangle())
                 }
@@ -1073,26 +1182,83 @@ struct EpisodesLayer: View {
         }
     }
 
+    /// One tile of the panel's strip outside the sheet: still 200 x 112 (pad: the rail's landscape width), every card the same size.
+    private func stripWidth(_ ongoing: Bool) -> CGFloat {
+        mass.pad ? Theme.railsLandscapeWidth(wide: true) : 200
+    }
+
+    /// One episode: still with progress and watched mark, "3. Title", then the length or "Noch … Min.". The running one carries
+    /// „Läuft“ and a ring; every card has the same size. Texts from `Item`, shared with the other episode lists.
+    private func stripTile(_ episode: Item, ongoing: Bool, width: CGFloat? = nil) -> some View {
+        // The running card is the larger one.
+        let tileWidth: CGFloat = (width ?? stripWidth(false)) * (ongoing ? 1.16 : 1)
+        let tileSize: SwiftlyTileSize = mass.pad ? .pad : .phone
+        let picture: URL? = model.imageURL(for: episode, maxHeight: 360) ?? model.landscapeImageURL(for: episode, width: 640)
+        // The running one follows the picture; the rest what the server knows. A full bar and a check would say the same twice.
+        let runtime = episode.runtimeSeconds ?? 0
+        let share: Double? = ongoing ? position.flatMap { runtime > 0 ? $0 / runtime : nil }
+                                     : (episode.isWatched ? nil : episode.watchedShare)
+        let header = sheetEpisodeName(episode)
+        let minutes = DisplayRules.runtimeMinutes(seconds: episode.runtimeSeconds).map { String(localized: "\($0) Min.") }
+        let line: String? = ongoing ? (position.flatMap { episode.remainingTimeText(at: $0) } ?? minutes)
+                                    : (episode.isWatched ? minutes : (episode.remainingTimeText ?? minutes))
+        let spokenValue: String = [ongoing ? String(localized: "Läuft") : nil, line, episode.tileState]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return SwiftlyTile(mode: .landscape, size: tileSize, url: picture,
+                    symbolText: episode.tileCharacter, title: header, subtitle: line,
+                    progress: share, watched: episode.isWatched,
+                    width: tileWidth,
+                    accessibilityLabel: header, accessibilityValue: spokenValue)
+            .overlay(alignment: .topLeading) {
+                if ongoing { runningMark(width: tileWidth) }
+            }
+    }
+
+    /// „Läuft“ on the running card: the mark at its top left and a ring around its picture, in the accent colour.
+    private func runningMark(width: CGFloat) -> some View {
+        let height = width * 9 / 16
+        let shape = RoundedRectangle(cornerRadius: SwiftlyTileMetrics.radius(.landscape, mass.pad ? .pad : .phone, width: width), style: .continuous)
+        return ZStack(alignment: .topLeading) {
+            shape.strokeBorder(Theme.accent, lineWidth: 2)
+                .frame(width: width, height: height)
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                Image(icon: "play.fill", size: 10).font(.system(size: SwiftlyPending.playerTileNowGlyph, weight: .bold))
+                Text("Läuft").partFont(SwiftlyPending.playerTileNow)
+            }
+            .foregroundStyle(SwiftlyPending.playerTileNowInk.color)
+            .padding(.horizontal, SwiftlyTokens.Spacing.sm).frame(height: 20)
+            .background(Theme.accent, in: Capsule())
+            .padding(SwiftlyPending.playerTileNowInset)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// One chapter: the trickplay picture (or the quiet surface), its name and start; the running one marked like the episode.
+    private func chapterTile(_ row: PlayerChapterRow, width: CGFloat? = nil) -> some View {
+        // The running chapter is larger like the running episode (chapters look like episodes).
+        let tileWidth: CGFloat = (width ?? stripWidth(false)) * (row.current ? 1.16 : 1)
+        return SwiftlyTile(mode: .landscape, size: mass.pad ? .pad : .phone, title: row.title(numberTitle: chapters?.numberTitle ?? "Kapitel %lld"),
+                    subtitle: row.startText,
+                    width: tileWidth, look: AppTile.look) {
+            if let image = chapterPreview(row.start, row.preview) {
+                Image(decorative: image, scale: 1).resizable().scaledToFill()
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if row.current { runningMark(width: tileWidth) }
+        }
+    }
+
     /// The chapter tiles in the same strip as the episodes: the running chapter larger, bottoms aligned.
     private var chapterStrip: some View {
         let rows = chapters?.rows ?? []
         return ScrollViewReader { reader in
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .bottom, spacing: 12) {
+                LazyHStack(alignment: .bottom, spacing: SwiftlyTokens.Spacing.md) {
                     ForEach(rows, id: \.index) { row in
                         Button { jumpToChapter(Int(row.index)); close() } label: {
-                            StripTile(width: mass.pad ? Theme.railsLandscapeWidth(wide: true) : 200,
-                                      height: mass.pad ? Theme.railsLandscapeHeight(wide: true) : 112, ongoing: row.current,
-                                      header: row.title(numberTitle: chapters?.numberTitle ?? "Kapitel %lld"),
-                                      line: row.current ? "\(String(localized: "Läuft")) · \(row.startText)" : row.startText) { w, h in
-                                Group {
-                                    if let image = chapterPreview(row.start, row.preview) {
-                                        Image(decorative: image, scale: 1).resizable().scaledToFill()
-                                    } else { Theme.area }
-                                }
-                                .frame(width: w, height: h)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
+                            chapterTile(row)
                         }
                         .buttonStyle(Theme.PressButton())
                         .accessibilityAddTraits(row.current ? .isSelected : [])
@@ -1152,73 +1318,6 @@ struct EpisodesLayer: View {
     }
 }
 
-/// One episode in the player's strip: landscape still with progress bar and watched mark,
-/// number and title, runtime. Texts from `Item.stripHeaderLine`/`stripDurationLine`, shared
-/// with the Apple TV strip (`EpisodesStrip`). The running episode is larger (1.2x) than the others, without an outline.
-private struct EpisodeStripTile: View {
-    let model: AppModel
-    let episode: Item
-    let ongoing: Bool
-    let pad: Bool
-
-    var body: some View {
-        StripTile(width: pad ? Theme.railsLandscapeWidth(wide: true) : 200,
-                  height: pad ? Theme.railsLandscapeHeight(wide: true) : 112, ongoing: ongoing,
-                  header: episode.stripHeaderLine, line: episode.stripDurationLine,
-                  watched: episode.isWatched) { w, h in
-            Picture(url: model.imageURL(for: episode, maxHeight: 360)
-                           ?? model.landscapeImageURL(for: episode, width: 640),
-                    width: w, height: h, corner: 10,
-                    // A full bar and a check mark would say the same twice.
-                    progress: episode.isWatched ? nil : episode.watchedShare) {
-                Theme.area.overlay {
-                    Image(icon: episode.tileCharacter, size: 22)
-                        .font(.app(size: 22))
-                        .foregroundStyle(Theme.font)
-                }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: episode.stripHeaderLine))
-        .accessibilityValue(Text(verbatim: [episode.stripDurationLine, episode.tileState]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")))
-    }
-}
-
-/// **One tile of the panel's strip** (design: still 200 x 112, radius 10; the running one 230 x 129, so 1.15 larger; 8 below
-/// it the header 13 semibold and the line 12 regular, 2 apart; the text is the same size on every tile and the stills sit
-/// on one bottom edge).
-private struct StripTile<Still: View>: View {
-    let width: CGFloat
-    let height: CGFloat
-    let ongoing: Bool
-    let header: String
-    var line: String?
-    var watched = false
-    @ViewBuilder let still: (CGFloat, CGFloat) -> Still
-
-    private let grow: CGFloat = 1.15
-
-    var body: some View {
-        let w = width * (ongoing ? grow : 1), h = height * (ongoing ? grow : 1)
-        VStack(alignment: .leading, spacing: 8) {
-            still(w, h)
-                .overlay(alignment: .topTrailing) { if watched { TileBadge(mark: .watched) } }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: header).font(.app(size: 13, weight: .semibold)).foregroundStyle(Theme.font)
-                    .lineLimit(1).frame(height: 16, alignment: .leading)
-                if let line {
-                    Text(verbatim: line).font(.app(size: 12)).foregroundStyle(Theme.fontVeryQuiet)
-                        .lineLimit(1).frame(height: 15, alignment: .leading)
-                }
-            }
-            .frame(width: w, alignment: .leading)
-        }
-        .frame(width: w, alignment: .leading)
-        .animation(Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.25), value: ongoing)
-    }
-}
-
 /// The quality choice in the player: Direct Play or a cap in Mbit/s.
 /// `select(nil)` means Direct Play.
 struct QualitySelection {
@@ -1242,7 +1341,7 @@ struct ChaptersLayer: View {
             ColumnsRail(mass: mass) {
                 SelectionColumn(title: LocalizedStringKey(part?.title ?? "Kapitel"), mass: mass, wide: true) {
                     ForEach(part?.rows ?? [], id: \.index) { row in
-                        ChapterListRow(row: row, numberTitle: part?.numberTitle ?? "Kapitel %lld", mass: mass,
+                        ChapterListEntry(row: row, numberTitle: part?.numberTitle ?? "Kapitel %lld", mass: mass,
                                        image: preview(row.start, row.preview)) {
                             surface?.coreJump(toChapter: Int(row.index))
                             close()
@@ -1258,7 +1357,7 @@ struct ChaptersLayer: View {
 }
 
 /// The button around the shared row (`ChapterRowContent`): white on the layer's dark ground.
-private struct ChapterListRow: View {
+private struct ChapterListEntry: View {
     let row: PlayerChapterRow
     let numberTitle: String
     let mass: PlayerMetric
@@ -1269,7 +1368,7 @@ private struct ChapterListRow: View {
         Button(action: action) {
             ChapterRowContent(row: row, numberTitle: numberTitle, image: image, look: .phone(pad: mass.pad))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Theme.PressRow())
         .foregroundStyle(.white)
         .accessibilityAddTraits(row.current ? .isSelected : [])
     }

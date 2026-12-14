@@ -1,9 +1,10 @@
+import SwiftlyDesign
 import SwiftUI
 
 /// The background image of a detail page: **on the right, not across the full
 /// width**, and faded out with a mask rather than a paint-over.
 ///
-/// Taken from the tvOS version (`Backdrop` and `BackdropsFade` in
+/// Taken from the tvOS version (`Backdrop` and `swiftlyBackdropFade` for
 /// `Sources/tvOS/TVComponents.swift`), scaled to window dimensions: there 1180 x 700
 /// in a 1920-wide frame, here the same proportion.
 ///
@@ -37,7 +38,7 @@ struct Backdrop: View {
             }
             .frame(width: width, height: height)
             .clipped()
-            .backdropsFade()
+            .swiftlyBackdropFade(.side)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: height)
@@ -53,40 +54,4 @@ struct Backdrop: View {
         }
     }
 
-}
-
-extension View {
-    func backdropsFade() -> some View { modifier(BackdropsFade()) }
-}
-
-/// The curve is taken unchanged from the tvOS version, where it came out of four
-/// rebuilds; the comment there explains why every change made it worse.
-struct BackdropsFade: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .white.opacity(0.00), location: 0),
-                    .init(color: .white.opacity(0.05), location: 0.15),
-                    .init(color: .white.opacity(0.22), location: 0.29),
-                    .init(color: .white.opacity(0.50), location: 0.45),
-                    .init(color: .white.opacity(0.75), location: 0.57),
-                    .init(color: .white.opacity(0.90), location: 0.70),
-                    .init(color: .white.opacity(0.98), location: 0.85),
-                    .init(color: .white.opacity(1.00), location: 1),
-                ], startPoint: .leading, endPoint: .trailing)
-            }
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .white.opacity(1.00), location: 0),
-                    .init(color: .white.opacity(1.00), location: 0.50),
-                    .init(color: .white.opacity(0.88), location: 0.60),
-                    .init(color: .white.opacity(0.62), location: 0.70),
-                    .init(color: .white.opacity(0.34), location: 0.80),
-                    .init(color: .white.opacity(0.14), location: 0.89),
-                    .init(color: .white.opacity(0.04), location: 0.95),
-                    .init(color: .white.opacity(0.00), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-    }
 }

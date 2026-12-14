@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// Sign in without typing a password.
 ///
@@ -23,6 +24,7 @@ struct QuickConnectLogin: View {
     /// was over 1036 points wide, about 140 characters per line.
     @Environment(\.wide) private var wide
 
+    // no-navbar-ok: always shown in a full-screen cover, which has no navigation bar of its own.
     var body: some View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
@@ -37,7 +39,7 @@ struct QuickConnectLogin: View {
                         .font(Theme.body)
                         .foregroundStyle(Theme.fontQuiet)
                         .lineSpacing(3)
-                        .padding(.top, 10)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
 
                     if let preGait = state.preGait {
                         // A tap copies the code to the clipboard; it is usually pasted right
@@ -52,20 +54,20 @@ struct QuickConnectLogin: View {
                             // "something is waiting for someone", and nothing is waiting anymore.
                             .foregroundStyle(Theme.error)
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
+                            .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     } else {
                         // The code arrives shortly; until then its shape is shown.
-                        LoadField(corner: Theme.cornerField)
+                        SwiftlySkeleton(corner: Theme.cornerField)
                             .frame(height: 60)
                             .frame(maxWidth: 260)
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
+                            .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     }
 
                     guide
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.bottom, 40)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 // Same measure as sign-in and server.
                 .frame(maxWidth: Theme.formWidth)
                 .frame(maxWidth: .infinity)
@@ -75,11 +77,11 @@ struct QuickConnectLogin: View {
         }
         .safeAreaInset(edge: .bottom) {
             Button("Neuen Code holen") { Task { await newStart() } }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(.secondary())
                 .padding(.horizontal, Theme.margin(wide: wide))
                 .frame(maxWidth: Theme.formWidth)
                 .frame(maxWidth: .infinity)
-                .padding(.bottom, 24)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl)
         }
         .preferredColorScheme(.dark)
         .task {
@@ -104,7 +106,7 @@ struct QuickConnectLogin: View {
     /// a screen without errors.
     private func codeFields(_ code: String) -> some View {
         let symbolText = Array(code)
-        return HStack(spacing: 8) {
+        return HStack(spacing: SwiftlyTokens.Spacing.sm) {
             ForEach(Array(symbolText.enumerated()), id: \.offset) { pair in
                 if pair.offset == symbolText.count / 2 {
                     Color.clear.frame(width: 6)
@@ -122,13 +124,13 @@ struct QuickConnectLogin: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 34)
+        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
     }
 
     /// Without the remaining time nobody knows whether anything is still
     /// happening.
     private var waitRow: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Circle().fill(Theme.accent).frame(width: 8, height: 8)
             Text("Warte auf Freigabe · noch \(state.secondsLeft / 60):\(String(format: "%02d", state.secondsLeft % 60))")
                 // 12 regular from the ladder; 13 regular is not on it.
@@ -136,7 +138,7 @@ struct QuickConnectLogin: View {
                 .foregroundStyle(Theme.fontQuiet)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private var guide: some View {
@@ -147,11 +149,11 @@ struct QuickConnectLogin: View {
             step(2, "Oben rechts aufs Profil, dann Quick Connect")
             step(3, "Code eingeben, dann geht es hier von selbst weiter")
         }
-        .padding(.top, 38)
+        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.md)
     }
 
     private func step(_ figure: Int, _ text: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
             Text("\(figure)")
                 // 12 regular from the ladder, like the step line next to it.
                 .font(Theme.small)
@@ -163,7 +165,7 @@ struct QuickConnectLogin: View {
                 .foregroundStyle(Theme.fontQuiet)
                 .lineSpacing(2)
         }
-        .padding(.top, 10)
+        .padding(.top, SwiftlyTokens.Spacing.sm)
     }
 
     // MARK: - Flow

@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 // **Profile -> Open-source licenses (iPhone and iPad).**
 //
@@ -21,8 +22,8 @@ private struct LicenseRow<Destination: Hashable>: View {
     var body: some View {
         NavigationLink(value: target) {
             VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: title).font(Theme.listTitle)
                             .multilineTextAlignment(.leading)
                         Text(verbatim: under)
@@ -32,14 +33,14 @@ private struct LicenseRow<Destination: Hashable>: View {
                     }
                     Spacer(minLength: 0)
                     Image(icon: "chevron.right", size: 13)
-                        .font(.app(size: 13, weight: .semibold))
+                        .font(.app(size: SwiftlyTokens.TypeScale.captionDefault.size, weight: .semibold))
                         .foregroundStyle(Theme.font)
                         .accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.font)
                 .padding(.horizontal, Theme.margin(wide: wide))
                 .padding(.vertical, Theme.rowPadV)
-                if !last { SheetLine() }
+                if !last { SwiftlySheetLine() }
             }
             .contentShape(Rectangle())
         }
@@ -68,7 +69,7 @@ struct LicensesView: View {
                             .lineSpacing(3)
                             .foregroundStyle(Theme.fontQuiet)
                             .padding(.horizontal, Theme.margin(wide: wide))
-                            .padding(.bottom, 22)
+                            .padding(.bottom, SwiftlyTokens.Spacing.xl)
                         if let inventory {
                             content(inventory)
                         } else {
@@ -78,7 +79,7 @@ struct LicensesView: View {
                                 .padding(.horizontal, Theme.margin(wide: wide))
                         }
                     }
-                    .padding(.bottom, 40)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -110,7 +111,7 @@ struct LicensesView: View {
             .lineSpacing(3)
             .foregroundStyle(Theme.fontQuiet)
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 10)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
         Color.clear.frame(height: 22)
         group("Weitere Bausteine", inventory.components(group: "app"))
     }
@@ -145,7 +146,7 @@ struct LicenseView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         CardView {
-                            VStack(alignment: .leading, spacing: 14) {
+                            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                                 detail("Fassung", component.version)
                                 detail("Lizenz", component.spdx)
                                 detail("Urheber", component.author)
@@ -170,7 +171,7 @@ struct LicenseView: View {
                             fullText(file)
                         }
                     }
-                    .padding(.bottom, 40)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -186,9 +187,9 @@ struct LicenseView: View {
     }
 
     private func detail(_ name: LocalizedStringKey, _ value: String, leadsRoute: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(name).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
-            HStack(spacing: 6) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: value)
                     .font(Theme.body)
                     .foregroundStyle(Theme.font)
@@ -210,7 +211,7 @@ struct LicenseView: View {
     private func fullText(_ file: String) -> some View {
         GroupsTitle(text: "Lizenztext")
         CardView {
-            LazyVStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 if let text = LicenseState.text(file) {
                     ForEach(Array(LicenseState.paragraphs(from: text).enumerated()), id: \.offset) { _, paragraph in
                         Text(verbatim: paragraph)
@@ -249,7 +250,7 @@ struct LicenseOfferingView: View {
                             ForEach(offering.sections, id: \.title) { segment in
                                 GroupsTitle(text: LocalizedStringKey(segment.title))
                                 CardView {
-                                    VStack(alignment: .leading, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                                         ForEach(segment.paragraphs, id: \.self) { paragraph in
                                             Text(LicenseState.linked(paragraph))
                                                 .growing(13)
@@ -271,7 +272,7 @@ struct LicenseOfferingView: View {
                                 .padding(.horizontal, Theme.margin(wide: wide))
                         }
                     }
-                    .padding(.bottom, 40) // token-lint: allow licence page spacing as before, tokenised in the design wave
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg) // token-lint: allow licence page spacing as before, tokenised in the design wave
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

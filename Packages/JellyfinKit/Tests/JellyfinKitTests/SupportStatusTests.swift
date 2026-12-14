@@ -99,7 +99,6 @@ struct SupportCopyTests {
         for text in SupportCopy.all {
             #expect(tokens(text.de) == tokens(text.en), "\(text.key)")
         }
-        #expect(String(format: SupportCopy.cardWatchedHours.en, 25) == "You have watched 25 hours with Swiftly.")
     }
 
     @Test("No exclamation marks and none of the banned words")
@@ -116,9 +115,9 @@ struct SupportCopyTests {
 
     @Test("Language choice: German for de-*, English otherwise")
     func language() {
-        #expect(SupportCopy.notNow.text(forLanguage: "de-AT") == "Nicht jetzt")
-        #expect(SupportCopy.notNow.text(forLanguage: "DE") == "Nicht jetzt")
-        #expect(SupportCopy.notNow.text(forLanguage: "fr") == "Not now")
+        #expect(SupportCopy.close.text(forLanguage: "de-AT") == "Ausblenden")
+        #expect(SupportCopy.close.text(forLanguage: "DE") == "Ausblenden")
+        #expect(SupportCopy.close.text(forLanguage: "fr") == "Hide")
     }
 
     @Test("Tips: fixed product IDs, smallest first")

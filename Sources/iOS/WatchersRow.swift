@@ -1,11 +1,12 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **"Gesehen von"** on movie and series pages: one row of round avatars, each with a ring
 /// that fills with how far that person got (full ring = watched). Completely absent when the
 /// server has no Jelly Twiggy plugin, the switch is off, or nobody has watched the title.
 /// A tap shows the name and "2 × · gestern" under the row.
-struct WatchersRow: View {
+struct WatchersStrip: View {
     @Environment(\.wide) private var wide
     let model: AppModel
     let item: Item?
@@ -31,27 +32,31 @@ struct WatchersRow: View {
     var body: some View {
         Group {
             if !list.isEmpty {
-                Segment(title: "Gesehen von") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 14) {
-                            ForEach(list) { watcher in
-                                Button {
-                                    withAnimation(Theme.reveal) { picked = picked == watcher.id ? nil : watcher.id }
-                                } label: {
-                                    WatcherAvatar(watcher: watcher, image: model.watcherImageURL(watcher), size: 60)
+                RailSection(title: "Gesehen von") {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: SwiftlyTokens.Spacing.md) {
+                                ForEach(list) { watcher in
+                                    Button {
+                                        withAnimation(Theme.reveal) { picked = picked == watcher.id ? nil : watcher.id }
+                                    } label: {
+                                        WatcherAvatar(watcher: watcher, image: model.watcherImageURL(watcher), size: 60)
+                                    }
+                                    .buttonStyle(Theme.PressButton())
+                                    .accessibilityLabel(Text(verbatim: watcher.spoken))
                                 }
-                                .buttonStyle(Theme.PressButton())
-                                .accessibilityLabel(Text(verbatim: watcher.spoken))
                             }
                         }
+                        .contentMargins(.horizontal, Theme.margin(wide: wide))
+                        .scrollClipDisabled()
                         if let shown = list.first(where: { $0.id == picked }) {
                             Text(verbatim: shown.spoken)
                                 .font(Theme.small)
                                 .foregroundStyle(Theme.fontQuiet)
+                                .padding(.horizontal, Theme.margin(wide: wide))
                                 .transition(.opacity)
                         }
                     }
-                    .padding(.horizontal, Theme.margin(wide: wide))
                 }
                 .transition(.opacity)
             }

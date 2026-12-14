@@ -3,7 +3,7 @@
 //! prebuffering, the report queue, episode and quality switch): the glue between the packages' rules, in the same
 //! order and with the same answers and log rows as the Swift code. See `legacy_playback` for the open title.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -193,6 +193,8 @@ pub struct Stop {
 pub(crate) struct Run {
     desk: Arc<ReportDesk>,
     epoch: Instant,
+    /// Milliseconds the clock was moved on by [`LegacyPlayback::advance_clock`] (tests only; 0 in the app).
+    skew_ms: AtomicU64,
     switch: Mutex<Arc<EpisodeSwitch>>,
     inner: Mutex<RunState>,
 }
@@ -202,6 +204,7 @@ impl Run {
         Self {
             desk,
             epoch: Instant::now(),
+            skew_ms: AtomicU64::new(0),
             switch: Mutex::new(Arc::new(EpisodeSwitch::new())),
             inner: Mutex::new(RunState {
                 next_automatic: true,
@@ -219,7 +222,11 @@ impl Run {
     }
 
     fn now(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64() + 1.0
+        self.epoch.elapsed().as_secs_f64() + 1.0 + self.skew_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    pub(crate) fn advance(&self, ms: u64) {
+        self.skew_ms.fetch_add(ms, Ordering::Relaxed);
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut RunState) -> R) -> R {
@@ -311,6 +318,10 @@ struct TickOut {
     #[serde(rename = "spurenAnwenden")]
     tracks_apply: bool,
     position: f64,
+    /// The length the host shows: the engine's own, or the item's known runtime when the engine has none (a file
+    /// without a length in its header). The host uses it for the bar and for seeking.
+    #[serde(rename = "dauer")]
+    duration: f64,
     #[serde(rename = "angebot")]
     offering: &'static str,
     #[serde(rename = "nach", skip_serializing_if = "Option::is_none")]
@@ -456,6 +467,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
     fn message(&self, kind: ReportKind, s: &State, seconds: f64) -> Option<ReportMessage> {
         let ready = s.ready.as_ref()?;
         Some(ReportMessage {
+            live_stream_id: None,
             kind,
             item_id: ready.item.id.clone(),
             plan: ReportPlan {
@@ -766,6 +778,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             loading_screen_gone: job.loading_screen_gone,
             tracks_apply: job.tracks_apply,
             position: live.snap.position,
+            duration: live.snap.duration,
             offering: st.art,
             to: st.to,
             offering_text: if st.text.is_empty() {
@@ -818,7 +831,12 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 return "{}".to_owned();
             };
             let reading = Reading {
-                duration,
+                // The host's engine length, unless it is a short growing one next to the item's known runtime.
+                duration: SectionLogic::effective_duration(
+                    duration,
+                    ready.item.runtime_seconds().unwrap_or(0.0),
+                    ready.plan.method != DeliveryMethod::DirectPlay,
+                ),
                 position,
                 good_point: position,
                 shows_image,

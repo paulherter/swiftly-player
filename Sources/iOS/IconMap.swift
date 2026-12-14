@@ -44,6 +44,7 @@ enum IconMap {
         "capsule": "icon.capsule",
         "captions": "icon.captions",
         "captions.bubble": "icon.subtitles",
+        "captions.bubble.fill": "icon.subtitles.fill",
         "character.textbox": "icon.textbox",
         "chart.bar": "icon.chart-bar",
         "chart.bar.fill": "icon.chart-bar.fill",
@@ -51,6 +52,7 @@ enum IconMap {
         "display": "icon.monitor",
         "checkmark.circle": "icon.check-circle",
         "checkmark.circle.fill": "icon.check-circle.fill",
+        "cellularbars": "icon.cell-signal-high",
         "checkmark.square.fill": "icon.check-square.fill",
         "chevron.down": "icon.caret-down",
         "chevron.left": "icon.caret-left",
@@ -133,6 +135,7 @@ enum IconMap {
         "rectangle.on.rectangle": "icon.copy",
         "rectangle.portrait.and.arrow.right": "icon.sign-out",
         "rectangle.stack": "icon.stack",
+        "rectangle.stack.fill": "icon.stack.fill",
         "shadow": "icon.text-shadow",
         "shuffle": "icon.shuffle",
         "slider.horizontal.3": "icon.sliders-horizontal",
@@ -162,8 +165,23 @@ enum IconMap {
         "wifi.exclamationmark": "icon.wifi-x",
         "wifi.slash": "icon.wifi-slash",
         "xmark": "icon.x",
+        "x": "icon.x",
+        "doc.on.doc": "icon.copy",
+        "square.and.arrow.up": "icon.share",
+        "lifepreserver": "icon.life-buoy",
         "xmark.circle": "icon.x-circle",
-        "xmark.circle.fill": "icon.x-circle.fill"
+        "xmark.circle.fill": "icon.x-circle.fill",
+        // Music app
+        "waveform": "icon.audio-lines",
+        "music.note.list": "icon.list-music",
+        "music.mic": "icon.mic-vocal",
+        "repeat": "icon.repeat",
+        "repeat.1": "icon.repeat-1",
+        "books.vertical": "icon.library",
+        "moon": "icon.moon",
+        // Mini player, 18 pt: one weight (bold stroke class), so not in `outlined`
+        "heart.bold": "icon.heart.bold",
+        "airplay.bold": "icon.airplay.bold"
     ]
 
     /// Assets that also come as `.light` (34 pt and up) and `.w28` (16 pt and below) strokes.
@@ -204,6 +222,7 @@ enum IconMap {
         "icon.bug",
         "icon.calendar-blank",
         "icon.capsule",
+        "icon.cell-signal-high",
         "icon.caret-down",
         "icon.caret-left",
         "icon.caret-right",
@@ -221,6 +240,8 @@ enum IconMap {
         "icon.columns",
         "icon.confetti",
         "icon.copy",
+        "icon.share",
+        "icon.life-buoy",
         "icon.credit-card",
         "icon.device-mobile",
         "icon.device-tablet",
@@ -296,6 +317,13 @@ enum IconMap {
         "icon.wifi-slash",
         "icon.wifi-x",
         "icon.x",
-        "icon.x-circle"
+        "icon.x-circle",
+        "icon.audio-lines",
+        "icon.list-music",
+        "icon.mic-vocal",
+        "icon.repeat",
+        "icon.repeat-1",
+        "icon.library",
+        "icon.moon"
     ]
 }

@@ -127,6 +127,41 @@ impl Outline {
     }
 }
 
+/// How dark the box behind the text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxOpacity {
+    /// 96 of 255.
+    Light,
+    /// 160 of 255, the look the box always had.
+    Medium,
+    /// 224 of 255.
+    Strong,
+}
+
+impl BoxOpacity {
+    /// Every step, in order.
+    pub const ALL: [BoxOpacity; 3] = [Self::Light, Self::Medium, Self::Strong];
+
+    /// Alpha of the black box, 0 to 255.
+    pub fn alpha(self) -> u32 {
+        match self {
+            Self::Light => 96,
+            Self::Medium => 160,
+            Self::Strong => 224,
+        }
+    }
+
+    /// German name, also the catalogue key.
+    pub fn name_key(self) -> &'static str {
+        match self {
+            Self::Light => "Leicht",
+            Self::Medium => "Mittel",
+            Self::Strong => "Stark",
+        }
+    }
+}
+
 /// Vertical position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -201,6 +236,9 @@ impl FontChoice {
 pub struct SubtitleLook {
     /// Box behind the text.
     pub background: bool,
+    /// How dark the box is; only used while `background` is on.
+    #[serde(rename = "boxOpacity")]
+    pub box_opacity: BoxOpacity,
     /// Text colour.
     pub colour: Colour,
     /// On: ASS and SSA are drawn by their own file. Off: the server's SRT version is loaded and
@@ -228,6 +266,8 @@ impl Default for SubtitleLook {
 struct Lenient {
     #[serde(default)]
     background: Option<serde_json::Value>,
+    #[serde(default, rename = "boxOpacity")]
+    box_opacity: Option<serde_json::Value>,
     #[serde(default)]
     colour: Option<serde_json::Value>,
     #[serde(default, rename = "keepFileStyle")]
@@ -252,6 +292,7 @@ impl From<Lenient> for SubtitleLook {
         let d = Self::STANDARD;
         Self {
             background: field(l.background, d.background),
+            box_opacity: field(l.box_opacity, d.box_opacity),
             colour: field(l.colour, d.colour),
             keep_file_style: field(l.keep_file_style, d.keep_file_style),
             outline: field(l.outline, d.outline),
@@ -273,6 +314,7 @@ impl SubtitleLook {
     /// file keeps its own style.
     pub const STANDARD: SubtitleLook = SubtitleLook {
         background: false,
+        box_opacity: BoxOpacity::Medium,
         colour: Colour::White,
         keep_file_style: true,
         outline: Outline::Normal,
@@ -396,13 +438,11 @@ impl SubtitleLook {
             options.push("--freetype-shadow-opacity=0".to_owned());
         }
         if self.background {
-            options.extend(
-                [
-                    "--freetype-background-opacity=160",
-                    "--freetype-background-color=0",
-                ]
-                .map(str::to_owned),
-            );
+            options.push(format!(
+                "--freetype-background-opacity={}",
+                self.box_opacity.alpha()
+            ));
+            options.push("--freetype-background-color=0".to_owned());
         } else {
             options.push(format!(
                 "--freetype-background-opacity={}",
@@ -442,11 +482,10 @@ impl SubtitleLook {
                 .shadow
                 .then(|| ("#A0000000".to_owned(), FONT_SIZE * 0.04)),
             back_color: if self.background {
-                "#A0000000"
+                format!("#{:02X}000000", self.box_opacity.alpha())
             } else {
-                "#00000000"
-            }
-            .to_owned(),
+                "#00000000".to_owned()
+            },
             margin_y: margin.round() as i64,
             keep_file_style: self.keep_file_style,
         }

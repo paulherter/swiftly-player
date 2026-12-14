@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
 
@@ -18,58 +19,87 @@ struct SeerrDetailView: View {
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
 
-    @State private var offset: CGFloat = 0
+    /// Scroll distance lives outside the page, so scrolling rebuilds only the header, not the whole page.
+    @State private var distance = ScrollDistance()
     @State private var flow: SeerrTitleFlow?
     @State private var adminBusy: Int64?
+    /// A series: the page's tabs as on the library series page ("Staffel N" menu, cast, similar).
+    @State private var tab = 0
+    @State private var seasonListOpen = false
 
     private var info: SwiftlyCore.SeerrTitleInfo? { flow?.info }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Theme.reason.ignoresSafeArea()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    hero
-
-                    VStack(alignment: .leading, spacing: 14) {
-                        proofRow
-                        primaryBlock
-                        description
-                    }
-                    .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 14)
-
-                    seasons
-                    episodes
-                    cast
-                    similarRail
-                    if flow == nil || info?.load == .offline || info?.load == .failed {
-                        DisturbHint(model: model, retry: { Task { await load() } },
-                                    address: model.seerr.address)
-                    }
-                }
-                .padding(.bottom, 32)
-            }
-            .scrollIndicators(.hidden)
-            .coordinateSpace(.named("blatt"))
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
-                let clamped = min(max(new, 0), Theme.heroHeightValue - 110)
-                if clamped != offset { offset = clamped }
-            }
-            .ignoresSafeArea(edges: .top)
-
-            DetailHeader(title: title, offset: offset) { back() }
-
-            if let flow {
-                RequestSheet(flow: flow).zIndex(20)
-            }
+        Group {
+            if hit.isSeries { seriesPage } else { filmPage }
         }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         .background(SwipeBack())
         #endif
         .task { await load() }
+    }
+
+    /// **The series page is the library series page's frame** (`SeriesPageFrame`, mode `.seerr`): the same header, share
+    /// button, head block, tab row and episode rows. What differs is what the parts hold.
+    private var seriesPage: some View {
+        SeriesPageFrame(mode: .seerr, title: title, logo: nil, secondaryLine: secondaryLine,
+                        headerImage: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(),
+                        distance: distance, back: { back() },
+                        share: ShareTitleLink(tmdb: hit.id, series: true, name: title),
+                        proof: { proofRow },
+                        action: { primaryBlock },
+                        description: { description },
+                        tabs: { seriesTabRow },
+                        content: { seriesContent },
+                        foot: {
+                            if flow == nil || info?.load == .offline || info?.load == .failed {
+                                DisturbHint(model: model, retry: { Task { await load() } },
+                                            address: model.seerr.address)
+                            }
+                        },
+                        over: {
+                            if let flow {
+                                // The same season menu as the library series page; a season that can be asked for opens the sheet.
+                                SeasonPickerHost(opened: $seasonListOpen, library: [], selectedID: nil, seerr: flow.picker,
+                                                 selectLibrary: { _ in }, request: { number in
+                                                     // A season that cannot be asked for opens no sheet; the menu closes either way
+                                                     // (Prüfer #81: the tap on "Staffel 1" left the list open).
+                                                     withAnimation(Theme.leap) { seasonListOpen = false }
+                                                     flow.pickEpisodeSeason(number)
+                                                     flow.open(season: number)
+                                                 })
+                                RequestSheet(flow: flow).zIndex(20)
+                            }
+                        })
+    }
+
+    /// **The film page is the same frame**: header, colour mesh from the picture, head
+    /// block and spacing come from `SeriesPageFrame`; the film's own picture had no colour under it before.
+    private var filmPage: some View {
+        SeriesPageFrame(mode: .seerr, backdrop: .movie, title: title, logo: nil, secondaryLine: secondaryLine,
+                        headerImage: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(),
+                        distance: distance, back: { back() },
+                        share: ShareTitleLink(tmdb: hit.id, series: false, name: title),
+                        proof: { proofRow },
+                        action: { primaryBlock },
+                        description: { description },
+                        tabs: { EmptyView() },
+                        content: {
+                            VStack(alignment: .leading, spacing: 0) {
+                                cast
+                                similarRail
+                            }
+                        },
+                        foot: {
+                            if flow == nil || info?.load == .offline || info?.load == .failed {
+                                DisturbHint(model: model, retry: { Task { await load() } },
+                                            address: model.seerr.address)
+                            }
+                        },
+                        over: {
+                            if let flow { RequestSheet(flow: flow).zIndex(20) }
+                        })
     }
 
     private func load() async {
@@ -83,6 +113,18 @@ struct SeerrDetailView: View {
         if let at = args.firstIndex(of: "-SwiftlyLiveOpenSheet"), at + 1 < args.count {
             try? await Task.sleep(for: .seconds(3))
             let season = Int64(args[at + 1]) ?? 0
+            // `-SwiftlyLiveOpenSheetViaList`: through the season list, as a click on a season's plus goes (Mac: the pointer
+            // stands at the list's button first and at the plus then, `SWIFTLY_PROOF_POINTER`).
+            if args.contains("-SwiftlyLiveOpenSheetViaList") {
+                SwiftlyPointerSpot.proofPointer(0)
+                seasonListOpen = true
+                try? await Task.sleep(for: .seconds(3))
+                SwiftlyPointerSpot.proofPointer(1)
+                withAnimation(Theme.leap) { seasonListOpen = false }
+                made.pickEpisodeSeason(season)
+                made.open(season: season)
+                return
+            }
             made.open(season: season > 0 ? season : nil)
         }
         #endif
@@ -93,25 +135,6 @@ struct SeerrDetailView: View {
     private var title: String {
         guard let name = info?.title, !name.isEmpty else { return hit.title }
         return name
-    }
-
-    private var hero: some View {
-        HeroImage(url: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop())
-            .overlay(alignment: .bottom) { HeroRunOut() }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: title)
-                        .font(Theme.title)
-                        .tracking(Theme.lockTitle)
-                        .foregroundStyle(Theme.font)
-                    Text(verbatim: secondaryLine)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.bottom, 16)
-            }
     }
 
     private var secondaryLine: String {
@@ -131,18 +154,18 @@ struct SeerrDetailView: View {
     @ViewBuilder
     private var primaryBlock: some View {
         if let info, info.primary.kind != .hidden {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 Button { flow?.open(season: nil) } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         if info.primary.kind == .request {
-                            Image(icon: "plus", size: 15).font(.app(size: 15, weight: .semibold))
+                            Image(icon: "plus", size: 15).font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                         } else if info.primary.kind == .requested {
-                            Image(icon: "checkmark", size: 15).font(.app(size: 15, weight: .semibold))
+                            Image(icon: "checkmark", size: 15).font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                         }
                         Text(verbatim: info.primary.text)
                     }
                 }
-                .buttonStyle(PrimaryButtonStyle(stretches: true))
+                .buttonStyle(.primary(stretches: true))
                 .disabled(info.primary.kind != .request || !info.primary.enabled)
                 .accessibilityIdentifier("seerr-primary")
                 if info.primary.kind == .request || info.primary.kind == .locked {
@@ -160,87 +183,40 @@ struct SeerrDetailView: View {
         }
     }
 
-    // MARK: Seasons
+    // MARK: Series tabs
 
-    /// The seasons with their state: a line of words, and a thin progress bar while one is on its way.
+    /// **The library series page's tab row**: "Staffel N" with its chevron (a menu of the seasons), cast, similar.
+    /// The rows under "Staffel N" are the episodes of that season, as there.
     @ViewBuilder
-    private var seasons: some View {
-        let rows = info?.seasons ?? []
-        if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Staffeln")
-                    .font(Theme.section).tracking(Theme.lockSection)
-                    .foregroundStyle(Theme.font)
-                    .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.bottom, 8)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(Array(rows.enumerated()), id: \.element.number) { index, row in
-                    if index > 0 { SheetLine() }
-                    seasonStatus(row)
-                }
-            }
-            .padding(.top, 28)
-        }
+    private var seriesTabRow: some View {
+        let current = flow?.episodeSeasonRow
+        let menu = (flow?.picker.count ?? 0) > 0
+        PageTab(title: ["Folgen", "Besetzung", "Ähnliches", "Extras"],
+                selected: $tab,
+                firstLabel: current?.title ?? (menu ? String(localized: "Staffel") : nil),
+                firstChevron: menu,
+                chevronOpen: seasonListOpen,
+                hiddenTabs: [3],
+                onReselect: { _ in
+                    if menu { withAnimation(Theme.leap) { seasonListOpen.toggle() } }
+                })
     }
 
-    private func seasonStatus(_ row: SwiftlyCore.SeerrSeasonRowInfo) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Button {
-                guard row.selectable else { return }
-                flow?.open(season: row.number)
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text(verbatim: row.title).font(.app(size: 15, weight: .medium)).foregroundStyle(Theme.font)
-                        if let episodes = row.episodes {
-                            Text(verbatim: "· \(episodes)").font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
-                        }
-                    }
-                    HStack(spacing: 5) {
-                        Image(icon: row.badge.symbol, size: 11).font(.app(size: 11))
-                        Text(verbatim: row.badge.line.isEmpty ? row.badge.word : row.badge.line).font(Theme.small)
-                    }
-                    .foregroundStyle(row.badge.kind.tint)
-                    if let share = row.badge.progress {
-                        ProgressBar(share: Double(share), round: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(Theme.PressRow())
-            .accessibilityElement(children: .combine)
-
-            if let request = SeasonAdmin.waitingRequest(row, model: model) {
-                HStack(spacing: 8) {
-                    ValuePill(symbol: "xmark", text: String(localized: "Ablehnen")) { decide(request, approve: false) }
-                    ValuePill(symbol: "checkmark", text: String(localized: "Freigeben")) { decide(request, approve: true) }
-                }
-                .opacity(adminBusy == request ? 0.5 : 1)
-                .disabled(adminBusy == request)
-            }
-        }
-        .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.vertical, 12)
-    }
-
-    private func decide(_ request: Int64, approve: Bool) {
-        adminBusy = request
-        Task {
-            await SeasonAdmin.decide(request, approve: approve, model: model, flow: flow)
-            adminBusy = nil
-        }
-    }
-
-    // MARK: Episodes
-
-    /// **The episodes of a title the server does not have, like a library page lists them** (`SeerrEpisodes`, the
-    /// same view the Mac and the TV draw; the season rule is the core's).
     @ViewBuilder
-    private var episodes: some View {
-        if let flow, flow.episodeSeasonRow != nil {
-            SeerrEpisodes(flow: flow, margin: Theme.margin(wide: wide))
-                .padding(.top, 28)
+    private var seriesContent: some View {
+        switch tab {
+        case 0:
+            if let flow, flow.episodeSeasonRow != nil {
+                SeerrEpisodes(flow: flow, margin: Theme.margin(wide: wide), chrome: false)
+                    .readColumn(wide: wide, inset: Theme.margin(wide: wide))
+            } else if flow != nil {
+                // The page's first answer carries the episodes; without any the area says so instead of standing empty.
+                Text("Zu dieser Serie sind noch keine Folgen bekannt.")
+                    .growing(15).foregroundStyle(Theme.fontQuiet)
+                    .padding(.horizontal, Theme.margin(wide: wide)).padding(.top, SwiftlyTokens.Spacing.md)
+            }
+        case 1: cast
+        default: similarRail
         }
     }
 
@@ -252,11 +228,11 @@ struct SeerrDetailView: View {
     private var cast: some View {
         let folks = info?.cast ?? []
         if !folks.isEmpty {
-            Segment(title: "Besetzung") {
-                HStack(alignment: .top, spacing: 14) {
+            RailSection(title: "Besetzung") {
+                HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
                     ForEach(Array(folks.prefix(12).enumerated()), id: \.offset) { _, person in
                         NavigationLink(value: PersonRoute(seerrCast: person, origin: info?.title)) {
-                            CastTile(image: person.image.flatMap { URL(string: $0) }, name: person.name, role: person.role)
+                            SwiftlyTile(person: person.image.flatMap { URL(string: $0) }, name: person.name, role: person.role)
                         }
                         .buttonStyle(Theme.PressButton())
                     }
@@ -270,11 +246,11 @@ struct SeerrDetailView: View {
     private var similarRail: some View {
         let other = info?.similar ?? []
         if !other.isEmpty {
-            Segment(title: "Ähnliche Titel") {
+            RailSection(title: "Ähnliche Titel") {
                 HStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(other) { card in
                         NavigationLink(value: card.route) {
-                            SeerrTile(card: card, width: Theme.tileWidth)
+                            SwiftlyTile(card: card, width: Theme.railsWidth(wide: wide))
                         }
                         .buttonStyle(Theme.PressButton())
                     }

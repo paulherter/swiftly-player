@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap};
 use swiftly_l10n::{Arg, Locale, Translator};
 use swiftly_seerr::models::{TmdbSize, tmdb_image};
 use swiftly_seerr::types::{
-    DiscoverSlider, Me, Page, PublicSettings, Quota, RequestRow, RequestStatus, SearchResult,
-    SliderKind, TitleCard, TitleInfo,
+    DiscoverSlider, GenreCard, Me, Page, PublicSettings, Quota, RequestRow, RequestStatus,
+    SearchResult, SliderKind, TitleCard, TitleInfo,
 };
 use swiftly_seerr::{
     AskError, Perms, SeasonDays, SeerrStatus, StatusInput, combine_seasons, season_request_status,
@@ -712,16 +712,18 @@ impl SeerrDiscoverVm {
             .iter()
             .filter_map(|id| {
                 let cards = self.got.get(id)?;
-                let tiles: Vec<SeerrTileCard> = cards
-                    .iter()
-                    .map(|c| tile_of(t, c, &self.today))
-                    .filter(|tile| !(self.hide_available && tile.on_server))
-                    .filter(|tile| {
-                        tile.badge
-                            .as_ref()
-                            .is_none_or(|b| b.kind != BadgeKind::Blocked)
-                    })
-                    .collect();
+                let tiles: Vec<SeerrTileCard> = crate::seerr_title::dedupe_tiles(
+                    cards
+                        .iter()
+                        .map(|c| tile_of(t, c, &self.today))
+                        .filter(|tile| !(self.hide_available && tile.on_server))
+                        .filter(|tile| {
+                            tile.badge
+                                .as_ref()
+                                .is_none_or(|b| b.kind != BadgeKind::Blocked)
+                        })
+                        .collect(),
+                );
                 (!tiles.is_empty()).then(|| SeerrRail {
                     id: *id,
                     title: t.t(match id {
@@ -748,6 +750,51 @@ impl SeerrDiscoverVm {
             error,
         }
     }
+}
+
+/// One genre of the empty Search page: Seerr's own category, films and series merged by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeerrGenre {
+    /// The genre's name as Seerr gives it (the library's genre page opens by this name).
+    pub name: String,
+    /// A finished picture address of a poster/backdrop of the genre; the tile only takes its colour.
+    pub picture: Option<String>,
+}
+
+/// The genres Seerr knows for films and for series as one list: one entry per name (case-blind),
+/// sorted by name; the first picture found stands for the genre.
+pub fn genres_of(movies: &[GenreCard], series: &[GenreCard]) -> Vec<SeerrGenre> {
+    let mut out: Vec<SeerrGenre> = Vec::new();
+    for card in movies.iter().chain(series) {
+        let Some(name) = card
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        let picture = card
+            .backdrops
+            .iter()
+            .find_map(|b| tmdb_image(Some(b), TmdbSize::Poster));
+        match out
+            .iter_mut()
+            .find(|g| g.name.to_lowercase() == name.to_lowercase())
+        {
+            Some(known) => {
+                if known.picture.is_none() {
+                    known.picture = picture;
+                }
+            }
+            None => out.push(SeerrGenre {
+                name: name.to_string(),
+                picture,
+            }),
+        }
+    }
+    out.sort_by_key(|g| g.name.to_lowercase());
+    out
 }
 
 // ---------------------------------------------------------------- search
@@ -2030,6 +2077,44 @@ impl SeerrHomeVm {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn genres_merge_by_name_and_sort() {
+        let g = |name: Option<&str>, back: &[&str]| GenreCard {
+            id: 1,
+            name: name.map(str::to_string),
+            backdrops: back.iter().map(|b| (*b).to_string()).collect(),
+        };
+        let out = genres_of(
+            &[
+                g(Some("Komödie"), &[]),
+                g(Some("Action"), &["/a.jpg"]),
+                g(None, &["/x.jpg"]),
+            ],
+            &[
+                g(Some("komödie"), &["/k.jpg"]),
+                g(Some(" "), &[]),
+                g(Some("Drama"), &[]),
+            ],
+        );
+        let names: Vec<&str> = out.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Action", "Drama", "Komödie"]);
+        assert!(
+            out[0]
+                .picture
+                .as_deref()
+                .is_some_and(|p| p.ends_with("/a.jpg"))
+        );
+        assert!(out[1].picture.is_none());
+        assert!(
+            out[2]
+                .picture
+                .as_deref()
+                .is_some_and(|p| p.ends_with("/k.jpg")),
+            "first picture found wins"
+        );
+        assert!(genres_of(&[], &[]).is_empty());
+    }
+
     /// The banner's cover: the library item's own picture first, the TMDB poster only without it.
     #[test]
     fn an_arrival_cover_is_the_library_item_first() {

@@ -101,9 +101,26 @@ public enum LookEffects {
         }
     }
 
-    /// The standing details: the web in the corner of the look card.
+    /// **The moving extra a seasonal look brings to Start**, by its season.
+    public enum Kind: String, Sendable, Equatable {
+        /// Halloween's rare bat and the web.
+        case bats
+        /// Winter's snowfall that settles on the cards.
+        case snow
+    }
+
+    public static func kind(of look: Look) -> Kind? {
+        switch look.availability?.id {
+        case "halloween": .bats
+        case "winter": .snow
+        default: nil
+        }
+    }
+
+    /// The standing details: the web in the corner of the look card (Halloween only).
     public static func details(on page: Page, _ context: Context, calendar: Calendar = .current) -> Bool {
         guard page == .home || page == .profile, context.switchOn, !context.playing,
+              kind(of: context.look) == .bats,
               let season = context.look.availability else { return false }
         return season.isActive(at: context.now, calendar: calendar)
     }

@@ -12,8 +12,11 @@
 use std::collections::BTreeSet;
 
 use swiftly_jellyfin::EmbyProblem;
-use swiftly_l10n::{Arg, Translator};
+use swiftly_l10n::{Arg, Locale, Translator, error_text::page_error};
+use swiftly_net::ErrorKind;
 use swiftly_plex::PlexError;
+
+use crate::code_wait::{CodeEffect, CodeEvent, CodeWait, PollAnswer, WaitState};
 
 // MARK: Plex
 
@@ -77,6 +80,8 @@ pub enum PlexSignInProblem {
     PlexUnreachable,
     /// The code expired before the sign-in was finished.
     Expired,
+    /// A Plex call came back with this HTTP status; the sentence is chosen when it is shown.
+    Http(u16),
     /// Anything else, with the sentence to show (already translated).
     Other(String),
 }
@@ -93,7 +98,27 @@ impl PlexSignInProblem {
                 tr.t("Die Anmeldung ist abgelaufen"),
                 tr.t("Der Code war zu lange offen. Hol dir einfach einen neuen."),
             ),
+            Self::Http(status) => (
+                tr.t("Anmeldung hat nicht geklappt"),
+                page_error(
+                    tr,
+                    &ErrorKind::Http {
+                        status: *status,
+                        body: None,
+                    },
+                ),
+            ),
             Self::Other(message) => (tr.t("Anmeldung hat nicht geklappt"), message.clone()),
+        }
+    }
+
+    /// The problem for a failed Plex call by its kind: no connection reads as plex.tv not answering, an HTTP
+    /// answer keeps its status, anything else its readable sentence.
+    pub fn from_kind(error: &ErrorKind, tr: &Translator) -> Self {
+        match error {
+            ErrorKind::Network { .. } | ErrorKind::Transport(_) => Self::PlexUnreachable,
+            ErrorKind::Http { status, .. } => Self::Http(*status),
+            other => Self::Other(page_error(tr, other)),
         }
     }
 
@@ -176,6 +201,8 @@ pub enum PlexAnswer {
     PlexUnreachable,
     /// The code expired.
     Expired,
+    /// A Plex call failed with this error; the core picks the sentence (unreachable, 401, 5xx ...).
+    Error(swiftly_net::ErrorKind),
     /// Anything else.
     Failed(String),
     /// Signed in and connected; the session is stored.
@@ -324,6 +351,10 @@ impl PlexSignInModel {
                 self.step = PlexStep::Failed(PlexSignInProblem::PlexUnreachable);
             }
             PlexAnswer::Expired => self.step = PlexStep::Failed(PlexSignInProblem::Expired),
+            PlexAnswer::Error(error) => {
+                let tr = Translator::new(Locale::parse("de"));
+                self.step = PlexStep::Failed(PlexSignInProblem::from_kind(&error, &tr));
+            }
             PlexAnswer::Failed(message) => {
                 self.step = PlexStep::Failed(PlexSignInProblem::Other(message));
             }
@@ -439,15 +470,27 @@ pub enum PollNext {
 
 /// The poll loop of the browser sign-in as a pure counter (`PlexRun.poll`): the clock decides
 /// the expiry, five failed beats in a row end it, a code that plex.tv says is gone ends it at once.
-#[derive(Debug, Clone, Default)]
+///
+/// The counting is a [`CodeWait`] (CORE-PLAN 3.4); the caller's loop decides when a beat happens, so every beat polls.
+#[derive(Debug, Clone)]
 pub struct PlexPoll {
-    failures: u32,
+    wait: CodeWait,
+    started: bool,
+}
+
+impl Default for PlexPoll {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PlexPoll {
     /// A fresh loop.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            wait: CodeWait::new(1.0),
+            started: false,
+        }
     }
 
     /// [`Self::beat`] for a beat that failed with `error`: the fifth failure in a row ends the flow
@@ -482,21 +525,37 @@ impl PlexPoll {
         if now >= expires {
             return PollNext::End(PlexSignInProblem::Expired);
         }
-        match result {
-            PollResult::Token(token) => PollNext::SignedIn(token),
-            PollResult::Waiting => {
-                self.failures = 0;
-                PollNext::Again
+        if !self.started {
+            self.started = true;
+            self.wait.reduce(CodeEvent::Started {
+                code: String::new(),
+                now,
+                expires_at: expires,
+            });
+        }
+        let Some(CodeEffect::Poll { ticket }) = self.wait.reduce(CodeEvent::PollNow { now }) else {
+            return PollNext::Again;
+        };
+        let mut token = None;
+        let answer = match result {
+            PollResult::Token(t) => {
+                token = Some(t);
+                PollAnswer::Approved
             }
-            PollResult::Failed { expired: true } => PollNext::End(PlexSignInProblem::Expired),
-            PollResult::Failed { expired: false } => {
-                self.failures += 1;
-                if self.failures >= POLL_FAILURES_ALLOWED {
-                    PollNext::End(PlexSignInProblem::Other(readable()))
-                } else {
-                    PollNext::Again
-                }
-            }
+            PollResult::Waiting => PollAnswer::Pending,
+            PollResult::Failed { expired: true } => PollAnswer::Gone,
+            PollResult::Failed { expired: false } => PollAnswer::Net,
+        };
+        self.wait.reduce(CodeEvent::Answer {
+            ticket,
+            now,
+            answer,
+        });
+        match (self.wait.state(), token) {
+            (WaitState::Approved, Some(t)) => PollNext::SignedIn(t),
+            (WaitState::Expired, _) => PollNext::End(PlexSignInProblem::Expired),
+            (WaitState::GaveUp, _) => PollNext::End(PlexSignInProblem::Other(readable())),
+            _ => PollNext::Again,
         }
     }
 }
@@ -617,9 +676,7 @@ pub fn emby_problem_text(tr: &Translator, problem: &EmbyProblem) -> Option<Strin
             Some(tr.t("Unter der Adresse antwortet etwas, aber kein Emby."))
         }
         EmbyProblem::BadAddress => Some(tr.t("Die Adresse konnte nicht gelesen werden.")),
-        EmbyProblem::LoginPage => Some(tr.t(
-            "Vor dem Server sitzt eine Anmeldeseite, etwa Cloudflare Access oder Authelia. Trag die Header, die sie verlangt, unter „Erweitert“ ein.",
-        )),
+        EmbyProblem::LoginPage => Some(swiftly_l10n::error_text::login_page_text(tr)),
     }
 }
 

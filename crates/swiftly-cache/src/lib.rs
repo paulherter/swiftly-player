@@ -23,7 +23,15 @@
 //!   atomically, and stays when offline.
 #![deny(missing_docs)]
 
+mod epg_cache;
+#[cfg(test)]
+mod epg_perf;
+#[cfg(test)]
+mod epg_tests;
 mod events;
+mod livetv_tables;
+#[cfg(test)]
+mod livetv_tests;
 mod mem;
 
 use std::collections::HashMap;
@@ -34,11 +42,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use epg_cache::{DEFAULT_BUDGET, EpgCache, EpgTicket, PutOutcome, SlotState, TTL_SECS};
 pub use events::{Invalidation, parse_ws};
+use livetv_tables::{LIVETV_SCHEMA, drop_livetv, drop_livetv_scope, migrate_v1_v2};
 use mem::Mem;
 
 /// The schema this build writes.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// `server|user`, e.g. `https://jf.example|7f3a…`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -279,11 +289,20 @@ CREATE TABLE IF NOT EXISTS blob(
   PRIMARY KEY(scope, name)) WITHOUT ROWID;
 ";
 
-/// Steps from version `i + 1` to `i + 2`. Empty while the schema is at version 1.
+/// Steps from version `i + 1` to `i + 2`: 1 to 2 adds the Live TV guide tables.
 type Migration = fn(&Connection) -> rusqlite::Result<()>;
-const MIGRATIONS: &[Migration] = &[];
+const MIGRATIONS: &[Migration] = &[migrate_v1_v2];
 
 fn open_connection(path: Option<&Path>) -> rusqlite::Result<Connection> {
+    open_connection_as(path, SCHEMA_VERSION, MIGRATIONS)
+}
+
+/// [`open_connection`] for a given schema version and migration list (an older build in tests).
+fn open_connection_as(
+    path: Option<&Path>,
+    schema_version: i64,
+    migrations: &[Migration],
+) -> rusqlite::Result<Connection> {
     let conn = match path {
         Some(p) => Connection::open(p)?,
         None => Connection::open_in_memory()?,
@@ -305,10 +324,10 @@ fn open_connection(path: Option<&Path>) -> rusqlite::Result<Connection> {
     }
     match version {
         0 => {}
-        v if v == SCHEMA_VERSION => {}
-        v if v > 0 && v < SCHEMA_VERSION => {
-            let steps = MIGRATIONS.get((v - 1) as usize..).unwrap_or(&[]);
-            let mut ok = steps.len() as i64 == SCHEMA_VERSION - v;
+        v if v == schema_version => {}
+        v if v > 0 && v < schema_version => {
+            let steps = migrations.get((v - 1) as usize..).unwrap_or(&[]);
+            let mut ok = steps.len() as i64 == schema_version - v;
             if ok {
                 for step in steps {
                     if step(&conn).is_err() {
@@ -324,14 +343,18 @@ fn open_connection(path: Option<&Path>) -> rusqlite::Result<Connection> {
         _ => wipe(&conn)?,
     }
     conn.execute_batch(SCHEMA)?;
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    if schema_version >= 2 {
+        conn.execute_batch(LIVETV_SCHEMA)?;
+    }
+    conn.pragma_update(None, "user_version", schema_version)?;
     Ok(conn)
 }
 
 fn wipe(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DROP TABLE IF EXISTS entity; DROP TABLE IF EXISTS list; DROP TABLE IF EXISTS blob;",
-    )
+    )?;
+    drop_livetv(conn)
 }
 
 fn remove_files(path: &Path) {
@@ -808,6 +831,7 @@ impl EntityCache {
             tx.execute("DELETE FROM entity WHERE scope=?1", params![scope.0])?;
             tx.execute("DELETE FROM list WHERE scope=?1", params![scope.0])?;
             tx.execute("DELETE FROM blob WHERE scope=?1", params![scope.0])?;
+            drop_livetv_scope(&tx, &scope.0)?;
             tx.commit()?;
             let total = Self::total_bytes(c)?;
             self.inner.bytes.store(total, Ordering::Relaxed);

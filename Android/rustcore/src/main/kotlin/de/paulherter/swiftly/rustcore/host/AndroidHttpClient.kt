@@ -17,6 +17,8 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.cert.CertPathValidatorException
 import java.security.cert.CertificateExpiredException
 import java.security.cert.CertificateNotYetValidException
@@ -44,9 +46,10 @@ class AndroidHttpClient(
         suspendCancellableCoroutine { cont ->
             val live = arrayOfNulls<HttpURLConnection>(1)
             val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-            cont.invokeOnCancellation { cancelled.set(true); live[0]?.disconnect() }
+            val patchCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+            cont.invokeOnCancellation { cancelled.set(true); live[0]?.disconnect(); patchCall.get()?.cancel() }
             try {
-                cont.resumeWith(Result.success(exchange(request, live) { cancelled.get() }))
+                cont.resumeWith(Result.success(exchange(request, live, { patchCall.set(it) }) { cancelled.get() }))
             } catch (e: HttpFailure) {
                 cont.resumeWith(Result.failure(e))
             } catch (e: CancellationException) {
@@ -55,12 +58,26 @@ class AndroidHttpClient(
         }
     }
 
-    internal fun exchange(request: NetRequest, live: Array<HttpURLConnection?>, cancelled: () -> Boolean): NetResponse {
+    internal fun exchange(
+        request: NetRequest,
+        live: Array<HttpURLConnection?>,
+        onPatchCall: (okhttp3.Call) -> Unit = {},
+        cancelled: () -> Boolean,
+    ): NetResponse {
         var target = request.url
         var method = request.method
         var body = request.body
         var headers = request.headers.toMutableList()
         prepare?.invoke(target, headers)
+        // HttpURLConnection refuses PATCH (ProtocolException on Android and the JVM): PATCH goes out through OkHttp, one hop, a 3xx is the answer.
+        if (method == NetMethod.PATCH) {
+            return try {
+                patch(request, target, headers, onPatchCall)
+            } catch (e: Exception) {
+                android.util.Log.w("Swiftly", "[Http] PATCH $target failed: $e")
+                throw failure(e, cancelled())
+            }
+        }
         try {
             for (hop in 0..MAX_REDIRECTS) {
                 val c = openConnection(URL(target))
@@ -113,6 +130,26 @@ class AndroidHttpClient(
         }
     }
 
+    private fun patch(request: NetRequest, target: String, headers: List<NetHeader>, onCall: (okhttp3.Call) -> Unit): NetResponse {
+        val timeout = (request.timeoutMs?.toLong() ?: DEFAULT_TIMEOUT_MS.toLong())
+        val http = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false).followSslRedirects(false)
+            .connectTimeout(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .writeTimeout(timeout, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val contentType = headers.firstOrNull { it.name.equals("Content-Type", true) }?.value?.toMediaTypeOrNull()
+        val rb = okhttp3.Request.Builder().url(target)
+            .method("PATCH", (request.body ?: ByteArray(0)).toRequestBody(contentType))
+        for (h in headers) rb.addHeader(h.name, h.value)
+        val call = http.newCall(rb.build())
+        onCall(call)
+        call.execute().use { resp ->
+            val out = resp.headers.map { NetHeader(it.first, it.second) }
+            return NetResponse(resp.code.toUShort(), out, resp.body?.bytes() ?: ByteArray(0), target)
+        }
+    }
+
     private fun respond(c: HttpURLConnection, status: Int, target: String): NetResponse {
         val out = c.headerFields.flatMap { (name, values) ->
             if (name == null) emptyList() else values.map { NetHeader(name, it) }
@@ -132,6 +169,7 @@ class AndroidHttpClient(
             NetMethod.POST -> "POST"
             NetMethod.PUT -> "PUT"
             NetMethod.DELETE -> "DELETE"
+            NetMethod.PATCH -> "PATCH"
         }
 
         fun sameOrigin(a: URL, b: URL): Boolean {

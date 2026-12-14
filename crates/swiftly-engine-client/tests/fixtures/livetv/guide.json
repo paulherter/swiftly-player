@@ -1,0 +1,152 @@
+{
+  "fromMs": 1796233774000,
+  "toMs": 1796244574000,
+  "rows": [
+    {
+      "channel": {
+        "id": "01a237dfc65a778ba9c9323ac884c328",
+        "number": "1",
+        "name": "Das Erste",
+        "logoUrl": "/swiftly/v1/images/01a237dfc65a778ba9c9323ac884c328/primary?tag=12439156d8cf4ded",
+        "logoTag": "12439156d8cf4ded",
+        "groups": [
+          "Öffentlich-rechtlich"
+        ],
+        "favorite": false
+      },
+      "programs": [
+        {
+          "id": "851a31b2516d5a0d9bef2e9b9c4f3166",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Wer weiß denn sowas?",
+          "startMs": 1796230800000,
+          "endMs": 1796233800000,
+          "categories": [
+            "Quiz"
+          ],
+          "kind": "other"
+        },
+        {
+          "id": "d5a765264726559db78d90232baab45a",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Hubert ohne Staller",
+          "subtitle": "Eine fast perfekte Masche",
+          "startMs": 1796233800000,
+          "endMs": 1796237100000,
+          "categories": [
+            "Krimiserie"
+          ],
+          "kind": "series"
+        },
+        {
+          "id": "b06208af39a85c0492174e1d4b111b42",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Wissen vor acht – Erde",
+          "startMs": 1796237100000,
+          "endMs": 1796237400000,
+          "categories": [
+            "Wissensmagazin"
+          ],
+          "kind": "other"
+        },
+        {
+          "id": "f2ac48a427a25de2b2be91bad2f873fc",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Wetter vor acht",
+          "startMs": 1796237400000,
+          "endMs": 1796237700000,
+          "categories": [
+            "Wetterbericht"
+          ],
+          "kind": "other"
+        },
+        {
+          "id": "eceb2d486afd535987be1de183540777",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Wirtschaft vor acht",
+          "startMs": 1796237700000,
+          "endMs": 1796238000000,
+          "categories": [
+            "Wirtschaftsmagazin"
+          ],
+          "kind": "other"
+        },
+        {
+          "id": "1974c4111d4e542f96feb79b8d2ba6cc",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Tagesschau",
+          "startMs": 1796238000000,
+          "endMs": 1796238900000,
+          "categories": [
+            "Nachrichten"
+          ],
+          "kind": "news"
+        },
+        {
+          "id": "be37bba3416d55e0a7337228cc4d27df",
+          "channelId": "01a237dfc65a778ba9c9323ac884c328",
+          "title": "Fußball: DFB-Pokal",
+          "subtitle": "Achtelfinale: Eintracht Frankfurt – Borussia Dortmund",
+          "startMs": 1796238900000,
+          "endMs": 1796250600000,
+          "categories": [
+            "DFB-Pokal"
+          ],
+          "kind": "series"
+        }
+      ]
+    },
+    {
+      "channel": {
+        "id": "01a237dfc65a778ba9c9323be8323ce0",
+        "number": "2",
+        "name": "ZDF",
+        "logoUrl": "/swiftly/v1/images/01a237dfc65a778ba9c9323be8323ce0/primary?tag=cf2d39ae5e41aaa7",
+        "logoTag": "cf2d39ae5e41aaa7",
+        "groups": [
+          "Öffentlich-rechtlich"
+        ],
+        "favorite": false
+      },
+      "programs": [
+        {
+          "id": "e7183bf9a2905928898252d608cb8dcf",
+          "channelId": "01a237dfc65a778ba9c9323be8323ce0",
+          "title": "Fußball: DFB-Pokal",
+          "subtitle": "Achtelfinale: Bayer 04 Leverkusen – RB Leipzig",
+          "startMs": 1796229600000,
+          "endMs": 1796238900000,
+          "categories": [
+            "DFB-Pokal"
+          ],
+          "kind": "series"
+        },
+        {
+          "id": "894dc0a979d65c2db68e4305ace39029",
+          "channelId": "01a237dfc65a778ba9c9323be8323ce0",
+          "title": "Der Kommissar und der See: In besseren Kreisen",
+          "startMs": 1796238900000,
+          "endMs": 1796244300000,
+          "categories": [
+            "Kriminalfilm"
+          ],
+          "kind": "movie"
+        },
+        {
+          "id": "931fd6015f50523988a30eeb29bb6e3f",
+          "channelId": "01a237dfc65a778ba9c9323be8323ce0",
+          "title": "heute journal",
+          "subtitle": "Wetter",
+          "startMs": 1796244300000,
+          "endMs": 1796246100000,
+          "categories": [
+            "Nachrichten"
+          ],
+          "kind": "news"
+        }
+      ]
+    }
+  ],
+  "nextCursor": "o2",
+  "total": 19
+}

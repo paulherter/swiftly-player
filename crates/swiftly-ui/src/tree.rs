@@ -945,6 +945,15 @@ fn paint_one(p: &Paint, r: Rect, screen: swiftly_render::Rect, xf: Xf, pc: &mut 
             from,
             to,
         } => pc.list.arc(screen, *color, width * xf.s, *from, *to),
+        Paint::TrimStroke {
+            color,
+            width,
+            radius,
+            from,
+            to,
+        } => pc
+            .list
+            .trimmed_stroke(screen, *color, width * xf.s, radius * xf.s, *from, *to),
         Paint::Shadow { style, radius } => {
             let mut s = *style;
             s.dx *= xf.s;

@@ -82,12 +82,18 @@ public struct LookAccent: Sendable, Hashable, Identifiable {
     /// Like the pumpkin, these belong to their look and are not in the dots under "Accent".
     public static let aurora = LookAccent(id: "aurora", main: LookColor(0x5AD3E8), light: LookColor(0x8AE3F1),
                                           quiet: LookColor(0x0F2E35), on: LookColor(0x04141A))
-    public static let ice = LookAccent(id: "ice", main: LookColor(0xA9DCFF), light: LookColor(0xCBEBFF),
-                                       quiet: LookColor(0x1A2B3A), on: LookColor(0x06121C))
+    public static let ice = LookAccent(id: "ice", main: LookColor(0xAAB6FF), light: LookColor(0xC8D0FF),
+                                       quiet: LookColor(0x1E2340), on: LookColor(0x080B1C))
     /// Ember is itself orange, so its warning turns amber like Halloween's.
-    public static let ember = LookAccent(id: "ember", main: LookColor(0xFF4D4F), light: LookColor(0xFF8082),
-                                         quiet: LookColor(0x3F1416), on: LookColor(0x1A0404),
+    public static let ember = LookAccent(id: "ember", main: LookColor(0xFF5A66), light: LookColor(0xFF8A92),
+                                         quiet: LookColor(0x3F1418), on: LookColor(0x1A0406),
                                          warning: LookColor(0xF2C14E))
+    /// Silber's light grey (looks list round 3).
+    public static let silver = LookAccent(id: "silver", main: LookColor(0xE6E8EE), light: LookColor(0xFFFFFF),
+                                          quiet: LookColor(0x2A2C31), on: LookColor(0x0B0B0D))
+    /// Winter's ice blue (the looks list's value table).
+    public static let frost = LookAccent(id: "frost", main: LookColor(0xA9DCFF), light: LookColor(0xCBEBFF),
+                                         quiet: LookColor(0x1A2B3A), on: LookColor(0x06121C))
     /// Sunset's pink, so it no longer shares the coral of the picker with Halloween and Ember.
     public static let rose = LookAccent(id: "rose", main: LookColor(0xFF7DB0), light: LookColor(0xFFA5C9),
                                         quiet: LookColor(0x40192E), on: LookColor(0x1A0612))
@@ -96,21 +102,31 @@ public struct LookAccent: Sendable, Hashable, Identifiable {
     public static let all: [LookAccent] = [.violet, .teal, .coral, .gold, .emerald]
 
     public static func with(id: String) -> LookAccent? {
-        (all + [.pumpkin, .aurora, .ice, .ember, .rose]).first { $0.id == id }
+        (all + [.pumpkin, .frost, .aurora, .ice, .ember, .silver, .rose]).first { $0.id == id }
     }
 }
 
-/// **How strong the glow at the top of the home page is.** The raw values are stored.
+/// **How strong the glow at the top of a page is.** The raw values are stored (the core's `LookGlow`, same words).
+///
+/// As the home glow setting it is **Aus · Dynamisch · Farbe**: `none` no glow, `off` the colour of the page's picture (it always drew that), `soft` the look's colour.
+/// `bright` stays for the pages that draw a stronger glow on purpose (sign-in) and for old stored choices (drawn as `soft`).
 public enum LookGlow: String, Sendable, Codable, CaseIterable {
+    case none = "none"
     case off = "off"
     case soft = "soft"
     case bright = "bright"
+
+    /// The three choices of the home glow setting, in order.
+    public static let choices: [LookGlow] = [.none, .off, .soft]
+
+    /// The look's own colour: only supporters wear it (the core's `may_wear`).
+    public var isColour: Bool { self == .soft || self == .bright }
 
     /// Opacity of the one tone at its center. Soft is the 20 percent of the design;
     /// it fades to nothing at about a quarter of the screen height.
     public var opacity: Double {
         switch self {
-        case .off: 0
+        case .none, .off: 0
         case .soft: 0.20
         case .bright: 0.32
         }
@@ -162,63 +178,79 @@ public struct Look: Sendable, Hashable, Identifiable {
     /// who never picks a look sees no difference at all.
     public static let original = Look(
         id: "original", nameKey: "Original", accent: .teal,
-        glowColor: LookColor(0x50D5DA), defaultGlow: .off, background: LookColor(0x101010),
+        glowColor: LookColor(0x50D5DA), defaultGlow: .off, background: LookColor(0x0A0A0B),
         logoGradient: [LookColor(0x50D5DA)], iconName: nil)
 
     /// Violet on the same dark ground, the mark from blue to violet like the icon.
     public static let neonNight = Look(
-        id: "neonNight", nameKey: "Neon-Nacht", accent: .violet,
-        glowColor: LookColor(0x8B5CF6), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0x5B7CFF), LookColor(0xC24BFF)], iconName: "AppIcon-NeonNight")
+        id: "neonNight", nameKey: "Neon", accent: .violet,
+        glowColor: LookColor(0x7B5CFF), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0x5AA8FF), LookColor(0x8B5CFF), LookColor(0xE14BFF)], iconName: "AppIcon-NeonNight")
 
     /// **Halloween, a gift for everyone** (24 Oct to 2 Nov). Pumpkin orange for the accent,
     /// the glow and the play mark; its own icon, a dark glass tile with a web in the corner.
     public static let halloween = Look(
         id: "halloween", nameKey: "Halloween", accent: .pumpkin,
-        glowColor: LookColor(0xFF8A2B), defaultGlow: .soft, background: LookColor(0x101010),
+        glowColor: LookColor(0xFF8A2B), defaultGlow: .off, background: LookColor(0x0A0A0B),
         logoGradient: [LookColor(0xFF8A2B)], iconName: "AppIcon-Halloween",
         isGift: true, availability: .halloween)
+
+    /// **Winter, a gift for everyone** (20 Dec to 15 Jan): ice blue, a cool glow, the mark
+    /// from white to ice blue, and snowfall on the home page that settles on the cards (the
+    /// snow is Andrey Lysikov's idea, community pull request #97).
+    public static let winter = Look(
+        id: "winter", nameKey: "Winter", accent: .frost,
+        glowColor: LookColor(0x8FCBFF), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0xFFFFFF), LookColor(0xBFE6FF), LookColor(0x5FA8FF)], iconName: "AppIcon-Winter",
+        isGift: true, availability: .winter)
 
     /// **Supporter looks**, each a dark ground with its own color: the accent, a soft glow,
     /// the play mark in the icon's gradient and a glass icon of its own (`AppIcon-Look…`).
     public static let sunset = Look(
-        id: "sunset", nameKey: "Sunset", accent: .rose,
-        glowColor: LookColor(0xFF5A9E), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0xFFCB57), LookColor(0xFF6E7F), LookColor(0xB83FD0)],
+        id: "sunset", nameKey: "Abendrot", accent: .coral,
+        glowColor: LookColor(0xFF7A59), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0xFFD66B), LookColor(0xFF8F5A), LookColor(0xF0507A)],
         iconName: "AppIcon-LookSunset")
 
     public static let aurora = Look(
-        id: "aurora", nameKey: "Aurora", accent: .aurora,
-        glowColor: LookColor(0x3F7BFF), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0x46DCD8), LookColor(0x3F7BFF), LookColor(0x9B5CFF)],
+        id: "aurora", nameKey: "Polarlicht", accent: .aurora,
+        glowColor: LookColor(0x2FC8B5), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0x6BF5C9), LookColor(0x38B6FF), LookColor(0x7D5CFF)],
         iconName: "AppIcon-LookAurora")
 
     public static let ice = Look(
-        id: "ice", nameKey: "Eis", accent: .ice,
-        glowColor: LookColor(0x6FB6FF), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0xF2FAFF), LookColor(0x6FB6FF)],
+        id: "ice", nameKey: "Mondlicht", accent: .ice,
+        glowColor: LookColor(0x7C8CFF), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0xF4F7FF), LookColor(0xA9B8FF), LookColor(0x6676F0)],
         iconName: "AppIcon-LookIce")
 
     public static let ember = Look(
-        id: "ember", nameKey: "Glut", accent: .ember,
-        glowColor: LookColor(0xF02F45), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0xFFB13B), LookColor(0xB3122B)],
+        id: "ember", nameKey: "Kino", accent: .ember,
+        glowColor: LookColor(0xFF3B4E), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0xFF8A5C), LookColor(0xFF3B5C), LookColor(0xB0124A)],
         iconName: "AppIcon-LookEmber")
 
     public static let gold = Look(
         id: "gold", nameKey: "Gold", accent: .gold,
-        glowColor: LookColor(0xE0B050), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0xFFF0C2), LookColor(0xF1CB76), LookColor(0xD19B3C), LookColor(0x9C6B1E)],
+        glowColor: LookColor(0xE8B455), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0xFFF3CF), LookColor(0xF3C96F), LookColor(0xC48A2E)],
         iconName: "AppIcon-LookGold")
 
     public static let emerald = Look(
         id: "emerald", nameKey: "Smaragd", accent: .emerald,
-        glowColor: LookColor(0x19C58F), defaultGlow: .soft, background: LookColor(0x101010),
-        logoGradient: [LookColor(0x5BE6C9), LookColor(0x0E9E6E)],
+        glowColor: LookColor(0x1FC98A), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0x8BF7D0), LookColor(0x2BD49A), LookColor(0x0E8F66)],
         iconName: "AppIcon-LookEmerald")
 
+    /// Silber, new in looks list round 3.
+    public static let silver = Look(
+        id: "silver", nameKey: "Silber", accent: .silver,
+        glowColor: LookColor(0xC9CDD6), defaultGlow: .off, background: LookColor(0x0A0A0B),
+        logoGradient: [LookColor(0xFFFFFF), LookColor(0xC9CDD6), LookColor(0x8A909C)],
+        iconName: "AppIcon-LookSilver")
+
     /// In the order of the looks sheet.
-    public static let all: [Look] = [.original, .halloween, .neonNight, .sunset, .aurora, .ice, .ember, .gold, .emerald]
+    public static let all: [Look] = [.original, .winter, .halloween, .neonNight, .sunset, .aurora, .ice, .ember, .gold, .emerald, .silver]
 
     /// **The looks everyone may use**, in the order of the looks sheet: the original and the
     /// gifts. The supporter looks are not in this list.
@@ -264,7 +296,9 @@ public struct LookSelection: Sendable, Hashable, Codable {
     public var palette: LookPalette {
         let look = look
         let accent = accentID.flatMap(LookAccent.with(id:)) ?? look.accent
-        let glow = glow ?? look.defaultGlow
+        // One strength for the look's colour: an old "Kräftig" is drawn as the colour too.
+        let chosen = glow ?? look.defaultGlow
+        let glow: LookGlow = chosen == .bright ? .soft : chosen
         return LookPalette(look: look, accent: accent, glow: glow,
                            iconName: usesLookIcon == false ? nil : look.iconName)
     }

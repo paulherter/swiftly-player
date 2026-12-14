@@ -1,5 +1,6 @@
 //! Single-threaded UI executor, worker pool, modal asks, channels and the UI root handle (std only).
 //! Copied from Sequence Studio's `sq-runtime` (same author), see `LICENSES/PROVENANCE`.
+pub mod bell;
 pub mod channel;
 pub mod clock;
 pub mod executor;

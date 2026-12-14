@@ -12,6 +12,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import de.paulherter.swiftly.rustcore.*
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -68,6 +69,16 @@ class PlexSignInModel(private val app: SwiftlyApplication, private val scope: Co
     var pinWrong by mutableStateOf(false)
     var pinChecking by mutableStateOf(false)
         private set
+    /** TV: the core's sign-in flow parked on its PIN step; it owns the digits, the wrong/checking state and the line under the dots. */
+    private var pinFlow: LoginFlowModel? = null
+    /** The line under the PIN dots, ready to show (core text); empty while the PIN page is not open or on the phone. */
+    var pinHint by mutableStateOf("")
+        private set
+    /** Counts the wrong PINs (the core's number); the page shakes the boxes when it grows and then calls [pinSettled]. */
+    var pinShake by mutableStateOf(0)
+        private set
+    /** The PIN check of the profile: the core's answer as JSON, `null` when the call itself failed. Replaced by the unit test. */
+    internal var pinCheck: suspend (String, String) -> String? = { id, digits -> ask { app.rk.plexPickProfile(id, digits).await() } }
     /** The server being connected to right now. */
     var connecting by mutableStateOf<String?>(null)
         private set
@@ -159,9 +170,55 @@ class PlexSignInModel(private val app: SwiftlyApplication, private val scope: Co
     }
 
     fun pickProfile(p: PlexProfile) {
-        if (p.protected) { pinWrong = false; step = PlexStep.Pin(p); return }
+        if (p.protected) { pinWrong = false; openPinFlow(p); step = PlexStep.Pin(p); return }
         step = PlexStep.LoadingServers
         scope.launch { ask { app.rk.plexPickProfile(p.id, "").await() }?.let { apply(it) } }
+    }
+
+    /** TV: parks a core flow on the PIN step of [p] (the profiles it saw), told that this device types with a remote. */
+    private fun openPinFlow(p: PlexProfile) {
+        pinFlow = null; pinHint = ""
+        if (!tv) return
+        val profiles = lastProfiles ?: return
+        val f = LoginFlowModel(LoginFlowEntry.AddServer, java.util.Locale.getDefault().language)
+        f.setPinInput(LoginPinInput.ANDROID_TV_REMOTE)
+        f.send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.PLEX))
+        f.send(LoginFlowIntent.PlexAnswered(LoginPlexAnswer.Profiles(account, profiles.map { LoginPlexProfile(it.id, it.name, it.image, it.protected) })))
+        pinFlow = f
+        pinSend(LoginFlowIntent.PlexPickProfile(p.id), p)
+    }
+
+    /** Sends one intent to the PIN flow, takes its state into the page and runs the one effect it can ask for: the PIN check. */
+    private fun pinSend(intent: LoginFlowIntent, p: PlexProfile) {
+        val f = pinFlow ?: return
+        val st = f.send(intent)
+        val pin = st.pin
+        pinWrong = pin?.wrong == true; pinChecking = pin?.checking == true; pinHint = pin?.hint.orEmpty()
+        pinShake = pin?.shake?.toInt() ?: 0
+        for (e in f.takeEffects()) if (e is LoginFlowEffect.CheckPlexPinDigits) {
+            val digits = e.digits
+            scope.launch {
+                val answer = pinCheck(p.id, digits)
+                // A wrong PIN stays on the page (red line, full boxes) until the shake has played: the page calls pinSettled().
+                if (answer == null || JSONObject(answer).getString("step") == "pinWrong") {
+                    pinSend(LoginFlowIntent.PlexPinAnswered(LoginPinAnswer.Wrong), p)
+                } else {
+                    pinSend(LoginFlowIntent.PlexPinAnswered(LoginPinAnswer.Ok), p)
+                    apply(answer)
+                }
+            }
+        }
+    }
+
+    /** TV: the shake after a wrong PIN is over; the core empties the boxes. */
+    fun pinSettled(p: PlexProfile) { if (pinWrong) pinSend(LoginFlowIntent.PlexPinSettled, p) }
+
+    /** TV: the digits the field holds now; the core counts them and asks for the check at the fourth. */
+    fun pinTyped(p: PlexProfile, digits: String) {
+        val f = pinFlow ?: return submitPin(p, digits)
+        val have = f.state().pin?.filled?.toInt() ?: 0
+        if (digits.length > have) digits.drop(have).forEach { pinSend(LoginFlowIntent.PlexPinDigit(it.toString()), p) }
+        else repeat(have - digits.length) { pinSend(LoginFlowIntent.PlexPinDelete, p) }
     }
 
     fun submitPin(p: PlexProfile, pin: String) {

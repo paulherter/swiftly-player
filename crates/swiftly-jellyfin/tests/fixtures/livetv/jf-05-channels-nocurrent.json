@@ -1,0 +1,90 @@
+{
+ "Items": [
+  {
+   "Name": "Swiftly One",
+   "ServerId": "serverid",
+   "Id": "3a33085b4974d822ae39eadb3da70de3",
+   "ChannelId": null,
+   "Number": "101",
+   "ChannelNumber": "101",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "ImageBlurHashes": {},
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV"
+  },
+  {
+   "Name": "Swiftly Sports",
+   "ServerId": "serverid",
+   "Id": "1ba166c90a6aac7e7b4109406f5d6393",
+   "ChannelId": null,
+   "Number": "102",
+   "ChannelNumber": "102",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "ImageBlurHashes": {},
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV"
+  },
+  {
+   "Name": "Swiftly News",
+   "ServerId": "serverid",
+   "Id": "24b7f8d79914aad3e90d98c12f1efde9",
+   "ChannelId": null,
+   "Number": "103",
+   "ChannelNumber": "103",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "ImageBlurHashes": {},
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV"
+  },
+  {
+   "Name": "Swiftly NoGuide",
+   "ServerId": "serverid",
+   "Id": "6868cbe8db5ae840f74077628a98d20d",
+   "ChannelId": null,
+   "Number": "104",
+   "ChannelNumber": "104",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "ImageBlurHashes": {},
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV"
+  },
+  {
+   "Name": "Swiftly TS",
+   "ServerId": "serverid",
+   "Id": "8cbb33d764faf3e89b72c6ff850dfc6c",
+   "ChannelId": null,
+   "Number": "105",
+   "ChannelNumber": "105",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "ImageBlurHashes": {},
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV"
+  },
+  {
+   "Name": "Swiftly Limited",
+   "ServerId": "serverid",
+   "Id": "a7de84166ea14a9818c427a19751aaff",
+   "ChannelId": null,
+   "Number": "106",
+   "ChannelNumber": "106",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "ImageBlurHashes": {},
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV"
+  }
+ ],
+ "TotalRecordCount": 6,
+ "StartIndex": 0
+}

@@ -1,11 +1,13 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **"Problem melden"** in the app's own sheet shell: the kind (Bild, Ton, Untertitel, Sonstiges), a few words,
 /// and the place it is about (season, episode and the player's position). The sheet only draws what the core's
 /// report flow answers (`flow.info`): every word, the phase and whether "Melden" is live come from the core, and
 /// so does its refusal, shown in Seerr's own words.
+// lint-components: allow flow host: draws the package sheet from the core's report flow
 struct ReportIssueSheet: View {
     @Binding var opened: Bool
     let flow: SeerrReportFlow
@@ -17,7 +19,7 @@ struct ReportIssueSheet: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) { content }
+            .swiftlySheet(opened: $opened) { content }
             .onChange(of: opened) { _, open in
                 if open {
                     draft = flow.info?.message ?? ""
@@ -30,11 +32,11 @@ struct ReportIssueSheet: View {
     @ViewBuilder
     private var content: some View {
         if let info = flow.info {
-            SheetCategory(text: Text(verbatim: info.heading))
+            SwiftlySheetTitle(text: Text(verbatim: info.heading))
             if !info.title.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: info.title)
-                        .font(.app(size: 15, weight: .semibold))
+                        .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                         .foregroundStyle(Theme.font)
                         .lineLimit(1)
                     if let line = info.line {
@@ -43,7 +45,7 @@ struct ReportIssueSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.bottom, 10)
+                .padding(.bottom, SwiftlyTokens.Spacing.sm)
             }
             if info.phase == .sent {
                 sent(info)
@@ -55,23 +57,23 @@ struct ReportIssueSheet: View {
 
     private func sent(_ info: SwiftlyCore.ReportIssueInfo) -> some View {
         Group {
-            HStack(spacing: 10) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Image(icon: "checkmark.circle", size: 18)
-                    .font(.app(size: 18))
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelAccount.size))
                     .foregroundStyle(Theme.accent)
                     .accessibilityHidden(true)
                 Text(verbatim: info.sentText)
-                    .font(.app(size: 15))
+                    .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
                     .foregroundStyle(Theme.font)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Theme.edgeSpacing)
             .frame(minHeight: Theme.rowHeight)
             .accessibilityIdentifier("report-sent")
-            SheetLine()
+            SwiftlySheetLine()
             Button { opened = false } label: {
                 Text(verbatim: info.doneText)
-                    .font(.app(size: 15, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)
             }
@@ -85,11 +87,11 @@ struct ReportIssueSheet: View {
                 let row = pair.element
                 Button { flow.setKind(row.kind) } label: {
                     HStack {
-                        Text(verbatim: row.text).font(.app(size: 15)).foregroundStyle(Theme.font)
+                        Text(verbatim: row.text).font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size)).foregroundStyle(Theme.font)
                         Spacer(minLength: 8)
                         if row.selected {
                             Image(icon: "checkmark", size: 14)
-                                .font(.app(size: 14, weight: .semibold))
+                                .font(.app(size: SwiftlyTokens.TypeScale.labelChip.size, weight: .semibold))
                                 .foregroundStyle(Theme.accent)
                                 .accessibilityHidden(true)
                         }
@@ -103,16 +105,16 @@ struct ReportIssueSheet: View {
                 .accessibilityIdentifier("report-kind-\(pair.offset)")
             }
             TextField(info.placeholder, text: $draft)
-                .font(.app(size: 15))
+                .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
                 .focused($typing)
                 .submitLabel(.done)
                 .onSubmit { typing = false }
                 .onChange(of: draft) { _, words in flow.setMessage(words) }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.horizontal, SwiftlyTokens.Spacing.md)
+                .padding(.vertical, SwiftlyTokens.Spacing.md)
                 .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.vertical, 10)
+                .padding(.vertical, SwiftlyTokens.Spacing.sm)
                 .accessibilityIdentifier("report-message")
             if case .failed(let text) = info.phase {
                 Text(verbatim: text)
@@ -121,24 +123,24 @@ struct ReportIssueSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Theme.edgeSpacing)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
                     .accessibilityIdentifier("report-error")
             }
-            SheetLine()
+            SwiftlySheetLine()
             Button {
                 typing = false
                 Task { await flow.send() }
             } label: {
                 Text(verbatim: info.sendLabel)
-                    .font(.app(size: 15, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                     .foregroundStyle(info.canSend ? Theme.accent : Theme.fontVeryQuiet)
                     .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)
             }
             .buttonStyle(Theme.PressRow())
             .disabled(!info.canSend)
             .accessibilityIdentifier("report-send")
-            SheetLine()
-            SheetCancel(text: info.cancelText) { opened = false }
+            SwiftlySheetLine()
+            SwiftlySheetCancel(text: info.cancelText) { opened = false }
         }
     }
 }

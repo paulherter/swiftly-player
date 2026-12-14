@@ -81,7 +81,8 @@ impl LookTryOn {
         if !(look == Look::ORIGINAL || (look.is_gift && self.owned.contains(look.id))) {
             return false;
         }
-        selection.accent_id.is_none()
+        // The look's own glow colour is a supporter's.
+        selection.accent_id.is_none() && !selection.palette().glow.is_colour()
     }
 
     /// Picked up at least one gift.

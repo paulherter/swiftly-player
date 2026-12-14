@@ -2,6 +2,7 @@ import CoreGraphics
 import ImageIO
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// The dominant color of an image.
 ///
@@ -54,7 +55,8 @@ final class ImageColor {
         // an explicit animation, half the page flashes the new color. The change comes
         // from the network and will hit at some point, often mid slide-in.
         InTravel.land { [self] in
-            withAnimation(.easeInOut(duration: 0.40)) {
+            withAnimation(.easeInOut(duration: SwiftlyTokens.Motion.glowFade.response)) {
+                // lint-components: allow computed from the artwork, not a design colour
                 audio = Color(hue: values.colorAudio, saturation: min(values.saturation, 0.45),
                             brightness: 0.146)
             }

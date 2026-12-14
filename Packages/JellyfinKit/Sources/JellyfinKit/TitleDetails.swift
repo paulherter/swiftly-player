@@ -130,8 +130,19 @@ public extension Item {
     /// min”. Worse, the second version was a plain string and never went through
     /// translation.
     var remainingTimeText: String? {
-        guard let total = runtimeSeconds, total > 0, let since = resumeFrom else { return nil }
-        return translated("Noch \(max(Int(capped: ((total - since) / 60).rounded(.up)), 1)) Min.")
+        guard let since = resumeFrom else { return nil }
+        return remainingTimeText(at: since)
+    }
+
+    /// The same words at a given position (seconds), e.g. the player's own (the server's resume point lags behind it).
+    func remainingTimeText(at since: Double) -> String? {
+        guard let total = runtimeSeconds, total > 0 else { return nil }
+        // The core's wording (`remaining_words`, 6b7731ced7): minutes below an hour, hours from sixty minutes.
+        let minutes = max(Int(capped: ((total - since) / 60).rounded(.up)), 1)
+        let (h, m) = (minutes / 60, minutes % 60)
+        if h == 0 { return translated("Noch \(m) Min.") }
+        if m == 0 { return translated("Noch \(h) Std.") }
+        return translated("Noch \(h) Std. \(m) Min.")
     }
 
     /// **The line under a continue-watching tile**: “S2 · F5 · noch 12 Min.” for an

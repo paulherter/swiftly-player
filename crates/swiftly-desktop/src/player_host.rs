@@ -24,6 +24,8 @@ pub struct PlayerCalls {
     pub quality: Option<Quality>,
     /// A prepared plan of the next episode carries the old quality.
     pub forget_prepared: bool,
+    /// The live channel was lost: the live session retunes.
+    pub live_lost: Option<swiftly_livetv::LiveLostCause>,
     /// Leave the screen.
     pub close: bool,
     /// Warm the plan of this next episode.
@@ -83,6 +85,7 @@ impl PlayerCalls {
                 }
                 PlayerEffect::QualityChosen(q) => c.quality = Some(q),
                 PlayerEffect::ForgetPrepared => c.forget_prepared = true,
+                PlayerEffect::LiveLost(cause) => c.live_lost = Some(cause),
                 PlayerEffect::Nudge(n) => c.nudge = Some(n),
                 PlayerEffect::PrepareNext(id) => c.prepare_next = Some(id),
                 PlayerEffect::StreamRebuilt {

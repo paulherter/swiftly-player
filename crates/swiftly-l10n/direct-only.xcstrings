@@ -1,489 +1,696 @@
 {
-  "sourceLanguage": "de",
-  "strings": {
-    "Auf der Website unterstützen": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auf der Website unterstützen"
+  "sourceLanguage" : "de",
+  "strings" : {
+    "Auf deinem Server gespeichert. Zuletzt abgeglichen: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf deinem Server gespeichert. Zuletzt abgeglichen: %@"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Support on the website"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored on your server. Last synced: %@"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Поддержать на сайте"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Хранится на твоём сервере. Последняя синхронизация: %@"
           }
         }
       }
     },
-    "Auf diesem Apple Account ist kein Plan aktiv.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auf diesem Apple Account ist kein Plan aktiv."
+    "Auf der Website unterstützen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf der Website unterstützen"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No plan is active on this Apple Account."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Support on the website"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "В этом Apple Account нет активного плана."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поддержать на сайте"
           }
         }
       }
     },
-    "Damit schaltest du Swiftly dort frei.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Damit schaltest du Swiftly dort frei."
+    "Auf diesem Apple Account ist kein Plan aktiv." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Apple Account ist kein Plan aktiv."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "It unlocks Swiftly there."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No plan is active on this Apple Account."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Он открывает Swiftly там."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этом Apple Account нет активного плана."
           }
         }
       }
     },
-    "Das hat nicht geklappt. Versuch es später noch mal.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das hat nicht geklappt. Versuch es später noch mal."
+    "Damit schaltest du Swiftly dort frei." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Damit schaltest du Swiftly dort frei."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "That did not work. Try again later."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It unlocks Swiftly there."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не получилось. Попробуй позже."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Он открывает Swiftly там."
           }
         }
       }
     },
-    "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel."
+    "Das hat nicht geklappt. Versuch es später noch mal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das hat nicht geklappt. Versuch es später noch mal."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your monthly plan has run out. Renew it and you get a key again."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That did not work. Try again later."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Месячная подписка закончилась. После продления ключ снова будет."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не получилось. Попробуй позже."
           }
         }
       }
     },
-    "Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail."
+    "Das ist ein Schlüssel aus dem Testmodus. Er zählt hier nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das ist ein Schlüssel aus dem Testmodus. Er zählt hier nicht."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You get the key after you support us on the website: on the thank-you page and by email."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This key comes from test mode. It does not count here."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ключ ты получишь после поддержки на сайте: на странице благодарности и по электронной почте."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это ключ из тестового режима. Здесь он не действует."
           }
         }
       }
     },
-    "Dieser Kauf wurde erstattet. Dafür gibt es keinen Schlüssel.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieser Kauf wurde erstattet. Dafür gibt es keinen Schlüssel."
+    "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Monatsabo ist abgelaufen. Mit der Verlängerung gibts wieder einen Schlüssel."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This purchase was refunded. There is no key for it."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your monthly plan has run out. Renew it and you get a key again."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Эта покупка возвращена. Ключа для неё нет."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Месячная подписка закончилась. После продления ключ снова будет."
           }
         }
       }
     },
-    "Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal."
+    "Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den Schlüssel bekommst du, nachdem du uns auf der Website unterstützt hast: auf der Danke-Seite und per E-Mail."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This key doesn’t fit. Check it for typos and try again."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You get the key after you support us on the website: on the thank-you page and by email."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Этот ключ не подходит. Проверь, нет ли опечаток, и попробуй ещё раз."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ ты получишь после поддержки на сайте: на странице благодарности и по электронной почте."
           }
         }
       }
     },
-    "Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel."
+    "Der Schlüssel ist unvollständig. Kopier ihn noch einmal ganz, er beginnt mit SS2-." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Schlüssel ist unvollständig. Kopier ihn noch einmal ganz, er beginnt mit SS2-."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Paste it in Swiftly for Windows, Linux or Android under Support Swiftly › I have a supporter key."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key is incomplete. Copy it again in full, it starts with SS2-."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Вставь его в Swiftly для Windows, Linux или Android: Поддержать Swiftly › У меня есть ключ поддержки."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ неполный. Скопируйте его ещё раз целиком, он начинается с SS2-."
           }
         }
       }
     },
-    "Gilt bis %@.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gilt bis %@."
+    "Dieser Kauf wurde erstattet. Dafür gibt es keinen Schlüssel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Kauf wurde erstattet. Dafür gibt es keinen Schlüssel."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Valid until %@."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This purchase was refunded. There is no key for it."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Действует до %@."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта покупка возвращена. Ключа для неё нет."
           }
         }
       }
     },
-    "Gilt für immer.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gilt für immer."
+    "Dieser Schlüssel gehört zu einer anderen App." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Schlüssel gehört zu einer anderen App."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Valid forever."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This key belongs to another app."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Действует навсегда."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот ключ относится к другому приложению."
           }
         }
       }
     },
-    "Ich habe einen Unterstützer-Schlüssel": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ich habe einen Unterstützer-Schlüssel"
+    "Dieser Schlüssel ist abgelaufen. Mit dem Monatsabo auf der Website bekommst du einen neuen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Schlüssel ist abgelaufen. Mit dem Monatsabo auf der Website bekommst du einen neuen."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "I have a supporter key"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This key has expired. The monthly plan on the website gets you a new one."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "У меня есть ключ спонсора"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Срок действия ключа истёк. С месячной подпиской на сайте вы получите новый."
           }
         }
       }
     },
-    "Im TestFlight-Test gibt es keinen Schlüssel.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Im TestFlight-Test gibt es keinen Schlüssel."
+    "Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Schlüssel passt nicht. Prüf ihn auf Tippfehler und versuch es noch einmal."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "There is no key in the TestFlight test."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This key doesn’t fit. Check it for typos and try again."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "В тесте TestFlight ключа нет."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот ключ не подходит. Проверь, нет ли опечаток, и попробуй ещё раз."
           }
         }
       }
     },
-    "Keine Verbindung. Versuch es gleich noch mal.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keine Verbindung. Versuch es gleich noch mal."
+    "Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einfügen: In Swiftly für Windows, Linux oder Android unter Swiftly unterstützen › Ich habe einen Unterstützer-Schlüssel."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No connection. Try again in a moment."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste it in Swiftly for Windows, Linux or Android under Support Swiftly › I have a supporter key."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Нет соединения. Попробуй ещё раз чуть позже."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вставь его в Swiftly для Windows, Linux или Android: Поддержать Swiftly › У меня есть ключ поддержки."
           }
         }
       }
     },
-    "Kopieren": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kopieren"
+    "Gilt bis %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gilt bis %@."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Valid until %@."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Копировать"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Действует до %@."
           }
         }
       }
     },
-    "Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons."
+    "Gilt für immer." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gilt für immer."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "With your supporter key you get a heart in “About” and extra app icons."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Valid forever."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "С ключом спонсора ты получишь сердечко в разделе «О приложении» и дополнительные значки приложения."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Действует навсегда."
           }
         }
       }
     },
-    "Schlüssel für Windows, Linux und Android": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Schlüssel für Windows, Linux und Android"
+    "Ich habe einen Unterstützer-Schlüssel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ich habe einen Unterstützer-Schlüssel"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Key for Windows, Linux and Android"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I have a supporter key"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ключ для Windows, Linux и Android"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "У меня есть ключ спонсора"
           }
         }
       }
     },
-    "Schlüssel verloren? Schreib uns an": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Schlüssel verloren? Schreib uns an"
+    "Im TestFlight-Test gibt es keinen Schlüssel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im TestFlight-Test gibt es keinen Schlüssel."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lost your key? Write to us at"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There is no key in the TestFlight test."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Потерял ключ? Напиши нам:"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В тесте TestFlight ключа нет."
           }
         }
       }
     },
-    "Schlüssel wird geholt …": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Schlüssel wird geholt …"
+    "Keine Verbindung. Versuch es gleich noch mal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Verbindung. Versuch es gleich noch mal."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Getting your key …"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No connection. Try again in a moment."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Получаем ключ …"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет соединения. Попробуй ещё раз чуть позже."
           }
         }
       }
     },
-    "Unterstützer-Schlüssel": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Unterstützer-Schlüssel"
+    "Kopieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopieren"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Supporter key"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ключ спонсора"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копировать"
           }
         }
       }
     },
-    "Zu viele Versuche. Probier es in ein paar Minuten noch mal.": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zu viele Versuche. Probier es in ein paar Minuten noch mal."
+    "Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Too many tries. Try again in a few minutes."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With your supporter key you get a heart in “About” and extra app icons."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Слишком много попыток. Попробуй через пару минут."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С ключом спонсора ты получишь сердечко в разделе «О приложении» и дополнительные значки приложения."
+          }
+        }
+      }
+    },
+    "Noch nicht abgeglichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch nicht abgeglichen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not synced yet."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ещё не синхронизировано."
+          }
+        }
+      }
+    },
+    "Schlüssel angenommen. Danke, du bist dabei." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schlüssel angenommen. Danke, du bist dabei."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key accepted. Thank you, you are in."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ принят. Спасибо, вы с нами."
+          }
+        }
+      }
+    },
+    "Schlüssel für Windows, Linux und Android" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schlüssel für Windows, Linux und Android"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Key for Windows, Linux and Android"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ для Windows, Linux и Android"
+          }
+        }
+      }
+    },
+    "Schlüssel verloren? Schreib uns an" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schlüssel verloren? Schreib uns an"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lost your key? Write to us at"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Потерял ключ? Напиши нам:"
+          }
+        }
+      }
+    },
+    "Schlüssel wird geholt …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schlüssel wird geholt …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Getting your key …"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Получаем ключ …"
+          }
+        }
+      }
+    },
+    "Unterstützer-Schlüssel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterstützer-Schlüssel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supporter key"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ключ спонсора"
+          }
+        }
+      }
+    },
+    "Zertifikat von %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zertifikat von %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certificate from %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сертификат от %@"
+          }
+        }
+      }
+    },
+    "Zu viele Versuche. Probier es in ein paar Minuten noch mal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu viele Versuche. Probier es in ein paar Minuten noch mal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too many tries. Try again in a few minutes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Слишком много попыток. Попробуй через пару минут."
+          }
+        }
+      }
+    },
+    "Öffnet swiftlyplayer.com/supporter im Browser." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffnet swiftlyplayer.com/supporter im Browser."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens swiftlyplayer.com/supporter in your browser."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открывает swiftlyplayer.com/supporter в браузере."
           }
         }
       }
     }
   },
-  "version": "1.0"
+  "version" : "1.0"
 }

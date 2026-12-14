@@ -83,8 +83,8 @@ impl Desk {
             && swiftly_library::SeerrSection::Requests.on_start(swiftly_library::HomeForm::Desktop)
     }
 
-    /// The "ist da" switch as the Start page honours it: the core keeps that banner off the desktop Start page whatever
-    /// the switch says (`SeerrSection::on_start`), so its library lookup is not read either.
+    /// The "ist da" switch as the Start page honours it (`SeerrSection::on_start` decides per device form; the desktop
+    /// shows the cards like the iPad).
     fn arrival_on(st: &swiftly_settings::Settings<crate::settings_screen::Mem>) -> bool {
         st.get(&keys::SEERR_ARRIVAL_HINT)
             && swiftly_library::SeerrSection::Arrival.on_start(swiftly_library::HomeForm::Desktop)

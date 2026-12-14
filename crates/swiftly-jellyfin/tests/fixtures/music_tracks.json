@@ -1,0 +1,31 @@
+{
+  "Items": [
+    {
+      "Name": "Opening", "ServerId": "srv", "Id": "t1", "DateCreated": "2024-03-01T10:20:30.1234567Z",
+      "RunTimeTicks": 2450000000, "ProductionYear": 2019, "IndexNumber": 1, "ParentIndexNumber": 1,
+      "Container": "flac", "HasLyrics": true, "NormalizationGain": -7.25,
+      "Genres": ["Rock"], "ParentId": "a1", "Type": "Audio", "MediaType": "Audio",
+      "Artists": ["The Band", "Guest"],
+      "ArtistItems": [{"Name": "The Band", "Id": "ar1"}, {"Name": "Guest", "Id": "ar2"}],
+      "Album": "First Record", "AlbumId": "a1", "AlbumPrimaryImageTag": "tag-a1",
+      "AlbumArtist": "The Band", "AlbumArtists": [{"Name": "The Band", "Id": "ar1"}],
+      "MediaSources": [{
+        "Protocol": "File", "Id": "t1", "Container": "flac", "Size": 31000000, "Bitrate": 1411200,
+        "MediaStreams": [{"Codec": "flac", "Type": "Audio", "BitRate": 1411200, "BitDepth": 24,
+                          "SampleRate": 96000, "Channels": 2, "Index": 0}]
+      }],
+      "UserData": {"PlaybackPositionTicks": 0, "PlayCount": 3, "IsFavorite": true, "Played": true},
+      "ImageTags": {"Primary": "tag-t1"}
+    },
+    {
+      "Name": "Second", "Id": "t2", "Type": "Audio", "MediaType": "Audio", "IndexNumber": 2,
+      "Album": 7, "AlbumArtists": "none", "Artists": ["The Band", 5], "NormalizationGain": "loud",
+      "MediaSources": [{
+        "Id": "t2", "Container": "mp3", "Bitrate": 320000,
+        "MediaStreams": [{"Codec": "mp3", "Type": "Audio", "BitRate": "high", "SampleRate": 44100, "Channels": 2}]
+      }]
+    }
+  ],
+  "TotalRecordCount": 2,
+  "StartIndex": 0
+}

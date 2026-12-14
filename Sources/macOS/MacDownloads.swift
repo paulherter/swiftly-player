@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 // **The Mac version of Downloads.**
 //
@@ -56,6 +57,7 @@ struct DownloadRing: View {
                 image("pause.fill", 10, Theme.fontVeryQuiet)
             case .loads:
                 arc(share: shareNow ?? entries?.share ?? 0, color: Theme.accent)
+                // lint-components: allow stop-square corner is below the smallest radius token
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(Theme.accent)
                     .frame(width: mass * 0.32, height: mass * 0.32)
@@ -86,7 +88,6 @@ struct DownloadRing: View {
                 .trim(from: 0, to: max(0.02, share))
                 .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .padding(1)
         }
     }
 
@@ -132,7 +133,7 @@ struct LoadPanel: View {
     @Binding var opened: Bool
     /// **Quality is chosen here**, for a movie that has no selection step
     /// before it. A series comes from `MacLadeauswahl` and brings its choice with
-    /// it. Like `LoadSheet` on iPhone.
+    /// it. Like `LoadFlow` on iPhone.
     var qualitySelect = false
     /// The audio tracks of a film, to choose one before loading. A series brings
     /// its choice from the selection.
@@ -179,9 +180,9 @@ struct LoadPanel: View {
             Text(verbatim: header)
                 .font(Theme.listTitle)
                 .foregroundStyle(Theme.font)
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
+                .padding(.horizontal, SwiftlyTokens.Spacing.md)
+                .padding(.top, SwiftlyTokens.Spacing.md)
+                .padding(.bottom, SwiftlyTokens.Spacing.sm)
 
             Rectangle().fill(Theme.margin).frame(height: 1)
 
@@ -261,7 +262,7 @@ struct LoadPanel: View {
         // arrived. `cancelAction` binds it to this button, which is the usual
         // desktop way anyway.
         .keyboardShortcut(.cancelAction)
-        .padding(.bottom, 12)
+        .padding(.bottom, SwiftlyTokens.Spacing.md)
     }
 
     private var header: String {
@@ -271,7 +272,7 @@ struct LoadPanel: View {
 
     private func detail(_ symbol: String, _ was: LocalizedStringKey,
                         _ value: String, cautionary: Bool = false) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             // A row in a popover: icon and text on the type scale, 20 wide icon column.
             // The scale has 13 only as a medium weight, so it is not used without a role.
             Image(icon: symbol)
@@ -288,8 +289,8 @@ struct LoadPanel: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.fontQuiet)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
+        .padding(.vertical, SwiftlyTokens.Spacing.sm)
     }
 
     /// Quality level and container, as shown when there is no choice.
@@ -303,7 +304,7 @@ struct LoadPanel: View {
     /// The quality with the choice on the right. Same badge as in the series
     /// selection.
     private var qualityRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: "sparkles")
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
@@ -313,18 +314,18 @@ struct LoadPanel: View {
                 .font(Theme.body)
                 .foregroundStyle(Theme.font)
             Spacer(minLength: 10)
-            MacQualityBadge(choice: $choice, offered: offered, selectable: true,
+            MacQualityPicker(choice: $choice, offered: offered, selectable: true,
                                   size: { q in entries.reduce(0) {
                                       $0 + q.estimatedBytes(original: $1.bytes,
                                                               runtimeTicks: $1.runtimeTicks) } })
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
+        .padding(.vertical, SwiftlyTokens.Spacing.xs)
     }
 
     /// The audio with the choice on the right, built like the quality row.
     private var audioRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: "speaker.wave.2")
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
@@ -334,11 +335,11 @@ struct LoadPanel: View {
                 .font(Theme.body)
                 .foregroundStyle(Theme.font)
             Spacer(minLength: 10)
-            MacAudioBadge(choice: Binding(get: { audio }, set: { audioChosen = $0 }),
+            MacAudioPicker(choice: Binding(get: { audio }, set: { audioChosen = $0 }),
                           options: audioOptions)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
+        .padding(.vertical, SwiftlyTokens.Spacing.xs)
     }
 
     /// What the audio row says when it is not a choice: a series brings the language
@@ -350,10 +351,10 @@ struct LoadPanel: View {
     }
 
     private func button(_ text: LocalizedStringKey, perform: @escaping () -> Void) -> some View {
-        PrimaryButton(label: text, symbol: "arrow.down", pick: perform)
-            .padding(.horizontal, 14)
-            .padding(.top, 6)
-            .padding(.bottom, 12)
+        SwiftlyButton(text, symbol: "arrow.down", action: perform)
+            .padding(.horizontal, SwiftlyTokens.Spacing.md)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
+            .padding(.bottom, SwiftlyTokens.Spacing.md)
     }
 
     private func hint(_ text: LocalizedStringKey) -> some View {
@@ -361,8 +362,8 @@ struct LoadPanel: View {
             .font(Theme.small)
             .foregroundStyle(Theme.fontQuiet)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.md)
+            .padding(.bottom, SwiftlyTokens.Spacing.md)
     }
 
     private func start() {
@@ -408,14 +409,14 @@ struct DownloadsView: View {
                         // Same gap as on iPhone: items that were still downloading could not be
                         // checked and so could not be removed.
                         ForEach(ongoing) { p in
-                            MacDownloadRow(model: model, entries: p,
+                            DownloadEntryHost(model: model, entries: p,
                                              edit: edit,
                                              selected: binding(for: [p.id]))
                             separator(after: p.id == ongoing.last?.id)
                         }
                     }
 
-                    DownloadOrphanRows(management: management)
+                    DownloadOrphanBlock(management: management)
 
                     if !finished.isEmpty {
                         // **No heading above the downloaded items.** Everything on the downloads
@@ -433,7 +434,7 @@ struct DownloadsView: View {
                 // as elsewhere.
                 .frame(maxWidth: 900, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.bottom, 40)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
@@ -445,19 +446,18 @@ struct DownloadsView: View {
                 // The wording is the iPhone's, verbatim. An empty state says plainly what is
                 // going on, and the second sentence may have some personality. Two wordings
                 // for the same situation would be a deviation.
-                EmptyState(symbol: "arrow.down.circle",
-                            headerLine: "Noch nichts geladen",
+                SwiftlyStatusPage(symbol: "arrow.down.circle",
+                            title: "Noch nichts geladen",
                             text: "Lad was runter, bevor der Zug ins Funkloch fährt.")
             }
         }
     }
 
     private func category(_ text: LocalizedStringKey) -> some View {
-        Text(text)
-            .font(Theme.rail)
-            .foregroundStyle(Theme.font)
-            .padding(.top, 26)
-            .padding(.bottom, 10)
+        SwiftlyRailHeader(title: Text(text), titleColor: Theme.font, linkColor: Theme.fontVeryQuiet)
+            .environment(\.swiftlyTypeface, .app)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
+            .padding(.bottom, SwiftlyTokens.Spacing.sm)
     }
 
     @ViewBuilder
@@ -469,13 +469,13 @@ struct DownloadsView: View {
     private func rowFor(_ g: DownloadGroup) -> some View {
         switch g {
         case let .single(p):
-            MacDownloadRow(model: model, entries: p, edit: edit,
+            DownloadEntryHost(model: model, entries: p, edit: edit,
                              selected: binding(for: [p.id]))
         case let .series(id, title, episodes):
             // **A series opens its own page**, as on iPhone: large image, name, play
             // button, episodes by season below. Before, the row expanded in place into a
             // plain list under the name, without image or play button.
-            MacDownloadRow(model: model, entries: episodes[0],
+            DownloadEntryHost(model: model, entries: episodes[0],
                              group: (title, episodes), edit: edit,
                              selected: binding(for: episodes.map(\.id)),
                              unfold: {
@@ -502,50 +502,54 @@ struct DownloadsView: View {
         // space). The same information is on the storage bar further down, and a
         // title with a subtitle looks unlike every other root page. Offline, the
         // empty state says it. The line was already removed on iPhone.
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: SwiftlyTokens.Spacing.md) {
             Text("Downloads")
                 .font(Theme.titleLarge)
                 .tracking(Theme.lockTitle)
             Spacer(minLength: 0)
             if !management.entries.isEmpty {
                 if edit, !selected.isEmpty {
-                    ActionButton(mass: Theme.primaryButtonHeight, symbol: "trash", title: "Entfernen", active: false) {
+                    downloadIconButton("trash", "Entfernen") {
                         management.remove(Array(selected))
                         selected = []
                         edit = false
                     }
                 }
-                EditButton(edit: $edit, selected: $selected)
+                downloadEditToggle(edit: $edit, selected: $selected)
             }
         }
-        .padding(.top, Theme.contentTop)
+        .padding(.top, Theme.rootContentTop)
     }
 
+}
+
+/// Round icon button at the top right of the download pages (the family's icon mode, large).
+@MainActor
+private func downloadIconButton(_ symbol: String, _ title: LocalizedStringKey, active: Bool = false,
+                                pick: @escaping () -> Void) -> some View {
+    SwiftlyButton(title, symbol: symbol, selected: active,
+                  style: .icon(on: active, area: Theme.buttonArea(onImage: false), size: .large), action: pick)
+        .accessibilityIdentifier("control-\(symbol)")
 }
 
 /// Pencil and cross at the top right. The same button on the download list
 /// and on a downloaded series' page, as on iPhone.
-struct EditButton: View {
-    @Binding var edit: Bool
-    @Binding var selected: Set<String>
-
-    var body: some View {
-        ActionButton(mass: Theme.primaryButtonHeight, symbol: edit ? "xmark" : "pencil",
-                     title: edit ? "Fertig" : "Bearbeiten",
-                     active: edit) {
-            // The animation curve for popovers on the Mac: rows glide, the circle
-            // pushes them from the left.
-            withAnimation(Theme.leap) {
-                edit.toggle()
-                if !edit { selected = [] }
-            }
+@ViewBuilder
+@MainActor
+private func downloadEditToggle(edit: Binding<Bool>, selected: Binding<Set<String>>) -> some View {
+    downloadIconButton(edit.wrappedValue ? "xmark" : "pencil",
+                       edit.wrappedValue ? "Fertig" : "Bearbeiten", active: edit.wrappedValue) {
+        // The animation curve for popovers on the Mac: rows glide, the circle
+        // pushes them from the left.
+        withAnimation(Theme.leap) {
+            edit.wrappedValue.toggle()
+            if !edit.wrappedValue { selected.wrappedValue = [] }
         }
     }
 }
 
-/// One row. Named `MacDownloadRow` rather than `Downloadzeile` because no
-/// two types with the same name may exist in the same target.
-struct MacDownloadRow: View {
+/// The state around one download row (live estimate, selection, play): the row itself is `SwiftlyDownloadRow`.
+struct DownloadEntryHost: View {
     let model: AppModel
     let entries: DownloadItem
     var group: (title: String, episodes: [DownloadItem])?
@@ -555,6 +559,7 @@ struct MacDownloadRow: View {
     var unfold: (() -> Void)?
 
     @State private var hovers = false
+    @Environment(\.keyboardMarkShown) private var markShown
     @Environment(PlayControls.self) private var controls
     private var management: DownloadManager { model.downloads }
     /// The item with the live progress. **Read only here**, so a progress report
@@ -608,82 +613,35 @@ struct MacDownloadRow: View {
         // the whole download list was dead with VoiceOver or keyboard only. The
         // button covers everything except the column on the right: the download
         // ring is a button itself, and a button inside a button swallows the click.
-        HStack(spacing: 16) {
-            Button(action: activate) {
-            HStack(spacing: 16) {
-            if edit {
-                Image(icon: selected ? "checkmark.circle.fill" : "circle")
-                    .font(Theme.categoryLarge.weight(.regular))
-                    .foregroundStyle(selected ? Theme.accent : Theme.fontVeryQuiet)
-                    .accessibilityHidden(true)
-                    // **The circle comes in from the left and pushes the row ahead of it**, as
-                    // on iPhone. With reduced motion it is a cross-fade.
-                    .transition(Theme.motionReduced
-                                ? .opacity
-                                : .move(edge: .leading).combined(with: .opacity))
-            }
-
-            ImageArea(image: imageAddressValue,
-                        width: landscape ? 142 : 76, height: landscape ? 80 : 114,
-                        symbolText: landscape ? "tv" : "film")
-                // Watched state shown as in the episode list, also offline.
-                .watchedCheckmark(group == nil && entries.watched, border: 20, spacing: 6)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: group?.title ?? entries.title)
-                    .font(Theme.listTitle)
-                    .foregroundStyle(Theme.font)
-                    .lineLimit(1)
-                Text(verbatim: subline(loaded))
-                    .font(Theme.secondLine.monospacedDigit())
-                    .foregroundStyle(underColor)
-                    .lineLimit(1)
-                if let share = share(loaded),
-                   entries.state == .loads || entries.state == .halted {
-                    // Not a shared component: `ProgressBar` is in
-                    // `Sources/Shared/Style.swift` and belongs to the iPhone target. Copying
-                    // three lines is cheaper than moving a file the Mac otherwise does not need.
-                    GeometryReader { r in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.3))
-                            Capsule().fill(Theme.accent)
-                                .frame(width: r.size.width * min(max(share, 0), 1))
-                        }
-                        .clipShape(Capsule())
+        let running = entries.state == .loads || entries.state == .halted
+        return SwiftlyDownloadRow(
+            title: group?.title ?? entries.title, line: subline(loaded),
+            tone: entries.state == .loads ? .loading : (entries.state == .error ? .failed : .quiet),
+            share: running ? share(loaded) : nil,
+            mark: edit ? Image(icon: selected ? "checkmark.circle.fill" : "circle") : nil, marked: selected,
+            size: .mac, tap: activate, keyboardMark: markShown,
+            thumb: {
+                ImageArea(image: imageAddressValue,
+                          width: landscape ? 142 : 76, height: landscape ? 80 : 114,
+                          symbolText: landscape ? "tv" : "film")
+                    // Watched state shown as in the episode list, also offline.
+                    .watchedCheckmark(group == nil && entries.watched, border: 20, spacing: SwiftlyTokens.Spacing.sm)
+            },
+            trailing: {
+                if group == nil {
+                    DownloadRing(entries: now, shareNow: share(loaded)) {
+                        ringClick(entries, management) {}
                     }
-                    .frame(height: 3)
-                    .padding(.top, 4)
+                } else {
+                    Image(icon: "chevron.right")
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
+                        .foregroundStyle(Theme.fontVeryQuiet)
+                        .frame(width: 36)
+                        .accessibilityHidden(true)
                 }
-            }
-            Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-            }
-            // **No gray background**, as on iPhone: clicking here only selects or
-            // plays. The content dims briefly.
-            .buttonStyle(Dim())
-            .accessibilityLabel(Text(verbatim: group?.title ?? entries.title))
-            .accessibilityValue(Text(verbatim: subline(loaded)))
-            .accessibilityAddTraits(edit && selected ? [.isButton, .isSelected]
-                                                           : .isButton)
-
-            if group == nil {
-                DownloadRing(entries: now, shareNow: share(loaded)) {
-                    ringClick(entries, management) {}
-                }
-            } else {
-                Image(icon: "chevron.right")
-                    .font(.app(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.fontVeryQuiet)
-                    .frame(width: 36)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 10)
+            })
         .background(hovers && edit ? Theme.area : .clear,
                     in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-        .contentShape(Rectangle())
         .onHover { hovers = $0 }
         .animation(Theme.timeFloat, value: hovers)
         .animation(Theme.leap, value: edit)
@@ -842,8 +800,8 @@ struct DownloadSeriesOverviewPage: View {
                     ForEach(seasons, id: \.number) { season in
                         if let n = season.number {
                             GroupsTitle(text: "Staffel \(n)")
-                                .padding(.top, 26)
-                                .padding(.bottom, 10)
+                                .padding(.top, SwiftlyTokens.Spacing.xl)
+                                .padding(.bottom, SwiftlyTokens.Spacing.sm)
                         }
                         ForEach(season.episodes) { p in
                             episodeRow(p)
@@ -856,7 +814,7 @@ struct DownloadSeriesOverviewPage: View {
                 // Reading width, same as the download list.
                 .frame(maxWidth: 900, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.bottom, 40)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             }
         }
         .scrollIndicators(.never)
@@ -894,9 +852,9 @@ struct DownloadSeriesOverviewPage: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.fontQuiet)
                 .lineLimit(1)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
             buttonRail
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
         }
     }
 
@@ -904,18 +862,17 @@ struct DownloadSeriesOverviewPage: View {
     /// core `downloadNextEpisode`. Labeled as on the series page
     /// ("Abspielen S2 F6").
     private var buttonRail: some View {
-        HStack(spacing: 12) {
-            PrimaryButton(label: LocalizedStringKey(
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
+            SwiftlyButton(LocalizedStringKey(
                            Item.seriesButton(episode: next?.asItem, loads: false))) {
                 if let next { controls.launch(next.asItem) }
             }
             .fixedSize()
             .frame(minWidth: Theme.primaryButtonWidth, alignment: .leading)
             .disabled(next == nil)
-            EditButton(edit: $edit, selected: $selected)
+            downloadEditToggle(edit: $edit, selected: $selected)
             if edit, !selected.isEmpty {
-                ActionButton(mass: Theme.primaryButtonHeight, symbol: "trash",
-                             title: "Entfernen") {
+                downloadIconButton("trash", "Entfernen") {
                     removeSelected()
                 }
                 // **The Delete key does the same**, the usual desktop way to discard a
@@ -928,12 +885,12 @@ struct DownloadSeriesOverviewPage: View {
     }
 
     private func episodeRow(_ p: DownloadItem) -> some View {
-        MacDownloadRow(model: model, entries: p, edit: edit,
+        DownloadEntryHost(model: model, entries: p, edit: edit,
                          selected: Binding(
                             get: { selected.contains(p.id) },
                             set: { an in if an { selected.insert(p.id) } else { selected.remove(p.id) } }))
             // The equivalent of "long press" on iPhone.
-            .contextMenu {
+            .swiftlyContextMenu {
                 Button(role: .destructive) { remove([p.id]) } label: {
                     Label("Download entfernen", icon: "trash")
                 }
@@ -961,33 +918,6 @@ struct DownloadSeriesOverviewPage: View {
                   pagesWidth: pagesWidth, pixelMetric: pixelMetric))
         else { return }
         caughtUp = await management.headerImageCatchUp(series: seriesIdentifier, account: p.account, from: address)
-    }
-}
-
-/// The pressed state of a download row: the content dims briefly instead of
-/// putting a fill behind the row. The keyboard focus mark stays; without it a
-/// keyboard-only user could not see where they are.
-private struct Dim: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        BodyShell(pressed: configuration.isPressed) { configuration.label }
-    }
-
-    private struct BodyShell<ContentBody: View>: View {
-        let pressed: Bool
-        @ViewBuilder let content: ContentBody
-        @Environment(\.isFocused) private var focusedRaw
-        @Environment(\.keyboardMarkShown) private var markShown
-        /// Focus is drawn only after keyboard navigation started, see `KeyboardFocus`.
-        private var focused: Bool { focusedRaw && markShown }
-
-        var body: some View {
-            content
-                .opacity(pressed ? 0.6 : 1)
-                .background(Theme.hoverArea.opacity(focused ? 1 : 0),
-                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .animation(Theme.pressCurve(pressed), value: pressed)
-                .animation(Theme.timeFloat, value: focused)
-        }
     }
 }
 
@@ -1043,18 +973,18 @@ struct MacLoadSelection: View {
                 .foregroundStyle(Theme.font)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+                .padding(.top, SwiftlyTokens.Spacing.md)
+                .padding(.bottom, SwiftlyTokens.Spacing.sm)
 
             if sheet.disrupted, sheet.allEpisodes.isEmpty {
                 DisturbHint(model: model, retry: { Task { await loadAll() } },
                              spacingTop: 10)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, SwiftlyTokens.Spacing.lg)
             } else {
                 ScrollView {
-                    VStack(spacing: 12) { seriesCard; seasonCard }
-                        .padding(.bottom, 12)
+                    VStack(spacing: SwiftlyTokens.Spacing.md) { seriesCard; seasonCard }
+                        .padding(.bottom, SwiftlyTokens.Spacing.md)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height }
                             action: { heightSet($0) }
                 }
@@ -1100,17 +1030,17 @@ struct MacLoadSelection: View {
                   right: sheet.seriesRight) {
                 withAnimation(Theme.toggle) { sheet.toggleAll() }
             }
-            SheetLine()
-            VStack(alignment: .leading, spacing: 3) {
+            SwiftlySheetLine()
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 // A button, not a tap gesture: otherwise the switch is unreachable without
                 // a mouse and VoiceOver does not read it.
                 Button { sheet.onlyUnwatched.toggle() } label: {
-                    HStack(spacing: 13) {
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
                         Text("Nur ungesehene")
                             .font(Theme.listTitle)
                             .foregroundStyle(Theme.font)
                         Spacer(minLength: 12)
-                        ToggleSwitch(an: sheet.onlyUnwatched)
+                        SwiftlySwitchGlyph(isOn: sheet.onlyUnwatched, onFill: Theme.accent, size: .mac)
                     }
                     .contentShape(Rectangle())
                 }
@@ -1120,12 +1050,12 @@ struct MacLoadSelection: View {
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+            .padding(.vertical, SwiftlyTokens.Spacing.md)
         }
         .background(Theme.area,
                     in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         // Toggling the switch changes not the selection but its base set, so it is
         // recomputed.
     }
@@ -1145,7 +1075,7 @@ struct MacLoadSelection: View {
                 }
                 if openSeason == season.id {
                     ForEach(own?.episodes ?? [], id: \.id) { episode in
-                        SheetLine()
+                        SwiftlySheetLine()
                         let entries = model.downloads.entries(for: episode.id)
                         row(box: entries != nil ? .present
                                       : (episode.selected ? .full : .empty),
@@ -1157,12 +1087,12 @@ struct MacLoadSelection: View {
                         }
                     }
                 }
-                if nr < sheet.seasons.count - 1 { SheetLine() }
+                if nr < sheet.seasons.count - 1 { SwiftlySheetLine() }
             }
         }
         .background(Theme.area,
                     in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         // The switch removes episodes from the list. They leave softly rather than
         // abruptly, and the popover shrinks along the same curve.
         .animation(Theme.leap, value: sheet.onlyUnwatched)
@@ -1182,9 +1112,9 @@ struct MacLoadSelection: View {
     /// free afterwards, not what is free now. The number that matters is the one
     /// after downloading.
     private var footer: some View {
-        VStack(spacing: 10) {
-            SheetLine()
-            HStack(spacing: 10) {
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
+            SwiftlySheetLine()
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: sheet.selectedCount == 0
                      ? String(localized: "Nichts gewählt")
                      : sheet.numberAndSize(sheet.selectedCount, sheet.bytes))
@@ -1194,35 +1124,35 @@ struct MacLoadSelection: View {
                 Spacer(minLength: 8)
                 spaceDetail
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             // **The quality is shown, not hidden in small print.** Swiftly downloads the
             // original file; at 35 GB that explains the number above it and is not a
             // footnote. If the server may transcode, the badge is also the choice of a
             // smaller version.
-            MacQualityBadge(choice: $sheet.quality, offered: sheet.qualities,
+            MacQualityPicker(choice: $sheet.quality, offered: sheet.qualities,
                                   selectable: model.downloadQualitySelectable,
                                   size: { q in sheet.selectedEpisodes.reduce(0) {
                                       $0 + q.estimatedBytes(original: Int64($1.mediaSources?.first?.size ?? 0),
                                                             runtimeTicks: $1.runTimeTicks) } })
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             if sheet.audioOffered {
-                MacAudioBadge(choice: $sheet.audioChoice, options: sheet.audioOptions)
+                MacAudioPicker(choice: $sheet.audioChoice, options: sheet.audioOptions)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             }
 
-            PrimaryButton(label: sheet.selectedCount == 0 ? "Laden"
+            SwiftlyButton(sheet.selectedCount == 0 ? "Laden"
                                                      : LocalizedStringKey("\(sheet.episodesNumber(sheet.selectedCount)) laden"),
                        symbol: "arrow.down") {
                 opened = false
                 proceed(sheet.selectedEpisodes, sheet.quality, sheet.audio)
             }
             .disabled(sheet.selectedCount == 0)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         }
-        .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.top, SwiftlyTokens.Spacing.xs)
+        .padding(.bottom, SwiftlyTokens.Spacing.md)
     }
 
     /// **Right side of the footer: free space afterwards, or what is missing.**
@@ -1239,9 +1169,9 @@ struct MacLoadSelection: View {
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .monospacedDigit()
         case .few(let missing):
-            HStack(spacing: 5) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Image(icon: "info.circle")
-                    .font(.app(size: 12, weight: .semibold))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.captionStrong))
                     .accessibilityHidden(true)
                 Text(verbatim: String(localized: "\(DownloadRules.size(missing)) zu wenig"))
                     .font(Theme.small)
@@ -1263,7 +1193,7 @@ struct MacLoadSelection: View {
                        quiet: Bool = false,
                        perform: @escaping () -> Void,
                        expand: (() -> Void)? = nil) -> some View {
-        HStack(spacing: 13) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Button(action: perform) { boxImage(box) }
                 .buttonStyle(Theme.PressButton())
                 .disabled(box == .present)
@@ -1271,7 +1201,7 @@ struct MacLoadSelection: View {
                 .accessibilityValue(boxValue(box))
                 .accessibilityAddTraits(box == .full ? .isSelected : [])
             Button { (expand ?? perform)() } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     title
                         .font(small ? Theme.tile : Theme.listTitle)
                         .foregroundStyle(box == .present || quiet ? Theme.fontQuiet : Theme.font)
@@ -1283,7 +1213,7 @@ struct MacLoadSelection: View {
                         .monospacedDigit()
                     if let expanded {
                         Image(icon: "chevron.down")
-                            .font(.app(size: 13, weight: .semibold))
+                            .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
                             .foregroundStyle(Theme.fontVeryQuiet)
                             .rotationEffect(.degrees(expanded ? 0 : -90))
                             .accessibilityHidden(true)
@@ -1294,7 +1224,7 @@ struct MacLoadSelection: View {
             .buttonStyle(Theme.PressRow())
         }
         .padding(.leading, inset)
-        .padding(.trailing, 16)
+        .padding(.trailing, SwiftlyTokens.Spacing.lg)
         // **The indented episode row uses the 52 of the other sheets; the season row
         // is one step above.** The 58 is the intended exception, not a second value
         // for the same role: the episode should sit flatter than the season it
@@ -1318,16 +1248,16 @@ struct MacLoadSelection: View {
                 Circle().strokeBorder(Theme.fontVeryQuiet, lineWidth: 1.6)
             case .part:
                 Circle().fill(Theme.accent)
-                Image(icon: "minus").font(.app(size: 12, weight: .semibold))
+                Image(icon: "minus").font(.swiftly(SwiftlyTokens.TypeScale.captionStrong))
                     .foregroundStyle(Theme.onAccent)
             case .full:
                 Circle().fill(Theme.accent)
-                Image(icon: "checkmark").font(.app(size: 11, weight: .semibold))
+                Image(icon: "checkmark").font(.swiftly(SwiftlyTokens.TypeScale.labelIndex))
                     .foregroundStyle(Theme.onAccent)
             case .present:
                 // **Quiet, no circle.** A checkmark in the accent color would mean
                 // "selected"; this one only says nothing is left to do.
-                Image(icon: "checkmark").font(.app(size: 15, weight: .semibold))
+                Image(icon: "checkmark").font(.swiftly(SwiftlyTokens.TypeScale.labelButton))
                     .foregroundStyle(Theme.fontVeryQuiet)
             }
         }
@@ -1375,11 +1305,11 @@ struct MacLoadSelection: View {
 }
 
 /// **The badge under a download selection, and the quality choice.** Same as
-/// `QualityBadge` on iPhone: Original is the default; if the server may
+/// `QualityPicker` on iPhone: Original is the default; if the server may
 /// transcode, a click opens a menu with the smaller levels and their
 /// estimated size. Otherwise the badge stays put and a sentence says why
 /// there is nothing to choose.
-struct MacQualityBadge: View {
+struct MacQualityPicker: View {
     @Binding var choice: DownloadQuality
     let offered: [DownloadQuality]
     let selectable: Bool
@@ -1388,7 +1318,7 @@ struct MacQualityBadge: View {
 
     var body: some View {
         if selectable, offered.count > 1 {
-            Menu {
+            SwiftlyPopupMenu {
                 ForEach(offered) { q in
                     Button {
                         withAnimation(Theme.toggle) { choice = q }
@@ -1410,7 +1340,7 @@ struct MacQualityBadge: View {
             .accessibilityLabel(Text("Qualität"))
             .accessibilityValue(Text(verbatim: choice.badge()))
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 badge(expandable: false)
                 if !selectable {
                     Text("Kleinere Fassungen gibt der Server für dieses Konto nicht frei.")
@@ -1432,29 +1362,17 @@ struct MacQualityBadge: View {
     }
 
     private func badge(expandable: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(icon: choice.isOriginal ? "checkmark" : "arrow.down.right.and.arrow.up.left")
-                .font(.app(size: 11, weight: .semibold))
-                .accessibilityHidden(true)
-            Text(verbatim: choice.badge()).font(Theme.small).monospacedDigit()
-            if expandable {
-                Image(icon: "chevron.up.chevron.down")
-                    .font(.app(size: 9, weight: .semibold))
-                    .accessibilityHidden(true)
-            }
-        }
-        .foregroundStyle(Theme.accent)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Theme.accent.opacity(0.15),
-                    in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-        .contentShape(Rectangle())
+        SwiftlyBadge(.tinted, choice.badge(),
+                     icon: Image(icon: choice.isOriginal ? "checkmark" : "arrow.down.right.and.arrow.up.left"),
+                     trailing: expandable ? Image(icon: "chevron.up.chevron.down", size: 10) : nil, tint: Theme.accent,
+                     touchHeight: nil)
+            .appParts()
     }
 }
 
 /// **The audio choice, as a pill like the quality one.** A menu with a checkmark,
-/// "All audio tracks" first. Same as `AudioBadge` on iPhone.
-struct MacAudioBadge: View {
+/// "All audio tracks" first. Same as `AudioPicker` on iPhone.
+struct MacAudioPicker: View {
     @Binding var choice: DownloadAudioChoice
     let options: [DownloadAudioOption]
 
@@ -1463,31 +1381,29 @@ struct MacAudioBadge: View {
     }
 
     var body: some View {
-        Menu {
+        SwiftlyPopupMenu {
             ForEach(options) { option in
                 Button {
                     withAnimation(Theme.toggle) { choice = option.choice }
                 } label: {
-                    if option.choice == choice {
-                        Label(option.label, icon: "checkmark")
-                    } else {
-                        Text(verbatim: option.label)
-                    }
-                }
+            SwiftlyBadge(.tinted, current, icon: Image(icon: "speaker.wave.2"), trailing: Image(icon: "chevron.up.chevron.down", size: 10),
+                         tint: Theme.accent, touchHeight: nil)
+                .appParts()
+        }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Image(icon: "speaker.wave.2")
-                    .font(.app(size: 11, weight: .semibold))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.labelIndex))
                     .accessibilityHidden(true)
                 Text(verbatim: current).font(Theme.small).lineLimit(1)
                 Image(icon: "chevron.up.chevron.down")
-                    .font(.app(size: 9, weight: .semibold))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.labelMicroTitle))
                     .accessibilityHidden(true)
             }
             .foregroundStyle(Theme.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
+            .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+            .padding(.vertical, SwiftlyTokens.Spacing.xs)
             .background(Theme.accent.opacity(0.15),
                         in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
             .contentShape(Rectangle())

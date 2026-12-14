@@ -123,6 +123,10 @@ class RustKern(private val app: SwiftlyApplication) {
     /** The current account's kind (`jellyfin`, `emby`, `plex`); `jellyfin` without a session. */
     fun kind(): String = when (session?.serverKind) { ServerKind.EMBY -> "emby"; ServerKind.PLEX -> "plex"; else -> "jellyfin" }
 
+    /** Live TV of the current account (the core's `LiveTv`); `LiveStore` mirrors it for the tab and the player. */
+    fun liveTv(): de.paulherter.swiftly.rustcore.LiveTv =
+        core().liveTv(session ?: noCore("liveTv"), de.paulherter.swiftly.shared.Texts.language, 1_000_000_000L)
+
     /** `Kern.can`: whether the current server can do this (`ServerCapability` raw value). */
     fun can(capability: String): Boolean = core().legacyCan(session?.serverKind ?: ServerKind.JELLYFIN, capability)
 
@@ -169,7 +173,15 @@ class RustKern(private val app: SwiftlyApplication) {
             AndroidHttpClient(prepare = { url, headers ->
                 ownHeadersFields(url).forEach { (n, v) -> headers.removeAll { it.name.equals(n, true) }; headers.add(NetHeader(n, v)) }
             }),
-        ).also { it.setLanguageNames(AndroidLanguageNames()); core = it }
+        ).also {
+            it.setLanguageNames(AndroidLanguageNames())
+            // Once at start: the guide ruler, day cuts and programme times count in the device's zone (asked at every use, so DST follows).
+            it.setTimeZone(object : de.paulherter.swiftly.rustcore.TimeZoneSource {
+                override fun offsetMinutes(utcMs: Long): Int =
+                    java.time.ZoneId.systemDefault().rules.getOffset(java.time.Instant.ofEpochMilli(utcMs)).totalSeconds / 60
+            })
+            core = it
+        }
     }
 
     /** The per-account objects, or `null` when the Swift path answers (Plex, no session, a start failure). */
@@ -182,7 +194,7 @@ class RustKern(private val app: SwiftlyApplication) {
                 val c = core()
                 val detail = c.legacyDetail(account, language).also { it.playbackSelection(always, megabit) }
                 Rust(c, account, c.legacyLibrary(account, language), detail, SettingsSyncAdapter(c.settingsSyncModel(account, language)),
-                    c.legacyPlayback(account, language).also { it.playbackSelection(always, megabit); it.setServerExtractsText(serverExtractsText); it.setNoDolbyVisionDecoder(!PlayerEngine.dolbyVisionAnyDecoder()); PlayerEngine.videoDecoders?.let { d -> it.setVideoDecoders(d) }; it.setDownloads(downloadsList, withoutNetwork) })
+                    c.legacyPlayback(account, language).also { it.playbackSelection(always, megabit); it.setServerExtractsText(serverExtractsText); it.setNoDolbyVisionDecoder(!PlayerEngine.dolbyVisionAnyDecoder()); PlayerEngine.videoDecoders?.let { d -> it.setVideoDecoders(d) }; PlayerEngine.audioDecoders?.let { d -> it.setAudioDecoders(d) }; it.setDownloads(downloadsList, withoutNetwork) })
             }.onFailure { AppLog.writeOut("[Kern] Rust-Kern startet nicht: ${it.message}") }.getOrNull()?.also { rust = it; AppLog.writeOut("[Kern] Rust-Kern aktiv (${account.serverKind})") }
         }
     }
@@ -302,8 +314,8 @@ class RustKern(private val app: SwiftlyApplication) {
 
     fun home(disconnected: Boolean, stored: Array<String>, from: Array<String>, filmLibrary: String, seriesLibrary: String,
              genres: Array<String>, asChips: Boolean, libraries: String,
-             nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null): CompletableFuture<String> =
-        acct({ c, a -> c.legacyHome(a, language, LegacyHomeOptions(disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff())) },
+             nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null, oneRow: Boolean = false): CompletableFuture<String> =
+        acct({ c, a -> c.legacyHome(a, language, LegacyHomeOptions(disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff(), oneRow)) },
             { noCore("home") })
 
     /**
@@ -410,6 +422,8 @@ class RustKern(private val app: SwiftlyApplication) {
     fun title(id: String): CompletableFuture<String> = dfut({ it.title(id) }, { it.title(id) }, { noCore("title") })
     fun series(id: String): CompletableFuture<String> = dfut({ it.series(id) }, { it.series(id) }, { noCore("series") })
     fun episodes(series: String, season: String): CompletableFuture<String> = dfut({ it.episodes(series, season) }, { it.episodes(series, season) }, { noCore("episodes") })
+    /** The player's episode strip: as [episodes], without placeholders for missing episodes. */
+    fun playerEpisodes(series: String, season: String): CompletableFuture<String> = dfut({ it.playerEpisodes(series, season) }, { it.playerEpisodes(series, season) }, { noCore("playerEpisodes") })
     fun titleField(id: String): CompletableFuture<String> = dfut({ it.titleField(id) }, { it.titleField(id) }, { noCore("titleField") })
     fun trailers(id: String, canOpenWeb: Boolean): CompletableFuture<String> = dfut({ it.trailers(id, canOpenWeb) }, { it.trailers(id, canOpenWeb) }, { noCore("trailers") })
     fun person(id: String): CompletableFuture<String> = dfut({ it.person(id) }, { it.person(id) }, { noCore("person") })
@@ -471,6 +485,8 @@ class RustKern(private val app: SwiftlyApplication) {
     fun takeoverOfferings(): CompletableFuture<String> = if (plex) CompletableFuture.completedFuture("[]") else fut({ it.takeover.offerings() }, { noCore("takeoverOfferings") })
     fun handedOver(session: String, itemID: String, spot: Double, ownName: String): CompletableFuture<String> =
         if (plex) CompletableFuture.completedFuture(JSONObject().put("grund", "nichtVerbunden").put("ab", spot).toString()) else fut({ it.takeover.handedOver(session, itemID, spot, ownName, bitrateLimit()) }, { noCore("handedOver") })
+    /** The server calls of "hand over" (a live channel goes through the core's `LiveTvVm.handOver`). */
+    fun takeoverCalls(): de.paulherter.swiftly.rustcore.TakeoverCalls = rustOrNull()?.takeover ?: noCore("takeoverCalls")
     fun playTargets(): String = if (plex) "[]" else rustOrNull()?.takeover?.playTargets() ?: noCore("playTargets")
     fun playOn(itemID: String, deviceID: String, name: String, position: Double): CompletableFuture<String> =
         if (plex) CompletableFuture.completedFuture(JSONObject().put("grund", "nichtVerbunden").put("name", name).toString()) else fut({ it.takeover.playOn(itemID, deviceID, name, position) }, { noCore("playOn") })
@@ -489,6 +505,7 @@ class RustKern(private val app: SwiftlyApplication) {
     fun playbackOpen(id: String, sourceID: String, inGroup: Boolean = false): CompletableFuture<String> {
         val r = (rustOrNull()?.playback ?: plexPlaybackOrNull())?.let { Plays(it) }
         if (r == null) { onRust = false; current = null; AppLog.writeOut("[Kern] Wiedergabe: Swift-Kern (kein Rust-Kern)"); return noCore("playbackOpen") }
+        audioStartSet(r)
         return scope.future {
             try {
                 val plan = r.playback.open(id, sourceID)
@@ -568,17 +585,26 @@ class RustKern(private val app: SwiftlyApplication) {
             answer
         }
     }
+    /** What the start's audio choice rests on, handed to the core before each plan (language setting, device language, remembered tracks). */
+    private fun audioStartSet(r: Plays) {
+        runCatching {
+            r.playback.setAudioStart(app.settings.audioLanguage, java.util.Locale.getDefault().toLanguageTag(), app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}")
+        }
+    }
     fun qualitySwitch(position: Double): CompletableFuture<String> {
         val r = playing() ?: return noCore("qualitySwitch")
+        audioStartSet(r)
         return scope.future { r.playback.qualitySwitch(position) }
     }
     /** The decoder refused the open title at the start: the core plans it again as a server transcode (once per title). */
     fun decoderRetry(position: Double): CompletableFuture<String> {
         val r = playing() ?: return noCore("decoderRetry")
+        audioStartSet(r)
         return scope.future { r.playback.decoderRetry(position) }
     }
     fun episodeSwitch(id: String, position: Double): CompletableFuture<String> {
         val r = playing() ?: return noCore("episodeSwitch")
+        audioStartSet(r)
         return scope.future { r.playback.episodeSwitch(id, position) }
     }
 
@@ -594,6 +620,12 @@ class RustKern(private val app: SwiftlyApplication) {
     fun openSubtitle(subtitle: String): Long = playing()?.playback?.openSubtitle(subtitle) ?: noCore("openSubtitle")
     fun audioFromHand(audio: String, id: Long, memory: String): String = playing()?.playback?.audioFromHand(audio, id, memory) ?: noCore("audioFromHand")
     fun subtitleFromHand(subtitle: String, id: Long, memory: String): String = playing()?.playback?.subtitleFromHand(subtitle, id, memory) ?: noCore("subtitleFromHand")
+    /** The server's audio tracks of the open title, `[{"index","text","current"}]`; `[]` for a copy on the device. */
+    fun audioServerList(): String = playing()?.playback?.audioServerList() ?: "[]"
+    /** The player's track id that is the server's track `index`, or -1 when the player has none for it. */
+    fun audioPlayerTrack(audio: String, index: Long): Long = playing()?.playback?.audioPlayerTrack(audio, index) ?: -1L
+    /** The viewer picked a track the player cannot switch to: the next plan asks the server for it. Returns the new memory. */
+    fun audioReloadOrder(index: Long, memory: String): String = playing()?.playback?.audioReloadOrder(index, memory) ?: memory
     fun trackNames(audio: String, subtitle: String): String = playing()?.playback?.trackNames(audio, subtitle) ?: noCore("trackNames")
 
     fun chapterLoad(): CompletableFuture<Long> {
@@ -725,6 +757,10 @@ class RustKern(private val app: SwiftlyApplication) {
     private fun <T> loginCall(body: suspend (LegacyLogin) -> T): CompletableFuture<T> = scope.future {
         try { body(login()) } catch (e: Throwable) { throw unwrap<Unit>(e) }
     }
+    /** The HTTP status of the last failed sign-in call, read once (null when it was no HTTP answer). */
+    fun takeFailedStatus(): Int? = loginObject?.takeFailedStatus()?.toInt()
+    /** The typed reason of the last failed address check or sign-in, read once (null when it had none). */
+    fun takeFailedError(): de.paulherter.swiftly.rustcore.LoginFlowError? = loginObject?.takeFailedError()
     fun serverInfo(): CompletableFuture<String> = loginCall { it.serverInfo() }
     fun serverSearchPause(): Long = login().serverSearchPause()
     fun serverSearch(known: String, except: String): CompletableFuture<String> =
@@ -797,9 +833,13 @@ class RustKern(private val app: SwiftlyApplication) {
     /** Stands in for plex.tv (tests and debug builds only); `null` is the real one. */
     @Volatile var plexBaseUrl: String? = null
 
+    /** Debug builds only: the address the `testPlexFixture` launch extra put into the environment (this flow takes its base as an argument and never read the variable). */
+    private fun debugPlexFixture(): String? =
+        if (de.paulherter.swiftly.BuildConfig.DEBUG) runCatching { android.system.Os.getenv("SWIFTLY_PLEX_FIXTURE") }.getOrNull()?.takeIf { it.isNotBlank() } else null
+
     private fun plexFlow(): LegacyPlexSignIn = plexFlow ?: synchronized(barrier) {
         plexFlow ?: core().accountsModel(app.store.devicesIdentifier().lowercase(), language)
-            .legacyPlexSignIn(app.store.devicesIdentifier().lowercase(), SwiftlyApplication.BuildConfigVersion, "Android", android.os.Build.MODEL, android.os.Build.MODEL, plexBaseUrl)
+            .legacyPlexSignIn(app.store.devicesIdentifier().lowercase(), SwiftlyApplication.BuildConfigVersion, "Android", android.os.Build.MODEL, android.os.Build.MODEL, plexBaseUrl ?: debugPlexFixture())
             .also { plexFlow = it }
     }
     private fun <T> plexCall(body: suspend (LegacyPlexSignIn) -> T): CompletableFuture<T> = scope.future {

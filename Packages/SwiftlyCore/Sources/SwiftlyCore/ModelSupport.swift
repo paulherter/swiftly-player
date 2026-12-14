@@ -8,7 +8,7 @@ public enum PageLanding {
 /// The loop every adapter shares: wait for the next change of the view model, re-read only the
 /// parts whose bit is set. Returns when the calling Task is cancelled (or the model is gone).
 @MainActor
-func observeChanges(
+public func observeChanges(
     from seen: UInt64,
     changed: @escaping @Sendable (UInt64) async throws -> Change,
     apply: @MainActor (Change) -> Void

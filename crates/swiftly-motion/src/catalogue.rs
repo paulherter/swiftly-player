@@ -138,8 +138,8 @@ table! {
     SectionIn, "Theme.timeSectionFromIn", Spec::EaseOut(0.22), 0.12, Repeat::Once,
         ".easeOut(duration: FadeTimes.pageFromIn).delay(FadeTimes.pageToOut)", "macOS/Style.swift:378, JellyfinKit/FadeTimes.swift:22",
         "sidebar section switch: the new section fades in after the old one left";
-    AccountPicker, "Theme.spring", Spec::Response(0.35, 0.9), 0.0, Repeat::Once,
-        ".spring(response: 0.35, dampingFraction: 0.9)", "Shared/Transitions.swift:15, macOS/MainView.swift:251, macOS/MacShared.swift:217",
+    AccountPicker, "Theme.spring", Spec::Response(0.38, 1.0), 0.0, Repeat::Once,
+        "SwiftlyMotion.spring(SwiftlyTokens.Motion.sheet)", "Shared/Transitions.swift:15, macOS/MainView.swift:251, macOS/MacShared.swift:217",
         "the account picker grows out of the badge: scale 0.12 to 1, opacity";
     Sheet, "Motion.sheet", Spec::Response(0.35, 0.86), 0.0, Repeat::Once,
         ".spring(response: 0.35, dampingFraction: 0.86)", "Shared/Motion.swift:22, Shared/LookGiftSheet.swift:401",
@@ -483,7 +483,13 @@ mod tests {
                 }
             })
         };
-        tween(".easeInOut(", (0.42, 0.0, 0.58, 1.0))
+        let token = crate::swift_tokens::token_named_in(text, &crate::swift_tokens::token_source());
+        token
+            .map(|t| {
+                let (k, c) = t.spring();
+                Meaning::Spring { k, c }
+            })
+            .or_else(|| tween(".easeInOut(", (0.42, 0.0, 0.58, 1.0)))
             .or_else(|| tween(".easeIn(", (0.42, 0.0, 1.0, 1.0)))
             .or_else(|| tween(".easeOut(", (0.0, 0.0, 0.58, 1.0)))
             .or_else(|| tween(".linear(", (0.0, 0.0, 1.0, 1.0)))

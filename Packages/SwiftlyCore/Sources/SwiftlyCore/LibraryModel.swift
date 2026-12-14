@@ -28,6 +28,10 @@ public final class LibraryModel {
     public func load() { vm.send(intent: .load) }
     public func setSorting(_ sorting: Sorting) { vm.send(intent: .setSorting(sorting: sorting)) }
     public func setFilter(_ filter: LibraryFilter) { vm.send(intent: .setFilter(filter: filter)) }
+    /// The kind the Merkliste page last showed (`gattung.merkliste`), `.all` before any choice.
+    public var rememberedKind: RememberGenre { vm.rememberedKind() }
+    /// Turns this grid into the Merkliste of `kind` (the filter becomes the watchlist; remembered). True when it changed.
+    @discardableResult public func setRememberKind(_ kind: RememberGenre) -> Bool { vm.setRememberKind(kind: kind) }
 
     /// The filter sheet as the core builds it (rows, picks, loading groups); `offered` are the status filters this page offers.
     public func filterSheet(offered: [LibraryFilter]) -> FilterSheetPart { vm.filterSheet(offered: offered) }
@@ -73,11 +77,14 @@ public final class LibraryModel {
     /// Sends the sort order and filter (a load starts when either differs, else a plain load) and
     /// returns when the grid has settled: ready, empty, offline or signed out. Cancelling the calling
     /// Task returns early; the load goes on. Independent of `observe()`.
-    public func loadSettled(sorting: Sorting, filter: LibraryFilter) async {
+    /// `descending`: the direction the viewer turned to; `nil` keeps the core's (the sort's own or the stored one).
+    public func loadSettled(sorting: Sorting, filter: LibraryFilter, descending: Bool? = nil) async {
         let current = vm.status()
-        if current.sorting != sorting || current.filter != filter {
+        let turn = descending.map { $0 != current.descending } ?? false
+        if current.sorting != sorting || current.filter != filter || turn {
             if current.sorting != sorting { vm.send(intent: .setSorting(sorting: sorting)) }
             if current.filter != filter { vm.send(intent: .setFilter(filter: filter)) }
+            if turn, let descending { vm.send(intent: .setDescending(descending: descending)) }
         } else {
             vm.send(intent: .load)
         }

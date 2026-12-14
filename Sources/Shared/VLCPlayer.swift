@@ -96,7 +96,11 @@ enum AppLog {
             .appendingPathComponent("swiftly.log")
     }()
 
-    static func writeOut(_ text: String) {
+    static func writeOut(_ raw: String) {
+        // **Redact once, at the root.** The ring used to redact on entry, but
+        // `print` and the file got the raw text, so an `ApiKey` in a system error
+        // reached the device log. Everything below uses the clean text.
+        let text = LogRedaction.text(raw)
         // **The buffer applies in every build.** The user shares their log from it
         // (`LogRing`, Profile -> "Share log"). Redaction happens there on
         // entry.
@@ -122,8 +126,10 @@ enum AppLog {
                 fm.createFile(atPath: path.path, contents: nil)
             }
             // Truncate at launch if it has grown large. It is for debugging, not
-            // archiving.
-            if let size = try? fm.attributesOfItem(atPath: path.path)[.size] as? Int,
+            // archiving. `SWIFTLY_LOG_KEEP` (set by the live gate, which relaunches per
+            // channel and reads the whole run afterwards) keeps it.
+            if ProcessInfo.processInfo.environment["SWIFTLY_LOG_KEEP"] == nil,
+               let size = try? fm.attributesOfItem(atPath: path.path)[.size] as? Int,
                size > 256 * 1024 {
                 try? Data().write(to: path)
             }
@@ -212,7 +218,10 @@ final class VLCPlayerView: BaseView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        #if canImport(UIKit)
+        #if os(iOS)
+        // Clear: the player screen paints the ground (black, or the artwork backdrop in portrait) behind the picture.
+        backgroundColor = .clear
+        #elseif canImport(UIKit)
         backgroundColor = .black
         #else
         wantsLayer = true
@@ -248,8 +257,6 @@ final class VLCPlayerView: BaseView {
 
     // MARK: State
 
-    private(set) var restoring = false
-    var onRestoration: ((Bool) -> Void)?
 
     var goodPoint: Double { avEngine?.lastGood ?? lastGoodPosition }
     var seeksToStart: Bool { avEngine.map { !$0.startSettled } ?? false }
@@ -364,9 +371,15 @@ final class VLCPlayerView: BaseView {
 
     /// The engine while it plays this title.
     var avEngine: (any PlaybackBackend)?
+    /// The layer the app draws subtitles into (`SubtitleOverlay`); the player screen may carry it above the controls' dim.
+    /// Where the player screen wants the subtitle layer (nil: in the surface itself).
+    weak var subtitleCarrier: CALayer?
+    var subtitleLayer: CALayer? {
+        ((avEngine as? CorePlaybackBackend)?.runningEngine ?? (avEngine as? AetherPlayerEngine))?.overlay.layer
+    }
     /// Fill, tempo: asked for before the engine exists (the screen sets them right after `play`),
     /// so they are kept and handed to it.
-    var fillWish = false
+    var pictureWish = PlayerPictureMode.original
     var tempoWish: Float = 1
     /// Counts starts so a late answer for an old start is dropped.
     var avCall = 0
@@ -403,9 +416,12 @@ final class VLCPlayerView: BaseView {
     var pausedSince: Date?
 
     /// Whole picture (`false`) or fill (`true`), both without distortion.
-    func fillFrame(_ an: Bool) {
-        fillWish = an
-        avEngine?.fill(an)
+    func fillFrame(_ an: Bool) { pictureFormat(an ? .fill : .original) }
+
+    /// Original, zoom (burnt-in bars cut away) or fill.
+    func pictureFormat(_ mode: PlayerPictureMode) {
+        pictureWish = mode
+        avEngine?.picture(mode)
     }
 
     /// The stream's picture size in pixels, `zero` before the first picture.
@@ -450,7 +466,6 @@ final class VLCPlayerView: BaseView {
         avEngine?.stop(resetDisplay: true)
         avEngine = nil
         // The screen's closures capture its whole state; release them.
-        onRestoration = nil
         runsReported = nil
         jumpReported = nil
         startErrorReported = nil

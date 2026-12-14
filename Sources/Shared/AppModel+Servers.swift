@@ -27,6 +27,12 @@ extension AppModel {
     /// circle to lift it from. Without a known corner yet (the very first sign-in,
     /// no home page was ever shown) it stays with the page sliding away.
     func signInTransition(_ s: Session, adopt: @escaping () -> Void) {
+        // **The first sign-in is a change of area, not an account switch**: the whole app fades from the sign-in to Start
+        // (RootView's `sectionSwitch` on `phase`), with no page sliding away. The switch overlay is for a second account only.
+        if session == nil {
+            adopt()
+            return
+        }
         let transition = AccountSwitchTransition.shared
         guard !transition.waits, let size = AccountSwitchStage.windowSize,
               size.width > 0, size.height > 0 else {

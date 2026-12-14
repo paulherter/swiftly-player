@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **Profile > "Verwaltung" / "Meine Anfragen"**: the one page behind the one Profile row. The core decides the sections
 /// (`profileEntry`): an administrator sees Anfragen (the Seerr queue), Meldungen and Server, everyone else their own
@@ -15,9 +16,20 @@ struct ManagementHubView: View {
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
     @State private var selected = 0
+    @State private var resolution: ManagementHubResolution
+
+    // The sections of a route from the stored row are empty; see `ManagementHubResolution`.
+
+    init(model: AppModel, route: ManagementHubRoute) {
+        self.model = model
+        self.route = route
+        _resolution = State(initialValue: ManagementHubResolution(route))
+    }
+
+    private var current: ManagementHubRoute { resolution.route(fallback: route) }
 
     private var section: ManagementHubRoute.Section? {
-        route.sections.indices.contains(selected) ? route.sections[selected] : route.sections.first
+        current.sections.indices.contains(selected) ? current.sections[selected] : current.sections.first
     }
 
     var body: some View {
@@ -25,13 +37,18 @@ struct ManagementHubView: View {
             Theme.reason.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if route.sections.count > 1 {
-                        PageTab(title: route.sections.map { LocalizedStringKey(label($0)) }, selected: $selected)
-                            .padding(.bottom, 4)
+                    if current.sections.count > 1 {
+                        PageTab(title: current.sections.map { LocalizedStringKey(label($0)) }, selected: $selected)
+                            .padding(.bottom, SwiftlyTokens.Spacing.xs)
+                    }
+                    if resolution.isLoading {
+                        SwiftlySpinner()
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                            .accessibilityHidden(true)
                     }
                     content
                         .id(section?.kind)
-                        .padding(.bottom, 40)
+                        .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 }
                 .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,12 +66,17 @@ struct ManagementHubView: View {
         .background(SwipeBack())
         #endif
         .accessibilityIdentifier("management-hub")
+        .task {
+            guard resolution.isLoading else { return }
+            // No entry any more (signed out, rights gone): there is nothing to show behind the row.
+            if let ready = await ManagementHubResolution.load(model) { resolution = .ready(ready) } else { back() }
+        }
         #if DEBUG
         .onAppear {
             // Proof hook: `-SwiftlyOpenManagementTab issues|server|requests` starts on that section of the hub.
             let args = ProcessInfo.processInfo.arguments
             guard let at = args.firstIndex(of: "-SwiftlyOpenManagementTab"), at + 1 < args.count,
-                  let index = route.sections.firstIndex(where: { $0.kind == args[at + 1] }) else { return }
+                  let index = current.sections.firstIndex(where: { $0.kind == args[at + 1] }) else { return }
             selected = index
         }
         #endif

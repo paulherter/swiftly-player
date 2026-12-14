@@ -701,6 +701,7 @@ mod tests {
             locale: swiftly_l10n::Locale::parse("en"),
             device_name: "test".into(),
             client_version: "0".into(),
+            zone: swiftly_vm::utc_zone(),
             cache: cache.map(swiftly_vm::ViewCache::new),
         };
         let account = AccountRef {
@@ -1178,6 +1179,7 @@ mod tests {
                 locale: swiftly_l10n::Locale::parse("en"),
                 device_name: "t".into(),
                 client_version: "0".into(),
+                zone: swiftly_vm::utc_zone(),
                 cache: None,
             },
             c.account.clone(),

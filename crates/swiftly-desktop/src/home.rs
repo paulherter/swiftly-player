@@ -217,7 +217,7 @@ struct Parts {
     /// The offer row of the sidebar.
     offer: Option<crate::desk::Offer>,
     /// The "Meins" rows that exist (Merkliste, Downloads).
-    mine: (bool, bool),
+    mine: (bool, bool, u8),
     glow: (crate::look_glow::Glow, u16),
     status: Arc<StatusPart>,
     /// The page is still `Loading` but says so as trouble (see [`waiting_trouble`]): the error page with a busy button.
@@ -252,8 +252,11 @@ struct Parts {
     stagger: u32,
     /// The old account's rows are leaving (the tap on an account, until the account changed).
     rails_out: bool,
-    /// The support card at the end of the rails: the hours watched (`None`: no card; `MacSupportCard`).
+    /// The support notice at the top of the rails (`None`: no notice; the number is not used).
     support: Option<i64>,
+    /// The support notice has been shown once: its slot stays in the column (closed it is zero high), so closing it is
+    /// a move of the rows below and not a jump.
+    support_slot: bool,
     /// The core's Seerr block above the rails: "<Titel> ist da", "Wartet auf dich", "Angefragt" (`None`: nothing to draw;
     /// `Pending`: the reserve of the last start's room, invisible).
     seerr: Option<swiftly_vm::SeerrHomeInfo>,
@@ -322,47 +325,31 @@ impl SeerrTap {
     }
 }
 
-/// What a tap on the support card asks of the suite.
+/// What a tap on the support notice asks of the suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupportTap {
     /// "Unterstützen": the supporter web page.
     Open,
-    /// "Nicht jetzt": hide the card for 30 days.
-    Snooze,
+    /// The close button: the notice goes away (it was recorded as shown when it appeared).
+    Close,
 }
 
-/// The support card (`MacSupportCard`, `MacSupport.swift:160`): the hours watched from two hours on, the ask, and two
-/// buttons; a 18 pt padded `groupsArea` card of at most 480 pt, at the page's edge.
-fn support_card(cx: &Cx, hours: i64) -> Node {
+/// The support notice at the top of Start: the rare, closable hint that says Swiftly is free. A card of the notice
+/// family (group surface, card radius), one line of words, "Unterstützen" and a close button.
+fn support_card(cx: &Cx) -> Node {
     use swiftly_support::SupportCopy;
     let words = |c: SupportCopy| c.de.to_owned();
     const W: f32 = dsk::SIZE_FORM_WIDTH + 60.0;
     let inner = W - 36.0;
-    let mut lines = Vec::new();
-    if hours >= SupportCopy::CARD_MINIMUM_HOURS {
-        lines.push(
-            text(
-                cx,
-                &words(SupportCopy::CARD_WATCHED_HOURS).replace("%lld", &hours.to_string()),
-                dsk::TEXT_LABEL_ROW_TITLE,
-                color::TEXT_PRIMARY,
-                Some(2),
-                swiftly_text::Align::Start,
-            )
-            .frame(Some(inner), None, Alignment::LEADING),
-        );
-    }
-    lines.push(
-        text(
-            cx,
-            &words(SupportCopy::CARD_ASK),
-            dsk::TEXT_BODY_DEFAULT,
-            color::TEXT_SECONDARY,
-            Some(3),
-            swiftly_text::Align::Start,
-        )
-        .frame(Some(inner), None, Alignment::LEADING),
-    );
+    let line = text(
+        cx,
+        &words(SupportCopy::CARD_ASK),
+        dsk::TEXT_BODY_DEFAULT,
+        color::TEXT_PRIMARY,
+        Some(3),
+        swiftly_text::Align::Start,
+    )
+    .frame(Some(inner), None, Alignment::LEADING);
     let button = |label: String, key: &str, primary: bool| {
         let (fg, bg) = if primary {
             (color::SURFACE_BASE, color::TEXT_PRIMARY)
@@ -391,23 +378,51 @@ fn support_card(cx: &Cx, hours: i64) -> Node {
         Some(10.0),
         vec![
             button(words(SupportCopy::CARD_SUPPORT), "support:open", true),
-            button(words(SupportCopy::NOT_NOW), "support:snooze", false),
+            button(words(SupportCopy::CLOSE), "support:close", false),
         ],
     );
     Node::vstack(
         Align::Start,
         Some(0.0),
-        vec![
-            Node::vstack(Align::Start, Some(4.0), lines),
-            buttons.padding(ins(16.0, 0.0, 0.0, 0.0)),
-        ],
+        vec![line, buttons.padding(ins(16.0, 0.0, 0.0, 0.0))],
     )
     .padding(ins(18.0, 18.0, 18.0, 18.0))
     .background(
         Node::rect(color(color::SURFACE_GROUP), dsk::RADIUS_CARD),
         Alignment::CENTER,
     )
-    .padding(ins(0.0, dsk::SPACE_PAGE, 0.0, 0.0))
+}
+
+/// The slot of the support notice in the column above the rails (decided 04.12.). Once the notice has been shown the
+/// slot stays: a frame whose height follows the card's own height (plus `gap`, what the rails' spacing gave it) with
+/// the standard change curve, and whose content fades with it, so the rails below glide down and up instead of
+/// jumping. The card itself is only asked for after Start has loaded (the suite checks `loaded()`), so the rails never
+/// shift twice. Never shown: an empty node of the same slot.
+fn support_slot(cx: &Cx, open: bool, present: bool, gap: f32, reduce: bool) -> Node {
+    const SLOT: &str = "home.support";
+    if !present {
+        return Node::fixed(0.0, 0.0).key(SLOT);
+    }
+    let card = support_card(cx).padding(ins(0.0, 0.0, gap, 0.0));
+    let height = card.fitted_height(dsk::SIZE_FORM_WIDTH + 60.0);
+    let motion = if reduce {
+        swiftly_ui::Motion::Instant
+    } else {
+        swiftly_ui::feel::change()
+    };
+    card.fixed_size(false, true)
+        .animated_frame(
+            None,
+            Some(if open { height } else { 0.0 }),
+            Alignment::TOP_LEADING,
+            motion,
+        )
+        .appear_frame(None, Some(0.0))
+        .appear_after_first_build()
+        .clipped()
+        .opacity(if open { 1.0 } else { 0.0 }, motion)
+        .appear_from(1.0, 0.0)
+        .key(SLOT)
 }
 
 /// The tile menu sheet. The entries are computed once, when the sheet opens: the rows on show and the entry a tap
@@ -450,7 +465,7 @@ pub struct Bar {
     /// The row for what plays on another device or what a group offers (`OfferingRow`).
     pub offer: Option<crate::desk::Offer>,
     /// Which "Meins" rows exist: (Merkliste, Downloads), from the settings (`Region.mineGroup`). Both gone: no heading.
-    pub mine: (bool, bool),
+    pub mine: (bool, bool, u8),
     /// The look's glow behind the page and how far the page has scrolled (see [`crate::look_glow`]).
     pub glow: (crate::look_glow::Glow, u16),
 }
@@ -849,8 +864,10 @@ fn rail_node(
     let (header, row) = if form == Form::Desktop {
         // Mac `RailTitle`: 28 high, "Alle \u{203a}" 15/500 at the right on the rails that link to a library; paging
         // arrows 34 x 34 over the image rows while the pointer is over the rail.
-        let link =
-            matches!(rail.kind, RailKind::NewMovies | RailKind::NewSeries) || rail.is_library();
+        let link = matches!(
+            rail.kind,
+            RailKind::NewMovies | RailKind::NewSeries | RailKind::NewAnime
+        ) || rail.is_library();
         let title = text(
             cx,
             &rail.title,
@@ -1838,9 +1855,12 @@ pub(crate) fn sidebar(cx: &Cx, p: &Bar, icons: &Icons, hub: &crate::hub::HubSlot
     ];
     let top: Vec<Node> = (0..TABS.len())
         .map(|i| {
-            let (asset, outlined) = tab_icon(i, i == p.tab && !p.downloads && !p.settings);
+            let (asset, outlined) = tab_icon(
+                i,
+                i == p.tab && !p.downloads && !p.settings && p.mine.2 != 2,
+            );
             row(
-                i == p.tab && !p.downloads && !p.settings,
+                i == p.tab && !p.downloads && !p.settings && p.mine.2 != 2,
                 swiftly_l10n::tr(TABS[i]),
                 asset,
                 outlined,
@@ -1850,6 +1870,20 @@ pub(crate) fn sidebar(cx: &Cx, p: &Bar, icons: &Icons, hub: &crate::hub::HubSlot
             )
         })
         .collect();
+    let mut top = top;
+    if p.mine.2 > 0 {
+        // Live TV: a page of its own, only while the server offers it.
+        let on = p.mine.2 == 2;
+        top.push(row(
+            on,
+            swiftly_l10n::tr("Live TV"),
+            "tv-play",
+            !on,
+            Some(crate::desk::hint("6")),
+            "go:live",
+            swiftly_l10n::tr("Live TV"),
+        ));
+    }
     let mut mine = vec![
         text(
             cx,
@@ -1868,7 +1902,7 @@ pub(crate) fn sidebar(cx: &Cx, p: &Bar, icons: &Icons, hub: &crate::hub::HubSlot
     ];
     if p.mine.0 {
         mine.push(row(
-            p.tab == 4 && !p.downloads && !p.settings,
+            p.tab == 4 && !p.downloads && !p.settings && p.mine.2 != 2,
             swiftly_l10n::tr("Merkliste"),
             WATCHLIST_ICON,
             false,
@@ -2444,6 +2478,13 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
             Some(0.0),
             vec![
                 notice(flow),
+                support_slot(
+                    cx,
+                    p.support.is_some(),
+                    p.support_slot && form == Form::Desktop,
+                    m.rails_spacing,
+                    env.reduce_motion,
+                ),
                 Node::vstack(Align::Start, Some(m.rails_spacing), rails),
             ],
         );
@@ -2588,10 +2629,6 @@ fn content(cx: &Cx, env: &Env, form: Form, pad: bool, p: &Parts, ctx: &Ctx) -> N
                 put += 1;
             }
         }
-    }
-    // At the very end, after the last row; never above the content.
-    if let (Some(hours), Form::Desktop) = (p.support, form) {
-        rails.push(support_card(cx, hours).reveal_as("home.support"));
     }
     let column = if form == Form::Tv {
         let focused = p.focus.and_then(|f| {
@@ -2800,6 +2837,7 @@ pub struct HomeScreen {
     jumped: Option<bool>,
     /// The support card shown (hours watched) and the taps on its buttons, oldest first.
     support: Option<i64>,
+    support_slot: bool,
     support_taps: Vec<SupportTap>,
     /// The newest hint of the core that was shown (`NoticePart::seq`), so one hint shows once.
     notice_seen: u64,
@@ -2853,7 +2891,7 @@ impl HomeScreen {
             settings: false,
             card: crate::desk::Card::Demo,
             offer: None,
-            mine: (true, true),
+            mine: (true, true, 0),
             glow: (crate::look_glow::Glow::default(), 0),
             status: vm.status(),
             waiting: None,
@@ -2873,6 +2911,7 @@ impl HomeScreen {
             stagger: 0,
             rails_out: false,
             support: None,
+            support_slot: false,
             seerr: None,
             seerr_places: Vec::new(),
         };
@@ -2909,6 +2948,7 @@ impl HomeScreen {
             libraries: Vec::new(),
             jumped: None,
             support: None,
+            support_slot: false,
             support_taps: Vec::new(),
             notice_seen: 0,
             notice: NoticeFlow::Gone,
@@ -3123,6 +3163,7 @@ impl HomeScreen {
             stagger: self.stagger,
             rails_out: self.rails_out,
             support: self.support,
+            support_slot: self.support_slot,
             seerr_places: if seerr.is_some() {
                 self.vm.seerr_places(match Form::of(self.ui.env().idiom) {
                     Form::Tv => swiftly_library::HomeForm::Tv,
@@ -3205,6 +3246,7 @@ impl HomeScreen {
     pub fn set_support(&mut self, hours: Option<i64>) {
         if self.support != hours {
             self.support = hours;
+            self.support_slot |= hours.is_some();
             self.sync();
         }
     }
@@ -3577,8 +3619,8 @@ impl HomeScreen {
                     self.support_taps.push(SupportTap::Open);
                     continue;
                 }
-                UiEvent::Tap(a) if *a == Action::from("support:snooze") => {
-                    self.support_taps.push(SupportTap::Snooze);
+                UiEvent::Tap(a) if *a == Action::from("support:close") => {
+                    self.support_taps.push(SupportTap::Close);
                     continue;
                 }
                 UiEvent::Tap(a) => {
@@ -3607,7 +3649,8 @@ impl HomeScreen {
                                     .push(r.id.trim_start_matches("library:").to_owned());
                             } else {
                                 // `AppModel.openLibrary(jump)`: the suite hands the row's order to that library.
-                                let series = r.kind == RailKind::NewSeries;
+                                let series =
+                                    matches!(r.kind, RailKind::NewSeries | RailKind::NewAnime);
                                 self.jumped = Some(series);
                                 self.tab = if series { 2 } else { 1 };
                             }
@@ -3678,7 +3721,9 @@ impl HomeScreen {
                     for t in &r.tiles {
                         // The Mac's Continue rail resumes at once; the detail page is the info/menu path only. Every
                         // other row opens the page, whatever else its title is in.
-                        if r.kind == RailKind::ContinueWatching {
+                        if crate::title_target::tap_of(r.kind, t)
+                            == swiftly_rules::tile_target::TileTarget::Play
+                        {
                             if action == Action::from(format!("resume:{}", t.id).as_str()) {
                                 self.resumed.push(t.id.clone());
                             }
@@ -4756,7 +4801,8 @@ mod sidebar_icon_fill {
                 "the Mac's Merkliste symbol changed: update WATCHLIST_ICON"
             );
             assert!(
-                mac.contains("case .watchlist:  return nil"),
+                mac.contains("case .watchlist:  return nil")
+                    || mac.contains("case .watchlist, .requests:  return nil"),
                 "the Mac's Merkliste gained a tab asset pair: draw it like the other rows"
             );
         }

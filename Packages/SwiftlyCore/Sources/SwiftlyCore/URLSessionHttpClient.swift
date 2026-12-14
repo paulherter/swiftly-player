@@ -61,6 +61,7 @@ public final class URLSessionHttpClient: HttpClient {
             case .post: "POST"
             case .put: "PUT"
             case .delete: "DELETE"
+            case .patch: "PATCH"
             }
         for header in request.headers { urlRequest.setValue(header.value, forHTTPHeaderField: header.name) }
         urlRequest.httpBody = request.body
@@ -76,6 +77,7 @@ public final class URLSessionHttpClient: HttpClient {
                 throw HttpFailure.Other(message: "no HTTP response")
             }
             observe?(url, data)
+            if !(200 ..< 400).contains(http.statusCode) { NetworkMemory.shared.setStatus(http.statusCode) }
             var headers: [NetHeader] = []
             for (name, value) in http.allHeaderFields {
                 if let name = name as? String, let value = value as? String {
@@ -137,12 +139,28 @@ public final class NetworkMemory: @unchecked Sendable {
     public static let shared = NetworkMemory()
     private let lock = NSLock()
     private var last: (code: Int32, text: String)?
+    private var lastStatus: Int?
 
     /// A new call starts: what was left from an earlier one does not count.
     public func clear() {
         lock.lock()
         last = nil
+        lastStatus = nil
         lock.unlock()
+    }
+
+    func setStatus(_ status: Int) {
+        lock.lock()
+        lastStatus = status
+        lock.unlock()
+    }
+
+    /// The HTTP status of the last refused answer since ``clear()``: the core's sentence for a failed call hides it, a host that
+    /// must tell "wrong password" (401) from an unreadable answer asks for it.
+    public func takeStatus() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastStatus
     }
 
     func set(code: Int32, text: String) {

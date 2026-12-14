@@ -84,7 +84,31 @@ public enum SettingsSync {
         .init(name: "endzeitImPlayer", kind: .bool, perServer: false),
         .init(name: "naechsteWiederschauen", kind: .bool, perServer: false),
         .init(name: "naechsteMaxTage", kind: .int, perServer: false),
+        .init(name: "naechsteKnopfAus", kind: .bool, perServer: false),
         .init(name: "bibliothekenAus", kind: .list, perServer: true),
+        // Live TV
+        .init(name: "liveVersteckt", kind: .list, perServer: true),
+        .init(name: "liveFavoritenZuerst", kind: .bool, perServer: false),
+        .init(name: "liveStart", kind: .text, perServer: false),
+        .init(name: "liveAktiv", kind: .bool, perServer: false),
+        .init(name: "startLive", kind: .bool, perServer: false),
+        // Formerly device-only, now follow the account (the per-title maps travel as one JSON object).
+        .init(name: "technikschild", kind: .bool, perServer: false),
+        .init(name: "leereSerienAusblenden", kind: .bool, perServer: false),
+        .init(name: "gesehenVonAn", kind: .bool, perServer: false),
+        .init(name: "utJeTitel", kind: .json, perServer: false),
+        .init(name: "tonJeTitel", kind: .json, perServer: false),
+        .init(name: "loeschenSperren", kind: .bool, perServer: false),
+        .init(name: "liveSortierung", kind: .text, perServer: true),
+        .init(name: "fehlendeFolgenAn", kind: .bool, perServer: false),
+        .init(name: "weiterschauenEineReihe", kind: .bool, perServer: false),
+        .init(name: "folgenbildInListen", kind: .bool, perServer: false),
+        .init(name: "seitenleisteBibliotheken", kind: .list, perServer: true),
+        .init(name: "sammlungenQuer", kind: .bool, perServer: false),
+        .init(name: "startReihenfolge", kind: .list, perServer: true),
+        // The closed Seerr arrival cards (request ids): the core merges the lists of all devices (a dismissal on one stays
+        // on every other); missing here, a card closed on the iPhone stayed open on the Mac.
+        .init(name: "seerrArrivalDismissed", kind: .list, perServer: false),
     ]
 
     /// The entry for a name as `UserDefaults` knows it. A server suffix is ignored.
@@ -272,9 +296,11 @@ public enum SettingsSync {
         return .nothing
     }
 
-    /// The fields that write the device's connection.
+    /// The fields that write the device's connection: address and gateway headers, **never the session cookie**
+    /// (each device signs in to Seerr once; the core's blob follows the same rule).
     public static func seerrFields(_ access: SeerrAccess?, changed: Date) -> [String: String] {
-        let text = access.flatMap { try? JSONEncoder().encode($0) }
+        let text = access.map { SeerrAccess(address: $0.address, cookie: "", headers: $0.headers) }
+            .flatMap { try? JSONEncoder().encode($0) }
             .map { String(decoding: $0, as: UTF8.self) } ?? ""
         return [seerrKey: text,
                 seerrChangedKey: String(Int64((changed.timeIntervalSince1970 * 1000).rounded()))]

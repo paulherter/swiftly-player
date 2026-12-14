@@ -29,7 +29,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -243,9 +242,6 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
                     }
                 }
             }
-            Text(translated("Dann gehts direkt ins letzte Profil. Wieder an unter Profil › Konto."),
-                 style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1,
-                 modifier = Modifier.alpha(if (asks) 0f else 1f).clearAndSetSemantics { })
         }
     }
 }

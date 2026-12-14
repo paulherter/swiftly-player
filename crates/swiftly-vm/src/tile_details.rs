@@ -86,7 +86,7 @@ mod tests {
         assert_eq!(d.overview.as_deref(), Some("A crew."));
         assert_eq!(d.rating.as_deref(), Some("8,5"));
         assert_eq!(d.age_rating.as_deref(), Some("ab 16"));
-        assert_eq!(d.remaining.as_deref(), Some("Noch 105 Min."));
+        assert_eq!(d.remaining.as_deref(), Some("Noch 1 Std. 45 Min."));
         assert_eq!(d.episode_name, None);
         assert_eq!(d.year, Some(1995));
         assert_eq!(d.runtime_seconds, Some(9900.0));

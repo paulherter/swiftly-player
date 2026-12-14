@@ -38,12 +38,40 @@ extension SwiftlyCore.SeerrTileCard: @retroactive Identifiable {
     }
 }
 
+#if DEBUG
+@MainActor enum SeerrStartProof { static var asked = false }
+#endif
+
 extension SwiftlyCore.SeerrHub {
     /// Seerr is connected and its session works. Reads the account once when the hub has not yet; the screens
     /// draw nothing at all while this is false.
     func ready() async -> Bool {
         // The account only (one single-flight read); the screens that show counts read them next to their lists.
         (try? await ensureAvailable()) ?? false
+    }
+}
+
+extension Array where Element == SwiftlyCore.SeerrTileCard {
+    /// What a library page may add to its own similar titles: only what the server does not have, never the page's own title.
+    func missing(besides own: Int64?) -> [SwiftlyCore.SeerrTileCard] {
+        filter { !$0.onServer && $0.tmdb != own }
+    }
+}
+
+/// **Seerr's similar titles for a library page (film).** Only the list is asked, never the whole Seerr page; it fills in when
+/// it arrives and without Seerr stays empty, so the library tiles never wait for it.
+@MainActor
+@Observable
+final class SeerrSimilarFeed {
+    private(set) var cards: [SwiftlyCore.SeerrTileCard] = []
+    @ObservationIgnored private var loadedFor: Int64?
+
+    func load(hub: SwiftlyCore.SeerrHub, art: String, tmdb: Int64) async {
+        guard loadedFor != tmdb else { return }
+        guard await hub.ready() else { return }
+        loadedFor = tmdb
+        let found = (try? await SwiftlyCore.SeerrListsScreen(hub: hub).similar(art: art, tmdb: tmdb)) ?? []
+        cards = found.missing(besides: tmdb)
     }
 }
 
@@ -127,7 +155,32 @@ final class SeerrTitleFlow {
         // **Not tied to the caller's task.** A page's `.task(id:)` restarts when its key changes (the seasons
         // arrive); a cancelled load would leave the page without its seasons and similar titles for good.
         await Task { @MainActor in
-            guard await hub.ready() else { return }
+            var there = await hub.ready()
+            #if DEBUG
+            // Proof: `SWIFTLY_PROOF_SEERR_NOT_READY` answers the first question with no, as after a failed first read of
+            // the account; with `SWIFTLY_PROOF_SEERR_OLD_START` the page then stops as it did before.
+            if !SeerrStartProof.asked, ProcessInfo.processInfo.environment["SWIFTLY_PROOF_SEERR_NOT_READY"] != nil {
+                SeerrStartProof.asked = true
+                there = false
+                NSLog("SeerrProof: hub says not ready")
+                if ProcessInfo.processInfo.environment["SWIFTLY_PROOF_SEERR_OLD_START"] != nil { return }
+            }
+            #endif
+            // **A hub that is not ready is asked once more, and a page never stops without a word.** The hub reads the
+            // account once; when that one read failed (Seerr slow or away at that moment) it stayed "not available" until
+            // some other page read it again, and this page stopped right here: the title alone on the dark ground, no
+            // retry.
+            if !there {
+                _ = try? await hub.refresh()
+                there = hub.available()
+            }
+            guard there else {
+                // Still away: the page's own read says why, and the page shows its retry line for it.
+                _ = try? await screen.load()
+                await settle()
+                pull()
+                return
+            }
             ready = true
             if let library { screen.setLibrarySeasons(numbers: library) }
             _ = try? await screen.load()

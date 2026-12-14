@@ -1,0 +1,62 @@
+{
+ "Items": [
+  {
+   "Name": "Cartoon 8",
+   "ServerId": "serverid",
+   "Id": "9ecfa099c8c4f0aae6e9fb0fd4b26b19",
+   "ChannelId": "3a33085b4974d822ae39eadb3da70de3",
+   "RunTimeTicks": 18000000000,
+   "Type": "Program",
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-29T22:45:00.0000000Z",
+   "StartDate": "2026-11-29T22:15:00.0000000Z",
+   "EpisodeTitle": "Sub 8",
+   "IsSeries": true,
+   "IsKids": true
+  },
+  {
+   "Name": "Feature 9",
+   "ServerId": "serverid",
+   "Id": "80383d96a95b49d65b1ad3e9c186c76e",
+   "ChannelId": "3a33085b4974d822ae39eadb3da70de3",
+   "RunTimeTicks": 54000000000,
+   "Type": "Program",
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-30T00:15:00.0000000Z",
+   "StartDate": "2026-11-29T22:45:00.0000000Z",
+   "IsMovie": true
+  },
+  {
+   "Name": "Cartoon 10",
+   "ServerId": "serverid",
+   "Id": "42b14231e960c0bf6917380476585927",
+   "ChannelId": "3a33085b4974d822ae39eadb3da70de3",
+   "RunTimeTicks": 18000000000,
+   "Type": "Program",
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-30T00:45:00.0000000Z",
+   "StartDate": "2026-11-30T00:15:00.0000000Z",
+   "EpisodeTitle": "Sub 10",
+   "IsSeries": true,
+   "IsKids": true
+  },
+  {
+   "Name": "Feature 11",
+   "ServerId": "serverid",
+   "Id": "74aa23ded84b78ecd88d68caad01193d",
+   "ChannelId": "3a33085b4974d822ae39eadb3da70de3",
+   "RunTimeTicks": 54000000000,
+   "Type": "Program",
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-30T02:15:00.0000000Z",
+   "StartDate": "2026-11-30T00:45:00.0000000Z",
+   "IsMovie": true
+  }
+ ],
+ "TotalRecordCount": 4,
+ "StartIndex": 0
+}

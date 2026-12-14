@@ -34,6 +34,19 @@ struct ListsRulesTests {
         #expect(ListRules.append(new, an: present).map(\.id) == ["a", "b", "c"])
     }
 
+    @Test("Derselbe Film aus einer zweiten Bibliothek auf einer spaeteren Seite kommt nicht noch einmal")
+    func appendSameWorkFromAnotherLibrary() {
+        let page1 = [Item(id: "a", name: "Toy Story 5", type: "Movie", providerIds: ["Tmdb": "1"]),
+                     Item(id: "e1", name: "Folge", type: "Episode", seriesName: "Serie")]
+        let page2 = [Item(id: "b", name: "Toy Story 5", type: "Movie", providerIds: ["Tmdb": "1"]),
+                     Item(id: "c", name: "Exit 8", type: "Movie", providerIds: ["Tmdb": "2"]),
+                     Item(id: "e2", name: "Folge", type: "Episode", seriesName: "Serie")]
+        #expect(ListRules.append(page2, an: page1).map(\.id) == ["a", "e1", "c", "e2"])
+        // Without a provider id the name alone is no proof: both stay.
+        let video = { (id: String) in Item(id: id, name: "Video", type: "Movie") }
+        #expect(ListRules.append([video("v2")], an: [video("v1")]).map(\.id) == ["v1", "v2"])
+    }
+
     @Test("Volle Eintraege stehen in der Reihenfolge der schlanken, Verschwundene fallen heraus")
     func inRailsEpisode() {
         let slim = [item("c"), item("a"), item("b")]

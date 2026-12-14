@@ -326,7 +326,7 @@ final class SubtitleOverlay {
             let box = first.outline ?? SubtitleColour(rgb: 0, opacity: 0.63)
             text.backgroundColor = Self.cgColor(box, opacity: 1)
         } else {
-            text.backgroundColor = look.background ? CGColor(gray: 0, alpha: 0.63) : nil
+            text.backgroundColor = look.background ? CGColor(gray: 0, alpha: CGFloat(look.boxOpacity.alpha) / 255) : nil
         }
         text.isHidden = false
         CATransaction.commit()
@@ -435,6 +435,7 @@ final class SubtitleOverlay {
         var font = UIFont(name: SubtitleStyle.fontName, size: size) ?? UIFont.systemFont(ofSize: size, weight: .semibold)
         font = styled(font, run: run)
         let fill = UIColor(cgColor: colour)
+        // lint-components: allow data colour: the subtitle outline default
         var stroke = UIColor(white: 0, alpha: 0.9)
         #else
         var font = NSFont(name: SubtitleStyle.fontName, size: size) ?? NSFont.systemFont(ofSize: size, weight: .semibold)

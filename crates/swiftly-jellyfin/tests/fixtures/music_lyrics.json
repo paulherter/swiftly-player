@@ -1,0 +1,11 @@
+{
+  "Metadata": {"Artist": "The Band", "Album": "First Record", "Title": "Opening", "Length": 245000000,
+               "IsSynced": true, "Offset": -5000000},
+  "Lyrics": [
+    {"Text": "First line", "Start": 120000000},
+    {"Text": "Second line", "Start": 250000000.0},
+    {"Text": ""},
+    "junk",
+    {"Text": 7, "Start": "x"}
+  ]
+}

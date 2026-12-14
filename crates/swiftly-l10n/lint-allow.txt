@@ -1,0 +1,12 @@
+# Exceptions for the "german-in-foreign" check of `l10n check`: one `key<TAB>reason` per line, the reason is mandatory.
+# Use it only for values that really are the same in every language and look German (brand names, product names,
+# place names, short codes). Never for a missing translation.
+Swiftly	product name, the same in every language
+Quick Connect	Jellyfin feature name, the same in every language
+Seerr	product name, the same in every language
+Emby	product name, the same in every language
+Beta	status label of a product, shown as the same short word everywhere
+BETA	status label of a product, shown as the same short word everywhere
+A	sample letter of the subtitle size preview, the same in every language
+swiftlyplayer.com/supporter	web address, not a text
+%@ · Jellyfin %@	server name and Jellyfin version, nothing to translate

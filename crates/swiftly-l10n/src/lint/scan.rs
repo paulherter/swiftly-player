@@ -1,0 +1,921 @@
+//! Category e: the texts the code looks up must exist in `en/`, and user-visible literals must not bypass translation.
+//!
+//! The scanners are small hand-written lexers (comments and string literals are understood), not regexes, so nested
+//! interpolations, raw strings and multi-line calls work. A text in code is compared with the catalogue keys after
+//! both are normalised: every placeholder (`%@`, `%lld`, `\(x)`, `${x}`, `{}`) becomes one hole, because the code
+//! does not know the Xcode type of an interpolation.
+
+use super::{Category, Finding};
+use crate::files::Translations;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// Stands for one placeholder in a normalised text.
+const HOLE: char = '\u{1}';
+
+/// Which language's string syntax to read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Syntax {
+    Swift,
+    Kotlin,
+    Rust,
+}
+
+/// Every key of every group of `en/`, normalised.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    keys: HashSet<String>,
+}
+
+impl Known {
+    /// The keys of the English source.
+    pub fn from_translations(tr: &Translations) -> Self {
+        let mut keys = HashSet::new();
+        if let Some(groups) = tr.langs.get(crate::files::SOURCE_LANG) {
+            for table in groups.values() {
+                keys.extend(table.keys().map(|k| normalise(k)));
+            }
+        }
+        Self { keys }
+    }
+
+    /// Builds the set from plain keys (tests).
+    pub fn from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            keys: keys.into_iter().map(normalise).collect(),
+        }
+    }
+
+    /// Whether the already-normalised text is a key.
+    pub fn contains(&self, normalised: &str) -> bool {
+        self.keys.contains(normalised)
+    }
+}
+
+/// Replaces every format placeholder of a catalogue key with [`HOLE`] and `%%` with `%`.
+pub fn normalise(key: &str) -> String {
+    let c: Vec<char> = key.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] != '%' {
+            out.push(c[i]);
+            i += 1;
+            continue;
+        }
+        if c.get(i + 1) == Some(&'%') {
+            out.push('%');
+            i += 2;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < c.len() && (c[j].is_ascii_digit() || "$-+ #.".contains(c[j])) {
+            j += 1;
+        }
+        while j < c.len() && matches!(c[j], 'l' | 'h' | 'q' | 'z') {
+            j += 1;
+        }
+        if j < c.len() && "@dDiuUxXfFeEgGsScCp".contains(c[j]) {
+            out.push(HOLE);
+            i = j + 1;
+        } else {
+            out.push('%');
+            i += 1;
+        }
+    }
+    out
+}
+
+fn has_letter(s: &str) -> bool {
+    s.chars().any(char::is_alphabetic)
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn skip_ws(c: &[char], mut i: usize) -> usize {
+    while i < c.len() && c[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn hex(c: &[char], from: usize, max: usize) -> (Option<char>, usize) {
+    let mut v = 0u32;
+    let mut n = 0;
+    while n < max && from + n < c.len() {
+        let Some(d) = c[from + n].to_digit(16) else {
+            break;
+        };
+        v = v * 16 + d;
+        n += 1;
+    }
+    (char::from_u32(v), from + n)
+}
+
+/// Skips a balanced `open ... close` group (nested strings understood); `i` is just after the opener.
+fn skip_balanced(c: &[char], mut i: usize, open: char, close: char, syn: Syntax) -> Option<usize> {
+    let mut depth = 1;
+    while i < c.len() {
+        match c[i] {
+            '"' => i = read_string(c, i, syn)?.1,
+            ch if ch == open => {
+                depth += 1;
+                i += 1;
+            }
+            ch if ch == close => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Reads the string literal whose opening quote is `c[open]`; returns the value (interpolations as [`HOLE`]) and the
+/// index after the closing quote.
+fn read_string(c: &[char], open: usize, syn: Syntax) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut i = open + 1;
+    while i < c.len() {
+        match c[i] {
+            '"' => return Some((out, i + 1)),
+            '\\' => {
+                let e = *c.get(i + 1)?;
+                i += 2;
+                match e {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    '0' => out.push('\0'),
+                    'u' if c.get(i) == Some(&'{') => {
+                        let (ch, end) = hex(c, i + 1, 8);
+                        out.extend(ch);
+                        i = end + 1;
+                    }
+                    'u' => {
+                        let (ch, end) = hex(c, i, 4);
+                        out.extend(ch);
+                        i = end;
+                    }
+                    'x' => {
+                        let (ch, end) = hex(c, i, 2);
+                        out.extend(ch);
+                        i = end;
+                    }
+                    '(' if syn == Syntax::Swift => {
+                        i = skip_balanced(c, i, '(', ')', syn)?;
+                        out.push(HOLE);
+                    }
+                    '\n' if syn == Syntax::Rust => i = skip_ws(c, i),
+                    other => out.push(other),
+                }
+            }
+            '$' if syn == Syntax::Kotlin => match c.get(i + 1) {
+                Some('{') => {
+                    i = skip_balanced(c, i + 2, '{', '}', syn)?;
+                    out.push(HOLE);
+                }
+                Some(&n) if n.is_alphabetic() || n == '_' => {
+                    i += 1;
+                    while i < c.len() && is_ident(c[i]) {
+                        i += 1;
+                    }
+                    out.push(HOLE);
+                }
+                _ => {
+                    out.push('$');
+                    i += 1;
+                }
+            },
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn is_triple(c: &[char], i: usize) -> bool {
+    c.get(i + 1) == Some(&'"') && c.get(i + 2) == Some(&'"')
+}
+
+fn skip_triple(c: &[char], i: usize) -> usize {
+    let mut j = i + 3;
+    while j + 2 < c.len() {
+        if c[j] == '"' && c[j + 1] == '"' && c[j + 2] == '"' {
+            return j + 3;
+        }
+        j += 1;
+    }
+    c.len()
+}
+
+fn line_starts(c: &[char]) -> Vec<usize> {
+    let mut v = vec![0];
+    v.extend(
+        c.iter()
+            .enumerate()
+            .filter(|(_, ch)| **ch == '\n')
+            .map(|(i, _)| i + 1),
+    );
+    v
+}
+
+fn line_of(starts: &[usize], i: usize) -> usize {
+    starts.partition_point(|s| *s <= i)
+}
+
+fn finding(
+    category: Category,
+    platform: &str,
+    file: &str,
+    line: usize,
+    key: &str,
+    reason: &str,
+) -> Finding {
+    Finding {
+        category,
+        platform: platform.to_owned(),
+        file: format!("{file}:{line}"),
+        key: key.replace(HOLE, "%@"),
+        reason: reason.to_owned(),
+    }
+}
+
+const SWIFT_CTORS: &[&str] = &[
+    "Text",
+    "Button",
+    "Label",
+    "TextField",
+    "SecureField",
+    "Toggle",
+    "Section",
+    "Picker",
+    "Menu",
+    "NavigationLink",
+    "LocalizedStringKey",
+    "NSLocalizedString",
+];
+const SWIFT_MODIFIERS: &[&str] = &[
+    "navigationTitle",
+    "navigationBarTitle",
+    "accessibilityLabel",
+    "accessibilityHint",
+    "help",
+    "alert",
+    "confirmationDialog",
+];
+
+/// What a scanned call site is.
+enum Hit {
+    /// A looked-up text.
+    Key,
+    /// A Compose literal.
+    Literal,
+}
+
+/// Scans Swift or Kotlin source for looked-up texts (category e, `code-key`) and, for Kotlin, Compose literals.
+fn scan_calls(src: &str, file: &str, known: &Known, syn: Syntax) -> Vec<Finding> {
+    let c: Vec<char> = src.chars().collect();
+    let starts = line_starts(&c);
+    let platform = if syn == Syntax::Swift {
+        "swift"
+    } else {
+        "kotlin"
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '/' && c.get(i + 1) == Some(&'/') {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < c.len() && !(c[i] == '*' && c[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+        } else if ch == '"' {
+            i = if is_triple(&c, i) {
+                skip_triple(&c, i)
+            } else {
+                read_string(&c, i, syn).map_or(i + 1, |r| r.1)
+            };
+        } else if ch.is_alphabetic() || ch == '_' {
+            let start = i;
+            while i < c.len() && is_ident(c[i]) {
+                i += 1;
+            }
+            let ident: String = c[start..i].iter().collect();
+            let dot_before = start > 0 && c[start - 1] == '.';
+            let hit = match syn {
+                Syntax::Swift => {
+                    if (SWIFT_CTORS.contains(&ident.as_str()) && !dot_before)
+                        || (SWIFT_MODIFIERS.contains(&ident.as_str()) && dot_before)
+                        || (ident == "String" && !dot_before)
+                    {
+                        Some(Hit::Key)
+                    } else {
+                        None
+                    }
+                }
+                Syntax::Kotlin => {
+                    if ident == "translated"
+                        || (ident == "text"
+                            && start >= 6
+                            && c[start - 6..start].iter().collect::<String>() == "Texts.")
+                    {
+                        Some(Hit::Key)
+                    } else if ident == "Text" && !dot_before {
+                        Some(Hit::Literal)
+                    } else {
+                        None
+                    }
+                }
+                Syntax::Rust => None,
+            };
+            if let Some(hit) = hit {
+                let mut j = skip_ws(&c, i);
+                if c.get(j) != Some(&'(') {
+                    continue;
+                }
+                j = skip_ws(&c, j + 1);
+                if ident == "String" {
+                    // `String(localized: "...")`
+                    let word: String = c[j..(j + 9).min(c.len())].iter().collect();
+                    if word != "localized" {
+                        continue;
+                    }
+                    j = skip_ws(&c, j + 9);
+                    if c.get(j) != Some(&':') {
+                        continue;
+                    }
+                    j = skip_ws(&c, j + 1);
+                }
+                if c.get(j) != Some(&'"') || is_triple(&c, j) {
+                    continue;
+                }
+                let Some((value, end)) = read_string(&c, j, syn) else {
+                    continue;
+                };
+                let after = skip_ws(&c, end);
+                if !matches!(c.get(after), Some(')' | ',')) {
+                    continue;
+                }
+                let text = value;
+                if !has_letter(&text) {
+                    continue;
+                }
+                let line = line_of(&starts, start);
+                let norm = normalise(&text);
+                match hit {
+                    Hit::Key if !known.contains(&norm) => out.push(finding(
+                        Category::CodeKey,
+                        platform,
+                        file,
+                        line,
+                        &text,
+                        "not in translations/en",
+                    )),
+                    Hit::Literal => out.push(finding(
+                        Category::UntranslatedLiteral,
+                        platform,
+                        file,
+                        line,
+                        &text,
+                        if known.contains(&norm) {
+                            "Compose Text(\"...\") with a catalogue text, not passed through translated()"
+                        } else {
+                            "Compose Text(\"...\") literal bypasses translation"
+                        },
+                    )),
+                    Hit::Key => {}
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Scans Swift source: `Text("...")`, `String(localized:)`, `LocalizedStringKey`, `Button`, `Label`, `.navigationTitle`.
+pub fn scan_swift(src: &str, file: &str, known: &Known) -> Vec<Finding> {
+    scan_calls(src, file, known, Syntax::Swift)
+}
+
+/// Scans Kotlin source: `translated("...")`, `Texts.text("...")`, and Compose `Text("...")` literals.
+pub fn scan_kotlin(src: &str, file: &str, known: &Known) -> Vec<Finding> {
+    scan_calls(src, file, known, Syntax::Kotlin)
+}
+
+const RUST_FNS: &[&str] = &[
+    "tr",
+    "t",
+    "t_args",
+    "plural",
+    "try_t",
+    "try_t_args",
+    "try_plural",
+];
+
+/// One string literal of a Rust file.
+struct RustLit {
+    start: usize,
+    end: usize,
+    value: String,
+}
+
+fn rust_literals(c: &[char]) -> Vec<RustLit> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '/' && c.get(i + 1) == Some(&'/') {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < c.len() && !(c[i] == '*' && c[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+        } else if ch == '"' {
+            match read_string(c, i, Syntax::Rust) {
+                Some((value, end)) => {
+                    out.push(RustLit {
+                        start: i,
+                        end,
+                        value,
+                    });
+                    i = end;
+                }
+                None => i += 1,
+            }
+        } else if ch == '\'' {
+            if c.get(i + 1) == Some(&'\\') {
+                i += 2;
+                while i < c.len() && c[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+            } else if c.get(i + 2) == Some(&'\'') {
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if ch.is_alphabetic() || ch == '_' {
+            let start = i;
+            while i < c.len() && is_ident(c[i]) {
+                i += 1;
+            }
+            let word: String = c[start..i].iter().collect();
+            if matches!(word.as_str(), "r" | "br") && matches!(c.get(i), Some('#' | '"')) {
+                let mut hashes = 0;
+                while c.get(i + hashes) == Some(&'#') {
+                    hashes += 1;
+                }
+                if c.get(i + hashes) == Some(&'"') {
+                    let body = i + hashes + 1;
+                    let mut j = body;
+                    while j < c.len() {
+                        if c[j] == '"' && (0..hashes).all(|h| c.get(j + 1 + h) == Some(&'#')) {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    let end = (j + 1 + hashes).min(c.len());
+                    out.push(RustLit {
+                        start: i - word.chars().count(),
+                        end,
+                        value: c[body..j.min(c.len())].iter().collect(),
+                    });
+                    i = end;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The identifier of the call a literal is the first argument of (`tr` for `tr("x"` and `a::tr( "x"`).
+fn call_before(c: &[char], lit_start: usize) -> Option<String> {
+    let mut j = lit_start;
+    while j > 0 && c[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    if j == 0 || c[j - 1] != '(' {
+        return None;
+    }
+    j -= 1;
+    while j > 0 && c[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    let end = j;
+    while j > 0 && is_ident(c[j - 1]) {
+        j -= 1;
+    }
+    (j < end).then(|| c[j..end].iter().collect())
+}
+
+fn is_macro_arg(c: &[char], lit_start: usize) -> bool {
+    let mut j = lit_start;
+    while j > 0 && c[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    j >= 2 && matches!(c[j - 1], '(' | '[' | '{') && c[j - 2] == '!'
+}
+
+fn identifier_like(s: &str) -> bool {
+    !s.contains(char::is_whitespace)
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-./:#?=&+*".contains(c))
+}
+
+/// Whether the literal on 0-based `at` is a catalogue key kept as data on purpose: the line or one of the two lines
+/// above carries `l10n:keep` (the callee translates it) or the line is inside a `const`/`static` table (read through
+/// `tr` where it is drawn). Only the "equals a catalogue text" finding is waived here, a German text without a key
+/// still fails.
+fn kept_as_key(lines: &[&str], at: usize) -> bool {
+    if (at.saturating_sub(2)..=at).any(|i| lines.get(i).is_some_and(|l| l.contains("l10n:keep"))) {
+        return true;
+    }
+    let is_item = |l: &str| {
+        let t = l.trim_start();
+        let t = t
+            .strip_prefix("pub(crate) ")
+            .or_else(|| t.strip_prefix("pub "))
+            .unwrap_or(t);
+        t.starts_with("const ") || t.starts_with("static ")
+    };
+    let mut i = at;
+    loop {
+        if lines.get(i).is_some_and(|l| is_item(l)) {
+            return true;
+        }
+        if i == 0 || at - i > 12 {
+            return false;
+        }
+        let up = lines[i - 1].trim_end();
+        if up.ends_with(';') || up.ends_with('}') || up.is_empty() {
+            return false;
+        }
+        i -= 1;
+    }
+}
+
+/// Whether the 0-based line `at` is made-up demo content (`--demo` screens, never shown by the real app): the whole
+/// file says `l10n:demo-file`, the line or one of the two above says `l10n:demo`, or it lies between an
+/// `l10n:demo-begin` and the next `l10n:demo-end`.
+fn is_demo(lines: &[&str], at: usize) -> bool {
+    if lines.iter().any(|l| l.contains("l10n:demo-file")) {
+        return true;
+    }
+    if (at.saturating_sub(2)..=at).any(|i| {
+        lines
+            .get(i)
+            .is_some_and(|l| l.contains("l10n:demo") && !l.contains("l10n:demo-"))
+    }) {
+        return true;
+    }
+    for l in lines[..=at.min(lines.len().saturating_sub(1))].iter().rev() {
+        if l.contains("l10n:demo-end") {
+            return false;
+        }
+        if l.contains("l10n:demo-begin") {
+            return true;
+        }
+    }
+    false
+}
+
+/// A constant name such as `XDG_RUNTIME_DIR`: upper case, digits and underscores only.
+fn screaming_case(s: &str) -> bool {
+    s.contains('_')
+        && s.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Scans Rust source. Translation calls are always checked against `en/`; with `literals` also hard-coded
+/// user-visible texts (a literal that is a catalogue key but not passed to a translation call, or that looks German).
+pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Finding> {
+    let src = src.find("#[cfg(test)]").map_or(src, |p| &src[..p]);
+    let c: Vec<char> = src.chars().collect();
+    let starts = line_starts(&c);
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    for lit in rust_literals(&c) {
+        let line = line_of(&starts, lit.start);
+        let norm = normalise(&lit.value);
+        let after = skip_ws(&c, lit.end);
+        let call = call_before(&c, lit.start);
+        let translated = call.as_deref().is_some_and(|f| RUST_FNS.contains(&f))
+            && matches!(c.get(after), Some(')' | ','));
+        if translated {
+            if has_letter(&norm) && !known.contains(&norm) {
+                out.push(finding(
+                    Category::CodeKey,
+                    "rust",
+                    file,
+                    line,
+                    &lit.value,
+                    "not in translations/en",
+                ));
+            }
+            continue;
+        }
+        if !literals || !has_letter(&norm) || is_macro_arg(&c, lit.start) {
+            continue;
+        }
+        let next2: String = c[after..(after + 2).min(c.len())].iter().collect();
+        let line_text_start = starts[line - 1];
+        let attr = c[line_text_start..lit.start]
+            .iter()
+            .collect::<String>()
+            .trim_start()
+            .starts_with('#');
+        if next2 == "=>"
+            || matches!(c.get(after), Some('|'))
+            || attr
+            || identifier_like(&norm)
+            || screaming_case(&norm)
+            || is_demo(&lines, line - 1)
+        {
+            continue;
+        }
+        if known.contains(&norm) {
+            if kept_as_key(&lines, line - 1) {
+                continue;
+            }
+            out.push(finding(
+                Category::UntranslatedLiteral,
+                "rust",
+                file,
+                line,
+                &lit.value,
+                "literal equals a catalogue text but is not passed through a translation call",
+            ));
+        } else if let Some(why) = super::german_reason(&lit.value, "xx") {
+            out.push(finding(
+                Category::UntranslatedLiteral,
+                "rust",
+                file,
+                line,
+                &lit.value,
+                &format!("hard-coded text that looks German ({why})"),
+            ));
+        }
+    }
+    out
+}
+
+const SKIP_DIRS: &[&str] = &[
+    "target",
+    "build",
+    ".build",
+    "Tests",
+    "tests",
+    "benches",
+    "examples",
+    "generated",
+    "Generated",
+    "DerivedData",
+    "node_modules",
+    "third_party",
+    ".git",
+    "androidTest",
+    "test",
+    "Engine",
+    "AetherEngine",
+    "SwiftlyAether",
+    "Previews",
+];
+
+fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
+                walk(&p, ext, out);
+            }
+        } else if p.extension().is_some_and(|x| x == ext)
+            && !name.ends_with(&format!("Tests.{ext}"))
+            && !name.ends_with(&format!("Test.{ext}"))
+            && name != "catalog_data.rs"
+        {
+            out.push(p);
+        }
+    }
+}
+
+/// Scans the product code below `root`: Swift in `Sources` and `Packages`, Kotlin in `Android`, Rust in `crates`.
+/// Tests, generated files, build output and the Engine are skipped.
+pub fn scan_repo(root: &Path, known: &Known) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut run = |dirs: &[&str], ext: &str, f: &dyn Fn(&str, &str) -> Vec<Finding>| {
+        let mut files = Vec::new();
+        for d in dirs {
+            walk(&root.join(d), ext, &mut files);
+        }
+        files.sort();
+        for p in files {
+            let Ok(src) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .into_owned();
+            out.extend(f(&src, &rel));
+        }
+    };
+    run(&["Sources", "Packages"], "swift", &|s, f| {
+        scan_swift(s, f, known)
+    });
+    run(&["Android"], "kt", &|s, f| scan_kotlin(s, f, known));
+    run(&["crates"], "rs", &|s, f| {
+        // Every crate that produces screen text, not only the desktop app: the core's own literals ("Filme" as the
+        // library heading, "Server ist abgetaucht") reached English screens in 1.1.1 because only the desktop was read.
+        scan_rust(s, f, known, !f.starts_with("crates/swiftly-l10n/"))
+    });
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known() -> Known {
+        Known::from_keys(["Filme", "%lld Folgen", "Hallo %@", "100%% sicher"])
+    }
+
+    fn keys(f: &[Finding]) -> Vec<&str> {
+        f.iter().map(|f| f.key.as_str()).collect()
+    }
+
+    #[test]
+    fn normalise_maps_placeholders() {
+        assert_eq!(normalise("%lld Folgen %1$@ 50%%"), "\u{1} Folgen \u{1} 50%");
+    }
+
+    #[test]
+    fn swift_calls_are_checked() {
+        let src = r#"
+            Text("Filme")
+            Text("Nicht im Katalog")
+            Text("\(count) Folgen")
+            Text("Hallo \(user.name(first: "x"))")
+            Button("Neu hier") { }
+            Label("Eintrag", systemImage: "a")
+            .navigationTitle("Titel")
+            Text(verbatim: "Ignoriert")
+            Text("a" + b)
+            Text("42")
+            // Text("im Kommentar")
+            let s = String(localized: "Lokal")
+            let k = LocalizedStringKey("Schluessel")
+            Text("""
+              mehrzeilig
+            """)
+        "#;
+        let f = scan_swift(src, "A.swift", &known());
+        assert_eq!(
+            keys(&f),
+            [
+                "Nicht im Katalog",
+                "Neu hier",
+                "Eintrag",
+                "Titel",
+                "Lokal",
+                "Schluessel"
+            ]
+        );
+        assert!(
+            f.iter()
+                .all(|f| f.category == Category::CodeKey && f.platform == "swift")
+        );
+        assert!(f[0].file.ends_with("A.swift:3"));
+    }
+
+    #[test]
+    fn kotlin_calls_and_literals() {
+        let src = r#"
+            val a = translated("Filme")
+            val b = translated(
+                "Fehlt hier",
+            )
+            val c = translated("Hallo $name und ${a.b("x")}")
+            Text("Fest verdrahtet", style = x)
+            Text(translated("Filme"))
+            Text("Filme")
+            Text("$count")
+            val d = Texts.text("Auch fehlend")
+            // translated("Kommentar")
+        "#;
+        let f = scan_kotlin(src, "A.kt", &known());
+        assert_eq!(
+            keys(&f),
+            [
+                "Fehlt hier",
+                "Hallo %@ und %@",
+                "Fest verdrahtet",
+                "Filme",
+                "Auch fehlend"
+            ]
+        );
+        assert_eq!(f[2].category, Category::UntranslatedLiteral);
+        assert!(f[3].reason.contains("not passed through"));
+    }
+
+    #[test]
+    fn rust_calls_are_checked_and_tests_skipped() {
+        let src = r#"
+            fn f(t: &Translator) {
+                let a = tr("Filme");
+                let b = swiftly_l10n::tr("Fehlt");
+                let c = t.t_args("%lld Folgen", &[]);
+                let d = t.plural("Unbekannt %lld", n, &[]);
+                let e = format!("Hallo");
+            }
+            #[cfg(test)]
+            mod tests { fn x() { tr("Im Test fehlt"); } }
+        "#;
+        let f = scan_rust(src, "a.rs", &known(), false);
+        assert_eq!(keys(&f), ["Fehlt", "Unbekannt %lld"]);
+    }
+
+    #[test]
+    fn rust_literals_that_bypass_translation() {
+        let src = r##"
+            fn f() {
+                let a = "Filme";
+                let b = "Das geht nicht mehr";
+                let c = "some_identifier";
+                let d = r#"Raw ä"#;
+                println!("Nicht ausgeben");
+                match x { "Filme" => 1, _ => 2 };
+                let e = tr("Filme");
+                // l10n:keep (callee translates)
+                let g = "Filme";
+                let h = "Das geht auch nicht"; // l10n:keep
+            }
+            const TABLE: [&str; 1] = [
+                "Filme",
+            ];
+            fn demo() {
+                let a = "Ein Müll"; // l10n:demo
+                // l10n:demo-begin
+                let b = "Noch ein Müll";
+                // l10n:demo-end
+                let c = "Und Müll";
+                let d = std::env::var("XDG_RUNTIME_DIR");
+            }
+        "##;
+        let f = scan_rust(src, "a.rs", &known(), true);
+        assert_eq!(
+            keys(&f),
+            ["Filme", "Das geht nicht mehr", "Raw ä", "Das geht auch nicht", "Und Müll"]
+        );
+        assert!(
+            f.iter()
+                .all(|f| f.category == Category::UntranslatedLiteral)
+        );
+    }
+
+    #[test]
+    fn repo_walk_skips_tests_and_reads_files() {
+        let dir = std::env::temp_dir().join(format!("l10n-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let make = |p: &str, s: &str| {
+            let full = dir.join(p);
+            let _ = std::fs::create_dir_all(full.parent().unwrap_or(&dir));
+            let _ = std::fs::write(full, s);
+        };
+        make("Sources/iOS/A.swift", "Text(\"Fehlt\")");
+        make("Sources/iOS/Tests/B.swift", "Text(\"Im Test\")");
+        make("Android/phone/src/main/A.kt", "translated(\"Fehlt auch\")");
+        make("crates/x/src/lib.rs", "fn f() { tr(\"Fehlt rust\"); }");
+        let f = scan_repo(&dir, &known());
+        let _ = std::fs::remove_dir_all(&dir);
+        let platforms: Vec<&str> = f.iter().map(|f| f.platform.as_str()).collect();
+        assert_eq!(platforms, ["kotlin", "rust", "swift"]);
+    }
+}

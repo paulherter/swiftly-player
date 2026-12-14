@@ -103,3 +103,34 @@ jobs:
           done < <(grep -oE '^[[:space:]]+- (path: )?[A-Za-z0-9_/.-]+\.swift' project.yml \
                    | sed -E 's/^[[:space:]]+- (path: )?//' | sort -u)
           exit $fehlt
+
+  # **Translation pull requests are validated here.** Missing keys, placeholder mismatches, plural forms, German text
+  # in other languages, stale translations and out-of-date generated files fail the job. No secrets; the AI
+  # translation (`l10n fill`) never runs in CI.
+  texte:
+    name: Übersetzungen
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Pull requests: only when translations/** or crates/swiftly-l10n/** changed. Pushes and manual runs: always.
+      - name: Betroffen?
+        id: scope
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = pull_request ] \
+             && ! git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(translations|crates/swiftly-l10n)/'; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.scope.outputs.run == 'true'
+        with:
+          toolchain: "1.99.0"
+      - uses: Swatinem/rust-cache@v2
+        if: steps.scope.outputs.run == 'true'
+      - name: Texte prüfen (l10n check)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo run --locked -q -p swiftly-l10n --features supporter-key --bin l10n -- check --strict

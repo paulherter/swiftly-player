@@ -66,6 +66,7 @@ object SubtitleSteps {
     val colours = listOf("white", "yellow", "grey")
     val outlines = listOf("off", "thin", "normal")
     val positions = listOf("bottom", "raised")
+    val boxOpacities = listOf("light", "medium", "strong")
 }
 
 /** What the preview and the pages need from a look, derived in the package (`Kern.subtitleLookFacts`). */
@@ -76,6 +77,9 @@ class SubtitleFacts private constructor(private val o: JSONObject) {
     val position: String get() = o.optString("position", "bottom")
     val shadow: Boolean get() = o.optBoolean("shadow")
     val background: Boolean get() = o.optBoolean("background")
+    val boxOpacity: String get() = o.optString("boxOpacity", "medium")
+    /** Alpha of the box behind the text, 0 to 255 (from the package). */
+    val boxAlpha: Int get() = o.optInt("boxAlpha", 160)
     val keepFileStyle: Boolean get() = o.optBoolean("keepFileStyle", true)
     val raised: Boolean get() = o.optBoolean("raised")
     val standard: Boolean get() = o.optBoolean("standard", true)
@@ -103,6 +107,9 @@ fun subtitleColourName(word: String): String = translated(when (word) {
 
 fun subtitleOutlineName(word: String): String = translated(when (word) {
     "off" -> "Aus"; "thin" -> "Dünn"; else -> "Normal" })
+
+fun subtitleBoxOpacityName(word: String): String = translated(when (word) {
+    "light" -> "Leicht"; "strong" -> "Stark"; else -> "Mittel" })
 
 fun subtitlePositionName(word: String): String = translated(if (word == "raised") "Höher" else "Unten")
 
@@ -217,7 +224,7 @@ private fun PreviewText(facts: SubtitleFacts, colour: Color, points: Float, bott
                 val boxH = layout.size.height + 2 * padV
                 val x = (size.width - boxW) / 2
                 if (facts.background) {
-                    drawRect(Color.Black.copy(alpha = 160f / 255), Offset(x, y), androidx.compose.ui.geometry.Size(boxW, boxH))
+                    drawRect(Color.Black.copy(alpha = facts.boxAlpha / 255f), Offset(x, y), androidx.compose.ui.geometry.Size(boxW, boxH))
                 }
                 drawLine(layout, Offset(x + padH - layout.inkLeft(), y + padV), facts, colour, sizePx)
                 y += boxH

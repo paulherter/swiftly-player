@@ -55,6 +55,19 @@ public struct ImagePlate: Sendable {
         try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
     }
 
+    /// What the stored pictures take on disk, in bytes (the profile's "Bilder" row).
+    public func totalBytes() -> Int64 {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        return files.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    }
+
+    /// Removes every stored picture ("Leeren"); they come from the server again when shown.
+    public func removeAll() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
+        for file in files { try? FileManager.default.removeItem(at: file) }
+    }
+
     /// Removes the files not shown for the longest time until the total is below
     /// three quarters of the limit. Returns how many went.
     @discardableResult

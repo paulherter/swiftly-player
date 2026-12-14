@@ -61,12 +61,24 @@ pub struct ReportMessage {
     /// The title's length in milliseconds, for a server that wants it in every report (Plex);
     /// `None`: the reporter's own (`PlexReporter::new`'s `duration_ms`).
     pub runtime_ms: Option<i64>,
+    /// The live stream handle of a channel (Jellyfin `LiveStreamId`, Plex tune session); `None` for a film.
+    pub live_stream_id: Option<String>,
 }
+
+/// Told what became of one report (see [`Reporter::report_acked`]).
+pub type OutcomeFn = Box<dyn FnOnce(ReportOutcome) + Send>;
 
 /// Where the player sends its reports. Never blocks.
 pub trait Reporter: Send + Sync {
     /// Takes a report; ordering is the reporter's job.
     fn report(&self, message: ReportMessage);
+
+    /// Like [`Reporter::report`], and `on_outcome` is called once with what became of this message. A reporter that
+    /// cannot tell never calls it (the default): the caller must treat silence as "not acknowledged".
+    fn report_acked(&self, message: ReportMessage, on_outcome: OutcomeFn) {
+        drop(on_outcome);
+        self.report(message);
+    }
 }
 
 /// Keeps positions the server did not get (the stored list of `reportLater`).
@@ -102,21 +114,34 @@ struct Slot(Arc<Mutex<SlotState>>);
 struct SlotState {
     result: Option<ReportOutcome>,
     waker: Option<Waker>,
+    on_outcome: Option<OutcomeFn>,
 }
 
 impl Slot {
     fn give(&self, outcome: ReportOutcome) {
-        let waker = {
+        let (waker, callback) = {
             let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             if s.result.is_some() {
                 return;
             }
             s.result = Some(outcome);
-            s.waker.take()
+            (s.waker.take(), s.on_outcome.take())
         };
         if let Some(w) = waker {
             w.wake();
         }
+        if let Some(f) = callback {
+            f(outcome);
+        }
+    }
+
+    fn with_callback(on_outcome: OutcomeFn) -> Self {
+        let slot = Self::default();
+        slot.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .on_outcome = Some(on_outcome);
+        slot
     }
 }
 
@@ -148,6 +173,23 @@ impl<T: HttpTransport + 'static> Wire for JellyfinWire<T> {
         let client = Arc::clone(&self.0);
         Box::pin(async move {
             let ticks = ticks_from_seconds(m.seconds);
+            if let Some(id) = &m.live_stream_id {
+                // A channel: the stream id goes with every report, and the stop is the live session's close.
+                return match m.kind {
+                    ReportKind::Start => {
+                        let _ = client.report_capabilities().await;
+                        client
+                            .report_live(&m.item_id, &m.plan, false, true, id)
+                            .await
+                            .is_ok()
+                    }
+                    ReportKind::Progress { paused } => client
+                        .report_live(&m.item_id, &m.plan, paused, false, id)
+                        .await
+                        .is_ok(),
+                    ReportKind::Stop => true,
+                };
+            }
             match m.kind {
                 ReportKind::Start => {
                     let _ = client.report_capabilities().await;
@@ -180,6 +222,10 @@ impl<T: HttpTransport + 'static> Wire for PlexWire<T> {
         let client = Arc::clone(&self.client);
         let duration_ms = m.runtime_ms.or(self.duration_ms);
         Box::pin(async move {
+            // A channel has no timeline: the tune session is the report.
+            if m.live_stream_id.is_some() {
+                return true;
+            }
             let state = match m.kind {
                 ReportKind::Start | ReportKind::Progress { paused: false } => {
                     TimelineState::Playing
@@ -421,6 +467,17 @@ impl ReportDesk {
         slot.await
     }
 
+    /// Enqueues and returns at once; `on_outcome` is called once with the result, also when the message is discarded.
+    pub fn report_acked(&self, message: ReportMessage, on_outcome: OutcomeFn) {
+        let slot = Slot::with_callback(on_outcome);
+        let (accepted, trigger) = self.desk.enqueue(message, Some(slot.clone()));
+        if accepted {
+            self.start_drain(trigger);
+        } else {
+            slot.give(ReportOutcome::Discarded);
+        }
+    }
+
     /// May progress still be reported for this session (`StopLock::key`)?
     pub fn progress_allowed(&self, key: &str) -> bool {
         self.desk.lock.progress_allowed(key)
@@ -430,6 +487,9 @@ impl ReportDesk {
 impl Reporter for ReportDesk {
     fn report(&self, m: ReportMessage) {
         self.enqueue(m);
+    }
+    fn report_acked(&self, m: ReportMessage, on_outcome: OutcomeFn) {
+        ReportDesk::report_acked(self, m, on_outcome);
     }
 }
 
@@ -476,6 +536,9 @@ impl<T: HttpTransport + 'static> ClientReporter<T> {
 impl<T: HttpTransport + 'static> Reporter for ClientReporter<T> {
     fn report(&self, m: ReportMessage) {
         self.desk.enqueue(m);
+    }
+    fn report_acked(&self, m: ReportMessage, on_outcome: OutcomeFn) {
+        self.desk.report_acked(m, on_outcome);
     }
 }
 
@@ -527,5 +590,8 @@ impl<T: HttpTransport + 'static> PlexReporter<T> {
 impl<T: HttpTransport + 'static> Reporter for PlexReporter<T> {
     fn report(&self, m: ReportMessage) {
         self.desk.enqueue(m);
+    }
+    fn report_acked(&self, m: ReportMessage, on_outcome: OutcomeFn) {
+        self.desk.report_acked(m, on_outcome);
     }
 }

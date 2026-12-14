@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 // The accent dots of the looks panel, the same on iPhone, iPad and Mac.
 
@@ -15,14 +16,14 @@ struct AccentDots: View {
                 let isChosen = chosen == accent
                 Button {
                     #if os(iOS)
-                    UISelectionFeedbackGenerator().selectionChanged()
+                    SwiftlyHaptics.select()
                     #endif
                     choose(accent)
                 } label: {
                     Circle()
                         .fill(accent.mainColor)
                         .frame(width: 22, height: 22)
-                        .padding(2)
+                        .padding(SwiftlyTokens.Spacing.xs)
                         .overlay {
                             Circle().strokeBorder(Theme.font, lineWidth: 1.5)
                                 .opacity(isChosen ? 1 : 0)

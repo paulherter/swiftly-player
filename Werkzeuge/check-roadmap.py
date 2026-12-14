@@ -13,7 +13,8 @@ AREAS = ("Playback", "Subtitles", "Reliability", "Home", "Library", "Settings", 
          "Apple TV", "Android", "Android TV", "Mac", "Windows", "Linux", "Desktop", "Distribution", "Community")
 STATUSES = ("planned", "in progress", "done")
 ID_RE = re.compile(r"^SP-(\d{3})$")
-REVIEWED_RE = re.compile(r"^Last reviewed: (\d{4})-(\d{2})-(\d{2})\s*$", re.M)
+# An optional hour ("2026-12-11 02:00 UTC"): the hourly roadmap job stamps it while work happens.
+REVIEWED_RE = re.compile(r"^Last reviewed: (\d{4})-(\d{2})-(\d{2})(?: \d{2}:\d{2} UTC)?\s*$", re.M)
 BAD_CELL = re.compile(r"\]\(|https?://|<br|\n", re.I)
 
 

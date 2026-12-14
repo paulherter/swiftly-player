@@ -1,0 +1,7 @@
+{
+ "IsEnabled": true,
+ "EnabledUsers": [
+  "u1",
+  "other"
+ ]
+}

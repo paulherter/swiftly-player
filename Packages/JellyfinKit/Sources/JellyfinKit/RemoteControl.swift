@@ -226,7 +226,7 @@ public actor RemoteControl {
     private func teardownReport(_ error: Error) {
         var parts = ["[Fernsteuerung] Leitung verloren"]
         parts.append(contentsOf: task?.teardownDetails ?? [])
-        parts.append("\(error)")
+        parts.append(LogRedaction.hostPath("\(error)"))
         TrackSupport.sag(parts.joined(separator: " · "))
     }
 

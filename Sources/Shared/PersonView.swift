@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftlyCore
+import SwiftlyDesign
 import SwiftUI
 
 /// **A person: who this is, and what exists for them.**
@@ -24,7 +25,8 @@ struct PersonView: View {
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
     @State private var core: PersonController?
-    @State private var offset: CGFloat = 0
+    /// Scroll distance lives outside the page, so scrolling rebuilds only the header, not the whole page.
+    @State private var distance = ScrollDistance()
     /// What the person did that the own server does not have, from Seerr (empty without Seerr).
     @State private var seerrCards: [SeerrCard] = []
     /// The banner stays on the first picture.
@@ -38,6 +40,9 @@ struct PersonView: View {
 
     private var person: Person { route.person }
     private var bannerNow: URL? { page?.bannerURL }
+
+    #if os(tvOS)
+    #endif
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -54,7 +59,7 @@ struct PersonView: View {
                     // The role comes with the tap; it waits for nothing.
                     roleRow
                         .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, 14)
+                        .padding(.top, SwiftlyTokens.Spacing.md)
                     biography
                         .frame(maxWidth: wide ? Theme.readWidth : .infinity,
                                alignment: .leading)
@@ -66,20 +71,37 @@ struct PersonView: View {
                 // view centered it: the content stood off the left edge and slid into place on
                 // loading.
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 32)
+                .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm))
                 // The controller assigns the page with no transaction; shipping faded the result in.
                 .animation(Theme.reveal, value: loaded)
-                .animation(Theme.reveal, value: page?.biography == nil)
             }
             .scrollIndicators(.hidden)
+            #if os(tvOS)
+            // The page opens on its first title: it is known only after loading, so then the title tile is asked for focus
+            // (the same memory that brings focus back to a tile after Menu).
+            .onChange(of: loaded) { _, now in
+                guard now, let first = title.first?.id else { return }
+                TVFocusMemory.shared.last = first
+                TVFocusMemory.shared.returned += 1
+            }
+            #endif
+            #if os(tvOS)
+            // Menu: the film page below asks the cast tile this page was opened from for focus again (`origin`).
+            .onAppear {
+                let last = TVFocusMemory.shared.last ?? ""
+                if last.hasPrefix("cast:") { TVFocusMemory.shared.origin = last }
+                // Back from a title opened here (Menu): focus returns to that tile, not to the first one.
+                else if title.contains(where: { $0.id == last }) { TVFocusMemory.shared.returned += 1 }
+            }
+            #endif
             .coordinateSpace(.named("blatt"))
             .ignoresSafeArea(edges: .top)
+            .heroEdgeFree()
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
-                let clamped = min(max(new, 0), Theme.heroHeightValue - 110)
-                if clamped != offset { offset = clamped }
+                distance.setDown(new)
             }
 
-            DetailHeader(title: person.name, offset: offset) { back() }
+            DetailHeaderReader(title: person.name, distance: distance, back: { back() })
         }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
@@ -101,47 +123,41 @@ struct PersonView: View {
 
     // MARK: Header
 
-    /// The banner as on the detail page, image and name at the bottom left.
+    /// **Person B: a large photo on top, the name on the picture** (bottom left). The portrait is the picture; the
+    /// banner of the person's titles is only the fallback when there is no portrait.
     private var hero: some View {
-        ZStack {
-            HeroImage(url: bannerNow, height: wide ? Theme.heroHeightWide : Theme.heroHeightValue)
+        let height = wide ? Theme.heroHeightWide : SwiftlyTokens.Size.personPhoto
+        return ZStack {
+            HeroImage(url: route.seerr?.portrait ?? model.personImage(person, maxHeight: 900) ?? bannerNow,
+                      height: height)
                 .id(bannerPoint)
                 .transition(.opacity)
         }
-        .overlay(alignment: .bottom) { HeroRunOut() }
+        .overlay(alignment: .bottom) { HeroRunOut(since: height) }
         .overlay(alignment: .bottomLeading) {
-            HStack(alignment: .bottom, spacing: 14) {
-                // Round because it is a picture of a person, like the cast tiles.
-                Picture(url: route.seerr?.portrait ?? model.personImage(person, maxHeight: 300),
-                     width: headerSize, height: headerSize, corner: headerSize / 2)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: person.name)
-                        .font(Theme.title)
-                        .tracking(Theme.lockTitle)
-                        .foregroundStyle(Theme.font)
-                        .lineLimit(2)
-                    // **The two lines have their place from the start** and only fade in. If they
-                    // were added on load they pushed the name up mid-slide.
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: birthRow ?? " ")
-                        Text(verbatim: place ?? " ")
-                    }
-                    // Birthday and place are one detail, and that is 12 on the scale, like the
-                    // subline under every hero image. 13 Regular is not a level.
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(1)
-                    .opacity(loaded ? 1 : 0)
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
+                Text(verbatim: person.name)
+                    .font(Theme.title)
+                    .tracking(Theme.lockTitle)
+                    .foregroundStyle(Theme.font)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                // **The two lines have their place from the start** and only fade in, so they do not push the
+                // name up mid-slide.
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: birthRow ?? " ")
+                    Text(verbatim: place ?? " ")
                 }
+                .font(Theme.small)
+                .foregroundStyle(Theme.fontQuiet)
+                .lineLimit(2)
+                .opacity(loaded ? 1 : 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.bottom, 16)
+            .padding(.bottom, SwiftlyTokens.Spacing.lg)
         }
     }
-
-    /// Wide screens get a larger head: the same shape, at arm's length instead of in
-    /// the hand.
-    private var headerSize: CGFloat { wide ? 104 : Theme.castSize }
 
     private var birthRow: String? { page?.bornLine }
 
@@ -158,30 +174,23 @@ struct PersonView: View {
         }
     }
 
-    /// Four lines, then "More". A biography is information here, not the reason to
-    /// open the page; it should not push the titles down before you want it.
+    /// The same element as on the title pages (`CollapsibleText`): "Mehr" only when the text is really cut, decided
+    /// in the first layout pass. While the page loads, grey lines hold its place, so nothing below it jumps when the
+    /// words arrive (Funde 2, #6 and #7).
     @ViewBuilder
     private var biography: some View {
         if let text = page?.biography {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: text)
-                    .font(Theme.body)
-                    .lineSpacing(3)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(page?.biographyExpanded == true ? nil : 4)
-                Button {
-                    withAnimation(Theme.leap) { core?.toggleBiography() }
-                } label: {
-                    Text(verbatim: page?.biographyToggle ?? "")
+            CollapsibleText(text: text)
+        } else if page == nil {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                ForEach(0..<3, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous)
+                        .fill(Theme.area)
+                        .frame(height: 12)
+                        .frame(maxWidth: i == 2 ? 160 : .infinity)
                 }
-                .buttonStyle(Theme.PressButton())
-                // The same "More" as in `CollapsibleText`, so the same level: 13 Medium. Semibold at
-                // 13 is on no scale.
-                .font(Theme.tile)
-                .foregroundStyle(Theme.accent)
             }
-            .padding(.top, 14)
-            .transition(.opacity)
+            .accessibilityHidden(true)
         }
     }
 
@@ -205,14 +214,15 @@ struct PersonView: View {
                 .transition(.opacity)
         } else {
             if !title.isEmpty {
-                Segment(title: "Auf deinem Server") {
+                RailSection(title: "Auf deinem Server") {
                     LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                         ForEach(title, id: \.rowKey) { tile in
                             let item = Item(rust: tile)
-                            NavigationLink(value: item) {
-                                PosterTile(model: model, item: item, coreLook: RustTileLook(tile))
+                            TitleLink(item) {
+                                SwiftlyTile(model: model, item: item, coreLook: RustTileLook(tile))
                             }
                             .buttonStyle(Theme.PressButton())
+                            .swiftlyZoomSource(id: item.id)
                             .tileMenu(item, model: model)
                             .onAppear { Task { try? await core?.titleVisible(tile.id) } }
                         }
@@ -222,11 +232,11 @@ struct PersonView: View {
                 .transition(.opacity)
             }
             if !seerrCards.isEmpty {
-                Segment(title: "Nicht auf deinem Server") {
+                RailSection(title: "Nicht auf deinem Server") {
                     LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                         ForEach(seerrCards) { card in
-                            NavigationLink(value: card.route) {
-                                SeerrTile(card: card, width: Theme.tileWidth)
+                            SeerrTitleLink(card) {
+                                SwiftlyTile(card: card, width: Theme.railsWidth(wide: wide))
                             }
                             .buttonStyle(Theme.PressButton())
                         }
@@ -245,7 +255,7 @@ struct PersonView: View {
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 26)
+                    .padding(.top, SwiftlyTokens.Spacing.xl)
             }
         }
     }

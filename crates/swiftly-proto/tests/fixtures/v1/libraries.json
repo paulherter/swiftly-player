@@ -1,0 +1,25 @@
+{
+  "libraries": [
+    {
+      "id": "00000000000000000000000000001001",
+      "kind": "movies",
+      "name": "Movies",
+      "rev": 1,
+      "scanState": "idle"
+    },
+    {
+      "id": "00000000000000000000000000001002",
+      "kind": "shows",
+      "name": "Shows",
+      "rev": 2,
+      "scanState": "idle"
+    },
+    {
+      "id": "00000000000000000000000000001003",
+      "kind": "movies",
+      "name": "Private",
+      "rev": 3,
+      "scanState": "idle"
+    }
+  ]
+}

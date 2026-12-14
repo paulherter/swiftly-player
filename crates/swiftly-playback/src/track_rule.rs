@@ -699,7 +699,7 @@ fn legacy(title: &str) -> Option<String> {
     if title.starts_with("plex-") {
         return None;
     }
-    let (_, bare) = title.split_once(SEPARATOR)?;
+    let (_, bare) = title.rsplit_once(SEPARATOR)?;
     (!bare.is_empty()).then(|| bare.to_owned())
 }
 
@@ -735,6 +735,19 @@ pub fn write_choice(all: &mut HashMap<String, String>, title: &str, choice: &Cho
         Choice::Track(i) => serde_json::to_string(i).unwrap_or_default(),
     };
     all.insert(title.to_owned(), raw);
+}
+
+/// The one rule for two copies of the remembered tracks (`utJeTitel` / `tonJeTitel`, JSON objects of
+/// `title -> choice`) that meet in the settings sync: every title either side knows stays, and where both
+/// know a title the `winner` copy decides. A series picked on the phone and another picked on the TV
+/// therefore both survive, whichever side is newer.
+pub fn merge_memory(winner: &str, other: &str) -> String {
+    let mut all: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(other).unwrap_or_default();
+    let winning: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(winner).unwrap_or_default();
+    all.extend(winning);
+    serde_json::to_string(&all).unwrap_or_else(|_| winner.to_owned())
 }
 
 #[cfg(test)]
@@ -2797,5 +2810,47 @@ mod tests {
         assert!(is_original_wish("Original"));
         assert!(!is_original_wish(""));
         assert!(!is_original_wish("Deutsch"));
+    }
+
+    #[test]
+    fn merge_keeps_every_title_and_the_winner_decides_conflicts() {
+        let phone = r#"{"a|show1":"Deutsch","a|show2":""}"#;
+        let tv = r#"{"a|show2":"English","a|show3":"Français"}"#;
+        let merged: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&merge_memory(phone, tv)).unwrap();
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged["a|show1"], "Deutsch");
+        assert_eq!(merged["a|show2"], "", "the winner's 'subtitles off' stays");
+        assert_eq!(merged["a|show3"], "Français");
+        let other_way: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&merge_memory(tv, phone)).unwrap();
+        assert_eq!(other_way["a|show2"], "English");
+    }
+
+    #[test]
+    fn merge_survives_an_unreadable_side() {
+        assert_eq!(merge_memory(r#"{"x":"y"}"#, "nonsense"), r#"{"x":"y"}"#);
+        assert_eq!(merge_memory("nonsense", r#"{"x":"y"}"#), r#"{"x":"y"}"#);
+    }
+
+    #[test]
+    fn one_series_has_one_key_for_every_episode() {
+        let a = title_key(Some("s1"), "ep1", Some("acc|u"));
+        let b = title_key(Some("s1"), "ep2", Some("acc|u"));
+        assert_eq!(a, b);
+        assert_eq!(a, "acc|u|s1");
+        let mut all = HashMap::new();
+        write_choice(&mut all, &a, &Choice::Name("Deutsch".into()));
+        assert_eq!(read_choice(&all, &b), Some(Choice::Name("Deutsch".into())));
+    }
+
+    #[test]
+    fn a_choice_under_the_old_bare_key_is_still_read() {
+        let mut all = HashMap::new();
+        all.insert("s1".to_owned(), "Deutsch".to_owned());
+        let key = title_key(Some("s1"), "ep1", Some("acc|u"));
+        assert_eq!(read_choice(&all, &key), Some(Choice::Name("Deutsch".into())));
+        let plain = title_key(Some("s1"), "ep1", Some("uid"));
+        assert_eq!(read_choice(&all, &plain), Some(Choice::Name("Deutsch".into())));
     }
 }

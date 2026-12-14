@@ -38,11 +38,13 @@ import org.json.JSONObject
 // MARK: Collections; mirrors `Sources/Shared/CollectionDetailPage.swift`
 
 /** A collection in a section (`ItemCollection` in the package); `poster` is missing without its own image. */
-data class CollectionTile(val id: String, val name: String, val poster: String?, val count: Int, val rowKey: String = id)
+data class CollectionTile(val id: String, val name: String, val poster: String?, val count: Int, val rowKey: String = id,
+                          /** The landscape picture (`breit`), only with "Sammlungen im Querformat" on and a picture on the server. */
+                          val wide: String? = null)
 
 /** Reads an entry from `Kern.collections`. */
 fun collectionTileRead(o: JSONObject) =
-    CollectionTile(o.getString("id"), o.getString("name"), o.fieldText("plakat"), o.optInt("anzahl"), o.optString("row_key").ifEmpty { o.getString("id") })
+    CollectionTile(o.getString("id"), o.getString("name"), o.fieldText("plakat"), o.optInt("anzahl"), o.optString("row_key").ifEmpty { o.getString("id") }, o.fieldText("breit"))
 
 /**
  * The route to the collection page, `CollectionRoute`: the collection and its section (`movies`,
@@ -114,19 +116,22 @@ fun CollectionMosaic(app: SwiftlyApplication, id: String, art: String?, height: 
  * `GridTileView`, with the count under the name instead of the year.
  */
 @Composable
-fun CollectionTileView(app: SwiftlyApplication, s: CollectionTile, art: String, modifier: Modifier = Modifier, perform: () -> Unit) {
+fun CollectionTileView(app: SwiftlyApplication, s: CollectionTile, art: String, modifier: Modifier = Modifier,
+                       landscape: Boolean = false, perform: () -> Unit) {
     // One tile, one tap target, one announcement; as in `GridTileView`.
     val description = "${s.name}, ${collectionCount(art, s.count)}"
     Column(modifier.reveal().tapOn(perform).semantics(mergeDescendants = true) { contentDescription = description },
         verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        val inputField = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-        if (s.poster == null) CollectionMosaic(app, s.id, art, 260, inputField)
+        // Landscape (switch on): 16:9 with the wide picture, else the poster cropped; the same frame for every tile of the grid.
+        val inputField = Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
+        val picture = if (landscape) s.wide ?: s.poster else s.poster
+        if (picture == null) CollectionMosaic(app, s.id, art, 260, inputField)
         else Box(inputField.clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-            var missing by remember(s.poster) { mutableStateOf(false) }
+            var missing by remember(picture) { mutableStateOf(false) }
             if (missing) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Symbol(Glyph.Film, 22.dp, color = Theme.fontVeryQuiet)
             }
-            AsyncImage(model = s.poster, contentDescription = null, contentScale = ContentScale.Crop,
+            AsyncImage(model = picture, contentDescription = null, contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(), onError = { missing = true })
         }
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {

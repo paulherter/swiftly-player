@@ -10,11 +10,12 @@
 # Swift toolchain from swiftly (the one in Xcode cannot compile for Android)
 # and the Swift SDK for Android.
 
-export JAVA_HOME="$(/usr/libexec/java_home -v 21 2>/dev/null)"
-export ANDROID_HOME="$HOME/Library/Android/sdk"
+# Values already set by the caller win (the Linux build machine keeps the SDK in ~/Android).
+export JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -v 21 2>/dev/null || true)}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
-NDK_FOLDER=$(ls -d "$ANDROID_HOME"/ndk/27.* 2>/dev/null | sort -V | tail -1)
-export ANDROID_NDK_HOME="$NDK_FOLDER"
+NDK_FOLDER=$(ls -d "$ANDROID_HOME"/ndk/27.* 2>/dev/null | sort -V | tail -1 || true)
+export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$NDK_FOLDER}"
 export PATH="$HOME/.swiftly/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$JAVA_HOME/bin:$PATH"
 # The Xcode toolchain must not take effect here.
 unset DEVELOPER_DIR

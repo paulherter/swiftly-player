@@ -77,12 +77,19 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// The lead (seconds) of the last "Puffer" line while paused; the next line follows a growth of 2 s.
     private var loggedPausedLead = 0.0
     private var lastPosition: Double = 0
+    /// Media-clock heartbeat for the real-server gate (`Werkzeuge/live-real-play.sh`): one log row per 10 s of media time.
+    private var lastBeat = -1
     private var ended = false
     private(set) var pictureShown = false
     private var stopped = false
     private var running = false
     private var tempoValue: Float = 1
-    private var fillOn = false
+    /// The picture format; `fillOn` is the one the display layer itself does (`resizeAspectFill`).
+    private var pictureMode = PlayerPictureMode.original
+    private var fillOn: Bool { pictureMode == .fill }
+    /// The burnt-in bars of this title, read once when the zoom is first asked for; `nil` until then.
+    private var bars: LetterboxBars?
+    private var barsTask: Task<Void, Never>?
     #if canImport(UIKit)
     /// The app came back to the front: a video pipeline the engine released in the background is rebuilt (see `restoreAfterBackground`).
     private var foregroundObserver: NSObjectProtocol?
@@ -147,7 +154,9 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         host.addSubview(surface, positioned: .below, relativeTo: nil)
         #endif
         #if canImport(UIKit)
-        (host.layer as CALayer?)?.addSublayer(overlay.layer)
+        // iOS: the player screen may carry the subtitles above the controls' dim (`SubtitleAboveScrim`); a reload's new engine
+        // goes there too, else into the surface's own layer.
+        ((host.subtitleCarrier ?? host.layer) as CALayer?)?.addSublayer(overlay.layer)
         #else
         // **On the Mac the overlay is a subview above the surface, not a loose sublayer.** The surface is a layer-backed
         // `NSView` whose black backing layer AppKit appends to the host's sublayers when it syncs, which can be after
@@ -159,6 +168,11 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         #endif
         place(in: host.bounds)
         engine.bind(view: surface)
+        #if os(iOS)
+        // The player screen paints the ground behind the picture (black, or the artwork backdrop in portrait).
+        surface.backgroundColor = .clear
+        surface.isOpaque = false
+        #endif
         watch()
         #if canImport(UIKit)
         foregroundObserver = NotificationCenter.default.addObserver(
@@ -320,6 +334,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
 
     // MARK: Loading
 
+    /// A live channel (`PlayerLoad.live`): the engine must know it at load, or it probes the master playlist as a film
+    /// (`finite VOD requires EXT-X-ENDLIST`, 15 s lost) before it plays. Set by the port before `load`.
+    var liveProfile: PlayerLive?
+
     /// Opens the address and starts at `start`.
     func load(start: Double) {
         guard !stopped else { return }
@@ -348,6 +366,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             var options = LoadOptions()
             options.httpHeaders = self.headers
             options.applySwiftlyAudioPolicy()
+            if let live = self.liveProfile {
+                options.isLive = true
+                options.dvrWindowSeconds = live.dvrSeconds > 0 ? Double(live.dvrSeconds) : nil
+            }
             // The fonts of ASS subtitles are not used (the app draws its own look): do not read them.
             options.skipsContainerAttachments = true
             // "Use the file's subtitle style": the engine then hands ASS / SSA cues over as raw event lines
@@ -400,6 +422,10 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .flatMap(\.windows).first { $0.isKeyWindow }
             if let window { options.matchContentEnabled = window.avDisplayManager.isDisplayCriteriaMatchingEnabled }
+            // **The engine is the only writer of the display criteria** (see `FrameTick`): it switches the output
+            // before the item loads and holds play() until tvOS reports the switch done, so sound and picture start
+            // together. With Swiftly's own switch off the engine writes nothing and still waits out a switch it finds running.
+            options.displayCriteriaOwner = FrameTick.allowedInSwiftly ? .engine : .host
             #endif
             do {
                 _ = try await self.engine.load(url: self.url, startPosition: start > 0.5 ? start : nil,
@@ -477,6 +503,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
             guard let self, !self.stopped else { return }
             if seconds.isFinite, seconds >= 0, self.seekTarget == nil, !self.ended {
                 self.lastPosition = seconds
+                if Int(seconds) / 10 != self.lastBeat { self.lastBeat = Int(seconds) / 10; AppLog.writeOut("[Aether] Takt \(Int(seconds)) s") }
                 #if canImport(UIKit)
                 self.health.progressed(to: seconds)
                 #endif
@@ -779,7 +806,19 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         restore.pausePressed()
         lifecycle.userChose()
         #endif
-        engine.pause()
+        Self.timed("port-pause", running: false) { engine.pause() }
+    }
+
+    /// Test probe only (`SWIFTLY_PLAYTAP_LOG`): marks the engine call's start and end in the tap log, so the test sees how
+    /// long the engine holds the main thread between the button's flip and its first frame.
+    private static func timed(_ what: String, running: Bool, _ call: () -> Void) {
+        #if os(iOS)
+        PlayTapProbe.mark(what + "-in", running: running)
+        call()
+        PlayTapProbe.mark(what + "-out", running: running)
+        #else
+        call()
+        #endif
     }
 
     func resume() {
@@ -800,7 +839,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         }
         #endif
         nudgeBecamePlay()
-        engine.play()
+        Self.timed("port-play", running: true) { engine.play() }
     }
 
     // MARK: Speed, volume, fit
@@ -827,10 +866,66 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         engine.volume = level
     }
 
-    func fill(_ on: Bool) {
-        fillOn = on
-        engine.videoGravity = on ? .resizeAspectFill : .resizeAspect
+    func fill(_ on: Bool) { picture(on ? .fill : .original) }
+
+    func picture(_ mode: PlayerPictureMode) {
+        pictureMode = mode
+        engine.videoGravity = fillOn ? .resizeAspectFill : .resizeAspect
+        if mode == .zoom, bars == nil { detectBars() }
+        applyZoom(animated: true)
         refreshSubtitle()
+    }
+
+    /// Reads the bars once per title from a few stills around the playhead (the engine's cache-backed scrub stills, no
+    /// second connection). Fewer than two readable stills: asked again a few seconds later, four times at most.
+    private func detectBars() {
+        guard barsTask == nil else { return }
+        barsTask = Task { [weak self] in
+            for attempt in 0..<4 {
+                guard let self, !Task.isCancelled, !self.stopped else { return }
+                if attempt > 0 { try? await Task.sleep(for: .seconds(4)) }
+                guard !Task.isCancelled, !self.stopped else { return }
+                let from = self.position
+                var frames: [CGImage] = []
+                for offset in [0.0, 8, 16, 24, 32, 44] {
+                    let at = min(from + offset, max(self.durationSeconds - 1, 0))
+                    if let still = await self.engine.scrubThumbnail(atSeconds: at, maxWidth: 256) { frames.append(still) }
+                }
+                if frames.count < LetterboxDetector.framesNeeded { continue }
+                let found = LetterboxDetector.bars(in: frames)
+                self.bars = found
+                AppLog.writeOut("[Bild] Balken oben \(Int((found.top * 1000).rounded()) / 10) % unten "
+                    + "\(Int((found.bottom * 1000).rounded()) / 10) % aus \(frames.count) Bildern"
+                    + (found.found ? "" : " · keine"))
+                self.applyZoom(animated: true)
+                self.refreshSubtitle()
+                return
+            }
+            self?.barsTask = nil
+        }
+    }
+
+    /// The zoom of the surface, from the bars of this title; the whole picture whenever the mode is not zoom.
+    private func zoomNow() -> (scale: CGFloat, shift: CGFloat) {
+        guard pictureMode == .zoom, let bars else { return (1, 0) }
+        return LetterboxDetector.zoom(video: videoSize, in: surface.bounds.size, bars: bars)
+    }
+
+    private func applyZoom(animated: Bool) {
+        #if canImport(UIKit)
+        let zoom = zoomNow()
+        let target = zoom.scale == 1 && zoom.shift == 0
+            ? CGAffineTransform.identity
+            : CGAffineTransform(scaleX: zoom.scale, y: zoom.scale).concatenating(CGAffineTransform(translationX: 0, y: zoom.shift))
+        guard surface.transform != target else { return }
+        surface.superview?.clipsToBounds = true
+        if animated, !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) { self.surface.transform = target }
+        } else {
+            surface.transform = target
+        }
+        #endif
     }
 
     // MARK: Layout
@@ -847,7 +942,14 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     }
 
     func place(in bounds: CGRect) {
+        #if canImport(UIKit)
+        // A frame set under a transform is undefined: the zoom is put back after.
+        surface.transform = .identity
         surface.frame = bounds
+        applyZoom(animated: false)
+        #else
+        surface.frame = bounds
+        #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         overlay.layer.frame = bounds
@@ -1088,7 +1190,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
     /// Where the video really is inside the surface, for the subtitle margin.
     private var pictureRect: CGRect {
         let size = videoSize
-        guard !fillOn, size.width > 1, size.height > 1 else { return surface.bounds }
+        guard !fillOn, zoomNow().scale == 1, size.width > 1, size.height > 1 else { return surface.bounds }
         return AVMakeRect(aspectRatio: size, insideRect: surface.bounds)
     }
 
@@ -1180,6 +1282,7 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         stopped = true
         sentry?.cancel()
         loadTask?.cancel()
+        barsTask?.cancel()
         bag.removeAll()
         #if canImport(UIKit)
         if let o = foregroundObserver { NotificationCenter.default.removeObserver(o); foregroundObserver = nil }

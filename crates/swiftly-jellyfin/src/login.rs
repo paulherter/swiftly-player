@@ -76,6 +76,11 @@ impl QuickConnectDeadline {
         Self::SECONDS / Self::TICK
     }
 
+    /// How much of the code's life is left, 0..1 (the Quick Connect ring runs down with it).
+    pub fn fraction(left: u64) -> f32 {
+        (left.min(Self::SECONDS) as f32) / Self::SECONDS as f32
+    }
+
     /// Does the closing text say "server did not answer" (last state failed) or "code expired"?
     pub fn end_is_failure(last: QuickConnectState) -> bool {
         last == QuickConnectState::Failed
@@ -108,7 +113,8 @@ impl<T: HttpTransport> JellyfinClient<T> {
         )
     }
 
-    /// `POST QuickConnect/Initiate` (Login.swift:74). 503 means the server turned it off.
+    /// `POST QuickConnect/Initiate` (Login.swift:74). 503 (older servers) or 401 (real Jellyfin,
+    /// `QuickConnectController`) means the server turned it off; Initiate is anonymous, so 401 is never a bad token.
     pub async fn quick_connect_start(&self) -> Result<LoginCode, ErrorKind> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -119,7 +125,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
         let req = self.request("QuickConnect/Initiate", Method::Post, &Query::new(), None)?;
         let response = self.execute(req).await?;
         if response.status != 200 {
-            if response.status == 503 {
+            if matches!(response.status, 401 | 503) {
                 return Err(ErrorKind::Transport(TransportReason::QuickConnectDisabled));
             }
             return Err(ErrorKind::Http {
@@ -183,6 +189,14 @@ impl<T: HttpTransport> JellyfinClient<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ring_fraction_runs_from_full_to_empty() {
+        assert_eq!(QuickConnectDeadline::fraction(QuickConnectDeadline::SECONDS), 1.0);
+        assert_eq!(QuickConnectDeadline::fraction(150), 0.5);
+        assert_eq!(QuickConnectDeadline::fraction(0), 0.0);
+        assert_eq!(QuickConnectDeadline::fraction(9999), 1.0);
+    }
 
     // QuickConnectStateTests.swift
     #[test]

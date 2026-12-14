@@ -14,6 +14,7 @@
 //! (`StartRail::lists_name`) are the catalog keys.
 #![deny(missing_docs)]
 
+pub mod anime;
 pub mod client_ext;
 pub mod collection_directory;
 pub mod home;
@@ -59,5 +60,8 @@ pub use start_order::{
     HomeForm, OrderEditor, OrderEvent, OrderRefused, SEERR_ARRIVAL_ROW, SEERR_REQUESTS_ROW,
     SeerrSection, StartOrder, is_seerr_row, library_row_id, seerr_row_default_on,
 };
-pub use start_rails::{LibraryJump, StartRail, StartRailsEpisode};
+pub use start_rails::{
+    LibraryJump, MAX_RAILS, MIN_TILES, SMALL_LIBRARY, SMALL_RAIL_ID, StartRail, StartRailsEpisode, rail_shows,
+    small_library,
+};
 pub use store::{KeyValue, MemoryKeyValue, MemoryStore, Store};

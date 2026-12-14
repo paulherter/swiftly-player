@@ -50,6 +50,12 @@ pub struct ServerCheck {
     pub version: Option<String>,
     /// Server id.
     pub id: Option<String>,
+    /// What the address is: Swiftly when `/swiftly/v1/system` named an Engine, else the kind asked for.
+    pub kind: ServerKind,
+    /// The Engine's admin switch "Anfragen" (true for every other server and when the Engine says nothing).
+    pub requests_enabled: bool,
+    /// The Engine's `features[]` (empty for every other server).
+    pub features: Vec<String>,
     /// The server offers Quick Connect.
     pub quick_connect: bool,
     /// Users to pick from, if the server lists them: `(id, name)` pairs.
@@ -194,6 +200,12 @@ pub struct AccountsModel {
     host: Host,
     device_id: String,
     translator: Translator,
+    /// The HTTP status of the last failed call, read once by `take_failed_status`.
+    failed_status: Mutex<Option<u16>>,
+    /// The typed reason of the last failed address check or sign-in, read once by `take_failed_error`.
+    failed_error: Mutex<Option<crate::login_flow::LoginFlowError>>,
+    /// Addresses an address check found to be a Swiftly Engine: the sign-in that follows stores that kind (no second question).
+    engines: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AccountsModel {
@@ -213,6 +225,9 @@ impl AccountsModel {
             host,
             device_id,
             translator: Translator::new(Locale::parse(locale)),
+            failed_status: Mutex::new(None),
+            engines: Mutex::new(std::collections::HashSet::new()),
+            failed_error: Mutex::new(None),
         })
     }
 
@@ -220,7 +235,32 @@ impl AccountsModel {
         self.failed(error)
     }
 
+    /// Remembers the typed reason (http status, network code, certificate cause) behind a failure whose text is
+    /// all the shell receives. Other kinds clear it, so a stale reason never outlives its call.
+    pub(crate) fn note_failure(&self, error: &ErrorKind) {
+        use crate::login_flow::LoginFlowError as E;
+        let typed = match error {
+            ErrorKind::Http { status, .. } => Some(E::Http { status: *status }),
+            ErrorKind::Network { code } => Some(E::Network { code: *code }),
+            ErrorKind::Certificate(cause) => Some(E::Certificate { cause: (*cause).into() }),
+            _ => None,
+        };
+        *self
+            .failed_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = typed;
+    }
+
     fn failed(&self, error: &ErrorKind) -> CoreError {
+        self.note_failure(error);
+        let status = match error {
+            ErrorKind::Http { status, .. } => Some(*status),
+            _ => None,
+        };
+        *self
+            .failed_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
         CoreError::Failed {
             message: readable_error(&self.translator, error),
         }
@@ -343,6 +383,38 @@ impl AccountsModel {
         swiftly_vm::make_client_from_session(&self.transport, &self.host, session, &self.device_id)
     }
 
+    fn engine_key(address: &str) -> String {
+        address.trim().trim_end_matches('/').to_lowercase()
+    }
+
+    /// An address check found a Swiftly Engine (or something else) at `address`.
+    pub(crate) fn note_engine(&self, address: &str, is_engine: bool) {
+        let mut set = self
+            .engines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if is_engine {
+            set.insert(Self::engine_key(address));
+        } else {
+            set.remove(&Self::engine_key(address));
+        }
+    }
+
+    /// The kind an account at `address` is stored as: a Jellyfin sign-in at an address the check found to be a Swiftly
+    /// Engine is an Engine account (the Engine also answers as "Jellyfin Server", so the host passes Jellyfin).
+    pub(crate) fn kind_at(&self, address: &str, kind: ServerKind) -> ServerKind {
+        let known = self
+            .engines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&Self::engine_key(address));
+        if kind == ServerKind::Jellyfin && known {
+            ServerKind::Swiftly
+        } else {
+            kind
+        }
+    }
+
     pub(crate) fn adopt(&self, session: Session) -> SignedIn {
         self.adopt_account(Account::new(session))
     }
@@ -416,6 +488,7 @@ impl AccountsModel {
                 ServerKind::Jellyfin => "Jellyfin",
                 ServerKind::Emby => "Emby",
                 ServerKind::Plex => "Plex",
+                ServerKind::Swiftly => "Swiftly",
             })
             .collect();
         swiftly_l10n::error_text::needs_sign_in_notice(
@@ -673,15 +746,27 @@ impl AccountsModel {
         kind: ServerKind,
     ) -> Result<ServerCheck, CoreError> {
         let client = self.client(&address, kind)?;
-        let info: PublicSystemInfo = client
-            .check_reachability()
-            .await
-            .map_err(|e| self.failed(&e))?;
+        // Plex and a kind the user picked as Plex have no Engine question; Jellyfin and Emby addresses may be an Engine.
+        let found = client.detect().await.map_err(|e| self.failed(&e))?;
+        let (kind, requests_enabled, features) = match &found {
+            swiftly_jellyfin::Detected::Engine(e) => {
+                (ServerKind::Swiftly, e.requests_on(), e.features.clone())
+            }
+            swiftly_jellyfin::Detected::Classic(_) => (kind, true, Vec::new()),
+        };
+        // An Engine found under another picked kind: the follow-up questions go through a client of its kind.
+        let client = if kind == ServerKind::Swiftly {
+            self.client(&address, kind)?
+        } else {
+            client
+        };
+        self.note_engine(&address, matches!(found, swiftly_jellyfin::Detected::Engine(_)));
+        let info: PublicSystemInfo = found.public_info();
         let (quick_connect, public_users) = match &client {
             ServerClient::Jellyfin(c) => {
                 let quick = c.quick_connect_enabled().await;
                 let users = c.public_users().await.unwrap_or_default();
-                (quick && kind == ServerKind::Jellyfin, users)
+                (quick && kind.is_jellyfin_wire(), users)
             }
             ServerClient::Plex(_) => (false, Vec::new()),
         };
@@ -689,6 +774,9 @@ impl AccountsModel {
             name: info.server_name,
             version: info.version,
             id: info.id,
+            kind,
+            requests_enabled,
+            features,
             quick_connect,
             public_users: public_users
                 .into_iter()
@@ -698,6 +786,24 @@ impl AccountsModel {
                 })
                 .collect(),
         })
+    }
+
+    /// The HTTP status of the last failed call (one read), so the login flow can pick its own text
+    /// (401 = wrong password) from the same core path on every platform.
+    pub fn take_failed_status(&self) -> Option<u16> {
+        self.failed_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// The typed reason of the last failed address check or sign-in (one read): the login flow needs the
+    /// kind (no listener, unreachable, certificate) to decide on the http question, and a thrown message has lost it.
+    pub fn take_failed_error(&self) -> Option<crate::login_flow::LoginFlowError> {
+        self.failed_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Signs in with name and password and saves the account. A second server is added the same
@@ -710,6 +816,7 @@ impl AccountsModel {
         user: String,
         password: String,
     ) -> Result<SignedIn, CoreError> {
+        let kind = self.kind_at(&address, kind);
         let client = self.client(&address, kind)?;
         let session = client
             .authenticate(&user, &password)
@@ -743,7 +850,8 @@ impl AccountsModel {
         code: QuickCode,
         listener: Arc<dyn QuickConnectListener>,
     ) -> Result<QuickEnd, CoreError> {
-        let ServerClient::Jellyfin(c) = self.client(&address, ServerKind::Jellyfin)? else {
+        let kind = self.kind_at(&address, ServerKind::Jellyfin);
+        let ServerClient::Jellyfin(c) = self.client(&address, kind)? else {
             return Err(CoreError::Failed {
                 message: "no quick connect".to_owned(),
             });
@@ -872,9 +980,61 @@ mod tests {
             locale: Locale::parse("en"),
             device_name: "test".into(),
             client_version: "1".into(),
+            zone: swiftly_vm::utc_zone(),
             cache: None,
         };
         AccountsModel::build(secrets, ForeignTransport(http), host, "dev".into(), "en")
+    }
+
+    /// An Engine answers `/System/Info/Public` as "Jellyfin Server 10.11.3" and `/swiftly/v1/system` as itself.
+    struct EngineServer;
+    #[async_trait::async_trait]
+    impl HttpClient for EngineServer {
+        async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let body = if request.url.contains("swiftly/v1/system") {
+                r#"{"product":"swiftly-engine","name":"Swiftly Engine","version":"0.1.0-rc.1.111","serverId":"e1"}"#
+            } else if request.url.contains("System/Info/Public") {
+                r#"{"ServerName":"Jellyfin Server","Version":"10.11.3","ProductName":"Jellyfin Server","Id":"e1"}"#
+            } else {
+                r#"{"AccessToken":"tok","User":{"Id":"id-paul","Name":"paul"},"ServerId":"e1"}"#
+            };
+            Ok(NetResponse {
+                status: 200,
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+                url: None,
+            })
+        }
+    }
+
+    /// The card must not still say Jellyfin: the check names the Engine and its own version, and a sign-in the
+    /// host sent as Jellyfin is stored as the Engine's account, so every shell shows "Swiftly Engine".
+    #[tokio::test]
+    async fn an_engine_is_checked_and_stored_as_swiftly_with_its_own_version() {
+        let m = model_over(Arc::new(Secrets::default()), Arc::new(EngineServer));
+        let check = m
+            .check_server("http://engine.example".into(), ServerKind::Jellyfin)
+            .await
+            .unwrap();
+        assert_eq!(check.kind, ServerKind::Swiftly);
+        assert_eq!(check.name.as_deref(), Some("Swiftly Engine"));
+        assert_eq!(check.version.as_deref(), Some("0.1.0-rc.1.111"));
+        let found = Arc::clone(&m)
+            .legacy_login()
+            .link_up("http://engine.example".into(), "[]".into())
+            .await
+            .unwrap();
+        assert!(found.contains("0.1.0-rc.1.111") && !found.contains("10.11.3"), "{found}");
+        let signed = m
+            .sign_in(
+                "http://engine.example".into(),
+                ServerKind::Jellyfin,
+                "paul".into(),
+                "pw".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(signed.account.server_kind, ServerKind::Swiftly);
     }
 
     #[tokio::test]
@@ -1145,6 +1305,54 @@ mod tests {
                 .all(|s| s.1.starts_with("https://")),
             "an explicit scheme is not retried"
         );
+    }
+
+    /// A wrong password over the old sign-in calls: the status of the failed call is readable from
+    /// `LegacyLogin` itself (the shells hold the login object, not the model), once.
+    #[tokio::test]
+    async fn legacy_login_reports_the_failed_status_once() {
+        struct WrongPassword;
+        #[async_trait::async_trait]
+        impl HttpClient for WrongPassword {
+            async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure> {
+                let (status, body) = if request.url.contains("AuthenticateByName") {
+                    (401, "{}")
+                } else {
+                    (200, r#"{"ServerName":"Home","Version":"10.9"}"#)
+                };
+                Ok(NetResponse {
+                    status,
+                    headers: vec![],
+                    body: body.as_bytes().to_vec(),
+                    url: None,
+                })
+            }
+        }
+        let m = model_over(Arc::new(Secrets::default()), Arc::new(WrongPassword));
+        let login = m.legacy_login();
+        login
+            .onboarding_connect("192.168.1.5:8096".into(), "[]".into())
+            .await
+            .unwrap();
+        assert_eq!(login.take_failed_status(), None);
+        assert!(login.onboarding_sign_in("paul".into(), "wrong".into()).await.is_err());
+        assert_eq!(login.take_failed_status(), Some(401));
+        assert_eq!(login.take_failed_status(), None, "read once");
+    }
+
+    /// The shells only get a message from a failed address check; the typed reason (here: nobody listens)
+    /// must be readable from the core once, or the login flow cannot offer http for a local server.
+    #[tokio::test]
+    async fn legacy_login_reports_the_failed_address_reason_once() {
+        let http = Recording::new(|_| Err(HttpFailure::Network { code: -1004 }));
+        let m = model_over(Arc::new(Secrets::default()), http);
+        let login = m.clone().legacy_login();
+        assert!(login.onboarding_connect("192.168.1.5:8096".into(), "[]".into()).await.is_err());
+        assert_eq!(
+            m.take_failed_error(),
+            Some(crate::login_flow::LoginFlowError::Network { code: -1004 })
+        );
+        assert_eq!(m.take_failed_error(), None, "read once");
     }
 
     /// u7-2b, the road Android and Apple take (`LegacyLogin` over UniFFI: `linkUp`, `onboardingConnect`,
@@ -1469,5 +1677,50 @@ mod tests {
             None,
             "{raw}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_leaves_its_http_status_for_the_login_flow() {
+        struct Refuses(Option<u16>);
+        #[async_trait::async_trait]
+        impl HttpClient for Refuses {
+            async fn send(&self, _request: NetRequest) -> Result<NetResponse, HttpFailure> {
+                match self.0 {
+                    Some(status) => Ok(NetResponse {
+                        status,
+                        headers: vec![],
+                        body: b"{}".to_vec(),
+                        url: None,
+                    }),
+                    None => Err(HttpFailure::Network { code: -1003 }),
+                }
+            }
+        }
+        let answer = |status: u16| Arc::new(Refuses(Some(status)));
+        let sign = |m: Arc<AccountsModel>| async move {
+            m.sign_in(
+                "https://one.example".into(),
+                ServerKind::Jellyfin,
+                "paul".into(),
+                "wrong".into(),
+            )
+            .await
+        };
+        let m = model_over(Arc::new(Secrets::default()), answer(401));
+        assert!(sign(Arc::clone(&m)).await.is_err());
+        assert_eq!(m.take_failed_status(), Some(401));
+        assert_eq!(m.take_failed_status(), None, "read once");
+
+        let m = model_over(Arc::new(Secrets::default()), answer(500));
+        assert!(sign(Arc::clone(&m)).await.is_err());
+        assert_eq!(m.take_failed_status(), Some(500));
+
+        // No answer at all: no status, and a later success clears nothing it never had.
+        let m = model_over(
+            Arc::new(Secrets::default()),
+            Arc::new(Refuses(None)),
+        );
+        assert!(sign(Arc::clone(&m)).await.is_err());
+        assert_eq!(m.take_failed_status(), None);
     }
 }

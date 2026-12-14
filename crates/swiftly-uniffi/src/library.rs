@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use swiftly_library::library_filter::Sorting;
 use swiftly_library::{
-    FilterChoice, FilterGroupKind, KeyValue, LibraryFilter, ShelfSource, YearSpan,
+    FilterChoice, FilterGroupKind, KeyValue, LibraryFilter, RememberGenre, ShelfSource, YearSpan,
 };
 use swiftly_vm::{
     AccountRef, Change, GridPart, LibraryIntent, LibraryStatus, LibraryStatusPart, Tile,
@@ -20,6 +20,13 @@ pub enum Sorting {
     Latest,
     Rating,
     Erscheinung,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RememberGenre {
+    All,
+    Movies,
+    SeriesList,
 }
 
 #[uniffi::remote(Enum)]
@@ -210,6 +217,7 @@ pub struct LibraryStatusPart {
     pub version: u64,
     pub status: LibraryStatus,
     pub sorting: Sorting,
+    pub descending: bool,
     pub filter: LibraryFilter,
     pub years: Option<YearSpan>,
     pub language: Option<String>,
@@ -225,6 +233,7 @@ pub struct LibraryStatusPart {
 pub enum LibraryIntent {
     Load,
     SetSorting { sorting: Sorting },
+    SetDescending { descending: bool },
     SetFilter { filter: LibraryFilter },
     SetYears { years: Option<YearSpan> },
     SetLanguage { language: Option<String> },
@@ -435,6 +444,17 @@ impl LibraryVm {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn changed(&self, seen: u64) -> Result<Change, CoreError> {
         Ok(self.vm.changed(seen).await)
+    }
+
+    /// The kind the Merkliste page last showed (key `gattung.merkliste`); `All` before anything was chosen.
+    pub fn remembered_kind(&self) -> RememberGenre {
+        self.vm.remembered_kind()
+    }
+
+    /// Turns this grid into the Merkliste page of `kind` and keeps the choice; another kind reloads, the same kind
+    /// again does nothing. Returns whether anything changed.
+    pub fn set_remember_kind(&self, kind: RememberGenre) -> bool {
+        self.vm.set_remember_kind(kind)
     }
 
     /// Observers parked in `changed`.

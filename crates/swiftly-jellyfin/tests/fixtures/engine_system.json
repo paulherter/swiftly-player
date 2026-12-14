@@ -1,0 +1,30 @@
+{
+  "apiVersion": "1.0",
+  "features": [
+    "play-plan",
+    "play-plan-segments",
+    "play-plan-trickplay",
+    "play-plan-chapters",
+    "ladder",
+    "bandwidth-test",
+    "quick-connect",
+    "invites",
+    "requests",
+    "playlists",
+    "import",
+    "events-socket",
+    "sync",
+    "unknown-enum-fallback",
+    "openapi"
+  ],
+  "name": "Test Engine",
+  "requestsEnabled": false,
+  "problems": [],
+  "product": "swiftly-engine",
+  "serverId": "abababababababababababababababab",
+  "setupPending": false,
+  "setupRequired": false,
+  "startedAt": 0,
+  "status": "ok",
+  "version": "0"
+}

@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 class StartRoutingTest {
     @get:Rule val rule = createComposeRule()
 
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.", listOf("emby"), "Neu anmelden nötig")
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig")
 
     @Test fun thePageShowsTheNoticeAndTheRowAndATapOpensThatSignIn() {
         val tapped = mutableStateOf<ServerKind?>(null)
@@ -42,7 +42,7 @@ class StartRoutingTest {
 @Config(sdk = [34])
 class StartRowHandsOverAddressTest {
     @get:Rule val rule = createComposeRule()
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.", listOf("emby"), "Neu anmelden nötig",
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig",
         mapOf("emby" to "https://emby.example:8920"))
 
     @Test fun aTapOnTheRowPassesTheAddress() {
@@ -67,7 +67,7 @@ class StartPhaseTest {
 @Config(sdk = [34])
 class StartRowHandsOverUserNameTest {
     @get:Rule val rule = createComposeRule()
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.", listOf("emby"), "Neu anmelden nötig",
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig",
         mapOf("emby" to "https://emby.example:8920"), mapOf("emby" to "paul"))
 
     @Test fun aTapOnTheRowPassesTheUserName() {

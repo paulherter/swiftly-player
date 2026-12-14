@@ -1,0 +1,43 @@
+{
+  "streamId": "3137d55a68b38f2d7ef622cb4951a900",
+  "method": "direct_stream",
+  "url": "/swiftly/v1/livetv/streams/3137d55a68b38f2d7ef622cb4951a900/stream.m3u8?sig=SIG",
+  "expiresAt": 1796276975105,
+  "container": "hls",
+  "isLive": true,
+  "sourceId": "01a237dfc65a778ba9c9323ac884c328",
+  "channel": {
+    "id": "01a237dfc65a778ba9c9323ac884c328",
+    "number": "1",
+    "name": "Das Erste",
+    "logoUrl": "/swiftly/v1/images/01a237dfc65a778ba9c9323ac884c328/primary?tag=12439156d8cf4ded",
+    "logoTag": "12439156d8cf4ded",
+    "groups": [
+      "Öffentlich-rechtlich"
+    ],
+    "favorite": false,
+    "now": {
+      "id": "851a31b2516d5a0d9bef2e9b9c4f3166",
+      "channelId": "01a237dfc65a778ba9c9323ac884c328",
+      "title": "Wer weiß denn sowas?",
+      "startMs": 1796230800000,
+      "endMs": 1796233800000,
+      "categories": [
+        "Quiz"
+      ],
+      "kind": "other"
+    },
+    "next": {
+      "id": "d5a765264726559db78d90232baab45a",
+      "channelId": "01a237dfc65a778ba9c9323ac884c328",
+      "title": "Hubert ohne Staller",
+      "subtitle": "Eine fast perfekte Masche",
+      "startMs": 1796233800000,
+      "endMs": 1796237100000,
+      "categories": [
+        "Krimiserie"
+      ],
+      "kind": "series"
+    }
+  }
+}

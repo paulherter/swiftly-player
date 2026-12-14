@@ -39,5 +39,7 @@
 	<false/>
 	<key>SKIncludeConsumableInAppPurchaseHistory</key>
 	<true/>
+	<key>SwiftlyCommit</key>
+	<string>$(SWIFTLY_COMMIT)</string>
 </dict>
 </plist>

@@ -13,6 +13,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.*
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.asJson
 import de.paulherter.swiftly.shared.translated
@@ -114,9 +115,10 @@ fun TvServerOnboarding(app: SwiftlyApplication, preset: String?, kindPicked: Boo
                     Text("${s.first} · Jellyfin ${s.second}", style = TvTheme.small, color = Theme.fontQuiet)
                     Column(Modifier.padding(top = TvSpec.onboardingFormTop).width(TvSpec.formWidth),
                            verticalArrangement = Arrangement.spacedBy(TvSpec.onboardingHintSpacing)) {
-                        TvField(user, { user = it }, translated("Benutzername"), Modifier.fillMaxWidth().focusRequester(inputField))
+                        TvField(user, { user = it }, translated("Benutzername"), Modifier.fillMaxWidth().focusRequester(inputField),
+                                content = FieldContent.Username)
                         TvField(password, { password = it }, translated("Passwort"), Modifier.fillMaxWidth(),
-                               secret = true, imeAction = ImeAction.Done, keyboardAction = { signIn() })
+                               secret = true, content = FieldContent.Password, imeAction = ImeAction.Done, keyboardAction = { signIn() })
                         Row(horizontalArrangement = Arrangement.spacedBy(TvSpec.onboardingButtonSpacing)) {
                             TvButton(translated(if (running) "Moment…" else "Anmelden"), released = user.isNotBlank() && !running) { signIn() }
                             TvButton(translated("Lieber Quick Connect")) { perCode = true }

@@ -54,7 +54,6 @@ struct ServerRoute: Hashable {
     var kind: ServerKind?
 }
 
-struct SettingsRoute: Hashable {}
 
 struct PlaybackRoute: Hashable {}
 
@@ -104,9 +103,24 @@ struct GenreRoute: Hashable {
 /// Profile → Appearance: home page, rows, genres.
 struct PresentationRoute: Hashable {}
 
+/// The R5 profile entries next to Startseite (`PresentationRoute`) and Wiedergabe (`PlaybackRoute`):
+/// tiles and lists, the download settings, and server with sync.
+struct TilesRoute: Hashable {}
+struct DownloadSettingsRoute: Hashable {}
+/// The downloads list as a pushed page: from the profile while Live TV holds the fifth tab (narrow bar, see
+/// `Region.visibleOnes`).
+struct DownloadsListRoute: Hashable {}
+struct ServerSyncRoute: Hashable {}
+
 /// A video playlist opened from "Movies" or "Series"; `art` says which entries are
 /// meant, `nil`: all.
 struct PlaylistRoute: Hashable {
     let playlist: Item
     let art: String?
 }
+
+/// The pages under the profile that the shell knows (element 10): no core page behind them. The Mac shows "Konto" and
+/// "Hilfe" in the profile's right column.
+struct KontoRoute: Hashable {}
+struct HilfeRoute: Hashable {}
+struct FehlerRoute: Hashable {}

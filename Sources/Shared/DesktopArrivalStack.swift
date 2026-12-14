@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **The "<Titel> ist da" notices as a stack, for Mac and Apple TV** (the iPhone draws the same core state in
 /// `SeerrHomeBlock`; its swipe has no counterpart here, so the same steps are a click / a select).
@@ -33,7 +34,7 @@ struct DesktopArrivalSection: View {
             .modifier(SeerrReserved(pending: pending))
             .background {
                 if pending {
-                    DesktopArrivalSkeleton(count: arrivals.count)
+                    SwiftlySkeletonStack.desktopArrival(count: arrivals.count)
                         .transition(.asymmetric(insertion: .identity,
                                                 removal: .opacity.animation(Theme.reveal.delay(0.2))))
                 }
@@ -174,6 +175,7 @@ enum DesktopArrivalMetrics {
 }
 
 /// One card: poster, the core's line, "Abspielen", X.
+// lint-components: allow arrival stack card (poster, line, pill); SwiftlySkeletonStack only has the skeleton, not the card
 private struct DesktopArrivalCard: View {
     let arrival: SwiftlyCore.SeerrArrival
     let badge: Int?
@@ -194,13 +196,13 @@ private struct DesktopArrivalCard: View {
             Picture(url: arrival.poster.flatMap { URL(string: $0) },
                     width: DesktopArrival.poster.width, height: DesktopArrival.poster.height, symbolText: "film")
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: arrival.line)
                     .font(.app(size: DesktopArrival.lineSize, weight: .semibold))
                     .foregroundStyle(Theme.font)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Text("Deine Anfrage")
                         .font(.app(size: DesktopArrival.subSize))
                         .foregroundStyle(Theme.fontVeryQuiet)
@@ -209,8 +211,8 @@ private struct DesktopArrivalCard: View {
                             .font(.app(size: DesktopArrival.subSize, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(Theme.fontQuiet)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                            
                             .background(Theme.groupsArea, in: Capsule())
                     }
                 }
@@ -220,7 +222,7 @@ private struct DesktopArrivalCard: View {
     }
 
     private var playLabel: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
             Image(icon: "play.fill", size: DesktopArrival.subSize)
             Text("Abspielen")
         }
@@ -236,11 +238,11 @@ private struct DesktopArrivalCard: View {
 
     var body: some View {
         #if os(tvOS)
-        HStack(spacing: 16) {
+        HStack(spacing: SwiftlyTokens.Spacing.lg) {
             Button(action: tap) { info.frame(maxHeight: .infinity) }
                 .buttonStyle(ArrivalFocusStyle(shape: shape))
                 .focused(focusKey, equals: "\(arrival.requestId)-tap")
-            Button(action: play) { playLabel.padding(.horizontal, 22).frame(height: 64) }
+            Button(action: play) { playLabel.padding(.horizontal, SwiftlyTokens.Spacing.xl).frame(height: 64) }
                 .buttonStyle(ArrivalFocusStyle(shape: Capsule(), fill: true))
                 .focused(focusKey, equals: "\(arrival.requestId)-play")
             Button(action: close) { xmark.frame(width: 64, height: 64) }
@@ -264,7 +266,7 @@ private struct DesktopArrivalCard: View {
             Button(action: play) {
                 playLabel
                     .foregroundStyle(Theme.font)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.md)
                     .frame(height: 30)
                     .background(Theme.groupsArea, in: Capsule())
                     .modifier(HoverWash(shape: Capsule()))
@@ -278,14 +280,14 @@ private struct DesktopArrivalCard: View {
         }
         .padding(.vertical, DesktopArrival.inset)
         .padding(.leading, DesktopArrival.inset)
-        .padding(.trailing, 8)
+        .padding(.trailing, SwiftlyTokens.Spacing.sm)
         .frame(maxHeight: .infinity)
         .background(shape.fill(Theme.area))
         .overlay(shape.fill(Theme.font.opacity(hover && interactive ? 0.05 : 0)).allowsHitTesting(false))
         .overlay(depthWash)
         .contentShape(shape)
         .onHover { hover = $0 }
-        .animation(.easeOut(duration: 0.12), value: hover)
+        .animation(SwiftlyMotion.quick, value: hover)
         #endif
     }
 
@@ -302,6 +304,7 @@ private struct DesktopArrivalCard: View {
 
 #if os(tvOS)
 /// A focusable control of the arrival card: lifts and lightens while focused.
+// lint-components: allow tvOS focus lift of the arrival card controls; no package focus style for a free shape
 private struct ArrivalFocusStyle<S: Shape>: ButtonStyle {
     let shape: S
     var fill = false
@@ -327,70 +330,27 @@ private struct HoverWash<S: Shape>: ViewModifier {
         content
             .overlay(shape.fill(Theme.font.opacity(hover ? 0.12 : 0)).allowsHitTesting(false))
             .onHover { hover = $0 }
-            .animation(.easeOut(duration: 0.12), value: hover)
+            .animation(SwiftlyMotion.quick, value: hover)
     }
 }
 #endif
 
-/// The card before it exists: the same shape, tone, peek and hairline, quiet bars where the poster, the two lines and
-/// the pill will be, a slow faint light over them (nothing at Reduce Motion). Laid out by the real, invisible cards.
-private struct DesktopArrivalSkeleton: View {
-    let count: Int
-
-    var body: some View {
-        let behind = min(count - 1, DesktopArrival.shownBehind)
-        ZStack(alignment: .top) {
-            ForEach(Array((0...max(behind, 0)).reversed()), id: \.self) { depth in
-                let shape = RoundedRectangle(cornerRadius: DesktopArrival.corner, style: .continuous)
-                shape.fill(Theme.area)
-                    .overlay(shape.fill(Theme.font.opacity(0.10 * Double(depth))))
-                    .overlay(shape.strokeBorder(Theme.font.opacity(depth > 0 ? 0.16 : 0), lineWidth: 1))
-                    .overlay { if depth == 0 { bars } }
-                    .frame(height: DesktopArrival.card)
-                    .scaleEffect(1 - 0.05 * CGFloat(depth), anchor: .bottom)
-                    .offset(y: CGFloat(depth) * DesktopArrival.peek)
-            }
-        }
-        .frame(height: DesktopArrivalMetrics.height(count: count, open: false), alignment: .top)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .padding(.horizontal, 0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private var bars: some View {
-        let p = DesktopArrival.poster
+/// The card before it exists, in the pointer's and the TV's metrics (`SwiftlySkeletonStack`): the same shape, tone, peek and
+/// hairline, quiet bars where the poster, the two lines and the pill will be. Laid out by the real, invisible cards.
+private extension SwiftlySkeletonStack {
+    static func desktopArrival(count: Int) -> some View {
         let s = DesktopArrival.subSize
-        let shapes = HStack(spacing: DesktopArrival.inset) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous).frame(width: p.width, height: p.height)
-            VStack(alignment: .leading, spacing: 8) {
-                Capsule().frame(width: s * 7, height: s * 0.9)
-                Capsule().frame(width: s * 4, height: s * 0.7)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Capsule().frame(width: s * 6, height: s * 2.2)
-            Color.clear.frame(width: s * 2, height: 1)
-        }
-        .padding(DesktopArrival.inset)
-        return shapes
-            .foregroundStyle(Theme.groupsArea)
-            .overlay { DesktopSkeletonLight().mask(shapes) }
-    }
-}
-
-private struct DesktopSkeletonLight: View {
-    @State private var moved = false
-
-    var body: some View {
-        GeometryReader { box in
-            LinearGradient(colors: [.clear, Theme.font.opacity(0.08), .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: box.size.width * 0.55)
-                .offset(x: moved ? box.size.width : -box.size.width * 0.55)
-        }
-        .clipped()
-        .onAppear {
-            guard !Theme.motionReduced else { return }
-            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: false)) { moved = true }
-        }
+        return SwiftlySkeletonStack(
+            count: count, cardHeight: DesktopArrival.card, shownBehind: DesktopArrival.shownBehind, peek: DesktopArrival.peek,
+            corner: DesktopArrival.corner, fill: Theme.area, barFill: Theme.groupsArea, depthTone: Theme.font,
+            hairline: Theme.font.opacity(0.16), light: Theme.font.opacity(0.08),
+            bars: SwiftlySkeletonCardBars(
+                poster: DesktopArrival.poster,
+                lines: [CGSize(width: s * 7, height: s * 0.9), CGSize(width: s * 4, height: s * 0.7)],
+                pill: CGSize(width: s * 6, height: s * 2.2), tail: s * 2, spacing: DesktopArrival.inset,
+                padding: EdgeInsets(top: DesktopArrival.inset, leading: DesktopArrival.inset,
+                                    bottom: DesktopArrival.inset, trailing: DesktopArrival.inset)))
+            .frame(height: DesktopArrivalMetrics.height(count: count, open: false), alignment: .top)
+            .frame(maxWidth: .infinity, alignment: .top)
     }
 }

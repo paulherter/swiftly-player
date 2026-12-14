@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import MediaPlayer
 import JellyfinKit
 import SwiftUI
 #if canImport(UIKit)
@@ -39,7 +40,7 @@ import AppKit
 @MainActor
 enum LiveRun {
     private static var arguments: [String] { ProcessInfo.processInfo.arguments }
-    private static func value(_ name: String) -> String? {
+    static func value(_ name: String) -> String? {
         arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
     }
 
@@ -61,6 +62,8 @@ enum LiveRun {
 
     /// `-SwiftlyLiveDemoDevices`: the handoff box lists two made-up devices (the fixture server has none), for the `menus` scenario.
     static var demoDevices: Bool { value("-SwiftlyLiveDemoDevices") != nil }
+    /// `-SwiftlyLiveClock`: the player's slider reports the exact clock as its value, for tests that read the time.
+    static let readsClock = value("-SwiftlyLiveClock") != nil
     static let demoDeviceIDs = ["demo-wohnzimmer", "demo-schlafzimmer"]
 
     /// Posted before a shot: the player hides its controls so the picture and the subtitle are bare.
@@ -97,6 +100,20 @@ enum LiveRun {
     static var showRegion: ((String) -> Void)?
     /// Set by the `MainView`: pushes a title's detail page on the shown section's stack (scenario `detail-watchers`).
     static var showDetail: ((Item) -> Void)?
+    /// Set by the iOS `MainView`: pushes Settings on the shown section's stack (scenario `pages-tour`).
+    static var openSettings: (() -> Void)?
+    /// Set by the sidebar's bookmarks (iPad): opens the first bookmark the way a tap does, cover frame included (`ipad-points`).
+    static var tapBookmark: (() -> Void)?
+    /// Set by the Mac `MainView`: the Filme page's list (`sort-restart`).
+    static var movieShelf: LibraryModel?
+    /// Set by the iPhone/iPad `MainView`: closes the top page of the shown section (`ipad-points`).
+    static var popPage: (() -> Void)?
+    /// Set by a Seerr tile when it appears: opens its title the way a tap does (`ipad-points`).
+    static var tapSeerrTile: (() -> Void)?
+    /// Set by the top row's search field (iPad): types into it the way the keyboard does (`ipad-points`).
+    static var typeTopSearch: ((String) -> Void)?
+    /// Set by the Mac `MainView`: pushes the sign-in flow of a route (scenario `mac-tour`: "Konto hinzufügen").
+    static var showServerAdd: ((ServerRoute) -> Void)?
     /// Posted with the offset (points) the detail page should scroll to.
     nonisolated static let scrollDetail = Notification.Name("SwiftlyLiveScrollDetail")
     /// Posted to open or close the description's "Mehr" (macOS detail page): runs the action the tap on the text runs.
@@ -147,6 +164,16 @@ enum LiveRun {
     /// The session for `-SwiftlyFixture`, or `nil`.
     static func session() -> Session? {
         guard let raw = value("-SwiftlyFixture"), let address = URL(string: raw) else { return nil }
+        // `-SwiftlyFixtureToken <t> [-SwiftlyFixtureUserId <id>]`: a real test server (Jellyfin / Plex test environment).
+        if let token = value("-SwiftlyFixtureToken") {
+            let id = value("-SwiftlyFixtureUserId") ?? "demo"
+            if value("-SwiftlyFixtureKind") == "plex" {
+                let details = PlexSessionDetails(machineIdentifier: value("-SwiftlyFixtureMachine") ?? "plexfx", serverName: "Test Plex",
+                                                 accountToken: token, isLocal: true)
+                return Session(accessToken: token, userID: id, userName: "tester", serverURL: address, kind: .plex, plex: details)
+            }
+            return Session(accessToken: token, userID: id, userName: "tester", serverURL: address)
+        }
         if value("-SwiftlyFixtureKind") == "plex" {
             // `-SwiftlyFixturePlexToken`: the plex.tv token of the account (the fixture's Seerr takes `plex-ok`).
             let details = PlexSessionDetails(machineIdentifier: "plexfx", serverName: "Fixture Plex",
@@ -158,7 +185,8 @@ enum LiveRun {
         if value("-SwiftlyFixtureUser") == "gast" {
             return Session(accessToken: "fixture-token-gast", userID: "u2", userName: "gast", serverURL: address)
         }
-        return Session(accessToken: "fixture", userID: "u1", userName: "demo", serverURL: address)
+        // `-SwiftlyFixtureUserName <name>`: the fixture user's shown name (store pictures), same user underneath.
+        return Session(accessToken: "fixture", userID: "u1", userName: value("-SwiftlyFixtureUserName") ?? "demo", serverURL: address)
     }
 
     // MARK: Seerr on the fixture
@@ -254,11 +282,31 @@ enum LiveRun {
             event(["kind": "snapshot", "name": name, "ok": false, "why": "no PNG"]); return false
         }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // A question (sheet, popover) is a window of its own: its picture goes next to the page's as `<name>-w<n>.png`.
+        for (n, other) in NSApp.windows.filter({ $0 !== window && $0.isVisible && ($0.contentView?.bounds.width ?? 0) > 40 }).enumerated() {
+            if let png = snapshotWithChildren(other) { try? png.write(to: folder.appendingPathComponent("\(name)-w\(n).png")) }
+        }
         let file = folder.appendingPathComponent("\(name).png")
         let wrote = (try? png.write(to: file)) != nil
         event(["kind": "snapshot", "name": name, "ok": wrote, "file": file.path, "bytes": png.count,
                "width": Int(view.bounds.width), "height": Int(view.bounds.height)])
         return wrote
+    }
+
+    /// Scrolls the largest scroll view of the key window to `y` points from its top (proof runs only).
+    static func scrollFirst(to y: Double) {
+        guard let root = (NSApp.windows.first { $0.isVisible && $0.canBecomeMain })?.contentView else { return }
+        var best: NSScrollView?
+        func walk(_ v: NSView) {
+            if let sv = v as? NSScrollView, sv.documentView != nil, (best.map { sv.frame.height > $0.frame.height } ?? true) { best = sv }
+            v.subviews.forEach(walk)
+        }
+        walk(root)
+        guard let sv = best, let doc = sv.documentView else { return }
+        let top = doc.isFlipped ? 0 : max(0, doc.frame.height - sv.contentView.bounds.height)
+        let target = doc.isFlipped ? y : top - y
+        sv.contentView.scroll(to: NSPoint(x: 0, y: max(0, target)))
+        sv.reflectScrolledClipView(sv.contentView)
     }
 
     /// The run's result JSON next to its PNGs (`<-SwiftlyLiveSnapshot dir>/result.json`).
@@ -309,6 +357,88 @@ enum LiveRun {
     /// `-SwiftlyLiveScenario mac-detail`: the detail page of each id in `-SwiftlyLiveDetailIds` (comma list, default `m1,s1`) is pushed the way a
     /// click pushes it, and snapshotted in-process (`detail-<id>`, then `detail-<id>-scrolled` after scrolling `-SwiftlyLiveScrollY` points,
     /// default 500). Run against a fixture with long descriptions (`SWIFTLY_FIXTURE_MODE=long`).
+    /// `-SwiftlyLiveScenario mac-tour`: one picture each of Start, a film's detail page, the settings, "Konto hinzufügen" and the
+    /// player (`tour-<name>.png` via `snapshot`; the player's video layer is black there, so a `tour-ready` event with the window
+    /// number lets the outside take `screencapture -l` of it while it holds).
+    private static func scenarioMacTour(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let hold = Double(value("-SwiftlyLiveHold") ?? "") ?? 4
+        func step(_ name: String) async {
+            try? await Task.sleep(for: .seconds(hold))
+            let window = NSApp.windows.first { $0.isVisible && $0.canBecomeMain }
+            event(["kind": "tour-ready", "name": name, "windowNumber": window?.windowNumber ?? 0])
+            snapshot("tour-\(name)")
+            // The window server's own picture of the window (the video layer included), drawn by the app itself.
+            if let window, let folder = snapshotDir, let png = snapshotWithChildren(window) {
+                try? png.write(to: folder.appendingPathComponent("tour-\(name)-full.png"))
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        showRegion?("start")
+        await step("start")
+        showRegion?("search")
+        await step("search")
+        showRegion?("requests")
+        await step("requests")
+        showRegion?("start")
+        if let film = await model.item(id: value("-SwiftlyLiveDetailIds") ?? "m0") {
+            showDetail?(film)
+            await step("detail")
+            CommandPost.dispatch(.back)
+        }
+        CommandPost.dispatch(.settings)
+        await step("settings")
+        showServerAdd?(ServerRoute(preset: model.session?.serverURL, kind: model.session?.kind))
+        await step("login")
+        CommandPost.dispatch(.back)
+        showRegion?("start")
+        if let view = await openTitle(model, value("-SwiftlyLiveTitles") ?? "m0", open: open) {
+            view.pause()
+            NotificationCenter.default.post(name: showControls, object: nil)
+            await step("player")
+            // NACH-REDESIGN A18: what Control Center shows for the open player (title, series, length).
+            let playing = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            event(["kind": "now-playing", "title": playing[MPMediaItemPropertyTitle] as? String ?? "",
+                   "series": playing[MPMediaItemPropertyAlbumTitle] as? String ?? "",
+                   "duration": playing[MPMediaItemPropertyPlaybackDuration] as? Double ?? 0])
+            // NACH-REDESIGN B15: picture in picture can start from this player.
+            event(["kind": "pip", "possible": view.isPiPPossible, "why": view.pipUnavailableReason ?? ""])
+            for layer in ["settings", "tracks", "audio", "time"] {
+                NotificationCenter.default.post(name: openLayer, object: layer)
+                await step("player-\(layer)")
+                NotificationCenter.default.post(name: openLayer, object: "controls")
+            }
+            await closeTitle(view, "player", close: close)
+        }
+        event(["kind": "result", "ok": true])
+    }
+
+    /// `-SwiftlyLiveScenario mac-sizes`: Start at the smallest window, a wide one and the usual one, then the same with the
+    /// sidebar folded away (View menu, ⌃⌘S); `size-<name>-full.png` each. The folded state is put back at the end.
+    private static func scenarioMacSizes(_ model: AppModel) async {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+        let key = MainView.sidebarHiddenKey
+        func shot(_ name: String, _ size: CGSize) async {
+            window.setContentSize(size)
+            try? await Task.sleep(for: .seconds(3))
+            if let folder = snapshotDir, let png = snapshotWithChildren(window) {
+                try? png.write(to: folder.appendingPathComponent("size-\(name)-full.png"))
+            }
+            event(["kind": "size", "name": name, "width": window.frame.width, "height": window.frame.height])
+        }
+        showRegion?("start")
+        await shot("narrow", CGSize(width: 900, height: 560))
+        await shot("wide", CGSize(width: 1680, height: 1000))
+        await shot("normal", CGSize(width: 1180, height: 754))
+        UserDefaults.standard.set(true, forKey: key)
+        await shot("folded-normal", CGSize(width: 1180, height: 754))
+        await shot("folded-narrow", CGSize(width: 900, height: 560))
+        showRegion?("movies")
+        await shot("folded-movies", CGSize(width: 900, height: 560))
+        UserDefaults.standard.removeObject(forKey: key)
+        window.setContentSize(CGSize(width: 1180, height: 754))
+        event(["kind": "result", "ok": true])
+    }
+
     private static func scenarioMacDetail(_ model: AppModel) async {
         let ids = (value("-SwiftlyLiveDetailIds") ?? "m1,s1").split(separator: ",").map(String.init)
         var steps: [[String: Any]] = []
@@ -336,6 +466,22 @@ enum LiveRun {
     #endif
 
     /// Asks the outside for a screenshot named `name` and waits for its answer (or 12 s).
+    /// `-SwiftlyLiveSnapAt 5,15`: shots at those seconds after launch, wherever the app is (first-run pages included).
+    static func snapAfterLaunch() {
+        guard let raw = value("-SwiftlyLiveSnapAt") else { return }
+        let times = raw.split(separator: ",").compactMap { Double($0) }
+        Task { @MainActor in
+            var last = 0.0
+            for (i, t) in times.enumerated() {
+                try? await Task.sleep(for: .seconds(max(0, t - last))); last = t
+                await shot("boot-\(i)-\(Int(t))s", [:])
+            }
+        }
+    }
+
+    /// A shot from outside this file (the sign-in walk), the same handshake as the matrix.
+    static func proofShot(_ name: String) async { await shot(name, [:]) }
+
     private static func shot(_ name: String, _ info: [String: Any]) async {
         counter += 1
         let n = counter
@@ -363,6 +509,21 @@ enum LiveRun {
                 if (try? png.write(to: file)) != nil { f["selfShot"] = file.path }
             }
         }
+        #endif
+        #if targetEnvironment(macCatalyst)
+        // Catalyst (test build): the app draws its own key window; nobody outside answers with a screenshot.
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        if let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first {
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let folder = dir.appendingPathComponent("shots", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("\(name).png")
+            if let png = image.pngData(), (try? png.write(to: file)) != nil { f["selfShot"] = file.path }
+        }
+        event(f.merging(["kind": "shot-wanted"]) { a, _ in a })
+        return
         #endif
         event(f.merging(["kind": "shot-wanted"]) { a, _ in a })
         let ack = dir.appendingPathComponent("ack-\(n)")
@@ -400,7 +561,7 @@ enum LiveRun {
     private static var snapshotsRunning = false
 
     /// The window with its child windows on top (the hand-over stage is one), as PNG data.
-    private static func snapshotWithChildren(_ window: NSWindow) -> Data? {
+    static func snapshotWithChildren(_ window: NSWindow) -> Data? {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
         let capture = unsafeBitCast(symbol, to: Capture.self)
@@ -796,15 +957,28 @@ extension LiveRun {
         case "endseek": await scenarioEndCard(model, open: open, close: close, seekToEnd: true)
         case "menus-countdown": await scenarioMenusCountdown(model, open: open, close: close)
         case "filter": await scenarioFilter()
+        case "page-shot":   // `-SwiftlyOpenSettings <page>` plus this: one shot of whatever it opened (`page-<tag>`)
+            try? await Task.sleep(for: .seconds(value("-SwiftlyShotAfter").flatMap(Double.init) ?? 9))
+            await shot("page-\(ProcessInfo.processInfo.arguments.last ?? "x")", [:])
+            event(["kind": "result", "ok": true, "settingsHook": true, "detailHook": true])
         case "tabs": await scenarioTabs(model)
         #if os(macOS)
+        #if os(macOS) && DEBUG
+        case "mac-live": await MacLiveRun.run(model)
+        #endif
         case "mac-menus": await scenarioMacMenus(model)
         case "mac-menus-off": await scenarioMacMenus(model, off: true)
         case "mac-detail": await scenarioMacDetail(model)
+        case "mac-tour": await scenarioMacTour(model, open: open, close: close)
+        case "mac-sizes": await scenarioMacSizes(model)
         #endif
         case "detail-watchers": await scenarioDetailWatchers(model)
         case "chain-bg": await scenarioChainBackground(model, open: open, close: close)
         case "subtitle-lift": await scenarioSubtitleLift(model, open: open, close: close)
+        case "subtitle-reopen": await scenarioSubtitleReopen(model, open: open, close: close)
+        case "ipad-points": await scenarioPadPoints(model, open: open, close: close)
+        case "pages-tour": await scenarioPagesTour(model, open: open, close: close)
+        case "sort-restart": await scenarioSortRestart(model)
         case "subtitle-search": await scenarioSubtitleSearch(model, open: open, close: close)
         default: event(["kind": "result", "ok": false, "why": "unknown scenario \(name)"])
         }
@@ -917,7 +1091,10 @@ extension LiveRun {
         let before = model.downloadsAn
         model.downloadsAn = true
         try? await Task.sleep(for: .seconds(2))
-        for region in ["start", "movies", "seriesList", "downloads", "search"] {
+        // The iPad's sidebar places too (Live TV, Anfragen, Merkliste); the phone has no such tabs and falls back to Start.
+        var regions = ["start", "movies", "seriesList", "downloads", "search"]
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyTabsAll") { regions += ["liveTv", "requests", "watchlist"] }
+        for region in regions {
             showRegion?(region)
             try? await Task.sleep(for: .seconds(1.5))
             await shot("tab-\(region)", ["region": region])
@@ -2051,6 +2228,219 @@ extension LiveRun {
         close()
     }
 
+    /// **B17 on the Mac: sort and direction survive a restart.** `-SwiftlyLiveSortStep set` picks "Nach Name" and turns it
+    /// to descending on the Filme page; `check` (the next launch) only reads what the page shows. Both report the order.
+    private static func scenarioSortRestart(_ model: AppModel) async {
+        let step = value("-SwiftlyLiveSortStep") ?? "check"
+        if step == "reset" {
+            // The test's own keys go again: the Mac app shares its settings with the installed one.
+            for key in ["sortierung.movies", "richtung.movies"] { UserDefaults.standard.removeObject(forKey: key) }
+            event(["kind": "result", "ok": true, "step": step,
+                   "left": ["sortierung.movies", "richtung.movies"].filter { UserDefaults.standard.object(forKey: $0) != nil }])
+            return
+        }
+        showRegion?("movies")
+        try? await Task.sleep(for: .seconds(5))
+        guard let shelf = movieShelf else { event(["kind": "result", "ok": false, "why": "no shelf"]); return }
+        if step == "set" {
+            shelf.sorting = .name
+            try? await Task.sleep(for: .seconds(3))
+            shelf.descending = true
+            try? await Task.sleep(for: .seconds(4))
+        }
+        await shot("sort-\(step)", ["region": "movies"])
+        event(["kind": "result", "ok": true, "step": step, "sorting": shelf.sorting.rawValue,
+               "descendingShown": shelf.descendingShown, "titles": shelf.items.prefix(8).map(\.name)])
+    }
+
+    /// **The iPad review points**, one pass per orientation (`-SwiftlyLiveOrientation
+    /// portrait|landscape`). Motion is judged from the simulator's screen recording; the events mark each step's start
+    /// (`pad-step`), the shots are the still states.
+    /// Scenario `pages-tour`: the same five pages on every iOS build (iPad simulator, Catalyst test build), one shot each, so
+    /// two builds can be laid side by side: Start, Filme, a film's detail page, Settings, the player with its controls.
+    private static func scenarioPagesTour(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let tag = value("-SwiftlyLiveTag") ?? "tour"
+        try? await Task.sleep(for: .seconds(4))
+        showRegion?("start")
+        try? await Task.sleep(for: .seconds(3))
+        await shot("\(tag)-1-start", ["region": "start"])
+        showRegion?("movies")
+        try? await Task.sleep(for: .seconds(3))
+        await shot("\(tag)-2-filme", ["region": "movies"])
+        showRegion?("requests")
+        try? await Task.sleep(for: .seconds(3))
+        await shot("\(tag)-2b-anfragen", ["region": "requests"])
+        showRegion?("start")
+        try? await Task.sleep(for: .seconds(1.5))
+        if let film = await model.item(id: titles.first ?? "m0") {
+            let probing = ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenFrames")
+            if probing { OpenFrameProbe.run() }
+            showDetail?(film)
+            // Mid-opening frames: a zoom shows the page small at the tile, a push shows it half in from the right.
+            // Four frames as fast as the shot allows (`-SwiftlyOpenFrames`), else the one at 120 ms.
+            if probing {
+                try? await Task.sleep(for: .seconds(1.2))
+            } else {
+                let ms = value("-SwiftlyOpenShotMs").flatMap { Int($0) } ?? 120
+                try? await Task.sleep(for: .milliseconds(ms))
+                await shot("\(tag)-3a-oeffnen", ["id": film.id])
+            }
+            try? await Task.sleep(for: .seconds(3))
+            await shot("\(tag)-3-detail", ["id": film.id])
+            popPage?()
+            try? await Task.sleep(for: .seconds(1.5))
+        }
+        openSettings?()
+        try? await Task.sleep(for: .seconds(2.5))
+        await shot("\(tag)-4-einstellungen", [:])
+        popPage?()
+        try? await Task.sleep(for: .seconds(1.5))
+        if let view = await openTitle(model, titles.first ?? "m0", open: open) {
+            try? await Task.sleep(for: .seconds(2))
+            view.pause()
+            NotificationCenter.default.post(name: showControls, object: nil)
+            try? await Task.sleep(for: .seconds(1.2))
+            await shot("\(tag)-5-player", [:])
+            await closeTitle(view, titles.first ?? "m0", close: close)
+        }
+        event(["kind": "result", "ok": true, "settingsHook": openSettings != nil, "detailHook": showDetail != nil])
+    }
+
+    private static func scenarioPadPoints(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        #if os(iOS)
+        let landscape = value("-SwiftlyLiveOrientation") == "landscape"
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in }
+        }
+        let tag = landscape ? "quer" : "hoch"
+        func mark(_ step: String) { event(["kind": "pad-step", "step": step, "t": Date().timeIntervalSince1970]) }
+        try? await Task.sleep(for: .seconds(3))
+        // 6. Arrival cards at the top of Start.
+        showRegion?("start")
+        try? await Task.sleep(for: .seconds(2.5))
+        await shot("\(tag)-6-start-ankunft", ["region": "start"])
+        // 2. Search stays on the page: the field gets the focus, nothing else changes; only typing opens the results.
+        showRegion?("movies")
+        try? await Task.sleep(for: .seconds(1.5))
+        mark("2-fokus")
+        typeTopSearch?("")
+        try? await Task.sleep(for: .seconds(1.2))
+        await shot("\(tag)-2a-suche-fokus", ["region": "movies"])
+        mark("2-tippen")
+        typeTopSearch?("Nord")
+        try? await Task.sleep(for: .seconds(2.5))
+        await shot("\(tag)-2b-suche-getippt", ["term": "Nord"])
+        // 5. Sidebar: the selection changes colour only (recording between the marks).
+        for region in ["start", "movies", "seriesList", "start"] {
+            mark("5-leiste-\(region)")
+            showRegion?(region)
+            try? await Task.sleep(for: .seconds(1.2))
+        }
+        // 1. Merkliste: the page grows out of the sidebar cover and shrinks back into it.
+        showRegion?("movies")
+        try? await Task.sleep(for: .seconds(1.5))
+        mark("1-merkliste-auf")
+        tapBookmark?()
+        try? await Task.sleep(for: .seconds(1.6))
+        await shot("\(tag)-1-merkliste-offen", [:])
+        mark("1-merkliste-zu")
+        popPage?()
+        try? await Task.sleep(for: .seconds(1.6))
+        // 3. Anfragen without the big title; 4. a Seerr title zooms out of its tile.
+        showRegion?("requests")
+        try? await Task.sleep(for: .seconds(4))
+        await shot("\(tag)-3-anfragen", ["region": "requests"])
+        mark("4-seerr-auf")
+        tapSeerrTile?()
+        try? await Task.sleep(for: .seconds(1.6))
+        await shot("\(tag)-4-seerr-detail", [:])
+        mark("4-seerr-zu")
+        popPage?()
+        try? await Task.sleep(for: .seconds(1.5))
+        showRegion?("start")
+        // 7. Player follows the iPad; sheets in the middle of the glass.
+        if let view = await openTitle(model, titles.first ?? "m0", open: open) {
+            view.pause()
+            NotificationCenter.default.post(name: showControls, object: nil)
+            try? await Task.sleep(for: .seconds(1.2))
+            await shot("\(tag)-7a-player", [:])
+            NotificationCenter.default.post(name: openLayer, object: "tracks")
+            try? await Task.sleep(for: .seconds(1.5))
+            await shot("\(tag)-7b-player-blatt", [:])
+            NotificationCenter.default.post(name: openLayer, object: "controls")
+            await closeTitle(view, titles.first ?? "m0", close: close)
+        }
+        event(["kind": "result", "ok": true, "hooks": ["bookmark": tapBookmark != nil, "seerr": tapSeerrTile != nil, "search": typeTopSearch != nil]])
+        #else
+        // The Mac part of the points: the sidebar (frames right after a switch), the search field in the top row, Anfragen,
+        // and how a bookmark opens. The zoom is iOS-only by design (`ZoomTransition`), arrival cards are not on the desktop.
+        try? await Task.sleep(for: .seconds(3))
+        showRegion?("start")
+        try? await Task.sleep(for: .seconds(2.5))
+        await shot("mac-6-start", ["region": "start"])
+        for region in ["movies", "seriesList"] {
+            showRegion?(region)
+            for i in 0..<4 {
+                await shot("mac-5-leiste-\(region)-\(i)", ["region": region])
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        showRegion?("movies")
+        try? await Task.sleep(for: .seconds(1.5))
+        typeTopSearch?("")
+        try? await Task.sleep(for: .seconds(1))
+        await shot("mac-2a-suche-fokus", ["region": "movies"])
+        typeTopSearch?("Nord")
+        try? await Task.sleep(for: .seconds(2.5))
+        await shot("mac-2b-suche-getippt", ["term": "Nord"])
+        typeTopSearch?("")
+        showRegion?("requests")
+        try? await Task.sleep(for: .seconds(4))
+        await shot("mac-3-anfragen", ["region": "requests"])
+        showRegion?("movies")
+        try? await Task.sleep(for: .seconds(1.5))
+        tapBookmark?()
+        await shot("mac-1-merkliste-0", [:])
+        try? await Task.sleep(for: .seconds(1.5))
+        await shot("mac-1-merkliste-offen", [:])
+        event(["kind": "result", "ok": true, "hooks": ["bookmark": tapBookmark != nil, "search": typeTopSearch != nil]])
+        #endif
+    }
+
+    /// NACH-REDESIGN A17 (Mac/iPad, Discord 09.12.: „i go off the player and back on and it's disappeared … they look
+    /// like the native apple ones … i have configured in settings“): pick the text subtitle, shoot it on a cue, leave the
+    /// player, open the same title again and shoot it once more. Each round records the playing subtitle and the saved look.
+    private static func scenarioSubtitleReopen(_ model: AppModel, open: @escaping (PlayRequest) -> Void, close: @escaping () -> Void) async {
+        let id = titles.first ?? "ra0"
+        var picked = -2
+        // `-SwiftlyLiveSubtitleIndex 4`: the server index of the track to pick (else the first text track).
+        let wanted = value("-SwiftlyLiveSubtitleIndex").flatMap(Int.init)
+        // `-SwiftlyLiveLook huge,yellow`: size and colour set through the settings rows, as the Untertitel-Aussehen page does.
+        if let look = value("-SwiftlyLiveLook")?.split(separator: ",").map(String.init), look.count == 2 {
+            let feed = SettingsRowsFeed.shared
+            feed.adoptNow(model)
+            feed.choose("utGroesse", look[0])
+            feed.choose("utFarbe", look[1])
+            event(["kind": "subtitle-look-set", "size": model.subtitleLook.size.rawValue, "colour": model.subtitleLook.colour.rawValue])
+        }
+        for round in ["first", "reopen"] {
+            guard let view = await openTitle(model, id, open: open) else { return }
+            _ = await waitFor(10) { !view.subtitleTracks.isEmpty }
+            listing(view, id, "subtitle-reopen-\(round)")
+            if round == "first", let track = wanted.flatMap({ w in view.subtitleTracks.first { $0.stream?.index == w } }) ?? textTrack(view) {
+                view.selectSubtitle(track)
+                picked = track.stream?.index ?? -2
+                _ = await waitFor(8) { (view.playingTracks.subtitle ?? -1) == picked }
+            }
+            let drawn = SubtitleStyle.look
+            event(["kind": "subtitle-reopen", "round": round, "picked": picked, "playing": view.playingTracks.subtitle ?? -1,
+                   "size": drawn.size.rawValue, "colour": drawn.colour.rawValue, "keepFileStyle": drawn.keepFileStyle])
+            await park(view, id, name: "ut-\(round)", at: 1.2, wait: 8)
+            await closeTitle(view, id, close: close)
+        }
+        event(["kind": "result", "ok": true])
+    }
+
     /// **The top bar in the real player**: controls shown and idle, the volume pill dropped down, the subtitles menu open.
     /// Subtitles above the controls: for the SRT and the PGS track, paused on a cue, shoot with the controls hidden, shown and hidden
     /// again; then a pause of 14 s whose "[Puffer]" log lines (the lead grows while paused) go into one event.
@@ -2251,6 +2641,44 @@ struct LiveScrollHook: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: LiveRun.scrollDetail)) { note in
                 if let y = note.object as? Double { position.scrollTo(y: y) }
             }
+    }
+}
+#endif
+
+
+#if DEBUG && canImport(UIKit)
+import UIKit
+/// `-SwiftlyOpenFrames`: for 0.9 s after a page opens, one log line per frame says how the page comes in (events `open-frame`):
+/// how many zoom/morph/portal views the window holds and where the left edge of the topmost pushed page stands. A zoom shows
+/// morph views and a page that does not move sideways; a plain push shows no morph view and an edge that slides in from the right.
+@MainActor final class OpenFrameProbe: NSObject {
+    private static var live: OpenFrameProbe?
+    private var link: CADisplayLink?
+    private var start = CACurrentMediaTime()
+    static func run() { let p = OpenFrameProbe(); live = p; p.link = CADisplayLink(target: p, selector: #selector(tick)); p.link?.add(to: .main, forMode: .common) }
+    @objc private func tick() {
+        let t = CACurrentMediaTime() - start
+        var morph = 0, edge: CGFloat = -1, names = Set<String>()
+        func walk(_ v: UIView, _ depth: Int) {
+            let n = NSStringFromClass(type(of: v))
+            if n.contains("Zoom") || n.contains("Morph") || n.contains("Portal") { morph += 1; names.insert(n) }
+            if n.contains("NavigationTransitionView") || n.contains("TransitionView") { names.insert(n) }
+            for c in v.subviews { walk(c, depth + 1) }
+        }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+        for w in windows { walk(w, 0) }
+        if let nav = Self.findNav(windows.first?.rootViewController), let top = nav.topViewController {
+            edge = top.view.layer.presentation()?.frame.minX ?? top.view.frame.minX
+            _ = top
+        }
+        LiveRun.event(["kind": "open-frame", "t_ms": Int(t * 1000), "morph": morph, "edge": Double(edge), "names": names.sorted().joined(separator: ",")])
+        if t > 0.9 { link?.invalidate(); link = nil; Self.live = nil }
+    }
+    private static func findNav(_ vc: UIViewController?) -> UINavigationController? {
+        guard let vc else { return nil }
+        if let n = vc as? UINavigationController, n.viewControllers.count > 1 { return n }
+        for c in vc.children { if let n = findNav(c) { return n } }
+        return findNav(vc.presentedViewController)
     }
 }
 #endif

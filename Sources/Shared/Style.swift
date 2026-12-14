@@ -1,7 +1,12 @@
+import SwiftlyDesign
 import JellyfinKit
+// Music targets do not link the Player's core.
+#if !SWIFTLY_MUSIC
 import enum SwiftlyCore.Trouble
 import func SwiftlyCore.moodDecay
 import func SwiftlyCore.ratingText
+import func SwiftlyCore.ruleAgeBadge
+#endif
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -15,6 +20,7 @@ import AppKit
 /// Deliberately not using iOS standard materials: no `.ultraThinMaterial`, no
 /// glass effects, no system backgrounds. Surfaces are flat and opaque so that
 /// the artwork is the only color in the room.
+#if !os(tvOS) // the TV has its own values for these names (Sources/tvOS/TVStyle.swift)
 extension Theme {
 
 /// **What replaces every curve under "Reduce Motion".**
@@ -22,12 +28,12 @@ extension Theme {
 /// Apple replaces motion not with stillness but with a short crossfade; a hard
 /// cut would be worse than gentle motion. The 0.14 seconds used to be spelled
 /// out four times in the curves below: one role, four places, and anyone
-/// writing a fifth curve would type it a fifth time. (`toggle` has its own,
-/// shorter fade of 0.10; it belongs to a switch, not to a page change.)
+/// writing a fifth curve would type it a fifth time. On iPhone the fade lives in
+/// `SwiftlyMotion.reducedFade`, beside the role table.
 #if os(iOS)
-static let fadeReduced: Animation = .token(SwiftlyDesignTokens.Touch.motionReducedCurve, SwiftlyDesignTokens.Touch.motionReducedDuration)   // token motion.reduced
+static let fadeReduced: Animation = SwiftlyMotion.reducedFade   // the one Reduce Motion fallback of the role aliases: ease-out 0.14 s, never a spring
 #else
-static let fadeReduced: Animation = .linear(duration: 0.14)
+static let fadeReduced: Animation = .linear(duration: SwiftlyTokens.Motion.reduced.response)
 #endif
 
 /// Opacity of a pressed button: token `state.pressed-opacity` (1.0, the press only scales); the other platforms keep 0.85.
@@ -36,18 +42,8 @@ static let pressedOpacity: Double = SwiftlyDesignTokens.Touch.statePressedOpacit
 #else
 static let pressedOpacity: Double = 0.85
 #endif
-/// Release of a press: token `motion.press`; the other platforms keep easeOut 0.12.
-#if os(iOS)
-static let pressRelease: Animation = .token(SwiftlyDesignTokens.Touch.motionPressCurve, SwiftlyDesignTokens.Touch.motionPressDuration)
-#else
-static let pressRelease: Animation = .easeOut(duration: 0.12)
-#endif
-/// Dimming layer behind a sheet: token `surface.overlay` alpha (0.5); the other platforms keep 0.55.
-#if os(iOS)
-static let sheetScrimAlpha: Double = Double(SwiftlyDesignTokens.Palette.surfaceOverlay & 0xFF) / 255
-#else
-static let sheetScrimAlpha: Double = 0.55
-#endif
+/// Release of a press: the `press` role.
+static let pressRelease: Animation = SwiftlyMotion.press
 
     /// How a section changes: the content arrives from slightly too small a
 /// scale and fades in.
@@ -56,8 +52,7 @@ static let sheetScrimAlpha: Double = 0.55
 /// feel it. This is exactly what iOS does when switching tabs, and it is why a
 /// switch there feels soft instead of like a cut.
 static var sectionSwitch: Animation {
-    motionReduced ? fadeReduced
-                      : .snappy(duration: 0.20, extraBounce: 0)
+    motionReduced ? fadeReduced : SwiftlyMotion.section
 }
 /// How compressed the incoming section starts out.
 ///
@@ -82,7 +77,17 @@ static var reveal: Animation {
 /// runs calmly and never falls back. Under Reduce Motion it simply jumps to the
 /// new value.
 static var progressTravel: Animation? {
-    motionReduced ? nil : .linear(duration: 0.4)
+    motionReduced ? nil : progressTravelCurve
+}
+/// A bar that follows a value is a linear glide, not a spring: no token describes it, and a spring would stop and start on every update.
+static let progressTravelCurve: Animation = SwiftlyMotion.glide
+/// The breathing of a loading placeholder (0.9 s each way). No motion token describes a loop; the call sites stop it under Reduce Motion and in the gates.
+static let pulseBreath: Animation = SwiftlyMotion.breath
+/// The cross-fade of an image's tone colours (0.55 s). No token is this slow and it is a colour wash, not a movement.
+static let toneCrossfade: Animation = SwiftlyMotion.crossfade
+/// Endless loops stand still under Reduce Motion, and in the gate runs (`GATES_OUT` is set), so two still frames of one page can be compared.
+static var loopsStopped: Bool {
+    motionReduced || ProcessInfo.processInfo.environment["GATES_OUT"] != nil
 }
 
 /// How a sheet slides in from the bottom.
@@ -117,44 +122,11 @@ static var progressTravel: Animation? {
         pressed ? nil : Theme.pressRelease
     }
 
-    struct PressRow: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .background(Theme.font.opacity(configuration.isPressed ? 0.06 : 0))
-                .animation(Theme.pressCurve(configuration.isPressed),
-                           value: configuration.isPressed)
-        }
-    }
+    /// Row press: the package's wash press style.
+    typealias PressRow = SwiftlyWashPressStyle
 
-    /// **Press via opacity only**, for text that sits directly on artwork color.
-    /// `active: false` behaves like ``Druckzeile``.
-    struct PressText: ButtonStyle {
-        var active = true
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .background(Theme.font.opacity(!active && configuration.isPressed ? 0.06 : 0))
-                .opacity(active && configuration.isPressed ? 0.6 : 1)
-                .animation(Theme.pressCurve(configuration.isPressed),
-                           value: configuration.isPressed)
-        }
-    }
-
-    struct PressButton: ButtonStyle {
-        /// Runs once when the finger goes down (not on release): the page behind the button starts asking its server
-        /// answers then, a moment before it opens.
-        var onDown: (() -> Void)? = nil
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .scaleEffect(configuration.isPressed && !motionReduced ? 0.97 : 1)
-                .opacity(configuration.isPressed ? Theme.pressedOpacity : 1)
-                .animation(Theme.pressCurve(configuration.isPressed),
-                           value: configuration.isPressed)
-                .onChange(of: configuration.isPressed) { _, down in
-                    if down { onDown?() }
-                }
-        }
-    }
+    /// Button press with the optional onDown hook: the package's press style.
+    typealias PressButton = SwiftlyPressStyle
 
     /// **A short tap to confirm.**
     ///
@@ -177,13 +149,8 @@ static var progressTravel: Animation? {
     @MainActor
     static func jerk(_ art: JerkKind) {
         #if os(iOS)
-        guard !motionReduced else { return }
-        switch art {
-        case .lightweight:
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case .medium:
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        }
+        // Haptics stay on under Reduce Motion (as in Apple's apps); the one place is `SwiftlyHaptics`.
+        SwiftlyHaptics.tap(art == .lightweight ? .light : .medium)
         #endif
     }
 
@@ -206,7 +173,6 @@ static var progressTravel: Animation? {
         return false
         #endif
     }
-
 
     // MARK: Dimensions - iPhone
 
@@ -232,13 +198,13 @@ static var progressTravel: Animation? {
     #endif
     /// Posters and tiles: the same corner as a button.
     #if os(iOS)
-    static let cornerTile: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusTile)   // token radius.tile
+    static let cornerTile: CGFloat = SwiftlyTokens.Radius.tile   // token radius.tile
     #else
     static let cornerTile: CGFloat = 10
     #endif
     /// Search and input fields.
     #if os(iOS)
-    static let cornerField: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusField)   // token radius.field
+    static let cornerField: CGFloat = SwiftlyTokens.Radius.field   // token radius.field
     #else
     static let cornerField: CGFloat = 10
     #endif
@@ -276,13 +242,17 @@ static var progressTravel: Animation? {
     /// **The sheet from below: 28.** It carried 16 and so looked more angular than
     /// every system sheet next to it.
     #if os(iOS)
-    static let cornerSheet: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.radiusSheet)   // token radius.sheet (iPhone value: screen corner minus 8)
+    static let cornerSheet: CGFloat = SwiftlyTokens.Radius.sheet   // token radius.sheet (iPhone value: screen corner minus 8)
     #else
     static let cornerSheet: CGFloat = 28
     #endif
     /// **One side margin per sheet**: heading, groups, buttons and texts start and end on
     /// this line (the row of look icons may sit further out on purpose).
+    #if os(iOS)
+    static let sheetInset: CGFloat = SwiftlyTokens.Spacing.sheetInset   // token space.sheet-inset
+    #else
     static let sheetInset: CGFloat = 24
+    #endif
     /// Side margin of a page. iPhone/iPad: token `space.page` (touch set, 20); the other Apple platforms keep their own 18 until their migration.
     #if os(iOS)
     static let edgeSpacing: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.spacePage)
@@ -290,7 +260,11 @@ static var progressTravel: Animation? {
     static let edgeSpacing: CGFloat = 18
     #endif
     static let tileSpacing: CGFloat = 12
+    #if os(iOS)
+    static let railsSpacing: CGFloat = SwiftlyTokens.Spacing.railGap   // token space.rail-gap
+    #else
     static let railsSpacing: CGFloat = 40
+    #endif
 
     /// Posters are portrait everywhere, 2:3. Reduced from 132 × 198: the tiles were
     /// too bulky, and more fit side by side.
@@ -300,8 +274,16 @@ static var progressTravel: Animation? {
     /// Hero image on the detail pages, the **same** for movies and series.
     static let heroHeightValue: CGFloat = 350
 
+    /// The large photo of a person page (design "Person B": 452 high). Token wish: Size.personPhoto.
+    static let personPhotoHeight: CGFloat = 452
+
     /// Height of the navigation bar without the home-indicator area.
+    /// It is the token `size.tab-bar` (83, with the 34 pt home-indicator area) minus that area.
+    #if os(iOS)
+    static let stripHeight: CGFloat = SwiftlyTabTheme.stripHeight
+    #else
     static let stripHeight: CGFloat = 54
+    #endif
     // Round 2 system sizes.
     #if os(iOS)
     static let controlHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizeControlHeight)   // token size.control-height
@@ -322,19 +304,39 @@ static var progressTravel: Animation? {
     /// Thin watched line inside the detail page's main button (token `size.button-progress`, 3 pt; accent on a black 8 % track).
     static let primaryProgressHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Touch.sizeButtonProgress)
     static let gridRowGap: CGFloat = 32
+    #if os(iOS)
+    static let groupTop: CGFloat = SwiftlyTokens.Spacing.groupTop   // token space.group-top
+    #else
     static let groupTop: CGFloat = 48
+    #endif
     static let firstGroupTrim: CGFloat = 20
     static let cardGap: CGFloat = 32
+    /// Where the way back stands on every page: the 44 pt target 2 pt past the page margin, so its glass circle sits on the
+    /// margin, exactly as on the film and series pages. Trailing
+    /// buttons of a pushed header mirror it.
+    #if os(iOS)
+    static let backInset: CGFloat = edgeSpacing - (SwiftlyTokens.Size.controlHeight - SwiftlyTokens.Size.playerGlass) / 2
+    #else
     static let backInset: CGFloat = 2
+    #endif
+    /// A root page's header without a way back: the old inset, so its title does not move.
+    static let rootHeaderInset: CGFloat = 2
     static let actionSymbol: CGFloat = 22
     /// Player overlay controls: one weight everywhere, and one size for the large
     /// centered symbols (skip, hint). Small controls use the device's `mass.symbol`.
     static let overlayWeight: Font.Weight = .medium
     static let overlaySymbolLarge: CGFloat = 32
+    /// From the top of the stall loader (play/pause spot) to the connection hint below it: the loader's 34 pt plus a gap.
+    static let stallHintGap: CGFloat = 58
     static let actionGap: CGFloat = 16
     static let blockGap: CGFloat = 20
+    #if os(iOS)
+    static let heroRowWidth: CGFloat = SwiftlyTokens.Size.landscapeWidth   // token size.landscape-width
+    static let heroRowHeight: CGFloat = SwiftlyTokens.Size.landscapeHeight   // token size.landscape-height
+    #else
     static let heroRowWidth: CGFloat = 280
     static let heroRowHeight: CGFloat = 158
+    #endif
     static let castSize: CGFloat = 88
     static let castWidth: CGFloat = 88
     static let episodeWidth: CGFloat = 148
@@ -343,14 +345,12 @@ static var progressTravel: Animation? {
     static let emptyDisc: CGFloat = 120
     static let emptySymbol: CGFloat = 52
     static let emptyTextWidth: CGFloat = 300
-    static let sheetListMax: CGFloat = 420
     static let tabIconHeight: CGFloat = 26
 
     /// **The path along which the value row closes and releases.**
     ///
     /// 30 pt pill height plus the 14 spacing above it.
     static let valueRailsDistance: CGFloat = 44
-
 
     // MARK: Dimensions - iPad
 
@@ -363,12 +363,19 @@ static var progressTravel: Animation? {
     ///
     /// 88 pt, because the wordmark at 20 pt height is 59 wide and fits with 14 pt
     /// of air on each side.
-    static let sidebarWidth: CGFloat = 88
+    static let sidebarWidth: CGFloat = SwiftlyTabTheme.railWidth
+    /// The iPad profile's list column: element-18 drew 340, which was too narrow to fit the
+    /// switch button at the top of the profile.
+    static let profileListWidth: CGFloat = 420
     /// iPhone Duo: width of the symbol bar on the right edge, and the height the
     /// system's status column (clock, Wi-Fi) takes at its top.
-    static let duoBarWidth: CGFloat = 96
+    static let duoBarWidth: CGFloat = SwiftlyTabTheme.railIconsWidth
     /// Duo outer display: no top safe area, but the corner and camera sit at the edge.
     static let duoTop: CGFloat = 30
+    /// **Room above the header in a place sheet** (Profil, Merkliste on the phone). A sheet has no status bar inside, so
+    /// the title and the X sat on the card's top edge.
+    /// Apple's large-title sheets start their row below the grabber area, about 16 pt under the edge.
+    static let placeSheetTop: CGFloat = SwiftlyTokens.Spacing.lg
     static let duoStatusColumn: CGFloat = 160
 
     /// Side margin on the wide layout. Between iPhone (18) and TV (80); on the TV
@@ -395,7 +402,8 @@ static var progressTravel: Animation? {
     /// Wide 124. With 104 on iPad, nine columns came out and thus tiles of 104 pt,
     /// **narrower than on iPhone**, where they measure 110. The smallest posters on
     /// the biggest screen was visibly wrong at first glance.
-    static func tileTarget(wide: Bool) -> CGFloat { wide ? 124 : 104 }
+    /// iPad 160 (element-18 „Filme“: six columns in landscape, four upright); 124 left the posters tiny on the big screen
+    static func tileTarget(wide: Bool) -> CGFloat { wide ? 160 : 104 }
 
     /// Width for body text and list rows on the wide layout.
     ///
@@ -431,6 +439,16 @@ static var progressTravel: Animation? {
     static let headerTop: CGFloat = 28
     #endif
 
+    /// The room above the sidebar's first row. On the Mac the window's title bar already holds that room: the first row stands
+    /// level with the search bar (Pruefer Mac 157/EMIL 24, 32 pt too low with the iPad's inset).
+    static var sidebarTop: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        0
+        #else
+        headerTop
+        #endif
+    }
+
     /// Tile dimensions of the rows on the home page.
     ///
     /// On iPhone, row and grid measure practically the same (112 vs 110), and on the
@@ -441,19 +459,38 @@ static var progressTravel: Animation? {
     /// The rows still stay **fixed**: with more room they show more, not bigger. Only
     /// the fixed value differs in the wide layout, chosen in the middle of what the
     /// grid yields there: 126 portrait, 138 landscape.
-    static func railsWidth(wide: Bool) -> CGFloat { wide ? 132 : tileWidth }
+    static func railsWidth(wide: Bool) -> CGFloat { wide ? 172 : tileWidth }   // the library grid's poster on a 13" iPad (Pruefer 155: 131 vs 175)
     static func railsHeight(wide: Bool) -> CGFloat { railsWidth(wide: wide) * 1.5 }
 
     /// Horizontal 16:9 for "Continue Watching", about twice as wide as a poster:
     /// the same ratio as on iPhone (236 to 112) and on the TV (448 to 208).
-    static func railsLandscapeWidth(wide: Bool) -> CGFloat { wide ? 280 : heroRowWidth }
-    static func railsLandscapeHeight(wide: Bool) -> CGFloat { wide ? 158 : heroRowHeight }
+    /// Taken from the tile itself (`SwiftlyTileMetrics`), so the row reserves exactly the picture the tile draws: the iPad's
+    /// own 280 x 158 was smaller than the pad tile (341 x 192), and the row's fixed height cut off the line under
+    /// "Weiterschauen".
+    /// The tile size class a home row draws (the same rule as `AppTile.size`, which the Music target does not have).
+    static func railTileSize(wide: Bool) -> SwiftlyTileSize {
+        #if os(tvOS)
+        .tv
+        #elseif os(macOS)
+        .mac
+        #else
+        wide ? .pad : .phone
+        #endif
+    }
+    static func railsLandscapeWidth(wide: Bool) -> CGFloat {
+        SwiftlyTileMetrics.picture(.landscape, railTileSize(wide: wide)).width
+    }
+    static func railsLandscapeHeight(wide: Bool) -> CGFloat {
+        SwiftlyTileMetrics.picture(.landscape, railTileSize(wide: wide)).height
+    }
     /// Height of the title line of a home row. The real title (20 pt) and its skeleton bar both sit
     /// at the top of this line.
     static let railTitleLine: CGFloat = 28
     /// **One height for a home row, loaded or not.** Title line, 12 spacing, tiles, 8 spacing, text block
     /// (34). `Rail` and `RailsPlaceholder` both take it from here, so the skeleton rows sit exactly where
     /// the loaded rows go and nothing slides down when the content arrives.
+    /// Extra air between a rail's heading and its tiles (the TV's focused tile grows up into it).
+    static let railHeadGap: CGFloat = 0
     static func railBlockHeight(landscape: Bool, wide: Bool) -> CGFloat {
         railTitleLine + 12 + (landscape ? railsLandscapeHeight(wide: wide) : railsHeight(wide: wide)) + 8 + 34
     }
@@ -479,7 +516,11 @@ static var progressTravel: Animation? {
     /// At least two. At 320 pt window width three tiles would be 87 pt wide, and
     /// below that a poster is no longer a poster.
     static func columns(usableNow: CGFloat, wide: Bool) -> Int {
-        max(2, Int((usableNow + tileSpacing) / (tileTarget(wide: wide) + tileSpacing)))
+        let fit = max(2, Int((usableNow + tileSpacing) / (tileTarget(wide: wide) + tileSpacing)))
+        // An iPad held upright next to its sidebar has room for about 2.8 tiles: two posters then come out huge. Three
+        // tiles of at least 140 pt are nearer the landscape size than two of 250 (Funde-2, iPad portrait).
+        if wide, fit < 3, (usableNow - 2 * tileSpacing) / 3 >= 140 { return 3 }
+        return fit
     }
 
     /// Whether the device is an iPad, regardless of how wide the window currently
@@ -491,7 +532,7 @@ static var progressTravel: Animation? {
     /// around. The compiler reported it here because nothing had been promised that
     /// it could have trusted.
     @MainActor
-    static var atPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    static var atPad: Bool { UIDevice.current.userInterfaceIdiom.padLike }
 
     /// **A phone whose screen is as roomy as a small tablet**: the inner display of
     /// iPhone Duo. The idiom stays `.phone` there, so `atPad` says no, yet the
@@ -526,6 +567,13 @@ static var progressTravel: Animation? {
     #else
     static let titleLarge  = Font.app(size: 34, weight: .bold)
     #endif
+    /// The same title following the system text size like Apple's large title (a page title above flowing text grows
+    /// with it, never past it).
+    #if os(iOS)
+    static let titleLargeScaled = Font.appScaled(size: CGFloat(SwiftlyDesignTokens.Touch.textTitleLargeSize), weight: .bold, relativeTo: .largeTitle)
+    #else
+    static let titleLargeScaled = Font.appScaled(size: 34, weight: .bold, relativeTo: .largeTitle)
+    #endif
     /// **The same size as `titleLarge`.** The title above a hero image *is* the page
     /// title; a second step for the same role only means the wrong one will apply
     /// somewhere eventually. It used to be 27.
@@ -557,7 +605,13 @@ static var progressTravel: Animation? {
     /// Title under a poster. It used to be 14; 14 is on no ladder, and the tile
     /// should be quieter than a list row.
     static let tile      = Font.app(size: 13, weight: .medium)
+    /// Quiet second line (a role under a name, a date, a count): caption.default, 13 regular. 12 was on no step of the
+    /// touch ladder.
+    #if os(iOS)
+    static let small = Font.app(size: CGFloat(SwiftlyDesignTokens.Touch.textCaptionDefaultSize))   // token caption.default
+    #else
     static let small       = Font.app(size: 12)
+    #endif
     /// **Uppercase, +0.14 em tracking, and currently unused.**
     ///
     /// It was the heading above a group. `Gruppentitel` has carried 20 Semibold in
@@ -566,6 +620,8 @@ static var progressTravel: Animation? {
     /// lists it; whoever uses it again should know it is **not** the group heading.
     static let group      = Font.app(size: 11, weight: .semibold)
     static let badge    = Font.app(size: 10, weight: .semibold)
+    /// Word badge on a tile ("Beta" on the login picker): 11 Semibold in a 22-pt capsule.
+    static let badgeTag = Font.app(size: 11, weight: .semibold)
 
     // MARK: Tracking
     //
@@ -613,6 +669,7 @@ static var progressTravel: Animation? {
     static let badgeLock: CGFloat = 1.0
 }
 
+#endif
 // MARK: - Wide version
 
 private struct WideKey: EnvironmentKey {
@@ -662,6 +719,19 @@ private struct DuoColumnKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct WindowPortraitKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The app's window is taller than wide (measured in `RootView`, not the screen's orientation: in Split View
+    /// and Stage Manager the window and the screen differ).
+    var windowPortrait: Bool {
+        get { self[WindowPortraitKey.self] }
+        set { self[WindowPortraitKey.self] = newValue }
+    }
+}
+
 // MARK: - Font that scales
 
 /// A font size that follows the system setting.
@@ -681,18 +751,34 @@ private struct DuoColumnKey: EnvironmentKey {
 struct Growing: ViewModifier {
     @ScaledMetric private var size: CGFloat
     private let weight: Font.Weight
+    /// Apple TV pages scale the shared type up (`swiftlyTypeScale`); 1 everywhere else.
+    @Environment(\.swiftlyTypeScale) private var pageScale
 
     init(size: CGFloat, weight: Font.Weight) {
         _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
         self.weight = weight
     }
 
+    /// On the TV nothing on a shared page reads smaller than `TVSpec.textFloor` at 3 m.
+    static func floored(_ size: CGFloat, scale: CGFloat) -> CGFloat {
+        #if os(tvOS)
+        scale > 1 ? max(size, TVSpec.textFloor) : size
+        #else
+        size
+        #endif
+    }
+
     func body(content: Content) -> some View {
-        content.font(.app(size: size, weight: weight))
+        content.font(.app(size: Growing.floored(size * pageScale, scale: pageScale), weight: weight))
     }
 }
 
 extension View {
+    /// **A hero page draws no system shade under the status bar.** iOS 26 lays a scroll edge effect (a blur in a
+    /// `CABackdropLayer`) over the top of every scroll view that runs under the status bar. A backdrop is not rendered
+    /// inside the zoom's portal, so on a title page it showed up only once the page had fully opened and vanished the moment
+    /// an edge swipe began. The hero picture is the page's top; it flies with the page, nothing else is drawn there.
+    func heroEdgeFree() -> some View { swiftlyTopEdgeIsOurs() }
     /// Like `.font(.app(size:weight:))`, except the size follows the system
     /// setting.
     func growing(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View {
@@ -700,330 +786,11 @@ extension View {
     }
 }
 
-// MARK: - Buttons
-
-/// The big white button at the top of every detail page. White with black text so
-/// it stays readable over any poster.
-struct PrimaryButtonStyle: ButtonStyle {
-    /// Disabled means muted, not translucent.
-    ///
-    /// White at 40 percent over our background gives a strong gray, which looks like
-    /// a button that simply does not respond, instead of one still waiting for
-    /// input. A dark surface with quiet text says the same as everywhere else in
-    /// the app.
-    @Environment(\.isEnabled) private var released
-
-    /// Full width, or only as wide as the label.
-    ///
-    /// Narrow, full width is right: the button stands alone in its row. Wide, it
-    /// stands next to the action row and must not squeeze it out.
-    var stretches = true
-
-    /// **What the disabled button sits on.** Disabled, it falls back to `area`;
-    /// on a sheet that is itself `area` it would vanish entirely, leaving quiet
-    /// text without a button. There it sits one level higher, like the cards above it
-    /// (load selection).
-    var lockedArea: Color = Theme.area
-
-    /// Corner radius; the detail page's main button passes `Theme.primaryDetailCorner` (16), the rest keep `Theme.corner`.
-    var corner: CGFloat = Theme.corner
-
-    /// Share already watched (0...1), drawn as a thin line inside the bottom edge of the button (prototype variant A:
-    /// no text and no second bar under the button). `nil` draws nothing.
-    var progress: Double?
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            // Primary button: 17 semibold. 16 is on no ladder; 17 is the sheet heading's
-            // step, and a primary button is at least as loud.
-            .font(.app(size: 17, weight: .semibold))
-            .foregroundStyle(released ? Theme.onAccent : Theme.fontVeryQuiet)
-            .padding(.horizontal, stretches ? 0 : 28)
-            .frame(maxWidth: stretches ? .infinity : nil, minHeight: Theme.primaryHeight)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-                ZStack(alignment: .bottom) {
-                    shape.fill(area(pressed: configuration.isPressed))
-                    if released, let progress, progress > 0 {
-                        Rectangle().fill(Color.black.opacity(0.08))
-                            .frame(height: Theme.primaryProgressHeight)
-                            .overlay(alignment: .leading) {
-                                GeometryReader { box in
-                                    Rectangle().fill(Theme.accent)
-                                        .frame(width: box.size.width * min(max(progress, 0), 1))
-                                }
-                            }
-                    }
-                }
-                .clipShape(shape)
-            }
-            // **The primary button shrinks too.** It used to signal the press only through
-            // its surface, which made it the only button without a scale effect. The surface
-            // stays: a white surface that darkens reads more clearly under the finger than a
-            // scale effect alone.
-            .scaleEffect(configuration.isPressed && !Theme.motionReduced ? 0.97 : 1)
-            .animation(Theme.pressCurve(configuration.isPressed),
-                       value: configuration.isPressed)
-    }
-
-    /// **White, everywhere.**
-    ///
-    /// For a while a different fill could be set here, for the Request button on
-    /// Seerr, in accent. That is gone again: on a Seerr page the status already
-    /// carries the accent, and a button in the same color next to it turns a signal
-    /// for *state* into a base color.
-    ///
-    /// **the accent rule says exactly this:** the accent carries progress, selection and the
-    /// Direct Play proof, never the base color of a button. The rule existed before
-    /// the parameter did.
-    private func area(pressed: Bool) -> Color {
-        guard released else { return lockedArea }
-        return Color.white.opacity(pressed ? 0.75 : 1)
-    }
-}
-
-/// Secondary: muted surface, white text.
-///
-/// **The same height as the primary button.** It was two points shorter, and on
-/// the movie page as on the sign-in page both stand directly on top of each
-/// other, so the offset was visible. There was no reason for it; surface and font
-/// size carry the difference, the height need not.
-struct SecondaryButtonStyle: ButtonStyle {
-    var stretches = true
-    /// **The text in accent, the surface not.**
-    ///
-    /// For the second route to the same goal: Quick Connect sits below the sign-in
-    /// button and is not a replacement for it but an offer. The accent on the text
-    /// makes it visible without putting a second filled surface on the page; the
-    /// one belongs to the primary button.
-    ///
-    /// Calculated: `accent` on `area` gives a contrast of 8.55:1.
-    var accent = false
-    /// The surface; one step up (`raised`) on a panel that is itself `area`.
-    var area: Color = Theme.area
-    /// Disabled means muted text, the same reasoning as on the primary button, and it
-    /// was missing here entirely: "From start" looked usable while no plan existed,
-    /// and did nothing.
-    @Environment(\.isEnabled) private var released
-
-    private var fontColor: Color {
-        guard released else { return Theme.fontVeryQuiet }
-        return accent ? Theme.accent : Theme.font
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.app(size: 15, weight: .semibold))
-            .foregroundStyle(fontColor)
-            .padding(.horizontal, stretches ? 0 : 24)
-            .frame(maxWidth: stretches ? .infinity : nil, minHeight: Theme.controlHeight)
-            // **The press was invisible.** This used `Theme.erhoeht.opacity(1.6)`; opacity
-            // above 1 clamps to 1.0, and `erhoeht` is opaque, so pressed looked pixel for
-            // pixel like resting. Now a separate, lighter surface.
-            .background(configuration.isPressed ? Theme.pressedArea : area,
-                        in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            // And the same scale effect as on every other button: without it, the secondary
-            // button was the only one that stood still on press.
-            .scaleEffect(configuration.isPressed && !Theme.motionReduced ? 0.97 : 1)
-            .animation(Theme.pressCurve(configuration.isPressed),
-                       value: configuration.isPressed)
-    }
-}
+// The buttons are `SwiftlyButtonStyle` (see ButtonLook.swift).
 
 // MARK: - Small parts
 
-
-
 // `ProgressBar` lives in `ProgressBar.swift` (iPhone and Mac share it; the TV draws a taller one).
-
-/// The same bar, but only if the setting allows it.
-///
-/// The setting is called "Progress on tiles" and means exactly that; the bar under
-/// the play button on the series page is unaffected and therefore keeps using the
-/// bare `ProgressBar`.
-///
-/// Having the check here and not in `Picture` is no subtlety: `@AppStorage` attaches
-/// an observer to the defaults, and in `Picture` every tile got one; with a hundred
-/// visible posters that is a hundred observers for a setting that never changes
-/// while scrolling. Here only the few titles that have any progress get one.
-struct TileProgress: View {
-    let share: Double
-    @AppStorage("fortschritt") private var showItem = true
-
-    var body: some View {
-        if showItem { ProgressBar(share: share) }
-    }
-}
-
-/// Own selection instead of `Menu` or `Picker`.
-///
-/// Apple's menu brings its own appearance: rounded glass, its own font, its own
-/// spacing. Next to our flat, dark design it looks like a foreign body. This
-/// selection belongs to us entirely: dimmed backdrop, flat surface, our font, our
-/// accent.
-struct SelectionSheet<Record: Identifiable>: View {
-    @Binding var opened: Bool
-    /// How tall the entries are together: measured, not assumed.
-    @State private var contentHeight: CGFloat = 0
-    let title: LocalizedStringKey
-    let entries: [Record]
-    let label: (Record) -> String
-    let isSelected: (Record) -> Bool
-    let select: (Record) -> Void
-    /// **A heading before an entry**: separator line, heading below. In the title menu
-    /// of Movies and Series, "Libraries" sits above the individual libraries, set off
-    /// from "All" and "Collections", which are not libraries.
-    var category: (Record) -> LocalizedStringKey? = { _ in nil }
-
-    var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .sheet(opened: $opened) {
-                SheetCategory(text: Text(title))
-
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(entries) { entryRecord in
-                            if let over = category(entryRecord) {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    SeparatorLine()
-                                    Text(over)
-                                        .font(Theme.group)
-                                        .tracking(Theme.lockGroup)
-                                        .textCase(.uppercase)
-                                        .foregroundStyle(Theme.fontVeryQuiet)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, Theme.edgeSpacing)
-                                        .padding(.top, Theme.tileSpacing)
-                                        .padding(.bottom, 4)
-                                        .accessibilityAddTraits(.isHeader)
-                                }
-                            }
-                            Button {
-                                select(entryRecord)
-                                opened = false
-                            } label: {
-                                // **The selection row, as in the player.**
-                                //
-                                // The checkmark sits on the **left** and is always there as space, even when it
-                                // shows nothing. Otherwise all labels shift as soon as the choice changes.
-                                //
-                                // Selected means **full white and semibold**, not accent: the accent carries
-                                // state, never ranking, and "this is the one" is ranking. The checkmark used to
-                                // sit on the right in turquoise, and the row was 50 tall.
-                                // **17, not 15, and 52 tall, not 40.**
-                                //
-                                // A sheet that comes from below is not a list excerpt within a page: it stands on
-                                // its own, has only a few rows and all the room for them. At 15 on 40 they sat on
-                                // top of each other like fine print. Feedback: "the spacing between rows is too
-                                // small, the rows themselves are so thin, it looks squeezed."
-                                //
-                                // 17 is Apple's `body` and the size
-                                // every system menu uses here; 52 gives the row a good 17 pt of air above and
-                                // below.
-                                HStack(spacing: 14) {
-                                    Image(icon: "checkmark", size: 17)
-                                        .font(.app(size: 17, weight: .semibold))
-                                        .foregroundStyle(isSelected(entryRecord) ? Theme.font : .clear)
-                                        .frame(width: 18)
-                                        .accessibilityHidden(true)
-                                    Text(label(entryRecord))
-                                        .font(.app(size: 17,
-                                                      weight: isSelected(entryRecord) ? .semibold : .regular))
-                                        .foregroundStyle(isSelected(entryRecord) ? Theme.font
-                                                                              : Theme.fontQuiet)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, Theme.edgeSpacing)
-                                // `minHeight`: with a larger font the row must be allowed to grow, otherwise it
-                                // clips.
-                                .frame(minHeight: Theme.rowHeight)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(Theme.PressRow())
-                            // The checkmark is only an image; VoiceOver reports the selected state.
-                            .accessibilityAddTraits(isSelected(entryRecord) ? .isSelected : [])
-                        }
-                    }
-                    // Measured, not assumed; see below.
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height }
-                        action: { contentHeight = $0 }
-                }
-                // **As tall as the entries, at most 340.**
-                //
-                // `.frame(maxHeight:)` alone is not enough: a `ScrollView` is vertically greedy
-                // and takes the 340 even when four rows need only 204. What remained was an empty
-                // space below the last row that does nothing.
-                .frame(height: min(contentHeight, Theme.sheetListMax))
-                .scrollIndicators(.hidden)
-                .sheetListFade()
-
-                SheetLine()
-                SheetCancel { opened = false }
-            }
-    }
-}
-
-/// Own switch instead of `Toggle`.
-///
-/// Apple's switch brings its own dimensions, radius and animation, and looks like
-/// a foreign body next to flat surfaces.
-struct ToggleSwitch: View {
-    @Binding var an: Bool
-    /// **Disabled means muted, not translucent**.
-    ///
-    /// Both button styles knew the state long ago; `Schalter` and `Eingabefeld`
-    /// didn't know it at all: a disabled switch stood there in full accent and looked
-    /// usable. The mapping is the same as on the primary button: the filled surface
-    /// falls back to `area`, the white on it to `schriftSehrLeise`.
-    @Environment(\.isEnabled) private var operable
-
-    var body: some View {
-        Button {
-            // The light tick that Apple's switch also gives.
-            Theme.jerk(.lightweight)
-            an.toggle()
-        } label: {
-            ZStack(alignment: an ? .trailing : .leading) {
-                Capsule()
-                    // Off: `rand`, not an opacity of its own. The same role as every resting border,
-                    // so the same token.
-                    .fill(an ? (operable ? Theme.accent : Theme.area) : Theme.margin)
-                    .frame(width: 46, height: 28)
-            // **The hit area fills the row instead of inflating it.**
-            //
-            // This used `.frame(height: 44)`, meant as a minimum target, and it was a fixed
-            // height. As a result the switch made **every row with a switch 72 pt tall**,
-            // while one without sits at 47: 44 plus twice 14 padding. That was visible in the
-            // settings. Feedback: "why is that so huge? They can go back to how they were."
-            //
-            // `maxHeight: .infinity` takes whatever height the row has anyway and demands
-            // nothing. A row with a subtitle is a good 60 tall, one without just under 50; in
-            // both cases more than the 44 that mattered, and the row determines its own
-            // height again.
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-                Circle()
-                    .fill(operable ? Color.white
-                                    : Theme.fontVeryQuiet)
-                    .frame(width: 22, height: 22)
-                    .padding(.horizontal, 3)
-            }
-        }
-        // **`.plain` stays here, on purpose.** A switch responds through its knob, which
-        // moves; Apple's switches don't shrink on press, and `PressButton` would shrink
-        // the whole pill. The three other `.plain` uses in the app (the "x" in the search
-        // field, the expanding description, the eye in the password field) had no
-        // response and now have one.
-        .buttonStyle(.plain)
-        .animation(Theme.toggle, value: an)
-        // Custom controls are initially just "button" to VoiceOver. `isToggle` says what
-        // this is and also reads out the state.
-        .accessibilityRepresentation {
-            Toggle(isOn: $an) { Text("Ein") }
-        }
-    }
-}
 
 /// Heading above a group of rows.
 ///
@@ -1055,6 +822,8 @@ struct CardView<ContentBody: View>: View {
             // token.
             .background(Theme.groupsArea,
                         in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
+            // A row's own fill (the iPad profile's chosen row, the press wash) follows the group's corners.
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
             .padding(.horizontal, Theme.margin(wide: wide))
     }
 }
@@ -1085,46 +854,14 @@ struct GroupsTitle: View {
     var body: some View {
         // Same size and color as a section title on every other page: same role, same look.
         Group { if let verbatim { Text(verbatim: verbatim) } else { Text(text) } }
-            .font(Theme.section)
-            .tracking(Theme.lockSection)
+            .font(Theme.rail)
+            .tracking(Theme.lockRail)
             .foregroundStyle(Theme.font)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             // 10 instead of 8: the size grew from 11 to 20, and a spacing that suited an
             // 11 pt line sticks under a 20.
-            .padding(.bottom, 10)
-    }
-}
-
-/// Heading plus the rows below it, framed top and bottom by a hairline.
-///
-/// It used to exist twice, in `SettingsView` and in
-/// `PlaybackSettingsView`, character for character down to the comment on
-/// `textCase`. The Mac side reported it when rebuilding: it had it as **one**
-/// building block from the start.
-///
-/// No card, no outline: separation only by empty space and the small tracked
-/// title.
-struct SettingGroup<ContentBody: View>: View {
-    let title: LocalizedStringKey
-    @ViewBuilder var content: () -> ContentBody
-
-    // `Style.swift` only goes into the iOS target; TV and Mac have their own
-    // versions. Nothing can drift apart here; on iPhone `wide` stays false and
-    // everything stays as it was.
-    @Environment(\.wide) private var wide
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // **Not set again by hand.** That is exactly how the two headings drifted apart;
-            // `Gruppentitel` brings size, weight, tracking, color and the bottom spacing
-            // along.
-            GroupsTitle(text: title)
-                .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
-                .padding(.top, Theme.groupTop)
-                .padding(.bottom, 2)
-            CardView { content() }
-        }
+            .padding(.bottom, SwiftlyTokens.Spacing.sm)
     }
 }
 
@@ -1181,21 +918,57 @@ struct SeparatorLine: View {
 ///
 /// The building block stays anyway: it existed three times almost identically,
 /// once even with two different hit areas. 20 pt icon, 44 as target.
-struct BackButton: View {
-    let perform: () -> Void
+extension SwiftlyBackButton {
+    /// The app's chevron and its spoken label, in the glass circle on every page. Formerly glass only on the film and
+    /// series pages. Swiftly Music keeps its bare arrow until its design is reviewed there.
+    #if SWIFTLY_MUSIC
+    init(surface: Surface = .bare, perform: @escaping () -> Void) {
+        self.init(glyph: Image(icon: "chevron.left", size: 20), label: Text("Zurück"), surface: surface, perform: perform)
+    }
+    #else
+    init(surface: Surface = .glass, perform: @escaping () -> Void) {
+        self.init(glyph: Image(icon: "chevron.left", size: 20), label: Text("Zurück"), surface: surface, perform: perform)
+    }
+    #endif
+}
 
-    var body: some View {
-        Button(action: perform) {
-            Image(icon: "chevron.left", size: 20)
-                .font(.app(size: 20, weight: .semibold))
-                .foregroundStyle(Theme.font)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        // **Without this, VoiceOver reads "chevron.left".** The way back from every
-        // subpage: the spot where a missing label hits not one view but all of them.
-        .accessibilityLabel(Text("Zurück"))
+/// **The close of a place sheet** (Profil, Merkliste on the phone): set on the sheet's stack, so every page in
+/// it puts the one X at the right of its button row. `nil` everywhere else (tabs, title covers).
+struct PlaceClose {
+    let close: () -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var placeClose: PlaceClose? = nil
+}
+
+/// **The X of a place sheet**: the player's one X (`SwiftlyCloseButton`, the glass circle), in the 44 pt slot the back
+/// arrow takes on the left, so both circles stand on the page margin like on the film and series pages.
+/// **Pull to refresh, except in a place sheet** (Profil, Merkliste on the phone). There the pull down closes the sheet, as
+/// in Profil. The page reloads by itself when it opens.
+private struct PageRefreshable: ViewModifier {
+    let action: @MainActor @Sendable () async -> Void
+    @Environment(\.placeClose) private var placeClose
+    func body(content: Content) -> some View {
+        if placeClose == nil { content.swiftlyRefreshable(action) } else { content }
+    }
+}
+
+extension View {
+    func pageRefreshable(_ action: @escaping @MainActor @Sendable () async -> Void) -> some View {
+        modifier(PageRefreshable(action: action))
+    }
+}
+
+extension PlaceClose {
+    /// The X of a page shown in place (sheet or cover): the shared `SwiftlyCloseButton` at control height.
+    @MainActor var button: some View {
+        SwiftlyCloseButton(label: Text("Schließen"), icon: { Image(icon: $0, size: $1) }, action: close)
+            .accessibilityIdentifier("place.close")
+            // Esc closes the sheet or cover with a hardware keyboard, as Apple's own apps do.
+            .swiftlyEscapeLayer(close)
+            .frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight)
+            .swiftlyFixedHeightType()
     }
 }
 
@@ -1213,47 +986,69 @@ struct SubpageHeader<Right: View>: View {
     var back: (() -> Void)?
     /// **What stays free below the header.**
     ///
-    /// It used to bring a fixed 18. If a value row sits below, the 18 adds to its own
-    /// spacing: on the watchlist together 32, while library and downloads had 14. The
-    /// same spot, three numbers. Whoever puts a row below passes 0 here and lets the
-    /// spacing come from the stack.
+    /// Whoever puts a value row below passes 0 here and lets the spacing come from the stack.
     var bottom: CGFloat = 18
+    /// The page keeps the pushed header (title in the pinned bar's place) although it has no arrow and no X: the sign-in's "Hallo"
+    /// page. With `back == nil` the title would jump to the root look (large, at the left edge) in one frame (Prüfer #19).
+    var holdsBackPlace = false
+    /// How far the page behind has scrolled (the stacked title follows it); `nil`: this header stands above the scroll
+    /// area. The header draws no veil: the frame lays the page's one top veil behind it (``PageTopVeil``).
+    var scrolled: CGFloat?
     @ViewBuilder var right: () -> Right
     @Environment(\.duoColumn) private var duoColumn
+    /// In a place sheet (Profil, Merkliste on the phone) a page one level deeper has one pinned row: arrow, small title in
+    /// the middle, X (`PlaceClose`).
+    @Environment(\.placeClose) private var placeClose
+    #if os(tvOS)
+    /// Apple TV: Menu goes back, so no arrow; the title stands as on a root page, inside the safe area (top 60).
+    private var pushed: Bool { false }
+    #else
+    private var pushed: Bool { back != nil || holdsBackPlace }
+    #endif
+    private var inPlace: Bool { placeClose != nil && pushed }
+    #if os(tvOS)
+    @Environment(\.wide) private var wide
+    private var tvTop: CGFloat { Theme.edgeTop }
+    private var tvBottom: CGFloat { 24 }
+    /// The pages hang this header at minus the page margin; on the TV it brings that margin back itself.
+    private var tvSide: CGFloat? { Theme.margin(wide: wide) }
+    #else
+    private var tvTop: CGFloat { 0 }
+    private var tvBottom: CGFloat { 0 }
+    private var tvSide: CGFloat? { nil }
+    #endif
 
+    /// The page header's pushed mode: the arrow, the title, the control at the right, the glass.
+    ///
+    /// **Eight, not twelve, and therefore without `BlurHeader`.** The same inset as in `PagesArrow`: with it the icon sits
+    /// 30 pt from the edge, exactly where it stands on every other subpage, so the arrow does not jump between pages.
     var body: some View {
-        HStack(spacing: 4) {
-            if let back {
-                BackButton(perform: back)
-            } else {
-                // Without an arrow the title starts where it would otherwise stand; otherwise it
-                // would jump 44 pt to the left on the root, and the page would look different
-                // from its neighbors.
-                Color.clear.frame(width: 12, height: 44)
-            }
-
-            Text(title)
-                .font(Theme.subpageTitle)
-                .tracking(Theme.lockSubpage)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-
-            Spacer(minLength: 0)
+        SwiftlyPageHeader(.pushed, scrolled: scrolled ?? 0, glass: false,
+                          stacked: pushed && !title.isEmpty && !inPlace, pinned: inPlace,
+                          compact: title.isEmpty ? nil : SwiftlyHeaderCompact(Text(verbatim: title)),
+                          leadingInset: tvSide ?? (!pushed ? Theme.rootHeaderInset : Theme.backInset), trailingInset: tvSide ?? (!pushed ? SwiftlyTokens.Spacing.md : Theme.backInset),
+                          top: (duoColumn ? Theme.duoTop : 0) + (inPlace ? Theme.placeSheetTop : 0) + tvTop, bottom: bottom + tvBottom) {
+            #if os(tvOS)
+            Text(verbatim: title).font(.app(size: TVSpec.detailTitle * 0.6, weight: .bold)).foregroundStyle(Theme.font).lineLimit(1)
+            #else
+            SwiftlyHeaderTitle(Text(verbatim: title), style: .subpage)
+            #endif
+        } lead: {
+            // Without an arrow the title starts where it would otherwise stand; otherwise it would jump 44 pt to the
+            // left on the root, and the page would look different from its neighbors.
+            #if os(tvOS)
+            Color.clear.frame(width: 0, height: 44)
+            #else
+            if let back { SwiftlyBackButton(perform: back) }
+            else if holdsBackPlace { Color.clear.frame(width: 44, height: 44) }
+            else { Color.clear.frame(width: 12, height: 44) }
+            #endif
+        } trail: {
             right()
+            if inPlace, let placeClose { if holdsBackPlace { Color.clear.frame(width: SwiftlyTokens.Size.controlHeight, height: SwiftlyTokens.Size.controlHeight) } else { placeClose.button } }
+        } below: {
+            EmptyView()
         }
-        // **Eight, not twelve, and therefore without `BlurHeader`.** The same number
-        // as in `PagesArrow`: with 8 the icon sits 30 pt from the edge, exactly where it
-        // stands on every other subpage.
-        //
-        // Wrapping this header in `BlurHeader` adds its 18 pt margin on top: 48
-        // instead of 30, and when switching between two pages the arrow visibly jumps.
-        // It doesn't need that wrapper: it stands above the scroll area, not inside it,
-        // so nothing runs underneath it.
-        .padding(.leading, Theme.backInset)
-        .padding(.trailing, 12)
-        .padding(.top, duoColumn ? Theme.duoTop : 0)
-        .padding(.bottom, bottom)
     }
 }
 
@@ -1264,176 +1059,126 @@ extension SubpageHeader where Right == EmptyView {
 }
 
 extension View {
-    /// **A sheet's list fades at the edge where more rows run on**, like the pages under their headers.
-    /// A list cut at a hard line looked like it ended there; the fade only shows where something is
-    /// hidden (top once scrolled, bottom while rows follow), so a list that fits keeps clean edges.
-    /// Every scrolling list inside a sheet uses this (`Werkzeuge/check.sh` checks it).
-    func sheetListFade() -> some View {
-        modifier(SheetListFade())
-    }
-}
-
-/// How much of each edge of a sheet list fades (0 = none, 1 = full).
-private struct ListEdges: Equatable {
-    var top: Double = 0
-    var bottom: Double = 0
-}
-
-private struct SheetListFade: ViewModifier {
-    @State private var edges = ListEdges()
-    private let depth: CGFloat = 36
-
-    func body(content: Content) -> some View {
-        content
-            // Steps of 0.1 over 24 pt of travel: the mask is redrawn only while an edge comes or goes.
-            .onScrollGeometryChange(for: ListEdges.self) { g in
-                let above = g.contentOffset.y + g.contentInsets.top
-                let below = g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height
-                func step(_ v: CGFloat) -> Double { (Double(min(max(v / 24, 0), 1)) * 10).rounded() / 10 }
-                return ListEdges(top: step(above), bottom: step(below))
-            } action: { _, new in
-                edges = new
-            }
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.black.opacity(1 - edges.top), .black],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: depth)
-                    Color.black
-                    LinearGradient(colors: [.black, .black.opacity(1 - edges.bottom)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: depth)
-                }
-            }
-    }
-}
-
-extension View {
     /// **Content runs under the subpage title and fades there**, like on Profile, Home and
     /// the libraries. With the header stacked above the scroll area the page ended in a
     /// hard edge right below the title.
     func fadingUnderSubpageHeader(title: String, back: @escaping () -> Void) -> some View {
-        modifier(FadingUnderSubpageHeader(title: title, back: back))
+        modifier(FadingUnderSubpageHeader(title: title, back: back) { EmptyView() })
     }
+
+    /// The same, with a control at the right edge of the header (Downloads: edit).
+    func fadingUnderSubpageHeader<Right: View>(title: String, back: @escaping () -> Void,
+                                               @ViewBuilder right: @escaping () -> Right) -> some View {
+        modifier(FadingUnderSubpageHeader(title: title, back: back, right: right))
+    }
+}
+
+/// **The top veil of every page**: the app's one top blur (`SwiftlyTopVeil`), placed by the page frames and by nothing
+/// else. A frame lays it over its scroll content with `.overlay(alignment: .top)` *before* it adds its header as a
+/// safe-area inset: so the veil hangs from the screen's top edge with the token's height, content runs under it, and the
+/// header's rows stand on it. It used to be each header's own background: its place followed the header (lower under the
+/// iPad's search row, twice on a subpage, with a plain tone on top on the iPad), which is how one page had the right veil
+/// and the next one did not.
+///
+/// Its own view, so only it reads the scroll distance and a scroll step never rebuilds the page.
+struct PageTopVeil: View {
+    let distance: ScrollDistance
+    @Environment(\.wide) private var wide
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The scroll distance at which the wide layouts' veil comes.
+    static let trigger: CGFloat = 2
+    /// slow in, slow out.
+    static let fadeSeconds: Double = 0.45
+
+    var body: some View {
+        veil
+            #if targetEnvironment(macCatalyst)
+            // A click on the bar strip must not reach the card scrolled under it (a mouse has no touch-slop: the click
+            // started the title behind; Pruefer Mac 97, a ghost tap). The veil itself takes no hits, so a strip does.
+            .overlay(alignment: .top) {
+                // From the window's very top: the title bar's strip (the safe-area inset) is part of it (Pruefer Mac 97, y < 28).
+                Color.clear.frame(height: 92).contentShape(Rectangle()).onTapGesture {}
+                    .ignoresSafeArea(edges: .top)
+            }
+            #endif
+    }
+}
+
+extension PageTopVeil {
+    /// **Wide (Mac, iPad): the veil comes at one point and fades in by time, shade and blur together, and fades out the
+    /// same way on the way back**. The phone's veil follows the finger.
+    @ViewBuilder fileprivate var veil: some View {
+        if wide {
+            let on = distance.value >= Self.trigger
+            Color.clear.modifier(TimedTopVeil(strength: on ? 1 : 0))
+                .animation(reduceMotion ? nil : .easeInOut(duration: Self.fadeSeconds), value: on)
+        } else {
+            // top-veil: allow the wide/phone split of the frames' own reader (PageTopVeil), same part, same place
+            SwiftlyTopVeil(scrolled: distance.value)
+        }
+    }
+}
+
+/// The top veil at a strength SwiftUI animates (each frame of the fade draws the veil at its own strength).
+private struct TimedTopVeil: ViewModifier, Animatable {
+    var strength: Double
+    nonisolated var animatableData: Double {
+        get { strength }
+        set { strength = newValue }
+    }
+    // top-veil: allow the wide veil's timed strength, placed only by PageTopVeil
+    func body(content: Content) -> some View { SwiftlyTopVeil(strength: strength, together: true) }
 }
 
 /// The modifier behind `fadingUnderSubpageHeader`. The scroll distance lives in an observed
 /// object that only the header backdrop reads, so the page itself is never rebuilt.
-private struct FadingUnderSubpageHeader: ViewModifier {
+private struct FadingUnderSubpageHeader<Right: View>: ViewModifier {
     let title: String
     let back: () -> Void
+    @ViewBuilder var right: () -> Right
     @State private var distance = ScrollDistance()
 
     func body(content: Content) -> some View {
         content
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0),
-                                           .init(color: .black.opacity(0.35), location: 0.62),
-                                           .init(color: .black, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: 118)
-                    Color.black
-                }
-                .ignoresSafeArea()
-            }
-            // 0...30 pt of travel: the value changes only inside that range.
+            // Content runs under the header behind the same top veil as the tab pages (``PageTopVeil``): the
+            // masked fade left a dark band of 4 cm where nothing showed through).
+            .swiftlyTopEdgeIsOurs()
+            .overlay(alignment: .top) { PageTopVeil(distance: distance) }
+            // The stacked header's big title follows the finger; past `stackedTravel` nothing changes any more.
             .onScrollGeometryChange(for: CGFloat.self) {
-                min(max($0.contentOffset.y + $0.contentInsets.top, 0), 30)
+                min(max($0.contentOffset.y + $0.contentInsets.top, 0), SwiftlyHeaderTheme.stackedTravel)
             } action: { _, new in
                 distance.value = new
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                SubpageHeader(title: title, back: back)
-                    .background { SubpageBackdrop(distance: distance) }
+                if padColumnRoot {
+                    // The iPad profile's right column: the page is chosen in the list beside it, so no way back; its title
+                    // stands like "Konto" and "Profil" (element-18 „Wiedergabe“).
+                    SwiftlyHeaderTitle(Text(verbatim: title), style: .large)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.margin(wide: true))
+                        .padding(.top, Theme.headerTop)
+                        .padding(.bottom, SwiftlyTokens.Spacing.md)
+                } else {
+                    ScrollingSubpageHeader(title: title, back: back, distance: distance, right: right)
+                }
             }
+            // Outside the header's inset: the veil's length follows the bar alone (none in a sheet), plus the top margin
+            // the column's title keeps (see `SwiftlyTopVeilMeasure`).
+            .swiftlyTopVeilMeasured(ownBar: padColumnRoot ? Theme.headerTop : 0)
     }
+    @Environment(\.padColumnRoot) private var padColumnRoot
 }
 
-private struct SubpageBackdrop: View {
+/// The subpage header that alone reads the scroll distance, so the page itself is never rebuilt.
+private struct ScrollingSubpageHeader<Right: View>: View {
+    let title: String
+    let back: () -> Void
     let distance: ScrollDistance
+    @ViewBuilder var right: () -> Right
 
     var body: some View {
-        let amount = Double(distance.value / 30)
-        ZStack {
-            HeaderBlur(strength: amount)
-            HeaderHistory().opacity(amount)
-        }
-        .ignoresSafeArea(edges: .top)
-    }
-}
-
-/// Round button with label below: the action row on detail pages.
-/// A secondary action on a detail page: watchlist, trailer, watched, more.
-///
-/// **Four fields, no circles.** It used to be four filled discs with a label
-/// below, and with that the only circles in the whole app: otherwise there are
-/// only rectangles with our corner and capsules. Of twelve streaming apps
-/// checked, exactly one uses circles, and it places them **next to** the play
-/// button instead of below.
-///
-/// The choice fell on Paramount+'s form: four equally wide fields, icons only, no
-/// words. The price is known and accepted: four icons without labels have to be
-/// learned. For speech output the label is kept; it just no longer appears in the
-/// image.
-///
-/// **What is on carries the accent: the icon, not the surface.** A filled accent
-/// disc would be the accent as a base color, and the accent rule forbids that.
-struct ActionButton: View {
-    @Environment(\.onImageTint) private var onImage
-    let symbol: String
-    /// No longer in the image, but in the speech output.
-    let title: LocalizedStringKey
-    var active: Bool = false
-    /// Full width, or only as wide as necessary.
-    ///
-    /// Narrow, four fields share the row. Wide, the row stands next to the play
-    /// button and must not squeeze it out.
-    var stretches = true
-    /// The word under the icon; the title stays for speech output.
-    var caption: LocalizedStringKey? = nil
-    let action: () -> Void
-
-    var body: some View {
-        // A light tap for all buttons of the row, central instead of at the call sites:
-        // they used to behave differently.
-        Button {
-            Theme.jerk(.lightweight)
-            action()
-        } label: {
-            VStack(spacing: 2) {
-            Image(icon: symbol, size: Theme.actionSymbol)
-                // Icon button in the header: 17. 19 is on no scale.
-                .font(.app(size: Theme.actionSymbol))
-                .foregroundStyle(active ? Theme.accent : Theme.font)
-                .frame(maxWidth: stretches ? .infinity : nil)
-                // 48, not 44: 44 is the hit area, 48 the dimension. And square when it stands
-                // alone: a button without a label is square, the spec says. With a caption
-                // the icon field is shorter so row and caption add up to about 52.
-                // With a caption the field is the iPhone's (icon over word, no surface), also
-                // when it does not stretch: iPad shows the same row, not boxed buttons.
-                .frame(width: stretches ? nil : (caption != nil ? 62 : 48),
-                       height: caption != nil ? 36 : 48)
-                // **Surface without border.** With a border every field had an edge, and four
-                // fields side by side formed a grid. Feedback: "better without". The surface
-                // alone is enough: it says "you can press here" without drawing.
-                .background(stretches || caption != nil ? Color.clear : Theme.buttonArea(onImage: onImage),
-                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .contentShape(Rectangle())
-            if let caption {
-                Text(caption)
-                    .font(Theme.small)
-                    .foregroundStyle(active ? Theme.accent : Theme.fontQuiet)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            }
-            .frame(maxWidth: stretches ? .infinity : nil)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(Text(title))
-        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        SubpageHeader(title: title, back: back, scrolled: distance.value, right: right)
     }
 }
 
@@ -1454,12 +1199,28 @@ struct PageTab: View {
     var hiddenTabs: Set<Int> = []
     /// Called when a tab is tapped that is already selected.
     var onReselect: ((Int) -> Void)? = nil
+    /// The tab row sits on the same margin as the content below it (28 on iPad, 18 on iPhone).
+    @Environment(\.wide) private var wide
 
     var body: some View {
         // **Every word keeps its own width from the first frame** (`lineLimit(1)` + `fixedSize`, the rule of the
         // desktop season tab): when the season picker arrives the first label grows ("Folgen" -> "Staffel 1"), and
         // the stack used to take the width from the other labels, which then wrapped ("Besetzun / g"). On a narrow
         // screen the gaps give way (28, 18, 10), never the words.
+        #if os(iOS) && canImport(SwiftlyDesign)
+        SwiftlyPageTabs(items: title.indices.map { $0 == 0 && firstLabel != nil ? Text(verbatim: firstLabel ?? "") : Text(title[$0]) },
+                        selected: $selected, chevron: Image(icon: "chevron.down"),
+                        chevronShown: firstChevron, chevronReserved: firstChevronReserved, chevronOpen: chevronOpen,
+                        hidden: hiddenTabs, firstHint: Text("Staffel wählen"), onReselect: onReselect)
+            .environment(\.swiftlyTypeface, .app)
+            .padding(.horizontal, Theme.margin(wide: wide))
+        #else
+        legacyBody
+        #endif
+    }
+
+    #if !(os(iOS) && canImport(SwiftlyDesign))
+    private var legacyBody: some View {
         ViewThatFits(in: .horizontal) {
             tabs(gap: 28)
             tabs(gap: 18)
@@ -1470,6 +1231,7 @@ struct PageTab: View {
             Rectangle().fill(Theme.line).frame(height: 1)
         }
     }
+    #endif
 
     private func tabs(gap: CGFloat) -> some View {
         HStack(spacing: gap) {
@@ -1479,7 +1241,7 @@ struct PageTab: View {
                     if pair.offset == selected { onReselect?(pair.offset) }
                     else { withAnimation(Theme.toggle) { selected = pair.offset } }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
                         if pair.offset == 0, let firstLabel {
                             Text(verbatim: firstLabel)
                         } else {
@@ -1487,10 +1249,10 @@ struct PageTab: View {
                         }
                         if pair.offset == 0, firstChevron || firstChevronReserved {
                             Image(icon: "chevron.down")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: SwiftlyTokens.TypeScale.labelIndex.size, weight: .semibold))
                                 .rotationEffect(.degrees(chevronOpen ? 180 : 0))
                                 .opacity(firstChevron ? 1 : 0)
-                                .animation(Theme.motionReduced ? nil : .easeOut(duration: 0.15), value: firstChevron)
+                                .animation(Theme.motionReduced ? nil : SwiftlyMotion.toggle, value: firstChevron)
                                 .accessibilityHidden(!firstChevron)
                         }
                     }
@@ -1499,9 +1261,13 @@ struct PageTab: View {
                         // **One weight.** `active ? .semibold : .regular` in a horizontal row shifts the
                         // neighbors to its right when switching, since semibold is wider. Which tab is
                         // open is told by tone and line, and neither changes a width.
+                        #if os(tvOS)
+                        .font(.app(size: 34, weight: .medium))
+                        #else
                         .font(Theme.listTitle)
+                        #endif
                         .foregroundStyle(active ? Theme.font : Theme.fontQuiet)
-                        .padding(.bottom, 11)
+                        .padding(.bottom, SwiftlyTokens.Spacing.md)
                         .overlay(alignment: .bottom) {
                             // **White, not accent.** The accent carries state, never ranking, and "this tab
                             // is selected" is ranking. The line stays: it shows *which* one, and weight alone
@@ -1510,11 +1276,15 @@ struct PageTab: View {
                                 .fill(active ? Theme.font : .clear)
                                 .frame(height: 2)
                         }
-                        .padding(.top, 15)
+                        .padding(.top, SwiftlyTokens.Spacing.lg)
                         .contentShape(Rectangle())
                         .padding(.top, -15)
                 }
+                #if os(tvOS)
+                .buttonStyle(SwiftlyTVTabStyle())
+                #else
                 .buttonStyle(Theme.PressButton())
+                #endif
                 .opacity(hiddenTabs.contains(pair.offset) ? 0 : 1)
                 .allowsHitTesting(!hiddenTabs.contains(pair.offset))
                 .accessibilityHidden(hiddenTabs.contains(pair.offset))
@@ -1536,356 +1306,10 @@ struct PageTab: View {
 /// marked no state at all. A track name is a plain statement, and
 /// the accent never carries a statement. For subtitles it depended on
 /// `!subtitle.isEmpty`, i.e. on something the adjacent text already says.
-struct FileRow: View {
-    /// Video, audio, subtitles: fixed labels.
-    let designation: LocalizedStringKey
-    let value: String
-    /// The label as the core words it (already in the user's language); wins over `designation`.
-    var label: String? = nil
-
-    init(designation: LocalizedStringKey, value: String) {
-        self.designation = designation
-        self.value = value
-    }
-
-    init(verbatim label: String, value: String) {
-        self.designation = ""
-        self.label = label
-        self.value = value
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Group { if let label { Text(verbatim: label) } else { Text(designation) } }
-                .foregroundStyle(Theme.fontQuiet)
-            Spacer(minLength: 0)
-            Text(value)
-                .foregroundStyle(Theme.font)
-                .multilineTextAlignment(.trailing)
-        }
-        // **Tabular.** The values stand right-aligned in five rows one below the other
-        // and are resolutions, frame rates and bitrates, exactly the kind of column
-        // The tabular rule is for. The size is 13, one above `small`: five columns of figures need the air.
-        .font(.app(size: 13).monospacedDigit())
-        // At least 36 tall instead of padding, so rows stay even with a one-line value.
-            .frame(minHeight: 36)
-    }
-}
-
-/// Round portrait with name and role.
-struct CastTile: View {
-    let image: URL?
-    let name: String
-    let role: String?
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Picture(url: image, width: Theme.castSize, height: Theme.castSize, corner: Theme.castSize / 2)
-            VStack(spacing: 2) {
-                Text(name)
-                    .font(Theme.tile)
-                    .foregroundStyle(Theme.font)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                if let role, !role.isEmpty {
-                    Text(role)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(width: Theme.castWidth)
-        // One element: name and role; the image adds nothing.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: [name, role ?? ""].filter { !$0.isEmpty }
-            .joined(separator: ", ")))
-    }
-}
-
-/// The "Besetzung" row as a placeholder of its final height (two-line name and role under the portrait), for a film
-/// whose cast is not known yet: the real row replaces it in place and nothing above it moves.
-struct CastSlot: View {
-    @Environment(\.wide) private var wide
-    var body: some View {
-        Segment(title: "Besetzung") {
-            HStack(spacing: 14) {
-                ForEach(0..<6, id: \.self) { _ in
-                    VStack(spacing: 8) {
-                        Circle().fill(Theme.fontVeryQuiet.opacity(0.15))
-                            .frame(width: Theme.castSize, height: Theme.castSize)
-                        VStack(spacing: 2) {
-                            Text(verbatim: "Name\nName").font(Theme.tile).lineLimit(2).hidden()
-                            Text(verbatim: "Rolle").font(Theme.small).lineLimit(1).hidden()
-                        }
-                    }
-                    .frame(width: Theme.castWidth)
-                }
-            }
-            .padding(.horizontal, Theme.margin(wide: wide))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// The description before the title has answered: three text lines of the real size (the text is cut at three lines), so
-/// the text arrives in its place and moves nothing below it.
-struct DescriptionSlot: View {
-    var body: some View {
-        Text(verbatim: "Zeile\nZeile\nZeile")
-            .growing(15)
-            .lineSpacing(3)
-            .hidden()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 9) {
-                    ForEach(0..<3, id: \.self) { line in
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Theme.fontVeryQuiet.opacity(0.15))
-                            .frame(height: 12)
-                            .padding(.trailing, line == 2 ? 120 : 0)
-                    }
-                }
-                .padding(.top, 4)
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-/// Remaining time and watched bar under the Play button, with their place reserved from frame 1.
-///
-/// Whether a title has a resume point is only known when the server's item has arrived (a tile from a library row
-/// carries none), and the two lines used to be added then, moving everything below Play. The slot is always there at
-/// its final height (a 12 pt line and a 4 pt bar); the text and the bar fade in inside it.
-struct ResumeSlot: View {
-    var remaining: String?
-    var progress: Float?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: remaining ?? "0")
-                .growing(12).monospacedDigit()
-                .foregroundStyle(Theme.fontQuiet)
-                .opacity(remaining == nil ? 0 : 1)
-            ProgressBar(share: Double(progress ?? 0))
-                .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                .opacity((progress ?? 0) > 0 ? 1 : 0)
-        }
-        .accessibilityHidden(remaining == nil)
-    }
-}
-
-/// The "Gesehen von" row as a placeholder of its final height (60 pt avatars), while the viewers have not answered.
-struct WatchersSlot: View {
-    @Environment(\.wide) private var wide
-    var body: some View {
-        Segment(title: "Gesehen von") {
-            HStack(spacing: 14) {
-                ForEach(0..<3, id: \.self) { _ in
-                    Circle().fill(Theme.fontVeryQuiet.opacity(0.15)).frame(width: 60, height: 60)
-                }
-            }
-            .padding(.horizontal, Theme.margin(wide: wide))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// Pill under which a list expands directly, modeled on Netflix. Not a sheet from
-/// below: the decision stays at the place where it was triggered.
-struct ExpandList<Record: Identifiable>: View {
-    @Environment(\.onImageTint) private var onImage
-    @Environment(\.imageColorSource) private var imageTint
-    let label: String
-    let entries: [Record]
-    let text: (Record) -> String
-    let isSelected: (Record) -> Bool
-    let select: (Record) -> Void
-    @Binding var opened: Bool
-    /// In the player it takes the place of the meta line under the title; smaller
-    /// there, otherwise the same choice.
-    /// **15 semibold, not 13.** Netflix sets the season choice at the size of a list
-    /// row, not of a detail; it is the switch that changes the whole list below, and
-    /// 13 read like a footnote next to it. In the player it stays smaller: there it
-    /// replaces the meta line.
-    var font: Font = Theme.listTitle
-    var height: CGFloat = 34
-    /// **A field, not a bare heading.** In the player it sits between title and
-    /// episodes and carries no surface there.
-    var asField = true
-    /// How far down the dropdown may reach before it scrolls. `nil` until measured.
-    @State private var room: CGFloat?
-
-    var body: some View {
-        Button {
-            if entries.count > 1 { withAnimation(Theme.leap) { opened.toggle() } }
-        } label: {
-            // **A quiet field, not a heading.**
-            //
-            // First it was a filled box at row-heading size, then a bare heading at 20,
-            // which made it as loud as "Continue Watching" although it is only a filter.
-            // Feedback: "Why is Season 1 so huge?"
-            //
-            // Now the quiet step in a surface: you can see it can be pressed, and it doesn't
-            // shout. The same build on all devices; on the TV 26 / 60 and corner 14: the
-            // corner there is `cornerSmall`. On the iPhone it is a capsule 30 high, like the
-            // other chips, and the hit area is widened back to 44.
-            HStack(spacing: 7) {
-                Text(label)
-                    .font(font)
-                    .foregroundStyle(Theme.font)
-                if entries.count > 1 {
-                    Image(icon: "chevron.down", size: 11)
-                        .font(.app(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.font)
-                        .rotationEffect(.degrees(opened ? 180 : 0))
-                }
-            }
-            .padding(.horizontal, asField ? 12 : 0)
-            // The hit area stays, even without a surface beneath it.
-            .frame(height: asField ? 30 : height)
-            .background(asField ? Theme.buttonArea(onImage: onImage) : .clear, in: Capsule())
-            // A 30 high chip, but still a 44 high hit area.
-            .contentShape(Rectangle().inset(by: asField ? -7 : 0))
-        }
-        .accessibilityLabel(label)
-        .accessibilityHint(entries.count > 1 ? "Öffnet die Auswahl" : "")
-        .buttonStyle(Theme.PressButton())
-        .overlay(alignment: .topLeading) {
-            if opened {
-                let rows = VStack(spacing: 0) {
-                    ForEach(entries) { entryRecord in
-                        Button {
-                            select(entryRecord)
-                            withAnimation(Theme.leap) { opened = false }
-                        } label: {
-                            HStack(spacing: 12) {
-                                // **Selected means white and weight, not color.** The accent carries state,
-                                // never ranking, and "this is the one" is ranking. That is how it is in the
-                                // player, and the player sets the tone.
-                                // **The checkmark marks, the weight doesn't.**
-                                //
-                                // Selected used to be additionally in semibold. That is a second statement for
-                                // the same thing, and semibold is wider, so the choice changed the width of the
-                                // panel. Netflix sets only the checkmark.
-                                //
-                                // The column is 18 wide as in the selection sheet; 14 was the third checkmark
-                                // width in the app.
-                                Image(icon: "checkmark", size: 15)
-                                    .font(.app(size: 15, weight: .semibold))
-                                    .foregroundStyle(isSelected(entryRecord) ? Theme.font : .clear)
-                                    .frame(width: 18)
-                                    .accessibilityHidden(true)
-                                Text(text(entryRecord))
-                                    .font(Theme.listTitle)
-                                    .foregroundStyle(isSelected(entryRecord) ? Theme.font
-                                                                          : Theme.fontQuiet)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 14)
-                            // 9 instead of 12: with 12 every row became 43 tall, and with eight seasons the
-                            // panel took half the screen. Netflix's rows are just over 30, the same number a
-                            // selection row carries in a list.
-                            .padding(.vertical, 9)
-                            .contentShape(Rectangle())
-                        }
-                        // Rows in a selection are buttons and must respond to the press, not only to the
-                        // choice.
-                        .buttonStyle(Theme.PressRow())
-                        // The checkmark is only an image; VoiceOver reports the selected state.
-                        .accessibilityAddTraits(isSelected(entryRecord) ? .isSelected : [])
-                        .id(entryRecord.id)
-                    }
-                }
-                // **Scrolls only when it has to.** A short list is laid out as before. Once
-                // it is taller than the room under the trigger (ten seasons, or a phone on
-                // its side in the player), the same rows go into a scroll view that ends at
-                // the screen's bottom edge and opens on the selected one.
-                ViewThatFits(in: .vertical) {
-                    rows
-                    ScrollViewReader { reader in
-                        ScrollView(showsIndicators: false) { rows }
-                            .onAppear {
-                                if let current = entries.first(where: isSelected) {
-                                    reader.scrollTo(current.id, anchor: .center)
-                                }
-                            }
-                    }
-                }
-                // **As wide as the longest name, not a fixed 200.**
-                //
-                // "Season 1" needs 140, "Specials" too, and 200 left a gap on the right that
-                // looked like a bug. With a season with a long name it was truncated instead.
-                // `fixedSize` takes what the text needs; the lower bound keeps narrow panels from
-                // looking like a mistake.
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 180, alignment: .leading)
-                // **The brand color, not a hand-typed one.** It used 0.090/0.090/0.102;
-                // `Theme.area` is 0.086/0.086/0.098. The difference was invisible and for that
-                // very reason dangerous: a color that should follow the brand but doesn't.
-                // Corner `corner` (10), not `eckeFlaeche` (16): the panel is small and sits at a
-                // button, not a surface of its own. At 16 it looked unfittingly round next to
-                // its trigger (8).
-                // **Over artwork in the page's color** (experiment `experiment-glas`): opaque,
-                // because episodes sit below that would otherwise show through the list, but in
-                // the tone of the page at this spot (the same net, `ImageTone.farbe`), with the
-                // white of the other surfaces on top. A fixed gray stood there like a foreign
-                // body.
-                .background {
-                    RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                        .fill(Theme.area)
-                        .overlay {
-                            if onImage, let imageTint {
-                                ZStack {
-                                    Theme.reason
-                                    MoodLoader(url: imageTint) { tones in
-                                        ImageTone.color(tones, at: SIMD2<Float>(0.2, 0.55))
-                                    }
-                                    Theme.surfaceTranslucent
-                                }
-                                .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                            }
-                        }
-                }
-                // **No shadow.** Depth comes from surface brightness, not from drop shadows;
-                // `erhoeht` already sits one step above the card beneath. The shadow was also the
-                // only one in the entire iPhone version.
-                // **The room is the proposal, not a cap.** An overlay proposes its trigger's
-                // height (34), so `ViewThatFits` alone always picked a 34 pt scroller. This
-                // frame hands it the room below instead; the background sits inside, so a
-                // short list keeps its own height.
-                .frame(height: room ?? 10_000, alignment: .top)
-                .offset(y: height + 6)
-                // Measured where it hangs: the room below is what the screen has left. The
-                // frame reports the trigger's top, `offset` doesn't move it, so the gap to
-                // the list comes off here.
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
-                    #if canImport(UIKit)
-                    room = max(0, Self.screenBottom - top - height - 6 - 12)
-                    #endif
-                }
-                .zIndex(10)
-                // **It grows out of its trigger.** Before, it appeared abruptly: no transition,
-                // no origin. A list from nowhere leaves open what it belongs to; one that grows
-                // out of the button answers that without a word. The anchor is top left because
-                // that is where it hangs, and 0.94 instead of 0, since nothing in reality
-                // appears from nothing.
-                .transition(.scale(scale: 0.94, anchor: .topLeading)
-                    .combined(with: .opacity))
-            }
-        }
-    }
-
-    #if canImport(UIKit)
-    /// The window's bottom edge above the home indicator, in the same coordinates as
-    /// `.global`.
-    @MainActor private static var screenBottom: CGFloat {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        return (window?.bounds.height ?? 0) - (window?.safeAreaInsets.bottom ?? 0)
-    }
-    #endif
+/// The file-facts line: the label as a localized key or as the core words it.
+extension SwiftlyFactRow {
+    init(designation: LocalizedStringKey, value: String) { self.init(label: Text(designation), value: value) }
+    init(verbatim label: String, value: String) { self.init(label: Text(verbatim: label), value: value) }
 }
 
 /// The one loading spinner of the app: system ring, small, in the text color.
@@ -1900,296 +1324,37 @@ extension View {
     }
 }
 
-struct LoadingSpinner: View {
-    var body: some View {
-        ProgressView()
-            .controlSize(.small)
-            .tint(Theme.font)
-            .accessibilityHidden(true)
-    }
-}
-
 /// Spinning ring for waiting times.
 ///
 /// Own building block instead of ProgressView: the system ring brings its own
 /// stroke width and its own gray and stands out next to the other blocks. Here
 /// accent color and thickness determine the look.
+#if !os(tvOS) // the TV has its own values for these names (Sources/tvOS/TVStyle.swift)
 extension Theme {
     /// For everything that jumps: buttons like double tap.
     ///
     /// The motion itself is done by SF Symbols with '.bounce'. An own rotation angle
     /// was a mistake: it could only be added up, never taken back, and the buttons
     /// stayed crooked.
-    /// Jump: 0.22 `snappy`. Under Reduce Motion a short fade instead of a jump, which
+    /// Jump: the `leap` role (0.22 s spring). Under Reduce Motion a short fade instead of a jump, which
     /// is the point of the setting.
     static var leap: Animation {
-        motionReduced ? fadeReduced : .snappy(duration: 0.22)
+        motionReduced ? fadeReduced : SwiftlyMotion.leap
     }
     /// Switching between two states, such as play and pause.
     ///
-    /// 0.10 `easeOut`, not `snappy`: a switch doesn't spring, it flips.
+    /// The `toggle` role (0.15 s, damping 1, so it flips without overshoot); the other platforms fade linearly under Reduce Motion.
     #if os(iOS)
     static var toggle: Animation {
-        motionReduced ? .linear(duration: 0.1) : .token(SwiftlyDesignTokens.Touch.motionToggleCurve, SwiftlyDesignTokens.Touch.motionToggleDuration)   // token motion.toggle
+        motionReduced ? fadeReduced : SwiftlyMotion.toggle
     }
     #else
     static var toggle: Animation {
-        motionReduced ? .linear(duration: 0.1) : .easeOut(duration: 0.1)
+        motionReduced ? .linear(duration: SwiftlyTokens.Motion.toggle.response) : SwiftlyMotion.toggle
     }
     #endif
 }
-
-
-/// Seek bar in the player: 4 pt bar, 6 pt with a handle while scrubbing.
-///
-/// Own building block instead of Slider. Apple's slider brings a large shadowed
-/// handle and its own track height; next to the rest of the player that looks like
-/// a foreign body, and the design shows a thin line. The handle area still stays
-/// 28 pt tall so a thumb can hit it; only three points of it are visible.
-struct TimeSlider: View {
-    /// "1 hour, 12 minutes" instead of "1:12:30": VoiceOver reads colons as colons.
-    ///
-    /// **Via the formatter, not as a sentence of our own.** This used a fixed German
-    /// text "\(stunden) Stunden \(minuten) Minuten": on an English device VoiceOver
-    /// said "12 Minuten" and "1 Stunden". The formatter speaks the device's language
-    /// and knows the singular.
-    static func spoken(_ seconds: Double) -> String {
-        let whole = Int(max(0, seconds))
-        let f = DateComponentsFormatter()
-        f.unitsStyle = .full
-        f.allowedUnits = whole < 60 ? [.second] : [.hour, .minute]
-        f.zeroFormattingBehavior = .dropLeading
-        return f.string(from: TimeInterval(whole)) ?? ""
-    }
-
-    @Binding var value: Double
-    let until: Double
-    /// **Where the sections begin, in seconds.**
-    ///
-    /// The player has long loaded them, for the skip card and the countdown, and the
-    /// slider knew nothing about it. A slider that shows the notches says at a glance
-    /// how the film is built: where the intro ends, where the credits begin. Empty
-    /// means "none known", and then the slider looks as before.
-    var marks: [Double] = []
-    /// **The file's chapters** (``Kapitelleiste/brauchbar(_:)``); they divide the
-    /// slider into pieces. Empty: one piece, as before.
-    var chapter: [Chapter] = []
-    /// **How far the hit area extends beyond the slider** (upward, never downward):
-    /// below the slider sits the home indicator, and whoever swipes up there wants to
-    /// leave the app, not scrub.
-    var hitTop: CGFloat = 0
-    var onPush: (Bool) -> Void
-
-    @State private var width: CGFloat = 0
-    @State private var atPush = false
-    /// Runs as long as a finger is down. If the system cancels the gesture (swipe to
-    /// the home screen), it resets itself; `onEnded` doesn't come then.
-    @GestureState private var touched = false
-    /// Whether this touch was taken over as scrubbing. `nil`: still open.
-    @State private var adopted: Bool?
-    /// The notch the slider is currently snapped to, so that the tick fires once on
-    /// snapping, not on every movement on it.
-    @State private var inSnapped: Double?
-
-    private var share: CGFloat {
-        guard until > 0 else { return 0 }
-        return min(max(CGFloat(value / until), 0), 1)
-    }
-
-    /// The section boundaries as a fraction, without those at the two edges.
-    private var notches: [CGFloat] {
-        guard until > 0 else { return [] }
-        return marks.map { CGFloat($0 / until) }
-            .filter { $0 > 0.01 && $0 < 0.99 }
-    }
-
-    /// Gap between two chapters: as wide as a notch.
-    private static let gap: CGFloat = 2
-    /// No piece gets narrower; a tighter cut is dropped
-    /// (``Kapitelleiste/stuecke(grenzen:dauer:breite:mindestbreite:)``).
-    private static let minWidth: CGFloat = 8
-
-    private var pieces: [ChapterBar.Piece] {
-        ChapterBar.pieces(limits: ChapterBar.limits(chapter, duration: until), duration: until,
-                              width: Double(width), minWidth: Double(Self.minWidth))
-    }
-
-    /// **What the slider snaps to:** the notches of the sections and the cuts between
-    /// chapters, but only those that are visible and only with room next to them
-    /// (``Kapitelleiste/fangschnitte(_:dauer:breite:)``). Otherwise, with densely set
-    /// chapters, it would only jump from one to the next.
-    private func snapMarks(_ pieces: [ChapterBar.Piece]) -> [Double] {
-        marks + ChapterBar.snapCuts(pieces, duration: until, width: Double(width))
-    }
-
-    /// For VoiceOver: position, length and, if there is one, the chapter.
-    private var spokenValue: String {
-        let spot = String(localized: "\(Self.spoken(value)) von \(Self.spoken(until))")
-        guard let name = ChapterBar.chapter(at: value, in: chapter)?.name, !name.isEmpty
-        else { return spot }
-        return String(localized: "\(spot), \(name)")
-    }
-
-    private static let thickness: CGFloat = 4
-    private static let thicknessRaised: CGFloat = 6
-
-    /// **Track, bar and notches, at full height, without shape.** The corners, the
-    /// gaps and how thick each piece is are given only by the mask.
-    private var track: some View {
-        ZStack(alignment: .leading) {
-            // **White 30 %.** The player controls sit on pure black, so the track
-            // carries a light tone and the bar above it the full white. The note about a
-            // *dark* track that stood here belonged to the sheet handle and has been moved
-            // back there; the track stays dark only where it lies over a poster, on the tile
-            // bar.
-            Rectangle().fill(Color.white.opacity(0.3))
-            // At the thickness of the slider, not of the mask: otherwise the end of the bar
-            // at rest would be a flat arc instead of a round one.
-            Capsule().fill(.white)
-                .frame(width: width * share, height: atPush ? Self.thicknessRaised : Self.thickness)
-
-            // **Notches at the section boundaries.**
-            //
-            // Two points wide, in `reason`, so dark, since they lie both on the light track
-            // and on the white bar and must be visible on both. A light line would have
-            // vanished on the bar.
-            //
-            // The boundary at 0 and the one at the total length are dropped: one coincides
-            // with the start, the other with the end, and a notch right at the edge reads as
-            // fraying.
-            ForEach(notches, id: \.self) { spot in
-                Rectangle().fill(Theme.reason)
-                    .frame(width: 2)
-                    .offset(x: width * spot - 1)
-            }
-        }
-        .frame(height: Self.thicknessRaised)
-    }
-
-    var body: some View {
-        // **At rest only the line, while scrubbing a handle in accent color.** That is
-        // how the player design has it: four points without a handle, six points and a
-        // handle when touched; the only place in the player where the accent color
-        // appears.
-        //
-        // **With chapters only the piece under the finger rises** to six points, the
-        // others stay at four: while scrubbing you see which chapter you are in without
-        // having to read the preview. Without chapters the whole bar is the one piece,
-        // and everything stays as in the design.
-        let grip: CGFloat = 18
-        let pieces = pieces
-
-        ZStack(alignment: .leading) {
-            track
-                // The shape comes from the mask: a capsule, or one piece per chapter.
-                .mask(alignment: .leading) {
-                    ChapterMask(pieces: pieces, width: width, gap: Self.gap,
-                                 thickness: Self.thickness,
-                                 elevated: atPush
-                                     ? ChapterBar.piece(at: Double(share), in: pieces) : nil,
-                                 thicknessRaised: Self.thicknessRaised, motion: Theme.toggle)
-                }
-
-            Circle().fill(Theme.accent).frame(width: grip, height: grip)
-                .scaleEffect(atPush ? 1 : 0.4)
-                .opacity(atPush ? 1 : 0)
-                .offset(x: width * share - grip / 2)
-        }
-        .animation(Theme.toggle, value: atPush)
-        // For VoiceOver a slider, not a nameless surface: `adjustableAction` also lets
-        // the position be changed by swiping.
-        .accessibilityElement()
-        .accessibilityLabel("Abspielstelle")
-        .accessibilityValue(spokenValue)
-        .accessibilityAdjustableAction { bearing in
-            let step = max(until / 20, 10)
-            switch bearing {
-            case .increment: value = min(until, value + step)
-            case .decrement: value = max(0, value - step)
-            @unknown default: break
-            }
-            onPush(false)
-        }
-        // 44 instead of 28: the bar is three points tall, yet it must be hit with a
-        // thumb. Only the line stays visible.
-        .frame(height: 44)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        // **The hit area grows upward.** It hangs as a background at the bottom edge and
-        // is `hitTop` taller than the slider.
-        .background(alignment: .bottom) {
-            Color.clear
-                .frame(height: 44 + hitTop)
-                .contentShape(Rectangle())
-                .gesture(shove)
-        }
-        .onChange(of: touched) { _, now in
-            // Cancelled by the system: clean up without jumping.
-            if !now, atPush { complete() }
-            if !now { adopted = nil }
-        }
-    }
-
-    /// **Only a predominantly horizontal drag is taken over.**
-    ///
-    /// Until the finger has moved `decision` points, nothing happens. If it then
-    /// moves more vertically than horizontally, the touch belongs to the system (home
-    /// swipe, notifications) and the slider doesn't move. A tap without movement
-    /// jumps to that position on release.
-    private static let decision: CGFloat = 8
-
-    private func pointSet(_ x: CGFloat) {
-        guard width > 0 else { return }
-        let raw = Double(min(max(x / width, 0), 1)) * until
-        // **It snaps to the notches** (`NotchesSnap`): close enough to a section
-        // boundary it stands exactly on it, with a light tick on snapping.
-        if let notch = NotchesSnap.notch(value: raw, until: until, marks: snapMarks(pieces),
-                                        width: Double(width)) {
-            value = notch
-            if inSnapped != notch {
-                inSnapped = notch
-                Theme.jerk(.lightweight)
-            }
-        } else {
-            value = raw
-            inSnapped = nil
-        }
-    }
-
-    private func complete() {
-        inSnapped = nil
-        atPush = false
-        onPush(false)
-    }
-
-    private var shove: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($touched) { _, condition, _ in condition = true }
-            .onChanged { gesture in
-                if adopted == nil {
-                    let dx = abs(gesture.translation.width), dy = abs(gesture.translation.height)
-                    guard max(dx, dy) >= Self.decision else { return }
-                    adopted = dx > dy
-                    guard adopted == true else { return }
-                    atPush = true
-                    onPush(true)
-                }
-                guard adopted == true else { return }
-                pointSet(gesture.location.x)
-            }
-            .onEnded { gesture in
-                defer { adopted = nil }
-                if adopted == nil {
-                    // Tap: barely moved, so jump.
-                    atPush = true
-                    onPush(true)
-                    pointSet(gesture.location.x)
-                    complete()
-                } else if adopted == true {
-                    complete()
-                }
-            }
-    }
-}
+#endif
 
 // MARK: - Navigation bar
 
@@ -2203,7 +1368,14 @@ enum Region: Int, CaseIterable, Identifiable {
     // `search`, `search` would move from 3 to 4 and every stack would then sit under
     // the wrong area. Where it stands in the bar is determined by
     // ``sichtbare(downloads:)``, not by the order here.
-    case start, movies, seriesList, search, downloads, watchlist
+    #if SWIFTLY_MUSIC
+    // Swiftly Music has its own three places; the bar, its press feedback and the
+    // selection plumbing below are the Player's, unchanged.
+    case start, library, search
+    #else
+    // `requests` is the iPad's "Anfragen" place (sidebar only, while Seerr is connected); last, so no index moves.
+    case start, movies, seriesList, search, downloads, watchlist, liveTv, requests
+    #endif
     var id: Int { rawValue }
 
     /// The bar, in its order. **** without the setting the download space does not
@@ -2223,27 +1395,48 @@ enum Region: Int, CaseIterable, Identifiable {
     ///
     /// Switched off in Appearance, the watchlist is not in the bar at all.
     static func visibleOnes(downloads: Bool, wide: Bool = false, watchlist: Bool = true,
-                            hidden: Set<Region> = []) -> [Region] {
+                            liveTv: Bool = false, hidden: Set<Region> = []) -> [Region] {
+        #if SWIFTLY_MUSIC
+        return [.start, .library, .search].filter { !hidden.contains($0) }
+        #else
         var list: [Region] = [.start, .movies, .seriesList]
         if wide, watchlist { list.append(.watchlist) }
-        if downloads { list.append(.downloads) }
+        // With Live TV the narrow bar would hold six tabs: Downloads moves into the profile (a row there, the running
+        // count on the profile picture) and the bar keeps five. Wide, the sidebar has room for both.
+        if downloads, !(liveTv && !wide) { list.append(.downloads) }
+        // Live TV stands before search, and only where the server has it.
+        if liveTv { list.append(.liveTv) }
         list.append(.search)
         return list.filter { !hidden.contains($0) }
+        #endif
     }
 
     var name: LocalizedStringKey {
         switch self {
+        #if SWIFTLY_MUSIC
+        case .start:     "Start"
+        case .library:   "Bibliothek"
+        case .search:    "Suche"
+        #else
         case .start:     "Start"
         case .movies:     "Filme"
         case .seriesList:    "Serien"
         case .search:     "Suche"
         case .downloads: "Downloads"
         case .watchlist: "Merkliste"
+        case .liveTv:    "Live TV"
+        case .requests:  "Anfragen (Bereich)"
+        #endif
         }
     }
 
     var symbol: String {
         switch self {
+        #if SWIFTLY_MUSIC
+        case .start:     "house"
+        case .library:   "books.vertical"
+        case .search:    "magnifyingglass"
+        #else
         case .start:     "house"
         case .movies:     "film"
         case .seriesList:    "tv"
@@ -2252,6 +1445,10 @@ enum Region: Int, CaseIterable, Identifiable {
         // magnifier reads as a direction sign, not as a place.
         case .downloads: "arrow.down.circle"
         case .watchlist: "bookmark.fill"
+        case .liveTv:    "play.tv"
+        // Not the tray with a down arrow: beside "Downloads" it read as the same thing (Emil pass 1, #15).
+        case .requests:  "sparkle.magnifyingglass"
+        #endif
         }
     }
 
@@ -2260,322 +1457,59 @@ enum Region: Int, CaseIterable, Identifiable {
     func tabAsset(selected: Bool) -> String? {
         let base: String
         switch self {
+        #if SWIFTLY_MUSIC
+        case .start:      base = "icon.tab-home"
+        // No tab asset for the library yet (the icon step adds one): the bar falls back to the symbol.
+        case .library:    return nil
+        case .search:     base = "icon.tab-search"
+        #else
         case .start:      base = "icon.tab-home"
         case .movies:     base = "icon.tab-movies"
         case .seriesList: base = "icon.tab-series"
         case .downloads:  base = "icon.tab-downloads"
         case .search:     base = "icon.tab-search"
         case .watchlist:  base = "icon.bookmark-simple"
+        case .liveTv:     return nil   // no filled twin: the bar draws `symbol`
+        case .requests:   return nil
+        #endif
         }
         return selected ? base + ".fill" : base
     }
 }
 
-/// An area in the bar: at the bottom on iPhone, on the left on iPad.
-///
-/// **One building block for both bars.** It used to exist twice, seventeen lines
-/// verbatim, and the comment on `Seitenleiste` said it itself: "same icons, same
-/// sizes, same accent". That is exactly how versions start to drift: whoever
-/// changes the selection color changes one of two bars and sees the other only on
-/// the other device.
-///
-/// Only two things differ, and both are parameters now: the sidebar gives a fixed
-/// row height, and in it none of the four areas carries the selection while the
-/// profile is open.
-private struct SectionButton: View {
-    let section: Region
-    let active: Bool
-    /// Fixed row height. The bottom bar gives none: there the four share the bar's
-    /// own height.
-    var height: CGFloat?
-    /// How many downloads are currently running. `0` means: no badge.
-    ///
-    /// **The number of running ones, not of finished ones.** A badge that permanently
-    /// says "12" is invisible after two days; one that appears and disappears says
-    /// something.
-    var runningCount: Int = 0
-    /// Vertical bar on the Duo: symbols only, the name stays for VoiceOver.
-    var iconOnly = false
-    let select: () -> Void
+/// The app's side of one tab: the area's name and glyph in the state it shows (the outline at rest, the filled twin when
+/// selected), and the running-downloads count on the Downloads tab. Drawing is the package's `SwiftlyTabBar`.
+extension Region {
+    func tabItem(active: Bool, running: Int = 0) -> SwiftlyTabItem<Region> {
+        SwiftlyTabItem(id: self, title: Text(name),
+                       glyph: tabAsset(selected: active).map { Image($0) } ?? Image(icon: symbol, size: 20),
+                       iconOnlyGlyph: Image(icon: symbol, size: 25),
+                       badge: running, badgeLabel: running > 0 ? Text("\(running) laden gerade") : nil)
+    }
+}
 
+/// **The exit next to the search field** (Search tab, Live TV search): the quiet text button "Abbrechen". It clears the
+/// page (word, keyboard, header back); the cross inside the field clears only the word - two glyphs, two scopes.
+/// It comes last and goes first: on the same curve as the rest it lay over the fading profile picture.
+struct SearchCloseEntry: View {
+    let action: () -> Void
     var body: some View {
-        Button(action: select) { content }
-            .buttonStyle(Theme.PressButton())
-            .accessibilityLabel(Text(section.name))
-            .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        // The Mac has Esc and the cross in the field: no iOS text button there (Pruefer Mac).
+        if ProcessInfo.processInfo.isMacCatalystApp { EmptyView() } else { button }
     }
-
-    @ViewBuilder private var content: some View {
-        let kern = VStack(spacing: iconOnly ? 4 : 3) {
-            // Bottom bar: outline when not selected, filled when selected (like Apple's bar).
-            Group {
-                if !iconOnly, let asset = section.tabAsset(selected: active) { Image(asset) }
-                else { Image(icon: section.symbol, size: iconOnly ? 25 : 20) }
-            }
-                // 24: our glyph sits smaller in its box than Apple's, so at 20 the
-                // icons read small next to the labels.
-                .font(.app(size: iconOnly ? 25 : 24, weight: active ? .semibold : .regular))
-                .frame(height: iconOnly ? nil : Theme.tabIconHeight)
-                .overlay(alignment: .topTrailing) {
-                    if runningCount > 0 {
-                        Text(verbatim: runningCount.formatted())
-                            // Badge: 10 semibold. 9 is on no scale.
-                            .font(.app(size: 10, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.reason)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(Theme.accent, in: Capsule())
-                            // Offset outward: on the icon itself it covers the arrow, and then you can no
-                            // longer see which tab it is.
-                            .offset(x: 11, y: -7)
-                            .accessibilityLabel(Text("\(runningCount) laden gerade"))
-                    }
-                }
-            if !iconOnly {
-                Text(section.name)
-                    // Same weight in every state, as in Apple's bar: no width jump on a tab change.
-                    .font(.app(size: 10, weight: .medium))
-            }
-        }
-        // **The one exception: here the accent carries the selection.**
-        //
-        // "Selected means white and weight" applies to everything except the bottom bar.
-        // Apple's own apps color the selected tab there in the accent, without
-        // exception: Music, Photos, App Store, Settings. That is not a matter of taste
-        // but the place where every user sees an app's color for the first time. A bar
-        // in white would not be more distinctive but more foreign; it would look like an
-        // app that forgot its color.
-        //
-        // The tabs **within** a page (`Reiter`) stay with white and weight: there the
-        // accent is not convention, and a second selection mark in the same color on the
-        // same screen would be one too many.
-        .foregroundStyle(active ? Theme.accent : Theme.fontVeryQuiet)
-        .frame(maxWidth: .infinity)
-
-        // Not `.frame(height: height)` with a `nil`: that inserts a frame layer even when
-        // none is meant. Here the bottom bar should get exactly the tree it had before.
-        if let height {
-            kern.frame(height: height).contentShape(Rectangle())
-        } else {
-            kern.contentShape(Rectangle())
-        }
+    private var button: some View {
+        Button(action: action) { Text("Abbrechen") }
+            .buttonStyle(.quietLink(accent: true))
+            .fixedSize()
+            .transition(.asymmetric(
+                insertion: .opacity.animation(SwiftlyMotion.standard.delay(0.06)),
+                removal: .opacity.animation(SwiftlyMotion.quick)))
     }
 }
 
-/// Own bar instead of `TabView`.
-///
-/// On iOS 26 Apple's bar brings its own glass material, plus its own height,
-/// icon sizes and a selection color that can only be partly set. This one belongs
-/// to us: blurred background in our tone, hairline on top, filled icons.
-struct NavBar: View {
-    @Binding var selected: Region
-    @Environment(\.hiddenRegions) private var hidden
-    /// without the setting the fifth slot does not exist.
-    var withDownloads = false
-    var runningCount = 0
-
-    var body: some View {
-        // **Continuous, not floating: reverted.**
-        //
-        // It was a capsule with spacing to all three edges, modeled on Apple's TV app.
-        // Feedback came immediately: "you made the nav bar kind of round, go back."
-        //
-        // The reason you don't see beforehand: Apple's capsule carries **five** entries
-        // with short names and has air on left and right. Ours carries four to five with
-        // "Downloads" and "Watchlist" in them, and inset by twice 16 points that becomes
-        // squeezed columns. A form that results from air at Apple results in tightness
-        // at ours.
-        HStack(spacing: 0) {
-            ForEach(Region.visibleOnes(downloads: withDownloads, hidden: hidden)) { section in
-                SectionButton(section: section, active: section == selected,
-                              runningCount: section == .downloads ? runningCount : 0) {
-                    selected = section
-                }
-            }
-        }
-        .padding(.top, 8)
-        .frame(height: Theme.stripHeight, alignment: .top)
-        // The background must run to the bottom edge, not only to the safe area;
-        // otherwise content keeps showing through below the bar, in the home-indicator
-        // area.
-        .background {
-            // **Opaque, not glass.** "Almost opaque" meant 14 percent of the content showed
-            // through, and on an area change you saw exactly that: tiles visibly sliding
-            // through the bar.
-            //
-            // `Theme.reason` and not `area`: the bar should not be a surface of its own but
-            // the ground the page ends on. The hairline above it is all it needs.
-            Theme.reason.ignoresSafeArea(edges: .bottom)
-        }
-        .overlay(alignment: .top) {
-            Rectangle().fill(Theme.line).frame(height: 1)
-        }
-    }
-}
-
-/// The destinations at the top right, the same on **every** root page, in the
-/// same order, with the same spacing.
-///
-/// **They belong together, so they stand together.** Watchlist and profile used
-/// to stand side by side on the home page and alone on Movies and Series; the
-/// same corner of the screen offered different things on two pages.
-///
-/// `vorn` is the place for what only one page has: on the home page the offer
-/// "continue watching here". It stands left of the rest because it comes and
-/// goes; in between it would push the permanent destinations back and forth.
-struct HeaderTargets<Front: View>: View {
-    let name: String
-    let image: URL?
-    @ViewBuilder var front: () -> Front
-    @Environment(\.watchlistShown) private var watchlistShown
-
-    /// **The offer belongs to the group, not to the home page.**
-    ///
-    /// It used to be there only, with the reasoning that a tap on it starts playback
-    /// and the player hangs off the home page. That was a reason from the build, not
-    /// from use: whoever is on "Movies" while something plays in the living room
-    /// wants to take it over just as much, and an icon that appears on only one of
-    /// five pages looks like a mistake. The player therefore moved one level up, into
-    /// ``MainView``.
-    ///
-    /// Optional so the block works without the environment: `nil` simply means "no
-    /// offer".
-    @Environment(TakeoverModel.self) private var takeover: TakeoverModel?
-    /// Duo: heart, watchlist, profile and the offer live in the bar at the right edge.
-    @Environment(\.duoColumn) private var duoColumn
-
-    var body: some View {
-        if duoColumn {
-            // Keeps the row as tall as the profile picture was, so the page title stays
-            // where it is on the other pages.
-            HStack(spacing: 0) { front(); Color.clear.frame(width: 0, height: 44) }
-        } else { row }
-    }
-
-    private var row: some View {
-        // **Every item is laid out at its visible glyph width**, so the spacing is the visible
-        // gap: exactly 16 between every pair. The 44 pt hit areas reach beyond the layout
-        // frame (`headerSlot`), they take no room.
-        HStack(spacing: 16) {
-            // **Left of the permanent destinations**: it comes and goes and
-            // would shift watchlist and profile if placed between them.
-            // Together with "Watch Together": **one** badge, with a counter for both
-            // (design A).
-            front()
-
-            // **The heart on every main page**, in the fixed header like watchlist and
-            // profile. Gone for supporters. While something plays elsewhere (or a group
-            // exists), the offer takes its place instead of squeezing in another icon.
-            if OfferingBadge(takeover: takeover).count > 0 {
-                OfferingBadge(takeover: takeover)
-            } else {
-                SupportHeart()
-            }
-
-            if watchlistShown {
-                NavigationLink(value: WatchlistRoute()) {
-                    // **Filled, not outlined.** A hollow bookmark at this size is almost only
-                    // contour. Same size as the heart and the profile mark.
-                    Image(icon: "bookmark.fill", size: Theme.actionSymbol)
-                        .font(.app(size: Theme.actionSymbol))
-                        .foregroundStyle(Theme.font)
-                        .headerSlot(width: 16)
-                }
-                .buttonStyle(Theme.PressButton())
-                .accessibilityLabel(Text("Merkliste"))
-            }
-
-            ProfileTarget(name: name, image: image)
-        }
-        .environment(\.compactHeaderRow, true)
-        .animation(Theme.leap, value: takeover?.offering?.id)
-        .animation(Theme.leap, value: SharedModel.shared.offerings.map(\.id))
-    }
-}
-
-/// Set by `HeaderTargets`: its items are laid out at glyph width (see `headerSlot`).
-private struct CompactHeaderRowKey: EnvironmentKey { static let defaultValue = false }
-extension EnvironmentValues {
-    var compactHeaderRow: Bool {
-        get { self[CompactHeaderRowKey.self] }
-        set { self[CompactHeaderRowKey.self] = newValue }
-    }
-}
-
-extension View {
-    /// **The one rule for every header button** (heart, watchlist, profile, the offer badge,
-    /// the edit pencil): `width` is the visible width of its glyph.
-    ///
-    /// In the row of ``HeaderTargets`` the button is laid out at exactly that width, so the
-    /// row's spacing of 16 is the visible gap between two glyphs, and the 44 pt tap target
-    /// reaches beyond the layout frame (`contentShape`) without taking room. Anywhere else
-    /// (the sidebar, the detail header, a lone button) it is a 44 x 44 slot.
-    ///
-    /// **No header button sets its own 44 frame.** A fixed 44 inside the row put 10 pt of
-    /// empty frame around a 22 pt pencil and made its gap to the heart 27 pt instead of 16.
-    func headerSlot(width: CGFloat) -> some View { modifier(HeaderSlot(width: width)) }
-}
-
-private struct HeaderSlot: ViewModifier {
-    let width: CGFloat
-    @Environment(\.compactHeaderRow) private var compact
-
-    func body(content: Content) -> some View {
-        if compact {
-            content
-                .frame(width: width, height: 44)
-                .contentShape(Rectangle().inset(by: -max(44 - width, 0) / 2))
-        } else {
-            content
-                .frame(width: max(width, 44), height: 44)
-                .contentShape(Rectangle())
-        }
-    }
-}
-
-extension HeaderTargets where Front == EmptyView {
-    init(name: String, image: URL?) {
-        self.init(name: name, image: image) { EmptyView() }
-    }
-}
-
-/// The profile picture at the top right, in the same place on **every** root
-/// page.
-
-/// The profile picture at the top right, in the same place on **every** root
-/// page.
-///
-/// **It existed twice and promptly drifted.** On the home page a hit area of
-/// 44 pt came in with the watchlist, on Movies and Series it stayed the bare
-/// circle of 30, so the same image sat in two places on two pages.
-///
-/// The 44 are right, but they extend 7 pt beyond the circle; without the
-/// compensation the circle would sit 7 pt further in than the page margin. This
-/// calculation belongs in **one** place.
-struct ProfileTarget: View {
-    let name: String
-    let image: URL?
-
-    var body: some View {
-        NavigationLink(value: ProfileRoute()) {
-            ProfileCharacter(name: name, image: image,
-                          withoutImage: image.map { AccountSwitchTransition.shared.withoutImage.contains($0) } ?? false)
-                // **One view per image address** (experiment `experiment-glas`): otherwise, on
-                // an account switch, the old image stayed in the state until the fetch of the new
-                // one was done, and on landing the old profile picture appeared briefly.
-                .id(image)
-                // While the new profile picture flies in here, there is none yet.
-                .opacity(AccountSwitchTransition.shared.transition.map { $0.replaced } ?? true ? 1 : 0)
-                .frame(width: 34, height: 34)
-                // The landing spot is the picture itself.
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frameRect in
-                    AccountSwitchTransition.shared.targetReport(frameRect)
-                }
-                .headerSlot(width: 34)
-        }
-        .buttonStyle(Theme.PressButton())
-    }
+extension Session {
+    /// The name a person list shows: the user name, or the server's host when it is empty.
+    var shownPerson: String { userName.isEmpty ? (serverURL.host() ?? "") : userName }
 }
 
 /// Where a tap on the area bar goes, or `nil` where there is none.
@@ -2597,9 +1531,19 @@ private struct SectionActiveKey: EnvironmentKey {
 /// created by three root views, and a fourth added later would forget to pass it
 /// through. Both in one value because both concern the same bar and are always
 /// set together.
-struct DownloadBar: Equatable {
+///
+/// **The count is read where it is drawn.** The root used to compute it from the whole list, so every change of a
+/// download re-ran the root body and pushed a new value into all tab stacks. Now the value holds the list's owner and
+/// `runningCount` counts inside the bar's own body.
+struct DownloadBar: Equatable, @unchecked Sendable {
     var an = false
-    var runningCount = 0
+    /// Who owns the list (compared by identity) and how it counts what runs; read inside the drawing view's body.
+    var owner: AnyObject?
+    var running: (@MainActor () -> Int)?
+
+    @MainActor var runningCount: Int { an ? running?() ?? 0 : 0 }
+
+    static func == (a: DownloadBar, b: DownloadBar) -> Bool { a.an == b.an && a.owner === b.owner }
 }
 
 private struct DownloadBarKey: EnvironmentKey {
@@ -2657,9 +1601,14 @@ extension View {
     ///
     /// In the root the order is right by itself: content, bar, sheet. That is why this
     /// call comes **before** a page's sheets.
-    func sectionBar() -> some View {
-        modifier(SectionBar())
+    #if !SWIFTLY_MUSIC
+    /// - hidden: the page has no place for the bar (held sideways, a subpage of its own).
+    /// - aside: the page's on-screen keyboard is up (Search): the bar steps aside but its band keeps swallowing touches
+    /// until the keyboard covers it, see `SwiftlyTabBarMode.aside`.
+    func sectionBar(hidden: Bool = false, aside: Bool = false) -> some View {
+        modifier(SectionBar(hidden: hidden, aside: aside))
     }
+    #endif
 
     /// Pulls this content in a notch when switching areas.
     ///
@@ -2753,349 +1702,133 @@ private struct SectionContent: ViewModifier {
     }
 }
 
+#if !SWIFTLY_MUSIC
+// The Player's bar reads its own places' state (downloads, Live TV); Music draws its bar in MusicRoot.
 private struct SectionBar: ViewModifier {
+    /// A page held sideways (Live TV's guide grid) hides the bar, as the player does.
+    var hidden = false
+    /// The page's keyboard is up: the strip steps aside but keeps its band (`.aside`).
+    var aside = false
     @Environment(\.wide) private var wide
     @Environment(\.duoColumn) private var duoColumn
     @Environment(\.sectionSelection) private var choice
     @Environment(\.downloadBar) private var downloads
+    @Environment(\.liveTvShown) private var liveTvShown
+    @Environment(\.hiddenRegions) private var hiddenRegions
+    #if os(iOS)
+    /// A deep page (`Subpage`) hides the bar through the frame's one switch.
+    @Environment(\.overApp) private var overApp
+    private var covered: Bool { overApp }
+    #else
+    private var covered: Bool { false }
+    #endif
+
+    #if os(iOS) && !SWIFTLY_MUSIC
+    @Environment(TakeoverModel.self) private var takeover: TakeoverModel?
+    /// The remote player grows out of the capsule and goes back into it (system zoom, as Swiftly Music's player).
+    @Namespace private var remoteZoom
+    @State private var remoteOpen: RemoteSession?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Something plays on another device and the bar stands at the bottom (not on Suche, whose field floats there).
+    private var elsewhere: RemoteSession? {
+        // Wide (iPad, Mac window) too: the sidebar has no bar to stand above, so the capsule floats at the bottom, centred
+        guard let choice, !(duoColumn || hidden || covered || aside), choice.wrappedValue != .search else { return nil }
+        return takeover?.offering
+    }
+    #endif
+
+    #if os(iOS) && !SWIFTLY_MUSIC
+    /// The click on the bar: the remote player opens out of it.
+    private func openRemote(_ session: RemoteSession) { remoteOpen = session }
+    #endif
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
-            if !wide, !duoColumn, let choice {
-                NavBar(selected: choice, withDownloads: downloads.an,
-                           runningCount: downloads.runningCount)
-                    // **The full frame in front is not decoration.** The overlay measures itself
-                    // against its host, and with the keyboard open the host has already shrunk: the
-                    // bar then stood in the middle of the image, above the keyboard. Only the full
-                    // frame plus ignoring the keyboard area hangs it on the **real** bottom edge
-                    // again.
-                    //
-                    // On the search page that is exactly what is wanted: the keyboard lies over it,
-                    // the bar stays underneath and is back as soon as the field closes.
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-            }
-        }
-    }
-}
-
-/// The same bar, rotated by 90 degrees, for the wide layout.
-///
-/// **Not the top bar of the TV.** It sits at the top there because a remote
-/// control is used and reachability doesn't matter. On a held iPad the top edge is
-/// the worst spot. From the TV comes the composition of the pages, not the grip
-/// height.
-///
-/// Same icons, same sizes, same accent, same glass as `NavBar`; only the
-/// hairline sits on the right instead of the top.
-///
-/// The profile icon moves in here. On iPhone it sits in each page's header; that
-/// costs nothing there because the header exists anyway. Side gain: the profile is
-/// thus reachable from **all four** areas for the first time; in search it was
-/// missing. There is no logo in the bar: the first row starts under the window
-/// buttons.
-///
-/// It does **not** retreat on subpages, unlike the bottom one on iPhone. There,
-/// retreating gives back 54 pt of height; here it would give back 88 pt of width
-/// and shift every poster. A horizontal jump disturbs more than a vertical one.
-struct Sidebar: View {
-    @Environment(\.hiddenRegions) private var hidden
-    @Environment(\.windowButtons) private var windowButtons
-    /// Optional, as in `HeaderTargets`: without the model in the environment there is
-    /// simply no offer.
-    @Environment(TakeoverModel.self) private var takeover: TakeoverModel?
-    @Environment(\.downloadBar) private var downloads
-    @Environment(\.watchlistShown) private var watchlistShown
-    @Binding var selected: Region
-    /// The profile page is open; then none of the four areas carries the selection,
-    /// but the icon at the bottom does.
-    var inProfile = false
-    let name: String
-    var image: URL?
-    /// Duo: a narrow symbol column on the right edge, below the system's status
-    /// column (clock, Wi-Fi), instead of the iPad bar on the left.
-    var onRight = false
-    let onProfile: () -> Void
-
-    private var width: CGFloat { onRight ? Theme.duoBarWidth : Theme.sidebarWidth }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if onRight {
-                Color.clear.frame(height: Theme.duoStatusColumn)
-            } else {
-                Color.clear.frame(height: Theme.headerTop + (windowButtons ? WindowButtons.height : 0))
-            }
-
-            ForEach(Region.visibleOnes(downloads: downloads.an, wide: true,
-                                       watchlist: watchlistShown, hidden: hidden)) { section in
-                SectionButton(section: section,
-                              active: section == selected && !inProfile,
-                              height: 64,
-                              runningCount: section == .downloads ? downloads.runningCount : 0,
-                              iconOnly: onRight) {
-                    selected = section
+        content
+        #if os(iOS) && !SWIFTLY_MUSIC
+        .fullScreenCover(item: $remoteOpen) { session in
+            if let model = takeover?.owner, let takeover {
+                if SwiftlyMacZoom.runs {
+                    // The Mac has no system zoom out of the bar. The cover's own way is the same as on the iPad:
+                    // up from the bottom edge, and down again. The cross-fade of the
+                    // title pages stood here for a day and read as a different app.
+                    RemotePlayerScreen(model: model, takeover: takeover, sessionID: session.id, first: session,
+                                       close: { remoteOpen = nil })
+                } else {
+                    RemotePlayerScreen(model: model, takeover: takeover, sessionID: session.id, first: session,
+                                       close: { remoteOpen = nil })
+                        .remoteZoomDestination(in: remoteZoom, reduceMotion: reduceMotion)
                 }
             }
-
-            Spacer(minLength: 0)
-
-            // **The watchlist used to be here and now sits at the top with the areas.** As a
-            // `NavigationLink` it did nothing here: the sidebar lies outside the
-            // `NavigationStack`, and a link without a stack points nowhere. That left only
-            // the profile at the bottom, which is also more fitting, since the profile is not
-            // a place in the app but who you are.
-
-            // **"Continue watching here" above the profile.** On iPhone it sits in
-            // `HeaderTargets`, left of the profile picture. Those don't exist in the wide layout
-            // (profile and watchlist live in this bar), so when the offer moved into the
-            // header destinations it dropped out entirely on iPad. Here it stands again with
-            // what it belongs to: the same form as on iPhone, the same place as on Mac,
-            // above the account.
-            // On the Duo bar there is room for one of the two: the offer takes the
-            // heart's place while it exists.
-            let offered = OfferingBadge(takeover: takeover).count > 0
-            if !onRight || offered {
-                OfferingBadge(takeover: takeover, bottom: 12)
+        }
+        .environment(\.elsewhereMiniRoom, elsewhere == nil ? 0 : SwiftlyMiniTheme.height + SwiftlyMiniTheme.aboveBar)
+        #if DEBUG
+        // Proof hook: `-SwiftlyProofRemote open,esc,open,here` goes the remote player's way with no pointer or key on the
+        // screen, one step every `-SwiftlyProofRemoteEvery` seconds (default 5) once the bar stands: `open` is the click on
+        // the bar, `esc` what the Escape key's command does (`EscapeLayers.closeTop`), `here` the button "Hier weiterschauen".
+        .task(id: elsewhere?.id) {
+            let args = ProcessInfo.processInfo.arguments
+            guard let elsewhere, !RemoteProof.ran, let at = args.firstIndex(of: "-SwiftlyProofRemote"), at + 1 < args.count else { return }
+            RemoteProof.ran = true
+            // With `SWIFTLY_PROOF_LAYER_SLOW=<n>` the window's layer animations run n times slower (the cover's way in and out).
+            if let slow = ProcessInfo.processInfo.environment["SWIFTLY_PROOF_LAYER_SLOW"].flatMap(Float.init), slow > 0 {
+                for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                    for window in scene.windows { window.layer.speed = 1 / slow }
+                }
             }
-
-            // **The heart of the home page header**, here because the wide layout has no
-            // header; above the account, like the offer.
-            if !(onRight && offered) {
-                SupportHeart()
-                    .padding(.bottom, 8)
+            let every = args.firstIndex(of: "-SwiftlyProofRemoteEvery").flatMap { args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil } ?? 5
+            for step in args[at + 1].split(separator: ",") {
+                try? await Task.sleep(for: .seconds(every))
+                switch step {
+                case "open": openRemote(takeover?.offering ?? elsewhere)
+                case "esc": NSLog("RemoteProof: esc closed a layer %d", EscapeLayers.shared.closeTop() ? 1 : 0)
+                case "here": RemoteProof.here?()
+                default: break
+                }
+                NSLog("RemoteProof: step %@ done, remote player open %d", String(step), remoteOpen == nil ? 0 : 1)
             }
-
-            Button(action: onProfile) {
-                // **The account switch lands here** (design D, wide iPad): like ``Profilziel`` at
-                // the top right on iPhone, one view per image address, and while the new image
-                // flies in here, there is none yet.
-                ProfileCharacter(name: name, image: image, highlighted: inProfile,
-                              withoutImage: image.map { AccountSwitchTransition.shared.withoutImage.contains($0) } ?? false)
-                    .id(image)
-                    .opacity(AccountSwitchTransition.shared.transition.map { $0.replaced } ?? true ? 1 : 0)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frameRect in
-                        // The image sits in the middle of the bar; its right edge lies half a bar width
-                        // away.
-                        AccountSwitchTransition.shared.targetInBarReport(
-                            frameRect, size: 34, contentOff: frameRect.midX + (onRight ? -width : width) / 2)
+            try? await Task.sleep(for: .seconds(every))
+            NSLog("RemoteProof: end, remote player open %d, player open %d", remoteOpen == nil ? 0 : 1, (takeover?.owner?.playerOpen ?? false) ? 1 : 0)
+        }
+        #endif
+        #endif
+        .overlay(alignment: .bottom) {
+            if let choice {
+                // A wide layout, the Duo column, a page held sideways and a deep page all hide the bar: the mode `.hidden`.
+                // The keyboard only moves it aside: the band stays a surface for the finger.
+                let mode: SwiftlyTabBarMode = wide || duoColumn || hidden || covered ? .hidden : aside ? .aside : .bottom
+                ZStack(alignment: .bottom) {
+                    #if os(iOS) && !SWIFTLY_MUSIC
+                    if let elsewhere, let takeover {
+                        // Above the bar like Music's capsule: the page's side margin, 8 over the bar (Apple size, element 2).
+                        ElsewhereMini(session: elsewhere, takeover: takeover, open: { openRemote(elsewhere) })
+                            .remoteZoomSource(in: remoteZoom)
+                            .frame(maxWidth: wide ? 560 : .infinity)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, SwiftlyMiniTheme.side)
+                            .padding(.bottom, wide ? SwiftlyMiniTheme.aboveBar + 12 : Theme.stripHeight + SwiftlyMiniTheme.aboveBar)
+                            .transition(.opacity)
+                            .zIndex(1)
                     }
+                    #endif
+                    SwiftlyTabBar(mode,
+                                  items: Region.visibleOnes(downloads: downloads.an, liveTv: liveTvShown, hidden: hiddenRegions).map {
+                                      $0.tabItem(active: $0 == choice.wrappedValue,
+                                                 running: $0 == .downloads ? downloads.runningCount : 0)
+                                  },
+                                  selected: choice.wrappedValue, look: .app, typeface: .app) { choice.wrappedValue = $0 }
+                    #if os(iOS) && DEBUG
+                    if TabStripProbe.log != nil { TabStripProbe(mode: mode).frame(width: 0, height: 0) }
+                    #endif
+                }
+                // The cold start's tab bar comes in after the circle has led (`LaunchEntrance`); always there otherwise.
+                #if !SWIFTLY_MUSIC
+                .launchChromeTabs()
+                #endif
             }
-            .buttonStyle(Theme.PressButton())
-            .padding(.bottom, 24)
-        }
-
-        .animation(Theme.leap, value: takeover?.offering?.id)
-        .animation(Theme.leap, value: SharedModel.shared.offerings.map(\.id))
-        .frame(width: width)
-        // As below: the background must run to both edges, not only to the safe area.
-        .background {
-            // Opaque like the bottom bar on iPhone and like both headers: the same
-            // reasoning, the same color.
-            Theme.reason.ignoresSafeArea()
-        }
-        .overlay(alignment: onRight ? .leading : .trailing) {
-            Rectangle().fill(Theme.line).frame(width: 1).ignoresSafeArea()
         }
     }
 }
-
-/// Blurred background that fades out softly downward.
-///
-/// **The mask must live in UIKit, not in SwiftUI.** A `UIVisualEffectView` blurs
-/// what is *behind* it in the layer hierarchy. SwiftUI's `.mask` moves it into a
-/// separate drawing layer, where there is no background any more, and only the
-/// material's own color remains. That is exactly what was visible before: a gray
-/// strip, but never blur.
-///
-/// As `layer.mask` on the same view the background is kept.
-struct Blur: UIViewRepresentable {
-    /// The thinnest material; any thicker one visibly brightens.
-    ///
-    /// It gets dark not through the choice of material but through the base tone on
-    /// top. All materials carry a light layer, the thicker the more. `.dark` would be
-    /// dark by itself, but has been deprecated since iOS 13 and does not draw at all
-    /// with a layer mask.
-    var style: UIBlurEffect.Style = .systemUltraThinMaterialDark
-    /// Fraction of the height up to which the blur is at full strength. Below that it
-    /// fades out. `nil` means: over the whole area, without a gradient.
-    var fullUntil: CGFloat? = nil
-    /// 0 to 1. Controlled via the **mask**, not via `.opacity`; the latter moves the
-    /// view into a separate drawing layer, and then it has no background left to blur.
-    var strength: Double = 1
-
-    final class HostView: UIVisualEffectView {
-        let history = CAGradientLayer()
-        var appliedStyle: UIBlurEffect.Style?
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            // Without this the mask stays at size zero and the whole view is invisible.
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            history.frame = bounds
-            CATransaction.commit()
-        }
-    }
-
-    func makeUIView(context: Context) -> HostView {
-        let viewRef = HostView(effect: UIBlurEffect(style: style))
-        viewRef.isUserInteractionEnabled = false
-        viewRef.history.startPoint = CGPoint(x: 0.5, y: 0)
-        viewRef.history.endPoint = CGPoint(x: 0.5, y: 1)
-        viewRef.appliedStyle = style
-        // **The mask is installed once and never removed.** It used to be added and dropped
-        // at `strength == 1` (no-gradient branch), which re-creates the blur's offscreen
-        // pass at that threshold: one visible frame of flash while scrolling a little up and
-        // down near the top.
-        viewRef.layer.mask = viewRef.history
-        assign(viewRef)
-        return viewRef
-    }
-
-    func updateUIView(_ viewRef: HostView, context: Context) { assign(viewRef) }
-
-    private func assign(_ viewRef: HostView) {
-        // **Only when the style really changed.** Assigning `effect` on a
-        // `UIVisualEffectView` rebuilds the effect (and animates inside a running SwiftUI
-        // transaction); `updateUIView` runs on every scroll tick, so it flickered on every
-        // tick. The style is constant in practice.
-        if viewRef.appliedStyle != style {
-            viewRef.effect = UIBlurEffect(style: style)
-            viewRef.appliedStyle = style
-        }
-        let a = CGFloat(min(max(strength, 0), 1))
-        // **No implicit animations**: every layer property change on a mask layer is
-        // animated by Core Animation over 0.25 s unless switched off, and that fights the
-        // scroll tick that sets the next value.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-
-        guard let fullUntil else {
-            viewRef.history.colors = [UIColor.black.withAlphaComponent(a).cgColor,
-                                      UIColor.black.withAlphaComponent(a).cgColor]
-            viewRef.history.locations = [0, 1]
-            return
-        }
-        viewRef.history.colors = [UIColor.black.withAlphaComponent(a).cgColor,
-                                  UIColor.black.withAlphaComponent(a).cgColor,
-                                  UIColor.black.withAlphaComponent(a * 0.45).cgColor,
-                                  UIColor.clear.cgColor]
-        viewRef.history.locations = [0, NSNumber(value: Double(fullUntil)),
-                                     NSNumber(value: Double((fullUntil + 1) / 2)), 1]
-    }
-}
-
-/// A bar like in Apple's apps: uniformly blurred, with a hairline.
-///
-/// **No gradient.** It looked restless because the blur started to disappear at
-/// half height and the edges of the letters behind it became sharp again. Apple's
-/// bars are the same over their whole height and put a hairline at the bottom,
-/// which reads as a surface, not as a veil.
-/// **Currently nobody uses this, and that is on purpose.**
-///
-/// All three glass bars of the iPhone version were switched to an opaque surface:
-/// the area bar at the bottom, the library header and the header of the detail
-/// pages. The reason is documented at each one and is the same everywhere:
-/// **Apple's materials all carry a light layer**, even the thinnest. Over our
-/// background (#0B0B0D) and colorful posters it becomes a gray block, and it
-/// flashes on spring animations because `Unschaerfe` controls its strength via a
-/// mask that is recomputed per frame.
-///
-/// The block stays because it holds a measurement that would otherwise be done
-/// twice (see `Unschaerfe`: `.dark` has been deprecated since iOS 13 and does not
-/// draw at all with a layer mask). **Whoever reuses it should first check on the
-/// device whether the bar is lighter than the page.**
-struct BarGlass: View {
-    var strength: Double = 1
-    /// How much base tone plays in.
-    var depth: Double = 0.5
-
-    var body: some View {
-        ZStack {
-            Blur(strength: strength)
-            Theme.reason.opacity(depth * strength)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// Header that blurs when scrolling instead of cutting off hard.
-///
-/// Before, there was a black surface with a hard edge. The content now visibly
-/// runs underneath.
-struct BlurHeader<ContentBody: View>: View {
-    @Environment(\.wide) private var wide
-    @Environment(\.duoColumn) private var duoColumn
-    @Environment(\.windowButtons) private var windowButtons
-    /// How far the page has scrolled. **Only whoever passes it gets the hairline.**
-    /// On the home page tiles run through and an edge is wrong there. In the library
-    /// text runs through, and without an edge the transition looks like mush instead
-    /// of a separation.
-    var offset: CGFloat?
-    /// How strong the gradient is, **only for the case without offset.**
-    ///
-    /// At rest there is no content beneath the header yet: the scroll area starts
-    /// below it. So the gradient covers nothing there; it is pure decoration, and this
-    /// design has none. Whoever passes a number here lets it come up only when
-    /// something really runs underneath.
-    var historyStrength: Double = 1
-    /// A layer **above** `HeaderHistory` and **below** the header content.
-    ///
-    /// The order is the whole point: what is put in here is not covered by the
-    /// gradient.
-    var status: AnyView?
-    @ViewBuilder var content: () -> ContentBody
-
-    /// The same mechanics as in `DetailHeader`: over thirty points of travel the line is
-    /// at full strength.
-    private var border: Double {
-        guard let offset else { return 0 }
-        return Double(min(max(offset / 30, 0), 1))
-    }
-
-    var body: some View {
-        content()
-            .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, (wide ? Theme.headerTop : 0)
-                     + (duoColumn ? Theme.duoTop : 0)
-                     + (windowButtons ? WindowButtons.height : 0))
-            .padding(.bottom, 12)
-            // **No hairline any more.** It was the bottom edge of the bar, and there is no
-            // bar any more: the gradient fades out against pure black and has no edge that
-            // would need hiding. A line over a gradient would be a second sign for the same
-            // thing.
-            .background {
-                // **A gradient, not glass, and always the same one.**
-                //
-                // This used to be something different three times: glass with 0.62 base tone,
-                // then a bare gradient, then glass with 0.28 plus a hairline, and on top of that
-                // the case distinction "without offset a gradient, with offset a bar". Two
-                // builds for the same spot, depending on whether the page carries tiles or text,
-                // and on the device you see exactly that: the headers don't behave the same.
-                //
-                // Feedback, for the third time on this spot: "scrolling down at the top doesn't
-                // look good, can we remove that again, so it doesn't become transparent."
-                //
-                // Of the two offered ways, surface plus line or gradient, the gradient is the
-                // better one, for a reason you only see on black: `reason` is **pure black** as of
-                // today, so the gradient fades out against the same color that lies below. There
-                // is no edge where it ends, and so it needs no hairline to hide one. A surface
-                // with a line, on the other hand, would have a visible cutoff edge over posters,
-                // which is exactly what disturbs on the home page.
-                //
-                // One build, both kinds of page, no blur.
-                HeaderBlur(strength: offset == nil ? historyStrength : border)
-                HeaderHistory()
-                    // Without offset the call site sets the strength (the home page lets it come up
-                    // with the hero image); with offset it grows over the same 30 points over which
-                    // the hairline used to come.
-                    .opacity(offset == nil ? historyStrength : border)
-                    .overlay(alignment: .bottom) { if let status { status } }
-            }
-    }
-}
+#endif
 
 /// **The value row goes away when scrolling instead of scrolling along.**
 ///
@@ -3153,95 +1886,19 @@ struct ValueRail<ContentBody: View>: View {
             // from a vanishing row is a trap.
             .allowsHitTesting(opened > 0.5)
             .accessibilityHidden(opened < 0.5)
-            .padding(.top, 14)
+            .padding(.top, SwiftlyTokens.Spacing.md)
     }
 }
 
-/// The gradient at the top edge of scrollable pages.
-///
-/// Strong at the top, soft at the bottom. With three stops the transition looked
-/// like an edge: SwiftUI interpolates linearly between two values, and a straight
-/// falloff reads as a kink. Seven points, unevenly spaced (wide at the start,
-/// dense at the end) give the soft fade-out.
+/// The gradient at the top edge of scrollable pages: the token fade `blur.bar-top`.
 struct HeaderHistory: View {
-    /// How far it extends below the header.
-    ///
-    /// Kept tight, and that is the point: the gradient should support the header, not
-    /// tint the content below.
-    ///
-    /// Calculated for the tightest page, the home page. The header ends there at about
-    /// 115 pt (safe area 59 + header row 44 + spacing 12), the first row, "Continue
-    /// Watching", starts at 117. Between them lie 16 pt, and the fade-out just fits
-    /// into those. With 60 it lay 44 pt above the row, with 88 it was 72; both visibly
-    /// darkened the text.
-    ///
-    /// Whoever raises this must check the number against the home page's
-    /// `contentMargins(.top:)`, which is the tightest in the project.
-    ///
-    /// **From 14 to 17.** "Really absolutely minimally deeper." The fade-out now
-    /// reaches just up to the first row of the home page; nothing of it is visible
-    /// there, since it is already below eight percent.
-    var gift: CGFloat = 17
-
-    /// **Stronger, but without a kink.**
-    ///
-    /// The first attempt simply multiplied the old values by 1.2 and clamped at the
-    /// top at 0.98. That is exactly what produces the kink the paragraph above warns
-    /// about: the clamp flattens the start, and whatever falloff is lost has to be
-    /// carried by the next stretch; from -0.8 per unit it became -2.4.
-    ///
-    /// **Not the value counts but the slope.** Nine stops whose slope first increases
-    /// and then decreases again: nowhere more than -2.2 per unit, which is less than
-    /// in the old gradient. It is stronger anyway: at half height it covers 0.84
-    /// instead of 0.80.
     var body: some View {
-        LinearGradient(stops: [
-            .init(color: Theme.reason.opacity(1.0), location: 0),
-            .init(color: Theme.reason.opacity(0.96), location: 0.30),
-            .init(color: Theme.reason.opacity(0.86), location: 0.48),
-            .init(color: Theme.reason.opacity(0.70), location: 0.62),
-            .init(color: Theme.reason.opacity(0.52), location: 0.73),
-            .init(color: Theme.reason.opacity(0.34), location: 0.82),
-            .init(color: Theme.reason.opacity(0.19), location: 0.89),
-            .init(color: Theme.reason.opacity(0.09), location: 0.95),
-            .init(color: Theme.reason.opacity(0),    location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-        .padding(.bottom, -gift)
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-    }
-}
-
-
-/// **One soft blur behind a scrolling header**: strongest at the top edge (status bar),
-/// gone toward the bottom of the header area. No glass, no hairline. It sits below
-/// `HeaderHistory` and takes the same strength, so it only shows once content runs under it.
-struct HeaderBlur: View {
-    /// 0 to 1, the same value that drives the gradient next to it.
-    var strength: Double
-    var gift: CGFloat = 17
-
-    var body: some View {
-        // **Dark on top of the blur, not the blur alone** : every system
-        // material carries a light layer, so the blur on its own brightened the header to
-        // light grey. Our ground tone over it, almost opaque at the top and fading out,
-        // makes the edge darker and glassy instead.
-        //
-        // **The dark tone leads, the blur follows** ("the first millimetre
-        // flashes bright"). With both on the same ramp, the blur's light layer showed at
-        // once while the tone did not cover yet. Now the tone is full after a third of the
-        // ramp and the blur grows quadratically, so the edge can never be brighter than
-        // before scrolling.
-        ZStack {
-            Blur(fullUntil: 0.3, strength: strength * strength)
-            // Darker at the top ("noch ein Stück zu hell").
-            LinearGradient(stops: [.init(color: Theme.reason.opacity(0.97), location: 0),
-                                   .init(color: Theme.reason.opacity(0.78), location: 0.45),
-                                   .init(color: Theme.reason.opacity(0), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-                .opacity(min(1, strength * 3))
-        }
-            .padding(.bottom, -gift)
+        // The token fade (`blur.bar-top`) from the screen's top edge.
+        Color.clear
+            .overlay(alignment: .top) {
+                LinearGradient(stops: SwiftlyEdgeFade.gradientStops(.top, tone: Theme.reason), startPoint: .top, endPoint: .bottom)
+                    .frame(height: SwiftlyEdgeFade.height(.top))
+            }
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
     }
@@ -3249,16 +1906,33 @@ struct HeaderBlur: View {
 
 /// Search field in the house style. No `.searchable`, which brings system height,
 /// system gray and system corners.
-struct SearchField: View {
+struct SearchEntry: View {
     @Binding var text: String
-    var placeholder: LocalizedStringKey = "Filme, Serien, Folgen"
+    var placeholder: LocalizedStringKey = "Filme, Serien und Folgen"
     /// Controlled from outside so a Cancel button can dismiss the keyboard.
     @FocusState.Binding var atTap: Bool
     /// What the keyboard's search key triggers.
     var submit: (() -> Void)? = nil
+    #if os(iOS) && canImport(SwiftlyDesign)
+    /// The glass capsule of the phone's search (`.floating`) where the field stands over content, as in the iPad top row.
+    var mode: SwiftlySearchField.Mode = .filled
+    #endif
 
     var body: some View {
-        HStack(spacing: 10) {
+        #if os(iOS) && canImport(SwiftlyDesign)
+        SwiftlySearchField(mode, text: $text, placeholder: Text(placeholder), clearLabel: Text("Eingabe löschen"),
+                           icon: Image(icon: "magnifyingglass", size: 17),
+                           clearIcon: Image(icon: "xmark.circle.fill", size: 17),
+                           focused: $atTap, onSubmit: { submit?() })
+            .environment(\.swiftlyTypeface, .app)
+        #else
+        legacyBody
+        #endif
+    }
+
+    #if !(os(iOS) && canImport(SwiftlyDesign))
+    private var legacyBody: some View {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: "magnifyingglass", size: 17)
                 .font(.app(size: 17))
                 .foregroundStyle(Theme.font)
@@ -3304,7 +1978,7 @@ struct SearchField: View {
                 .padding(.trailing, -13)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
         // **48 like every other field.** It was the only one at 44. The same role, the same dimension: a field is a field,
         // and next to a 48 Cancel button it sat four points too flat.
         // `minHeight`, so the field may grow with a larger system font instead of
@@ -3315,6 +1989,7 @@ struct SearchField: View {
         // drawn edge in the app.
         .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
     }
+    #endif
 }
 
 /// Description that stands on three lines and expands on tap.
@@ -3356,7 +2031,7 @@ struct CollapsibleText: View {
         }
         // No surface over artwork color (experiment `experiment-glas`): the press shows
         // only in the text's opacity.
-        .buttonStyle(Theme.PressText(active: onImage))
+        .buttonStyle(SwiftlyWashPressStyle(onImage ? .dim : .wash))
         .accessibilityHint(opened ? "Zuklappen" : "Aufklappen")
     }
 
@@ -3364,14 +2039,14 @@ struct CollapsibleText: View {
         CutLayout(opened: opened) {
             Group {
                 if opened {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                         body(nil)
                         toggle("Weniger")
                     }
                 } else {
                     ViewThatFits(in: .vertical) {
                         body(nil)
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                             body(3)
                             toggle("Mehr")
                         }
@@ -3412,572 +2087,6 @@ private struct CutLayout: Layout {
     }
 }
 
-/// Soft fade-out at the bottom edge of the hero image.
-///
-/// Before, the image met the dark surface below hard.
-///
-/// **From 130 to 190 points.** Title and subline sit about 70 points above the
-/// bottom edge; at 130 only a good half of the coverage was there, and on light
-/// posters the title stood almost bare on the image.
-///
-/// Higher **and** flatter: the start stays far below the old value so the gradient
-/// doesn't eat half the image; it only begins earlier and reaches the text line
-/// with more coverage.
-struct HeroRunOut: View {
-    /// **The header image whose color the fade-out takes on** (experiment
-    /// `experiment-glas`). When set, it ends not in `reason` but in the mesh of the
-    /// ``Stimmungsgrund``, exactly the crop that lies beneath at that spot. `nil`: as
-    /// before.
-    var image: URL? = nil
-    /// Height of the header image, so the crop is right.
-    var since: CGFloat = Theme.heroHeightValue
-
-    private static let height: CGFloat = 240
-    private static let coverage: [(Double, Double)] = [
-        (0, 0), (0.28, 0.32), (0.58, 0.56), (0.85, 0.78), (1, 1),
-    ]
-
-    var body: some View {
-        LinearGradient(stops: Self.coverage.map {
-            .init(color: Theme.reason.opacity($0.0), location: $0.1)
-        }, startPoint: .top, endPoint: .bottom)
-        .overlay(alignment: .top) {
-            if let image {
-                // The same steps, only in the image's mesh: opaque at the bottom and thus exactly
-                // the background below.
-                MoodLoader(url: image) { tones in
-                    MoodReason.network(tones, since: since)
-                        .offset(y: -(since - Self.height))
-                        .frame(height: Self.height, alignment: .top)
-                        .clipped()
-                        .mask {
-                            LinearGradient(stops: Self.coverage.map {
-                                .init(color: .black.opacity($0.0), location: $0.1)
-                            }, startPoint: .top, endPoint: .bottom)
-                        }
-                }
-            }
-        }
-        .frame(height: Self.height)
-        .allowsHitTesting(false)
-    }
-}
-
-/// The line under the play button: rating, age rating, and last the playback mark (Direct Play).
-///
-/// It used to sit above the button, together with year, runtime and genres in two
-/// lines, which was overloaded. Year and runtime now sit in the hero image; only
-/// what concerns playback stays here.
-///
-/// **The playback mark stands last, because its width is the only one that is not known while the row waits.** It
-/// settles as "Direct Play" or as a hint ("Transcode", ...), words of different widths, and a chip with chips to its
-/// right moved them when it settled. Stars and age rating are known from the title in hand (`expectedRating`,
-/// `expectedAge`), so they keep their place and width; nothing stands to the right of the mark that could move.
-struct ProofRow: View {
-    /// **The chips are not known yet.** The row then stands as skeleton chips with the size of the real ones, and
-    /// turns into the real chips in the same frame, in place: no fade, no slide, no shift of what is next to them.
-    var waiting = false
-    var directPlayFlag: Bool = false
-    var hint: String?
-    var rating: Double?
-    /// The stars as the core words them ("8,1"); wins over `rating`.
-    var ratingText: String? = nil
-    var sharing: String?
-    /// **A free proof instead of the playback plan.**
-    ///
-    /// Nobody knows how a title will play that the own server doesn't have at all; on
-    /// the Seerr page the status stands at this spot instead. Before, the same line
-    /// stood there a second time, with the same numbers: icon 11 semibold, word 13
-    /// medium, spacing 6 and 8. If someone changes a size, two lines drift apart that
-    /// should look the same side by side.
-    var own: (symbol: String, word: String, color: Color)?
-    var body: some View {
-        if waiting { waitingRow } else { chips }
-    }
-
-    /// **What the title in hand says stands as real chips at once; only the playback mark waits.** Stars and age rating
-    /// come with the tile and the stored copy (`ratingText`, `sharing`), so they are drawn in frame 1 in their final
-    /// place. The mark comes with the plan, stands last, and is kept as a skeleton of its final size (invisible real
-    /// words on a quiet fill); when it settles it replaces the skeleton in place and nothing next to it moves.
-    private var waitingRow: some View {
-        HStack(spacing: 8) {
-            if let ratingText {
-                mark("star.fill", Text(verbatim: ratingText), color: Theme.fontQuiet, weight: .semibold)
-            }
-            if let sharing { Badge(text: Self.ageWords(sharing), rounding: 8) }
-            mark("checkmark", Text("Direct Play"), color: Theme.fontVeryQuiet, weight: .semibold).hidden()
-                .background(skeletonFill)
-            Spacer(minLength: 0)
-        }
-    }
-
-    /// The age rating as the badge words it: a plain number reads "ab 12".
-    private static func ageWords(_ rating: String) -> String {
-        rating.allSatisfy(\.isNumber) ? String(localized: "ab \(rating)") : rating
-    }
-
-    private var skeletonFill: some View {
-        RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous)
-            .fill(Theme.fontVeryQuiet.opacity(0.15))
-    }
-
-    @ViewBuilder
-    private var chips: some View {
-        // **8 between shells, not 14.** 14 dates from when only Direct Play carried a
-        // shell and the rating stood bare next to it. Since all three marks have
-        // surfaces, they stand like value pills and the fields of the action row: 8
-        // apart.
-        HStack(spacing: 8) {
-            // In the same shell as Direct Play: before, the rating was the only item in the
-            // row standing bare.
-            if let ratingText {
-                mark("star.fill", Text(verbatim: ratingText), color: Theme.fontQuiet, weight: .semibold)
-            } else if let rating {
-                mark("star.fill",
-                      Text(verbatim: SwiftlyCore.ratingText(value: rating, language: AppCore.language)),
-                      color: Theme.fontQuiet, weight: .semibold)
-            }
-
-            // **Corner 8, not the default of 3.** The scale is 10/10/12/16 as of today, and a
-            // mark with 3 sits right next to things with 10; it was the most angular element
-            // on the page. Here and not at the building block: `Badge` is also used in the
-            // Mac and TV targets, and those have their own scale.
-            if let sharing { Badge(text: Self.ageWords(sharing), rounding: 8) }
-
-            // **Last, so that its width moves nothing** (see the type's comment): "Direct Play", a hint, or on the Seerr page
-            // the status.
-            if let own {
-                mark(own.symbol, Text(verbatim: own.word),
-                      color: own.color, weight: .semibold)
-            } else if directPlayFlag {
-                // **Semibold, not `.heavy`.** Extra bold was a fourth weight besides Regular,
-                // Medium and Semibold, and thus the only violation of "at most three weights"
-                //. The icon is a checkmark at 11 pt; what makes it louder is the
-                // accent color, not the weight.
-                mark("checkmark", Text("Direct Play"),
-                      color: Theme.accent, weight: .semibold)
-            } else if let hint {
-                mark("exclamationmark.triangle.fill", Text(hint),
-                      color: Theme.warning, weight: .regular)
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-
-    /// The shell in which all three proofs sit.
-    ///
-    /// **Why a mark and not loose text.** Before, icon and word stood bare on the
-    /// background, and right next to them the age rating lay as an outlined badge: two
-    /// different forms for two statements of equal weight. Now both carry the same
-    /// corner and read as a pair; which kind of statement it is, the color says.
-    ///
-    /// **Fifteen percent, no fill.** The white play button stays the only filled
-    /// object on the page. At this opacity the mark reads as a statement; from about a
-    /// third it becomes a second button, which takes away the first one's message.
-    ///
-    /// **One shell, not three.** This is exactly how this row has drifted apart once
-    /// before: the same numbers typed twice, and on the next touch only one half was
-    /// right.
-    private func mark(_ symbol: String, _ word: Text,
-                       color: Color, weight: Font.Weight) -> some View {
-        HStack(spacing: 6) {
-            Image(icon: symbol, size: 11).font(.app(size: 11, weight: weight))
-            word.font(.app(size: 13, weight: .medium))
-        }
-        .foregroundStyle(color)
-        // Narrower on the left than on the right: the icon is narrower than its glyph
-        // cell, otherwise the word sits visibly off-center.
-        .padding(.leading, 8)
-        .padding(.trailing, 10)
-        .padding(.vertical, 4)
-        .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-    }
-}
-
-/// Header of a detail page: back arrow that becomes a blurred bar with title when
-/// scrolling.
-///
-/// Before, content ran unchecked under time and battery while scrolling, and the
-/// arrow floated over the text for no reason.
-struct DetailHeader: View {
-    @Environment(\.windowButtons) private var windowButtons
-    @Environment(\.duoColumn) private var duoColumn
-    let title: String
-    /// How far it has scrolled. From `since` the bar is at full strength.
-    let offset: CGFloat
-    var since: CGFloat = Theme.heroHeightValue - 150
-    let back: () -> Void
-    /// A button on the right, such as Edit. Without it, an empty field of 44 keeps the
-    /// title centered between the edges.
-    var right: AnyView? = nil
-    /// The header image whose colour lies behind the page (movie/series pages). With it the
-    /// top edge takes the page's background colour instead of grey/black.
-    var mood: URL? = nil
-    private var strength: Double {
-        guard since > 0 else { return 1 }
-        // **Ramp of 40, not 70.** `ScrollDistance` stops at 240 and `since` is 200: over 70 the
-        // strength topped out at 0.57, so the title stayed half transparent and read grey.
-        return Double(min(max((offset - since) / 40, 0), 1))
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            // **44, not 40.** The same arrow existed with two hit areas: `SubpageHeader`
-            // with 44, here and in `PagesArrow` with 40. You don't see the difference, you
-            // hit it: 40 is below Apple's minimum. The icon stays at 20; nothing changes
-            // visibly.
-            BackButton(perform: back)
-
-            // **The title comes when the hero image goes.**
-            //
-            // It was gone altogether for a while, with the reasoning "the same statement
-            // twice, and one of them in motion". That holds for the page header, where the
-            // large title **stays**; on a detail page it scrolls away, though, and then you
-            // are in an episode list without knowing which series it belongs to. Feedback:
-            // "the name of the series should be at the top, it's gone now, that's a
-            // regression."
-            //
-            // Nor is it a double statement: it fades in only once the large title has left
-            // the top of the screen, so the two are never visible together. The same strength
-            // as the bar behind it, so carrier and content arrive together.
-            Text(verbatim: title)
-                .font(Theme.categoryLarge)
-                .tracking(Theme.lockCategory)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .opacity(strength)
-                .padding(.horizontal, 4)
-                .accessibilityHidden(true)
-
-            Spacer(minLength: 0)
-
-            // So the title is centered to the arrow and doesn't stick to its left: the same
-            // space on the right that the arrow takes on the left.
-            if let right { right } else { Color.clear.frame(width: 44, height: 1) }
-        }
-        // 8 as in the subpage header: with 6 the arrow sat 28 from the edge on detail
-        // pages and 30 on subpages, a jump of two points when navigating.
-        .padding(.leading, Theme.backInset)
-        .padding(.trailing, Theme.edgeSpacing)
-        .padding(.top, (windowButtons ? WindowButtons.height : 0) + (duoColumn ? Theme.duoTop : 0))
-        .padding(.bottom, 6)
-        .background {
-            // **Mood pages: the edge is the page's own background colour**, sampled from the
-            // same mesh at the scroll position, darker toward the top (grey
-            // clashed with the colour). No blur: a blur over a coloured page reads grey.
-            // Other pages keep the dark fade with the soft blur.
-            if let mood {
-                MoodEdge(url: mood, offset: offset, fade: 0.7 + 0.3 * strength)
-            } else {
-                ZStack {
-                    HeaderBlur(strength: strength)
-                    HeaderHistory()
-                        .opacity(0.7 + 0.3 * strength)
-                }
-                .ignoresSafeArea(edges: .top)
-            }
-        }
-    }
-}
-
-/// The top edge of a detail page in the page's background colour.
-///
-/// Samples `ImageTone` at the content position that currently sits at the top of the
-/// screen (the page's mesh scrolls with the content), at three x positions, and
-/// fades them out downward with the `HeaderHistory` curve. Continuous in `offset`;
-/// nothing is inserted or removed while scrolling (only once when the tones arrive).
-private struct MoodEdge: View {
-    @Environment(\.wide) private var wide
-    let url: URL
-    let offset: CGFloat
-    /// Overall opacity (0...1), continuous.
-    let fade: Double
-    @State private var tones: [Double]
-
-    init(url: URL, offset: CGFloat, fade: Double) {
-        self.url = url
-        self.offset = offset
-        self.fade = fade
-        _tones = State(initialValue: ImageTone.shared.remembered(for: url) ?? [])
-    }
-
-    var body: some View {
-        ZStack {
-            if tones.isEmpty {
-                HeaderHistory().opacity(fade)
-            } else {
-                edge.transition(.opacity)
-            }
-        }
-        .task(id: url) {
-            if let known = ImageTone.shared.remembered(for: url) { tones = known; return }
-            let new = await ImageTone.shared.tones(for: url)
-            guard !Task.isCancelled else { return }
-            withAnimation(Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.55)) { tones = new }
-        }
-    }
-
-    private var edge: some View {
-        let since = Theme.heroHeightValue
-        let y = Double(offset)
-        let f = moodDecay(y: y, since: Double(since), runOut: Double(MoodReason.runOut))
-        let row = min(1, y / Double(since + MoodReason.colorHeight))
-        let colors = [0.0, 0.5, 1.0].map { ImageTone.color(tones, x: $0, y: row, decay: f) }
-        // The same fall-off as `HeaderHistory`.
-        let curve = Gradient(stops: [
-            .init(color: .black.opacity(1.0), location: 0),
-            .init(color: .black.opacity(0.96), location: 0.30),
-            .init(color: .black.opacity(0.86), location: 0.48),
-            .init(color: .black.opacity(0.70), location: 0.62),
-            .init(color: .black.opacity(0.52), location: 0.73),
-            .init(color: .black.opacity(0.34), location: 0.82),
-            .init(color: .black.opacity(0.19), location: 0.89),
-            .init(color: .black.opacity(0.09), location: 0.95),
-            .init(color: .black.opacity(0), location: 1),
-        ])
-        return ZStack {
-            LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
-            // Darker toward the top, same hue family: black over a dark tint.
-            LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0)],
-                           startPoint: .top, endPoint: .bottom)
-        }
-        .mask { LinearGradient(gradient: curve, startPoint: .top, endPoint: .bottom) }
-        .opacity(fade)
-        .padding(.bottom, -17)
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-    }
-}
-
-/// Row that can be pulled to the left, revealing an action.
-///
-/// **No drag gesture of our own.** Letting two gestures fight over the same
-/// movement doesn't end cleanly: with `.gesture` the list lost vertical
-/// scrolling, with `.simultaneousGesture` the finger stuck on the rows. UIKit has
-/// always made the decision whether a movement is meant horizontally or
-/// vertically itself; you just have to pose the question.
-///
-/// So every row is a horizontal scroll area with two fields: the content at full
-/// width and the action next to it. Vertical scrolling still belongs to the list,
-/// snapping is handled by `scrollTargetBehavior`, and the bounce comes for free.
-///
-/// `.swipeActions` would be the shorter way but exists only in `List`, and the
-/// episode list sits in the middle of a running page on the series page.
-struct SwipeRow<ContentBody: View>: View {
-    let symbol: String
-    let label: LocalizedStringKey
-    var color: Color = Theme.accent
-    let action: () -> Void
-    let onTap: () -> Void
-    @ViewBuilder var content: () -> ContentBody
-
-    private enum Field: Hashable { case content, action }
-    @State private var visible: Field? = .content
-    @State private var range: CGFloat = 0
-    @State private var triggered = false
-    /// Counts up to rebuild the scroll area.
-    @State private var run = 0
-
-    private let width: CGFloat = 96
-    /// From here the pull triggers by itself, without hitting the button.
-    private let threshold: CGFloat = 168
-
-    /// Perform the action and close the row again.
-    private func fire() {
-        triggered = true
-        // Destructive actions get the stronger tap.
-        Theme.jerk(color == Theme.error ? .medium : .lightweight)
-        action()
-        // Rebuild the scroll area instead of resetting it.
-        //
-        // Via `scrollPosition` it wouldn't close: it finishes setting its own position
-        // during release and overwrites the set value, even a beat later. A fresh area
-        // always starts at zero. The price is that it snaps shut instead of sliding; as
-        // the row switches its checkmark at the same moment, that goes unnoticed.
-        run += 1
-        visible = .content
-    }
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                // **A button, not a tap gesture.** Only so there is a pressed state; the swipe
-                // area is unaffected, because SwiftUI releases a button inside a scroll area by
-                // itself when dragging.
-                Button { onTap() } label: {
-                    content()
-                        .containerRelativeFrame(.horizontal)
-                        // Opaque only while being pulled: then the action color lies underneath and must
-                        // not show through. When closed the row is transparent; a fixed background would
-                        // otherwise draw a hard edge at the first episode over artwork color
-                        // (experiment `experiment-glas`).
-                        .background(range > 0.5 ? Theme.reason : .clear)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(Theme.PressRow())
-                // The action behind the swipe as an action of the row: with VoiceOver you swipe
-                // up or down and select it, instead of having to look for a button outside the
-                // image.
-                .accessibilityAction(named: Text(label)) { action() }
-                    #if os(iOS)
-                    // Must sit **in** the content, not as the background of the scroll area: from
-                    // there the helper view doesn't find it at all when walking up the hierarchy.
-                    .overlay(alignment: .topLeading) {
-                        EdgeGesturePreRank().frame(width: 0, height: 0)
-                    }
-                    #endif
-                    .id(Field.content)
-
-                Button { fire() } label: {
-                    VStack(spacing: 4) {
-                        // Icon of a page arrow: 17, the next step on the ladder. Before 18.
-                        Image(icon: symbol, size: 17).font(.app(size: 17, weight: .semibold))
-                        Text(label).font(.app(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(Theme.reason)
-                    .frame(width: width)
-                    .frame(maxHeight: .infinity)
-                }
-                .buttonStyle(Theme.PressButton())
-                .accessibilityHidden(true)
-                .id(Field.action)
-            }
-            .scrollTargetLayout()
-        }
-        .scrollIndicators(.hidden)
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, new in
-            range = new
-            // Pulled far enough: trigger without hitting the button.
-            if new > threshold, !triggered { fire() }
-            if new <= 1 { triggered = false }
-        }
-        // The action color lies under the whole row, not only under the button. Pulling
-        // beyond the stop, it fills along instead of exposing an edge; iOS does it the
-        // same way.
-        //
-        // Only when actually pulling: otherwise it flashes briefly while the list is
-        // built, for instance when switching between tabs.
-        .background(range > 0.5 ? color : .clear)
-        // Snaps either fully shut or fully open; nothing stays half open.
-        .scrollTargetBehavior(.viewAligned)
-        .scrollPosition(id: $visible, anchor: .leading)
-        .id(run)
-    }
-}
-
-/// Back arrow at the top left on subpages without their own header.
-///
-/// Own building block because otherwise it gets a different height on every page;
-/// exactly that was visible between profile and Quick Connect.
-struct PagesArrow: View {
-    @Environment(\.windowButtons) private var windowButtons
-    let back: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                BackButton(perform: back)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, Theme.backInset)
-            .padding(.top, 6 + (windowButtons ? WindowButtons.height : 0))
-            // The gradient hangs here because all subpages get it through the arrow;
-            // otherwise content there would scroll hard under the status bar while fading
-            // out softly on the other pages.
-            .background { HeaderHistory() }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-/// A row on the profile page: icon, text, arrow, hairline below.
-///
-/// The line starts only after the icon, so the group reads as belonging together
-/// instead of falling apart into equally wide strips.
-/// What a profile row shows at its right end: a chevron leads on, an arrow leaves the app,
-/// nothing runs in place.
-enum ProfileTrailing { case chevron, none, external }
-
-struct ProfileRow<Destination: Hashable>: View {
-    @Environment(\.wide) private var wide
-    let symbol: String
-    let title: LocalizedStringKey
-    var under: LocalizedStringKey?
-    /// The whole row in accent, for a warning action.
-    var accent = false
-    /// **Only the icon in accent.**
-    ///
-    /// For the one row on a page that *does* something while all others lead on or
-    /// display. The icon carries the color, the title stays white: the row stands out
-    /// without claiming a ranking among siblings.
-    var characterAccent = false
-    var last = false
-    var trailing: ProfileTrailing = .chevron
-    /// If the row leads on, it carries a destination; otherwise an action on the spot.
-    var target: Destination?
-    var action: () -> Void = {}
-
-    var body: some View {
-        Group {
-            if let target {
-                NavigationLink(value: target) { shell }
-            } else {
-                Button(action: action) { shell }
-            }
-        }
-        .buttonStyle(Theme.PressRow())
-    }
-
-    private var shell: some View {
-        VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    Image(icon: symbol, size: Theme.rowSymbolSize)
-                        .font(.app(size: Theme.rowSymbolSize))
-                        .foregroundStyle(characterAccent || accent ? Theme.accent
-                                                       : Theme.font)
-                        .frame(width: Theme.rowIconWidth)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.app(size: Theme.rowTitleSize, weight: .medium))
-                        if let under {
-                            Text(under)
-                                .font(Theme.small)
-                                .foregroundStyle(Theme.fontVeryQuiet)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if trailing != .none {
-                        Image(icon: trailing == .external ? "arrow.up.right" : "chevron.right", size: 13)
-                            .font(.app(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.font)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .foregroundStyle(accent ? Theme.accent : Theme.font)
-                .padding(.horizontal, Theme.margin(wide: wide))
-                // 14, not 15: the same number as in every other list row, and 15 sits next to the
-                // grid.
-                .padding(.vertical, Theme.rowPadV)
-                .frame(minHeight: Theme.rowHeight)
-
-            if !last {
-                SheetLine()
-            }
-        }
-        .contentShape(Rectangle())
-    }
-}
-
-extension ProfileRow where Destination == Never {
-    init(symbol: String, title: LocalizedStringKey, under: LocalizedStringKey? = nil,
-         accent: Bool = false, last: Bool = false, trailing: ProfileTrailing = .chevron,
-         action: @escaping () -> Void) {
-        self.init(symbol: symbol, title: title, under: under, accent: accent,
-                  last: last, trailing: trailing, target: nil, action: action)
-    }
-}
-
 /// Hero image that grows on overscroll instead of slipping away.
 ///
 /// The top edge stays attached to the top of the screen; only the bottom edge is
@@ -3993,66 +2102,56 @@ extension ProfileRow where Destination == Never {
 /// exactly what the taller frame height showed before.
 struct HeroImage: View {
     let url: URL?
+    /// `nil`: the full width (phone). The iPad title page's picture is narrower.
+    var width: CGFloat? = nil
     var height: CGFloat = Theme.heroHeightValue
     var space: String = "blatt"
     /// The BlurHash of the head picture, painted until it is there.
     var blur: String? = nil
     /// The pictures the title's tiles showed (landscape first): frame 1 shows the first one the picture memory holds.
     var stand: [URL] = []
+    /// The iPad title page: the picture runs out to the left and downward (inside the scaling, so it stretches with it).
+    var soft = false
 
     var body: some View {
-        Picture(url: url, height: height, corner: 0, blur: blur, stand: stand)
+        Picture(url: url, width: width, height: height, corner: 0, blur: blur, stand: stand)
             .anchored(.top)
             .urgent()
-            .visualEffect { [height, space] content, status in
-                let stretch = max(0, status.frame(in: .named(space)).minY)
-                let mass = (height + stretch) / max(height, 1)
-                return content.scaleEffect(mass, anchor: .bottom)
-            }
+            .modifier(SoftEdge(on: soft))
+            // Stretch on overscroll and half-speed parallax: the design package's one part (the iPad's soft picture keeps only the stretch).
+            .swiftlyHeroParallax(height: height, in: space, parallax: !soft)
     }
 }
 
-/// **A pill that shows its value and opens a sheet.**
-///
-/// The difference to `SelectionChip` is the question it answers: the chip is *one
-/// possibility among several open ones* and lights up when it applies; the pill is
-/// *the applicable value itself*. A row of chips reads as an expanded menu someone
-/// left open; a row of pills as a toolbar. That is what caused the unfinished
-/// impression.
-///
-/// It had existed once before as a build, in the middle of the library page, only
-/// for sorting. With the second need it would have stood there twice.
-struct ValuePill: View {
-    let symbol: String
-    let text: String
-    let perform: () -> Void
+private struct SoftEdge: ViewModifier {
+    let on: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if on { content.modifier(HeroSoftEdge()) } else { content }
+    }
+}
 
-    var body: some View {
-        Button(action: perform) {
-            HStack(spacing: 6) {
-                Image(icon: symbol, size: 11)
-                    .font(.app(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.font)
-                    .accessibilityHidden(true)
-                Text(verbatim: text)
-                    .font(.app(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.font)
-            }
-            .padding(.horizontal, 12)
-            // `minHeight`: the pill carries text, and a fixed height clips it as soon as the
-            // system font grows.
-            .frame(minHeight: Theme.pillMinHeight)
-            // **Fill without border.** They were the only buttons in the app with an outline
-            // and therefore looked like a foreign kind. Feedback on "All" and "A-Z": "they
-            // look so different, they have this outline that nothing else has." The surface
-            // alone says "you can press here"; the border says the same a second time and
-            // draws an edge no other button has.
-            .background(Theme.area, in: Capsule())
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-                .padding(.vertical, -7)
+/// The picture's soft edge on the wide title page (iPad, Mac): it runs out into the page's colour **around its top right
+/// corner**, in one elliptical fall-off instead of a ramp to the left and one downward.
+///
+/// Two straight ramps multiply to a rectangle: every line of equal opacity is an L with a vertical and a horizontal
+/// stretch, and a very bright picture on the dark page showed exactly those. Around the corner the lines of equal opacity are quarter ellipses: no stretch
+/// of the run-out is parallel to an edge of the window, and the picture's left and lower edge are fully clear.
+private struct HeroSoftEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        content.mask {
+            EllipticalGradient(stops: Self.stops, center: .topTrailing, startRadiusFraction: 0, endRadiusFraction: 1)
         }
-        .buttonStyle(Theme.PressButton())
+    }
+
+    /// Share of the way from the corner to the picture's far edges that stays fully drawn.
+    private static let core: CGFloat = 0.4
+
+    /// The fall-off on a smootherstep curve (no kink where it starts or ends) in fine steps: a straight ramp shows a line
+    /// at both ends.
+    private static let stops: [Gradient.Stop] = (0...16).map { i in
+        let t = CGFloat(i) / 16
+        let s = t * t * t * (t * (t * 6 - 15) + 10)
+        return .init(color: .black.opacity(1 - s), location: core + (1 - core) * t)
     }
 }
 
@@ -4062,913 +2161,59 @@ struct ValuePill: View {
 /// filled capsule; there it is a button. It answers "am I through here?", and
 /// without it you scroll into uncertainty.
 struct CountMark: View {
-    let count: Int
+    /// `nil` while the number is still unknown: the slot stays reserved (hidden, typical width) so the chips beside it do not move.
+    let count: Int?
+
+    init(count: Int?) { self.count = count }
 
     var body: some View {
-        Text(verbatim: count.formatted())
-            .font(.app(size: 13, weight: .medium))
-            .monospacedDigit()
-            .foregroundStyle(Theme.fontVeryQuiet)
-            .accessibilityLabel(Text("\(count) Titel"))
-    }
-}
-
-/// Selection chip: one possibility out of a few, without a list.
-///
-/// For filters and short value ranges. A list would be more effort than benefit
-/// here, since you see everything at once anyway.
-/// Chip surface. iPhone/iPad: glass (blur + 8 % white + hairline), selected = accent fill.
-/// Other platforms keep the old flat fills.
-struct ChipSurface: ViewModifier {
-    let an: Bool
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        content.background {
-            if an {
-                Capsule().fill(Theme.accent)
-            } else {
-                ZStack {
-                    Blur(style: .systemUltraThinMaterialDark)
-                    Theme.surfaceTranslucent
-                }
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(Theme.margin, lineWidth: 1))
-                .allowsHitTesting(false)
-            }
-        }
+        // Never squeezed or wrapped by the chips beside it; the larger gap keeps "100.000" from reading like a chip.
+        #if os(tvOS)
+        // On the TV the word stands with the number: "7 Titel".
+        Text("\((count ?? 0)) Titel")
+            .font(.app(size: 26, weight: .medium))
+            .foregroundStyle(Theme.fontQuiet)
+            .lineLimit(1)
+            .fixedSize()
+            .layoutPriority(1)
+            .padding(.leading, SwiftlyTokens.Spacing.xs)
+            .opacity(count == nil ? 0 : 1)
+            .accessibilityHidden(count == nil)
         #else
-        content.background(an ? Theme.raised : Theme.area, in: Capsule())
+        SwiftlyChipCount(count ?? 0, label: Text("\((count ?? 0)) Titel"))
+            .lineLimit(1)
+            .fixedSize()
+            .layoutPriority(1)
+            .padding(.leading, SwiftlyTokens.Spacing.xs)
+            .opacity(count == nil ? 0 : 1)
+            .accessibilityHidden(count == nil)
+            .swiftlyAnimation(SwiftlyMotion.quick, value: count)
         #endif
-    }
-}
-
-struct SelectionChip: View {
-    let text: String
-    /// An icon before the word: the funnel at the selected sort value, as on the Mac.
-    /// `nil` means: only the word.
-    var symbol: String?
-    let an: Bool
-    let action: () -> Void
-
-    private var chipLabel: Color {
-        #if os(iOS)
-        an ? Theme.onAccent : Theme.font
-        #else
-        an ? Theme.font : Theme.fontQuiet
-        #endif
-    }
-
-    var body: some View {
-        Button(action: action) {
-            // **Selected is white, not accent.**
-            //
-            // It used to be the accent, which made the same chip row look different on iPad
-            // than on Mac, where it is white. It also fits the rule better: the accent
-            // carries state, and "this filter currently applies" is a selection. On the TV it
-            // was changed for the same reason.
-            HStack(spacing: 6) {
-                if let symbol {
-                    Image(icon: symbol, size: 11).font(.app(size: 11, weight: .semibold))
-                        .accessibilityHidden(true)
-                }
-                Text(text)
-                    // **One weight, not two.**
-                    //
-                    // This used `an ? .semibold : .regular`. Semibold is wider than Regular, and the
-                    // chips stand **side by side horizontally**: when switching, every neighbor to
-                    // its right shifted. With the accent that didn't happen, since color changes no
-                    // width. 13 Medium is the step in between, and it applies in both states.
-                    .font(.app(size: 13, weight: .medium))
-            }
-                .foregroundStyle(chipLabel)
-                .padding(.horizontal, 12)
-                // `minHeight`: a fixed height plus text is the trap that already struck at
-                // `Schalter`.
-                .frame(minHeight: Theme.pillMinHeight)
-                // **No second primary button.**
-                //
-                // Selected used `Theme.font` as surface with `reason` as text: character for
-                // character the primary button, and on the library page several chips stand
-                // there, so several fully filled objects. Only one is allowed. When the
-                // accent was removed, the inversion was chosen instead of the rule.
-                //
-                // Now the choice carries three quiet signs at once (surface `selected`, full
-                // border, full text), and none of them changes a dimension.
-                // **Two fills instead of fill and border.**
-                //
-                // Selected used to carry a full white border, which made the chip the only button
-                // in the app with a drawn edge. `selected` (white at 8 percent) also came out
-                // **darker** than `area` on the page: the choice made the chip darker instead
-                // of lighter, exactly backwards.
-                //
-                // Now one step up the ladder and full text: two signs that both go in the right
-                // direction, and none changes a dimension.
-                .modifier(ChipSurface(an: an))
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
-                .padding(.vertical, -7)
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(text)
-        .accessibilityAddTraits(an ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-/// **A sheet from below: ours, recalculated with Apple's physics.**
-///
-/// Three attempts, and the third is the one that stays. In order, since each
-/// attempt contributed something:
-///
-/// 1. **Self-built, without sliding up.** `.transition(.move)` left the background
-/// in the safe zone on closing; a strip remained under the sheet. 2. **Self-built,
-/// with a measured card.** The strip was gone and the slide-up was there, but it
-/// rightly felt wrong: everything that makes a motion smooth was missing, rubber
-/// band, throw velocity, a spring that takes over the finger's momentum.
-/// 3. **Apple's `sheet`.** That solved it but brought **iOS 26** along: there a
-/// sheet with a partial height floats, with margin left and right and spacing at
-/// the bottom; it goes to the edge only at full height. Checked, not guessed:
-/// **there is no API against it.**
-///
-/// So ours again, but this time with what was missing in attempt 2, and that is
-/// computable and no feeling:
-///
-/// - **Rubber band upward.** Upward there is nothing to see, so it may hardly
-/// move, but it must move *something*, otherwise the finger feels like it is on
-/// concrete. The same formula as `UIScrollView`.
-/// - **The momentum goes into the spring.** `DragGesture` provides `velocity`
-/// since iOS 17; the velocity at release is converted to the remaining distance
-/// and passed as `initialVelocity`. That is the whole difference between "snaps
-/// back" and "glides back".
-/// - **A fast swipe closes, even if short.** Above 700 points per second a
-/// centimeter is enough.
-/// - **The threshold depends on the sheet height**, not on a fixed number: a sheet
-/// with three rows must not demand the same distance as one with twelve.
-struct SheetModifier<SheetContent: View>: ViewModifier {
-    @Binding var opened: Bool
-    /// `false`: no scrim and no tap-to-close, the page behind stays visible and reachable
-    /// outside the card (the looks panel, which shows the page in the look being tried).
-    var dimmed = true
-    /// A tone of light at the top of the card, drawn on the whole card (handle strip
-    /// included) and clipped to its rounded corners, so it fades out without an edge.
-    var light: Color?
-    /// A faint second tone mixed into `light` (the look's mark gradient); `nil` is one tone.
-    var lightTint: Color?
-    @ViewBuilder var sheetContent: () -> SheetContent
-
-    /// How tall the card is: determines how far it travels out, how much the rubber
-    /// band gives, and when a pull is enough to close. **Measured, not assumed.**
-    @State private var cardsHeight: CGFloat = 400
-    /// How far the finger has currently displaced it.
-    @State private var pull: CGFloat = 0
-
-    /// **Opening is one frame later than `opened`.** A step that changes the sheet's content
-    /// in the same moment (the gift sheet goes from nothing to the looks panel) inserts its
-    /// views inside the slide-up animation, and SwiftUI does not carry a freshly inserted
-    /// view along with the animated offset of its parent: the card rose, the content stood
-    /// at its end position and faded in (measured, simulator video, 19.10.2026). So the
-    /// content is inserted while the card is still below the screen, and only then does it
-    /// rise, as one view.
-    @State private var settled = false
-
-    /// On iPad (regular width) the card is a centered panel of sensible width instead of the
-    /// full screen width; on iPhone and in compact iPad windows nothing changes.
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    private var cardWidth: CGFloat { sizeClass == .regular ? 600 : .infinity }
-
-    /// Opened *and* the content has had its frame: what the card's position follows.
-    private var present: Bool { opened && settled }
-
-    func body(content: Content) -> some View {
-        content
-            .overlay { sheet }
-            .onChange(of: opened, initial: true) { _, now in
-                if now {
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(40))
-                        if opened { settled = true }
-                    }
-                } else {
-                    var plain = Transaction()
-                    plain.disablesAnimations = true
-                    withTransaction(plain) { settled = false }
-                }
-            }
-    }
-
-    private var sheet: some View {
-        ZStack(alignment: .bottom) {
-            Rectangle()
-                // The scrim opens with the pull: pulling the sheet down already brightens the
-                // page behind it.
-                .fill(.black.opacity(present && dimmed ? Theme.sheetScrimAlpha * (1 - share) : 0))
-                .ignoresSafeArea()
-                // **The same curve as the card.** It hung only on the card, not on the scrim, and
-                // the scrim was therefore set hard: on opening it was there at once while the
-                // card was still coming up. On closing it wasn't noticeable because
-                // `close(with:)` wraps the change in an animation anyway and the scrim takes
-                // it along.
-                //
-                // It does not hang on the pull: `value: opened` means only opening and closing
-                // run. While the finger pulls, the scrim follows it one to one.
-                .animation(Theme.sheetMotion, value: present)
-                .animation(Theme.sheetMotion, value: dimmed)
-                .allowsHitTesting(dimmed)
-                .onTapGesture { close(with: 0) }
-
-            VStack(spacing: 0) {
-                // **White 18 %, not dark**.
-                //
-                // The handle used `reason` at 78 %; calculated on `area` that is about #0D0D0F
-                // on #161619, so **darker than the card it lies on**. Putting something
-                // darker into a lighter card reverses the direction and reads as a hole, not as a
-                // handle. That the same value is right on the progress bar and the tile badge
-                // changes nothing: those lie over a poster, not on a surface.
-                Capsule()
-                    .fill(Color.white.opacity(0.18))
-                    .frame(width: 36, height: 5)
-                    .padding(.top, 8)
-                    // Too narrow to hit, and that doesn't matter: the whole sheet is dragged. For
-                    // VoiceOver it is nothing.
-                    .accessibilityHidden(true)
-
-                sheetContent()
-            }
-            .frame(maxWidth: cardWidth, alignment: .leading)
-            .background {
-                // **The surface extends further down than the card ever travels.** The spring
-                // overshoots on opening, so the card lifts briefly. If the surface ended at its
-                // bottom edge, the content underneath would flash through at that moment. "The
-                // bounce on opening is great."
-                UnevenRoundedRectangle(topLeadingRadius: Theme.cornerSheet,
-                                       topTrailingRadius: Theme.cornerSheet,
-                                       style: .continuous)
-                    .fill(Theme.area)
-                    .overlay(alignment: .top) {
-                        if let light {
-                            CardLight(tone: light, tint: lightTint)
-                        }
-                    }
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: Theme.cornerSheet,
-                                                      topTrailingRadius: Theme.cornerSheet,
-                                                      style: .continuous))
-                    // Hairline (UI kit 2026-11-05). **No shadow:** the card is 400 pt taller than the
-                    // screen, and a 30 pt blur on it was redrawn every frame of the slide-in (choppy).
-                    .overlay {
-                        UnevenRoundedRectangle(topLeadingRadius: Theme.cornerSheet,
-                                               topTrailingRadius: Theme.cornerSheet,
-                                               style: .continuous)
-                            .strokeBorder(Theme.margin, lineWidth: 1)
-                            // **Only the top edge and its two corners.** The card is flush with the
-                            // screen, so the side strokes ran straight down along the display's edge
-                            // and ended in the square cut of the surface beyond the screen: a faint
-                            // vertical line where the display's own bottom corners should be the
-                            // only edge.
-                            .mask(alignment: .top) {
-                                Rectangle().frame(height: Theme.cornerSheet)
-                            }
-                    }
-                    .padding(.bottom, -400)
-                    .ignoresSafeArea(edges: .bottom)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height }
-                action: { cardsHeight = $0 }
-            .offset(y: present ? pull : cardsHeight + 400)
-            // **The slide-up belongs here, not at the call sites.**
-            //
-            // It used to hang on a `withAnimation` at every opener: five places, and when
-            // switching to Apple's `sheet` all five were dropped, because a system sheet
-            // animates itself. After that the sheet was "just there, bang" on opening and
-            // only slid out.
-            //
-            // **In both directions.** On closing, this used `nil` so the spring from
-            // `close(with:)` with the finger's momentum applies. That worked only when
-            // pulling shut: whoever presses "Cancel", taps next to it or selects something
-            // sets `opened` without any animation, and then the sheet was gone abruptly.
-            //
-            // The price is small and the safety great: the finger's momentum keeps working
-            // where you feel it, in the spring-back, which runs via `pull` and doesn't touch
-            // this animation at all.
-            .animation(Theme.sheetMotion, value: present)
-            .gesture(drag)
-            // **Closed means gone, for VoiceOver too.** The closed sheet lay only below the
-            // screen edge; VoiceOver found its buttons anyway and read "Remove all" in the
-            // settings (checked with a font sample). When open, `isModal` keeps the focus in
-            // the sheet.
-            .accessibilityElement(children: .contain)
-            .accessibilityHidden(!opened)
-            .accessibilityAddTraits(opened ? .isModal : [])
-        }
-        // The stack must fill the screen; otherwise the overlay is sized to its content
-        // and the card sits at the top.
-        //
-        // **Without `ignoresSafeArea` on the stack**, and that is the difference between
-        // a button above the home indicator and one below it: the content ends at the
-        // safe area, only the surface runs beyond.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(opened)
-        // **Otherwise VoiceOver users can't get out.** Closing happens by dragging or by
-        // a tap on the scrim, and neither exists with VoiceOver, and not every sheet
-        // carries a Cancel row. `.escape` is the gesture the system knows for this; the
-        // player already does it at its three levels.
-        .accessibilityAction(.escape) { if opened { close(with: 0) } }
-    }
-
-    /// How far the sheet is on its way out, 0 to 1; the scrim hangs on it.
-    private var share: Double {
-        Double(min(max(pull, 0) / max(cardsHeight, 1), 1))
-    }
-
-    private var drag: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                let distance = value.translation.height
-                // Downward one to one, upward with resistance.
-                pull = distance >= 0 ? distance : -rubber(-distance)
-            }
-            .onEnded { value in
-                let fast = value.velocity.height
-                // A quarter of the sheet height, or a fast swipe.
-                if value.translation.height > cardsHeight * 0.25 || fast > 700 {
-                    close(with: fast)
-                } else {
-                    withAnimation(spring(to: 0, with: fast)) { pull = 0 }
-                }
-            }
-    }
-
-    /// `UIScrollView`'s rubber band: the further you pull, the less it gives. `c =
-    /// 0.55` is Apple's coefficient.
-    private func rubber(_ distance: CGFloat) -> CGFloat {
-        let d = max(cardsHeight, 1)
-        return (1 - (1 / (distance * 0.55 / d + 1))) * d
-    }
-
-    /// A spring that takes over the finger's momentum.
-    ///
-    /// `initialVelocity` counts in **units of value change per second**, not in
-    /// points; hence divide by the remaining distance. Without this conversion the
-    /// number is either ineffective or flings.
-    private func spring(to target: CGFloat, with momentum: CGFloat) -> Animation {
-        let leg = max(abs(target - pull), 1)
-        let beginning = min(max(Double(momentum / leg), -25), 25)
-        return .interpolatingSpring(mass: 1, stiffness: 280, damping: 32,
-                                    initialVelocity: beginning)
-    }
-
-    private func close(with momentum: CGFloat) {
-        withAnimation(spring(to: cardsHeight + 400, with: momentum)) {
-            opened = false
-            pull = 0
-        }
-    }
-}
-
-extension View {
-    /// A sheet from below. See ``Blattmodifikator``.
-    ///
-    /// **Always attach, never inside an `if opened`.** In an `if`, `opened` is already
-    /// true when it is attached, the card sits at its place at once, and the slide-up
-    /// doesn't happen.
-    ///
-    /// **This is the only bottom sheet of the app that sits flush with the screen's
-    /// edge.** Apple's `.sheet` with a partial height floats on iOS 26 (margin all around,
-    /// the page showing under it); see `Fallen/swiftui.md`. Every sheet that is not full
-    /// height comes through here, and `Werkzeuge/check.sh` fails on one that does not.
-    func sheet<ContentBody: View>(opened: Binding<Bool>, dimmed: Bool = true, light: Color? = nil, lightTint: Color? = nil,
-                             @ViewBuilder content: @escaping () -> ContentBody) -> some View {
-        modifier(SheetModifier(opened: opened, dimmed: dimmed, light: light, lightTint: lightTint, sheetContent: content))
-    }
-}
-
-/// The heading above a sheet's content.
-///
-/// Takes `Text` and no key: sometimes a fixed title ("Sort") stands there,
-/// sometimes a movie title from the server, which must not be translated.
-///
-/// **13 pt gray was too quiet.** The size was built for a sheet with four rows; a
-/// filter sheet takes half the screen, and there the same title read like a
-/// footnote above the main thing. Now 17 semibold in white, with an edge below;
-/// Plex's sheets do the same, only centered. **We don't adopt the centering:** our
-/// headers are left-aligned everywhere, and the left-alignment rule says so for headers too.
-struct SheetCategory: View {
-    let text: Text
-
-    var body: some View {
-        VStack(spacing: 0) {
-            text
-                .font(Theme.section)
-                .tracking(Theme.lockSection)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Theme.edgeSpacing)
-                // 8 for the handle, 5 for its height, 5 here: together the same 18 as before,
-                // when nothing stood above the title.
-                .padding(.top, 4)
-                .padding(.bottom, 14)
-            // **No line below the heading.** It used to be here and separated the title from
-            // what it announces: two means for the same statement, and the spacing already
-            // does it. The spec says so explicitly: "Heading 17 Semibold without a line
-            // below."
-        }
-    }
-}
-
-/// The badge at the top right of a tile.
-///
-/// **White on dark, not accent.** The accent carries progress and selection; a
-/// badge is a statement.
-///
-/// Which statement is on it is decided by `DisplayRules.tileMark` in the
-/// package; here only the wording and the look live.
-struct TileBadge: View {
-    let mark: TileMark
-
-    var body: some View {
-        HStack(spacing: 3) {
-            if mark == .watched {
-                // Checkmark of the tile badge: 10, like its text. Before 9.
-                Image(icon: "checkmark", size: 10).font(.app(size: 10, weight: .semibold))
-            }
-            if let text = wording {
-                // **Without tracking.**
-                //
-                // The ladder gives the badge step +0.10 em, and that is right for **uppercase**.
-                // What otherwise clumps together as a block is tracked; capitals do that,
-                // lowercase doesn't. This mark carries "3 open" and "2 seasons", ordinary words,
-                // and 1.0 pt on a size of 10 visibly pulls them apart. Feedback: "remove the gaps
-                // in O P E N."
-                //
-                // The token stays: it still applies to the step, this mark just has no
-                // uppercase.
-                Text(verbatim: text)
-                    .font(Theme.badge)
-            }
-        }
-        .foregroundStyle(Theme.font)
-        .padding(.horizontal, wording == nil ? 5 : 6)
-        .padding(.vertical, 3)
-        .background {
-            // 9, not 6: the tile beneath has 10, and a mark more angular than its ground
-            // stands out.
-            RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous)
-                .fill(Theme.reason.opacity(0.78))
-
-        }
-        .padding(6)
-    }
-
-    private var wording: String? {
-        switch mark {
-        case .watched: nil
-        case .opened(let n): String(localized: "\(n) offen")
-        case .seasons(let n): n == 1 ? String(localized: "1 Staffel")
-                                      : String(localized: "\(n) Staffeln")
-        }
-    }
-}
-
-/// The line above a sheet's footer, **across the full width.**
-///
-/// `SeparatorLine` indents 18 points because it sits between rows with icons. Above a
-/// button that takes the full width, the same line looks like a mistake;
-/// **The divider in a sheet, and continuous.**
-///
-/// Three builds ran side by side in the sheets: `SeparatorLine` with its side inset
-/// of 18, the same with an additional 38 for indented episodes, and a calculated
-/// one that started after the icon (`separatorInset - edgeSpacing`). Three starts in
-/// one sheet, and none coincided with an edge. Feedback: "the lines don't go all
-/// the way through, they stop at the icon, that looks very messy."
-///
-/// An inset is right in a **list** that stands at the screen edge: it says the
-/// rows belong together and the icon in front leads the group. In a sheet the card
-/// itself is already the group; its rounded edge says it louder than an inset
-/// could. Then the inset is only a second edge that aligns with no other.
-///
-/// Continuous means: from card edge to card edge, without exception.
-struct SheetLine: View {
-    var body: some View {
-        Rectangle().fill(Theme.line).frame(height: 1)
-    }
-}
-
-/// The Cancel row at the foot of a sheet.
-struct SheetCancel: View {
-    /// The word, when the core gives it (the report sheet); `nil` keeps the app's own "Abbrechen".
-    var text: String?
-    let perform: () -> Void
-
-    private var cancelWord: Text {
-        text.map { Text(verbatim: $0) } ?? Text("Abbrechen")
-    }
-
-    var body: some View {
-        Button(action: perform) {
-            cancelWord
-                // Cancel is a secondary button: 15 semibold. Before 16.
-                .font(.app(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.fontQuiet)
-                .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)
-        }
-        .buttonStyle(Theme.PressRow())
-    }
-}
-
-/// List of actions that opens from below.
-///
-/// Unlike `SelectionSheet`: there you choose a value and see which one applies. Here
-/// each row triggers something and the sheet closes.
-///
-/// It hangs on an empty surface because a sheet is a modifier and not a view in
-/// the stack, so the call sites stay as they were.
-struct ActionSheet: View {
-    @Binding var opened: Bool
-    /// What the sheet works on, not the word "More". That was already on the button,
-    /// and the spot is too valuable to repeat it.
-    let title: String
-    /// The type lives in `TitleAction` and not here: bound to this building block,
-    /// the other platforms couldn't build the same lists although the actions are the
-    /// same everywhere.
-    let actions: [TitleAction]
-    /// One quiet line under the title, for a question that needs a word of reassurance.
-    var note: LocalizedStringKey? = nil
-
-    var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .sheet(opened: $opened) {
-                SheetCategory(text: Text(verbatim: title))
-                if let note {
-                    Text(note)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Theme.edgeSpacing)
-                        .padding(.bottom, 14)
-                }
-
-                // **By position, not by `TitleAction.id`.** That id is a fresh UUID every time the
-                // list is built, and the page builds it on every redraw (the play-on poll redraws it
-                // every few seconds). New ids mean new rows, inserted mid slide-up, and an inserted
-                // row does not ride along with the card: it stands at its end place and fades in.
-                ForEach(Array(actions.enumerated()), id: \.offset) { pair in
-                    // Continuous; the reasoning is at `SheetLine`.
-                    if pair.offset > 0 { SheetLine() }
-                    Button {
-                        opened = false
-                        pair.element.perform()
-                    } label: {
-                        HStack(spacing: 14) {
-                            Image(icon: pair.element.symbol, size: 17)
-                                .font(.app(size: 17))
-                                .frame(width: 20)
-                                .accessibilityHidden(true)
-                            Text(pair.element.text)
-                                // 17 like the selection row next to it; the reasoning is there.
-                                .font(.app(size: 17))
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(pair.element.cautionary ? Theme.warning : Theme.font)
-                        .padding(.horizontal, Theme.edgeSpacing)
-                        // `minHeight`, not `height`: with a larger font a fixed height would clip the
-                        // text. 52 like every other row in a sheet.
-                        .frame(minHeight: Theme.rowHeight)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(Theme.PressRow())
-                }
-
-                SheetLine()
-                SheetCancel { opened = false }
-            }
-    }
-}
-
-/// Short feedback at the bottom edge.
-///
-/// For things the server does in the background: there is nothing to confirm, only
-/// to say that it arrived.
-struct HintStrip: View {
-    let text: String
-    let close: () -> Void
-
-    var body: some View {
-        VStack {
-            Spacer(minLength: 0)
-            Text(text)
-                // Empty-state text in a panel: 13, not 14; 14 is on
-                                // no ladder. It used to be 14.
-                .font(.app(size: 13, weight: .medium))
-                .foregroundStyle(Theme.font)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-                // Fill without border, like every other button; see `ValuePill`.
-                .background(Theme.area, in: Capsule())
-                .padding(.bottom, 34)
-                .padding(.horizontal, 24)
-        }
-        .allowsHitTesting(false)
-        .transition(.opacity)
-        .id(text)
-        .task(id: text) {
-            // For VoiceOver: the strip appears without focus, so announce it.
-            #if os(iOS)
-            AccessibilityNotification.Announcement(text).post()
-            #endif
-            // Longer texts take longer to read: 3 s, at most 6.
-            try? await Task.sleep(for: .seconds(min(6, max(3, Double(text.count) / 18))))
-            guard !Task.isCancelled else { return }
-            close()
-        }
-    }
-}
-
-// MARK: - Empty and disturbed views
-
-/// What to see when there is nothing to see.
-///
-/// Before, something like this hung directly below the header: a small system
-/// icon, gray text, a gray pill, and below it two thirds black. That reads as a
-/// crash, not as a hint. Here the block sits centered in the available space, the
-/// icon stands in the same circular surface that otherwise carries surfaces, and
-/// the text names names.
-struct EmptyState: View {
-    let symbol: String
-    let headerLine: LocalizedStringKey
-    let text: LocalizedStringKey
-    /// `loads` lets the icon breathe, for "being tried right now".
-    ///
-    /// Here it said "instead of the icon a ring spins", while the implementation forty
-    /// lines further down says: "No ring, not here either: the icon itself breathes."
-    /// Two notes in the same type that contradict each other; the code breathes, so
-    /// the second is right.
-    var loads = false
-    var primaryButton: (title: LocalizedStringKey, perform: () -> Void)?
-    var quietButton: (title: LocalizedStringKey, perform: () -> Void)?
-
-    var body: some View {
-        // **The spacings are in the spec, not in feeling:** icon, 22, heading, 7, text,
-        // 24, primary button, 16, quiet button. Before, everything went through a
-        // `spacing: 16` plus two manual additions, and heading and text stood as far
-        // apart as text and button, although the two above belong together.
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-
-            ZStack {
-                Circle()
-                    .fill(Theme.area)
-                    .frame(width: Theme.emptyDisc, height: Theme.emptyDisc)
-                // No ring, not here either: the icon itself breathes while it runs. A ring would
-                // have said "wait"; the icon keeps saying what it is about.
-                // `.light` no longer exists: three weights, and Regular is the lightest.
-                // 44, not 30: "icon **or** emoji (44)", one size for both, otherwise they are two
-                // empty states.
-                Image(icon: symbol, size: Theme.emptySymbol)
-                    .font(.app(size: Theme.emptySymbol))
-                    .foregroundStyle(Theme.font)
-                    // Limited to the opacity, the same trap as in `Ladefeld`: an endless loop via
-                    // `value:` captures everything that changes on the view in the same pass.
-                    // The breathing is dropped under Reduce Motion.
-                    .animation(loads && !Theme.motionReduced
-                               ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                               : Theme.reveal) {
-                        $0.opacity(loads ? 0.45 : 1)
-                    }
-            }
-            .padding(.bottom, 24)
-
-            Text(headerLine)
-                .padding(.bottom, 8)
-                .growing(28, .bold)
-                .tracking(Theme.lockSubpage)
-                .foregroundStyle(Theme.font)
-                .multilineTextAlignment(.center)
-
-            Text(text)
-                .growing(15)
-                .foregroundStyle(Theme.fontQuiet)
-                .lineSpacing(3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: Theme.emptyTextWidth)
-                .padding(.bottom, 24)
-
-            // The primary button is otherwise as wide as the page. Here it stands centered
-            // and only as wide as its text; a disturbance is not a form to fill out.
-            //
-            // **`stretches: false`, not `fixedSize` alone.** The stretching style has no inner
-            // padding; squeezed, the white surface lay flush against the text, without margin
-            // left and right ("Try again" didn't look like a button). Narrow, it brings its
-            // 28 along, like Mac and TV.
-            if let primaryButton {
-                Button(primaryButton.title, action: primaryButton.perform)
-                    .buttonStyle(PrimaryButtonStyle(stretches: false))
-                    .fixedSize()
-                    .padding(.bottom, 16)
-            }
-            if let quietButton {
-                Button(quietButton.title, action: quietButton.perform)
-                    .buttonStyle(Theme.PressButton())
-                    .font(.app(size: 15, weight: .semibold))
-                    // The quiet button carries the accent: it is the second action, and the accent
-                    // marks it as one.
-                    .foregroundStyle(Theme.accent)
-                    // **44 tall**. It carried only 15 pt of text, so a good 20 pt of hit
-                    // area, and on the home page this is "Switch server", the way out of an error
-                    // state. The width stays at the text.
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 34)
-        // **The entry belongs in the component, not with the callers.**
-        //
-        // An empty state is rare and emotional: the server doesn't answer, or the
-        // library is empty. That is exactly where the bit of budget for motion lies, and
-        // until now it jumped hard into view. With the curve here, all call sites get it
-        // and none can invent its own.
-        //
-        // The *timing* stays with the caller: a `.transition` only works if the insertion
-        // itself is animated. That is the division SwiftUI prescribes: the how here, the
-        // when there.
-        .transition(.opacity.combined(with: .scale(scale: 0.97)))
-    }
-}
-
-extension EmptyState {
-    /// **"Server has gone missing" as a whole page: once, not six times.**
-    ///
-    /// It used to be verbatim in home, library, collection, genre, watchlist and
-    /// search. The same wording as `DisturbHint` below, only as a whole page. Without
-    /// `erneut` no primary button, without `wechseln` no quiet one; while `loads`,
-    /// neither.
-    static func serverDived(_ model: AppModel, loads: Bool = false, trouble: Trouble = .unreachable,
-                                 retry: (() -> Void)?,
-                                 switchTo: (() -> Void)? = nil) -> EmptyState {
-        let page = TroublePage(trouble, model: model, loads: loads, retry: retry, switchTo: switchTo)
-        return EmptyState(symbol: page.symbol, headerLine: page.title, text: page.text, loads: loads,
-                          primaryButton: page.primary, quietButton: page.quiet)
-    }
-}
-
-/// **A disturbed section *within* a page.**
-///
-/// The counterpart to `emptyHint`: there it says "nothing here", here it says "I
-/// don't know, the server didn't answer". Until recently this distinction existed
-/// only on whole pages: home, search, watchlist. Sections of a detail page said
-/// "Nothing similar found" on every network error or disappeared silently, and
-/// the app lied in twenty-five places.
-///
-/// **The wording is the same as in the full-page `Leerzustand`**: the same two
-/// catalog keys, only set smaller because the page header already stands here. A
-/// second wording for the same situation would be a second answer to the same
-/// question.
-struct DisturbHint: View {
-    /// `nil` on sign-in pages, where there is no server yet: then `address` says who.
-    var model: AppModel?
-    /// Where there is something to repeat, the button is there. Where the section is
-    /// reloaded with the whole page, it is missing: a button that loads the page twice
-    /// is worse than none.
-    var retry: (() -> Void)?
-    /// 40 below an empty hint, 0 below a row heading that already brings its spacing.
-    var spacingTop: CGFloat = 40
-    /// **Who didn't answer.** Without a value, the own Jellyfin server. On a Seerr
-    /// page it is Seerr: the same sentence, but the wrong address in it would mean the
-    /// wrong troubleshooting: the own Jellyfin would be checked while Jellyseerr was
-    /// down.
-    var address: String?
-    /// A retry is on its way: the button waits instead of vanishing, so the block keeps its height.
-    var loads = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Image(icon: "wifi.exclamationmark", size: Theme.emptySymbol)
-                .font(.app(size: Theme.emptySymbol))
-                .foregroundStyle(Theme.font)
-                .padding(.bottom, 14)
-
-            Text("Server ist abgetaucht")
-                .growing(28, .bold)
-                .tracking(Theme.lockSubpage)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(Theme.font)
-                .padding(.bottom, 6)
-
-            Text("\(address ?? model?.serverAddress ?? String(localized: "Der Server")) antwortet nicht. Läuft er noch, oder hängt das WLAN?")
-                .growing(15)
-                .foregroundStyle(Theme.fontQuiet)
-                .lineSpacing(3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: Theme.emptyTextWidth)
-
-            if let retry {
-                Button("Erneut versuchen", action: retry)
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(loads)
-                    .padding(.top, 22)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 34)
-        .padding(.top, spacingTop)
     }
 }
 
 // MARK: - Input field
 
-/// Our field instead of `.roundedBorder`.
-///
-/// The same values as the search field (surface, hairline, corner 10), only 48
-/// instead of 44 tall so it forms a row with the 48 primary button below.
-struct InputField: View {
-    @Binding var text: String
-    let symbol: String
-    /// As a key, not a string: otherwise the placeholder stays in the source language
-    /// while the page around it is translated. That is exactly what showed on the
-    /// sign-in page: "Benutzername" and "Passwort" in German between all-English
-    /// labels.
-    var placeholder: LocalizedStringKey = ""
-    var secret = false
-    var keyboard: Way = .normal
-    var completion: () -> Void = {}
-
-    enum Way { case normal, address }
-
-    @State private var shows = false
-    @FocusState private var atTap: Bool
-    /// Disabled means muted text, the same mapping as on the button styles, and it
-    /// was missing here entirely.
-    @Environment(\.isEnabled) private var operable
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(icon: symbol, size: 17)
-                .font(.app(size: 17))
-                .foregroundStyle(Theme.font)
-                .frame(width: 20)
-                .accessibilityHidden(true)
-
-            Group {
-                if secret, !shows {
-                    SecureField("", text: $text, prompt: slot)
-                } else {
-                    TextField("", text: $text, prompt: slot)
-                }
-            }
-            // Input field: body text, so 15.
-            .font(.app(size: 15))
-            .foregroundStyle(operable ? Theme.font : Theme.fontVeryQuiet)
-            .focused($atTap)
-            .onSubmit(completion)
+extension SwiftlyField {
+    /// The app's field: the app's icon set and wording, its typeface, and (for a secret field) the privacy cover that keeps
+    /// the app switcher's image free of the sign-in form.
+    ///
+    /// `symbol` empty means a field without a leading icon (the header rows). `placeholder` is a key, not a string:
+    /// otherwise it stays in the source language while the page around it is translated.
+    @MainActor
+    static func app(text: Binding<String>, symbol: String, placeholder: LocalizedStringKey = "", secret: Bool = false,
+                    reveal: Bool = true, address: Bool = false, kind: Kind = .plain,
+                    onSubmit: @escaping () -> Void = {}) -> some View {
+        SwiftlyField(text: text,
+                     icon: symbol.isEmpty ? nil : Image(icon: symbol, size: 17),
+                     placeholder: Text(placeholder), secret: secret, reveal: reveal,
+                     eye: Image(icon: "eye", size: 17), eyeOff: Image(icon: "eye.slash", size: 17),
+                     showLabel: Text("Passwort zeigen"), hideLabel: Text("Passwort verbergen"),
+                     kind: kind, address: address, onSubmit: onSubmit)
+            .environment(\.swiftlyTypeface, .app)
             #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .keyboardType(keyboard == .address ? .URL : .default)
-            .submitLabel(.go)
+            .background { if secret { VisibilityProtectionAnchor().frame(width: 0, height: 0) } }
             #endif
-
-            if secret, !text.isEmpty {
-                Button { shows.toggle() } label: {
-                    Image(icon: shows ? "eye.slash" : "eye", size: 15)
-                        .font(.app(size: 15))
-                        .foregroundStyle(Theme.font)
-                        // The icon stays 15, the target becomes 44.
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(Theme.PressButton())
-                .accessibilityLabel(shows ? Text("Passwort verbergen")
-                                          : Text("Passwort zeigen"))
-                // Otherwise the 44 target would push the field apart.
-                .padding(.trailing, -13)
-            }
-        }
-        .padding(.horizontal, 14)
-        // `minHeight`: with a larger system font the field must be allowed to grow,
-        // otherwise it clips the row.
-        .frame(minHeight: Theme.controlHeight)
-        .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous)
-                // **No focus ring.** This used an accent border at 55 percent, a raw opacity,
-                // and the focus would have depended on color alone. Now the stroke width says
-                // where you are typing: 2 instead of 1, the same color. Disabled has no focus, so
-                // not the stronger edge either.
-                .strokeBorder(Theme.margin, lineWidth: atTap && operable ? 2 : 0)
-        }
-        .animation(Theme.toggle, value: atTap)
-        #if os(iOS)
-        // The image in the app switcher shows no sign-in form, but only while a secret
-        // field is visible; player and picture-in-picture stay free.
-        .background { if secret { VisibilityProtectionAnchor().frame(width: 0, height: 0) } }
-        #endif
-    }
-
-    private var slot: Text {
-        Text(placeholder).foregroundColor(Theme.fontVeryQuiet)
     }
 }
 
@@ -5010,6 +2255,7 @@ private struct VisibilityProtectionAnchor: UIViewRepresentable {
 
         private func covers() {
             guard cover == nil, let window = window else { return }
+            // glass-check: allow the privacy cover in the app switcher, not a glass surface.
             let d = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterialDark))
             d.frame = window.bounds
             d.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -5025,64 +2271,18 @@ private struct VisibilityProtectionAnchor: UIViewRepresentable {
 }
 #endif
 
-
 // MARK: - Placeholders instead of a spinner
 
-/// A surface in the shape of what comes next.
-///
-/// Called `Ladefeld` and not `Placeholder`, because `Picture` already uses that
-/// generic name for itself: two identical names in one file are not told apart by
-/// anyone, the compiler least of all.
-///
-/// **Why no spinning ring.** A ring says "wait"; a placeholder says *what* is
-/// coming and how much: the page already stands, it is just still empty. That is
-/// the difference between "the app hangs" and "almost there", and it costs
-/// nothing.
-///
-/// The pulsing runs via `.opacity` with `repeatForever`: Core Animation takes that
-/// over and keeps computing on the render server without SwiftUI having to
-/// rebuild anything per frame. A `TimelineView` per tile would be thirty clocks
-/// for thirty placeholders.
-struct LoadField: View {
-    var corner: CGFloat = Theme.cornerTile
-    @State private var bright = false
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: corner, style: .continuous)
-            .fill(Theme.area)
-            // **The endless loop applies only to the opacity.** Before, `onAppear` started it
-            // with `withAnimation(...repeatForever)`, and whoever had just come from sign-in
-            // stood in the middle of the animated phase change (`RootView`,
-            // `.animation(value: model.phase)`). Under iOS 18 the endless transaction took
-            // the frames and margins of that transition along: the whole home page moved up
-            // and down in a permanent loop (iOS 18.6 simulator: top margin 120 to 58, height
-            // 654 to 640, content still). After a restart there was no transition, hence no
-            // oscillation. The scoped `animation(_:body:)` cannot capture anything outside
-            // its block.
-            // Likewise: a placeholder that doesn't pulse is still a placeholder; permanent
-            // pulsing against the setting is not.
-            .animation(Theme.motionReduced ? nil
-                       : .easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                $0.opacity(bright ? 1 : 0.5)
-            }
-            // Set without a transaction, not in the transition: `task` runs after insertion,
-            // not in its animation.
-            .task { bright = true }
-            // To speech output a placeholder is nothing; it should hear "Loading", and so the
-            // frame says that.
-            .accessibilityHidden(true)
-    }
-}
-
 /// A poster with two text lines below it, all as placeholders.
-struct TilePlaceholder: View {
+struct ArtworkPlaceholder: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LoadField()
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+            SwiftlySkeleton()
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            VStack(alignment: .leading, spacing: 1) {
-                LoadField(corner: 3).frame(height: 16)
-                LoadField(corner: 3).frame(width: 42, height: 14)
+            // The real tile's caption: title line, caption gap, quiet line, at the tokens' line heights.
+            VStack(alignment: .leading, spacing: SwiftlyTileTheme.captionGap) {
+                SwiftlySkeleton(corner: 3).frame(height: SwiftlyTokens.TypeScale.labelTile.lineHeight)
+                SwiftlySkeleton(corner: 3).frame(width: 42, height: SwiftlyTokens.TypeScale.captionSmall.lineHeight)
             }
         }
     }
@@ -5100,7 +2300,7 @@ struct GridPlaceholder: View {
                                  count: columns),
                   alignment: .leading, spacing: Theme.gridRowGap) {
             ForEach(0 ..< (columns * rails), id: \.self) { _ in
-                TilePlaceholder()
+                ArtworkPlaceholder()
             }
         }
         .accessibilityElement(children: .ignore)
@@ -5114,9 +2314,9 @@ struct RailsPlaceholder: View {
     var landscape = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             // Same 24 pt line the real title (20 pt) occupies at the top of the row, bar centered in it.
-            LoadField(corner: 4)
+            SwiftlySkeleton(corner: 4)
                 .frame(width: 148, height: 18)
                 .frame(height: 24)
                 .padding(.horizontal, Theme.margin(wide: wide))
@@ -5132,7 +2332,7 @@ struct RailsPlaceholder: View {
                 .overlay(alignment: .leading) {
                     HStack(spacing: Theme.tileSpacing) {
                         ForEach(0 ..< 4, id: \.self) { _ in
-                            LoadField()
+                            SwiftlySkeleton()
                                 .frame(width: landscape ? Theme.railsLandscapeWidth(wide: wide)
                                                    : Theme.railsWidth(wide: wide),
                                        height: landscape ? Theme.railsLandscapeHeight(wide: wide)
@@ -5150,7 +2350,6 @@ struct RailsPlaceholder: View {
     }
 }
 
-
 extension View {
     /// **Running content stops at `size.read-width` on the wide layout.**
     ///
@@ -5161,4 +2360,60 @@ extension View {
     func readColumn(wide: Bool, inset: CGFloat = 0) -> some View {
         frame(maxWidth: wide ? Theme.readWidth + 2 * inset : .infinity, alignment: .leading)
     }
+
+    /// The title page's text column: on the iPad `size.form-width` (420), on the phone the full width.
+    func titleColumn(wide: Bool) -> some View {
+        frame(maxWidth: wide && SwiftlyDevice.current == .pad ? Theme.formWidth : .infinity, alignment: .leading)
+    }
+
+    /// The title page's play button and action row as one block: the phone's width on the phone, the share of the reading
+    /// column the design gives the play button from regular width on (the row's four fields then sit as on the phone).
+    func titleActionBlock(wide: Bool) -> some View {
+        frame(maxWidth: wide ? Theme.readWidth * SwiftlyPartsTheme.wideButtonShare : .infinity, alignment: .leading)
+    }
 }
+
+// MARK: - iPad: the top row of every root page
+
+private struct OpenProfileKey: EnvironmentKey { nonisolated(unsafe) static var defaultValue: (() -> Void)? = nil }
+extension EnvironmentValues {
+    /// What the avatar in the iPad's top row does (opens the profile); set once by `MainView`, `nil` elsewhere.
+    var openProfile: (() -> Void)? {
+        get { self[OpenProfileKey.self] }
+        set { self[OpenProfileKey.self] = newValue }
+    }
+}
+
+extension EnvironmentValues {
+    /// How much room the mini player for another device takes above the tab bar (0 without one): root pages add it to
+    /// their bottom margin so the last row is not hidden under it.
+    @Entry var elsewhereMiniRoom: CGFloat = 0
+}
+
+extension View {
+    /// **The pager's dots, for VoiceOver**: one adjustable element ("Server 2 von 3"; swipe up or down to move), instead of
+    /// being hidden. A swipe-only pager told nobody that more servers exist (Funde 2, #12).
+    func pagerDotsAccessibility(ids: [String], page: Binding<String>) -> some View {
+        let index = ids.firstIndex(of: page.wrappedValue) ?? 0
+        return accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Server \(index + 1) von \(ids.count)"))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: if index + 1 < ids.count { page.wrappedValue = ids[index + 1] }
+                case .decrement: if index > 0 { page.wrappedValue = ids[index - 1] }
+                @unknown default: break
+                }
+            }
+    }
+}
+
+#if DEBUG && os(iOS) && !SWIFTLY_MUSIC
+/// State of the proof run `-SwiftlyProofRemote` (see the tab bar's modifier).
+@MainActor enum RemoteProof {
+    static var ran = false
+    /// The remote player's "Hier weiterschauen", set while it is on screen.
+    static var here: (() -> Void)?
+}
+#endif
+
+

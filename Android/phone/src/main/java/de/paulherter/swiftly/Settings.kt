@@ -89,6 +89,8 @@ class Settings(store: SettingsBacking) {
     var alwaysDirectPlay by remembered("immerDirectPlay", { bool("immerDirectPlay", true) }, yesNo)
     /** Mbit/s, 0 means unlimited. Applies only without forced Direct Play. */
     var bitratesLimit by remembered("bitratenGrenze", { figure("bitratenGrenze", 0) }) { it.toString() }
+    /** Mbit/s on mobile data, 0 unlimited, -1 as on Wi-Fi (the core's `max_bitrate` picks between the two limits). */
+    var bitratesLimitMobile by remembered("bitratenGrenzeMobil", { figure("bitratenGrenzeMobil", -1) }) { it.toString() }
     var landscapeFixed by remembered("querformatFest", { bool("querformatFest", true) }, yesNo)
     var progress by remembered("fortschritt", { bool("fortschritt", true) }, yesNo)
     /** Whether the watchlist appears: page, filter and the button on detail pages (mirrors `watchlistShown`). */
@@ -130,6 +132,8 @@ class Settings(store: SettingsBacking) {
         set(value) { nextAutomaticSelection = if (value) "1" else "0" }
     /** "Skip intro and outro automatically"; off by default (iOS: `introAbspannAuto`). The pick is in the core (`SectionLogic.automatic`). */
     var introOutroAutomatic by remembered("introAbspannAuto", { bool("introAbspannAuto", false) }, yesNo)
+    /** "Live TV" tab on or off (core key `liveAktiv`, default on, synced); the core decides the tab from it and the server (`LiveStore.setEnabled`). */
+    var liveActive by remembered("liveAktiv", { bool("liveAktiv", true) }, yesNo)
     var newAccessDisconnected by remembered("neuGetrennt", { bool("neuGetrennt", true) }, yesNo)
     /** "Next episode" lists series whose last episode was watched again; on by default. Synced. */
     var nextUpRewatching by remembered("naechsteWiederschauen", { bool("naechsteWiederschauen", false) }, yesNo)
@@ -145,11 +149,11 @@ class Settings(store: SettingsBacking) {
     /** The current account's server, lowercase and without trailing slash; the choice belongs to it. Set by the application. */
     var serverKey: () -> String = { "" }
     private val librariesState = mutableIntStateOf(0)
-    private var librariesRaw: String? = null
+    private var librariesRuntime: List<StartLibraryItem>? = null
     private var librariesLoaded = false
     private fun librariesKey() = "startBibliotheken|" + serverKey()
     /** After an account or server switch: read the new server's choice. */
-    fun librariesNewRead() { librariesLoaded = false; librariesState.intValue++ }
+    fun librariesNewRead() { librariesLoaded = false; librariesRuntime = null; librariesState.intValue++ }
     /**
          * Libraries and collections as their own home rows, in the chosen order, per server
          * (`startLibraries|<server>`), as on Apple. Reading is tolerant: a missing key or a broken
@@ -159,27 +163,31 @@ class Settings(store: SettingsBacking) {
     var startLibraries: List<StartLibraryItem>
         get() {
             librariesState.intValue
-            if (!librariesLoaded) { librariesRaw = a.rememberValue(librariesKey()); librariesLoaded = true }
-            return librariesRaw?.let { raw ->
-                runCatching { JSONArray(raw) }.getOrNull()?.let { j ->
-                    (0 until j.length()).mapNotNull { i ->
-                        val o = j.optJSONObject(i) ?: return@mapNotNull null
-                        val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                        StartLibraryItem(id, o.optString("name"), o.optBoolean("sammlung", false))
+            if (!librariesLoaded) {
+                librariesRuntime = a.rememberValue(librariesKey())?.let { raw ->
+                    runCatching { JSONArray(raw) }.getOrNull()?.let { j ->
+                        (0 until j.length()).mapNotNull { i ->
+                            val o = j.optJSONObject(i) ?: return@mapNotNull null
+                            val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                            // Old stores carry a name; it is not authoritative, the server's current name replaces it.
+                            StartLibraryItem(id, "", o.optBoolean("sammlung", false))
+                        }
                     }
-                }
-            }?.distinctBy { it.id } ?: emptyList()
+                }?.distinctBy { it.id }
+                librariesLoaded = true
+            }
+            return librariesRuntime.orEmpty()
         }
         set(value) {
             val clean = value.filter { it.id.isNotEmpty() }.distinctBy { it.id }
-            val raw = JSONArray(clean.map { org.json.JSONObject().put("id", it.id).put("name", it.name).put("sammlung", it.collection) }).toString()
-            librariesRaw = raw; librariesLoaded = true
+            val raw = JSONArray(clean.map { org.json.JSONObject().put("id", it.id).put("sammlung", it.collection) }).toString()
+            librariesRuntime = clean; librariesLoaded = true
             a.remember(librariesKey(), raw)
             librariesState.intValue++
         }
-    /** The stored choice as JSON for the core. */
+    /** The stored choice as JSON for the core (ids and kinds only). */
     fun startLibrariesJson(): String = JSONArray(startLibraries.map {
-        org.json.JSONObject().put("id", it.id).put("name", it.name).put("sammlung", it.collection) }).toString()
+        org.json.JSONObject().put("id", it.id).put("sammlung", it.collection) }).toString()
     /** Genres as chips above the rows instead of as rows of their own; never both. */
     var genreChips by remembered("genreChips", { bool("genreChips", false) }, yesNo)
     /** Title as logo on movie and series pages (`titleAsLogo`); off by default. */
@@ -189,6 +197,21 @@ class Settings(store: SettingsBacking) {
      * every list. The core applies the rule (`swiftly_model::switches`); this only stores the choice and hands it on.
      */
     var hideEmptySeries by remembered("leereSerienAusblenden", { bool("leereSerienAusblenden", true) }, yesNo)
+    /**
+     * "Fehlende Folgen zeigen" (`fehlendeFolgenAn`, synced, **off by default**): episodes the server lists without a file
+     * show dimmed and do not play. The core applies it to the season and episode lists (`swiftly_model::switches`).
+     */
+    var showMissingEpisodes by remembered("fehlendeFolgenAn", { bool("fehlendeFolgenAn", false) }, yesNo)
+    /** "Continue Watching and Next Up in one row" (`weiterschauenEineReihe`, synced, off by default). The Home rows read it (`Kern.home` passes it to the core, which merges the rows). */
+    var continueAndNextUpOneRow by remembered("weiterschauenEineReihe", { bool("weiterschauenEineReihe", false) }, yesNo)
+    /**
+     * "Folgenbild in Listen" (`folgenbildInListen`, synced, **off by default**): episodes in lists show their own image
+     * instead of the series poster. The core picks the image (`swiftly_model::switches`).
+     */
+    var episodeImagesInLists by remembered("folgenbildInListen", { bool("folgenbildInListen", false) }, yesNo)
+
+    /** "Sammlungen im Querformat" (`sammlungenQuer`, synced, **off by default**): collection tiles use the landscape picture the core sends as `breit`. */
+    var landscapeCollections by remembered("sammlungenQuer", { bool("sammlungenQuer", false) }, yesNo)
     /** Told after a core-owned switch changed: the app hands the stored values to the core (`applyStoredSettings`). */
     var coreSwitchesChanged: (() -> Unit)? = null
     /** Off by default. */
@@ -226,43 +249,72 @@ class Settings(store: SettingsBacking) {
      * Takes values from the server (`SettingsSync` encoding: `true`/`false`, JSON lists) into the settings.
      * Only what the server sent. In the order of the list: the language comes before "automatic".
      */
-    fun applySynced(values: Map<String, String>) {
-        fun bool(n: String) = values[n]?.let { if (it == "true") true else if (it == "false") false else null }
-        fun lst(n: String) = values[n]?.let { raw ->
+    fun applySynced(values: Map<String, String>, perServer: Set<String> = emptySet(), boolKeys: Set<String> = emptySet()) {
+        // Every key a line below reads is marked, so the catch-all at the end takes exactly the rest.
+        val used = HashSet<String>()
+        fun text(n: String) = values[n].also { used += n }
+        fun bool(n: String) = text(n)?.let { if (it == "true") true else if (it == "false") false else null }
+        fun lst(n: String) = text(n)?.let { raw ->
             runCatching { JSONArray(raw).let { j -> (0 until j.length()).map { j.getString(it) } } }.getOrNull()
         }
-        values["tonSprache"]?.let { audioLanguage = it }
-        values["utSprache"]?.let { subtitleLanguage = it }
+        text("tonSprache")?.let { audioLanguage = it }
+        text("utSprache")?.let { subtitleLanguage = it }
         bool("utAuto")?.let { subtitleAutomatic = it }
-        values["utAussehen"]?.let { subtitleLook = KernRules.subtitleLookNormalise(it) }
+        text("utAussehen")?.let { subtitleLook = KernRules.subtitleLookNormalise(it) }
         bool("naechsteAuto")?.let { nextAutomatic = it }
         bool("introAbspannAuto")?.let { introOutroAutomatic = it }
+        bool("naechsteKnopfAus")?.let { hideNextButton = it }
         bool("endzeitImPlayer")?.let { endTimeInPlayer = it }
-        values["vorSek"]?.toIntOrNull()?.let { forwardSeconds = it }
-        values["zurueckSek"]?.toIntOrNull()?.let { backSeconds = it }
+        text("vorSek")?.toIntOrNull()?.let { forwardSeconds = it }
+        text("zurueckSek")?.toIntOrNull()?.let { backSeconds = it }
         bool("titelAlsLogo")?.let { titleAsLogo = it }
         bool("fortschritt")?.let { progress = it }
         bool("merklisteAn")?.let { watchlist = it }
         bool("alphabetAn")?.let { alphabet = it }
         bool("neuGetrennt")?.let { newAccessDisconnected = it }
         bool("naechsteWiederschauen")?.let { nextUpRewatching = it }
-        values["naechsteMaxTage"]?.toIntOrNull()?.let { nextUpMaxDays = it }
+        text("naechsteMaxTage")?.toIntOrNull()?.let { nextUpMaxDays = it }
         bool("genreChips")?.let { genreChips = it }
         for (n in listOf("seerrArrivalHint", "seerrRequestsRail")) bool(n)?.let { a.remember(n, if (it) "1" else "0") }
+        // Music: per-user switches, kept so they travel; the Music screens read them from the same keys.
+        for (n in listOf("playback.loudness_levelling", "playback.lyrics", "playback.lyrics_online", "playback.scrobble", "appearance.cover_tint")) bool(n)?.let { a.remember(n, if (it) "1" else "0") }
+        // Live TV: the screens come with the Live TV UI; the values are kept so they travel and apply later.
+        for (n in listOf("liveFavoritenZuerst", "startLive")) bool(n)?.let { a.remember(n, if (it) "1" else "0") }
+        bool("liveAktiv")?.let { liveActive = it }
+        // Music: the DroppedNeedle connection travels as one JSON value; the Music screens read it from the same key.
+        text("droppedneedleServer")?.let { a.remember("droppedneedleServer", it) }
+        text("liveStart")?.let { a.remember("liveStart", it) }
+        text("liveVersteckt")?.let { a.remember("liveVersteckt|" + serverKey(), it) }
+        text("liveSortierung")?.let { a.remember("liveSortierung|" + serverKey(), it) }
+        // Sidebar library order (Mac, Windows, Linux): kept so it travels; the phone has no sidebar.
+        text("seitenleisteBibliotheken")?.let { a.remember("seitenleisteBibliotheken|" + serverKey(), it) }
+        // Home row order (fixed, library and collection rows) of this server.
+        text("startReihenfolge")?.let { a.remember("startReihenfolge|" + serverKey(), it) }
         lst("startReihen")?.let { startRails = it }
         lst("startAus")?.let { startOut = it }
         lst("startGenres")?.let { startGenres = it }
         lst("bibliothekenAus")?.let { librariesOff = it }
-        values["startBibliotheken"]?.let { raw ->
+        text("startBibliotheken")?.let { raw ->
             runCatching {
                 val j = JSONArray(raw)
                 startLibraries = (0 until j.length()).mapNotNull { i ->
                     val o = j.optJSONObject(i) ?: return@mapNotNull null
                     val id = o.optString("id").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    StartLibraryItem(id, o.optString("name"), o.optBoolean("sammlung", false))
+                    StartLibraryItem(id, "", o.optBoolean("sammlung", false))
                 }
             }
         }
+        // Catch-all: a synced key no line above handles (newer core switches) is written as the device stores it, so a
+        // change on another device reaches this one without a hand-written branch per key.
+        used += "seerrServer" // carried by the core adapter
+        var rest = false
+        for ((name, raw) in values) {
+            if (name in used) continue
+            val key = if (name in perServer) name + "|" + serverKey() else name
+            a.remember(key, if (name in boolKeys) (if (raw == "true") "1" else "0") else raw)
+            rest = true
+        }
+        if (rest) { reloadAll(); coreSwitchesChanged?.invoke() }
     }
     /** "Load next episode": off by default; the next episode of a watched download is loaded and the watched one removed (`naechsteFolgeLaden`). */
     var loadNextEpisode by remembered("naechsteFolgeLaden", { bool("naechsteFolgeLaden", false) }, yesNo)
@@ -286,9 +338,11 @@ class Settings(store: SettingsBacking) {
     /** Fire TV: Dolby Vision files with HDR10+ play as HDR10+ (the Dolby Vision decoder is skipped). Off by default. */
     var dolbyAsHdr10Plus by remembered("dolbyAlsHdr10Plus", { bool("dolbyAlsHdr10Plus", false) }, yesNo)
     var backSeconds by remembered("zurueckSek", { figure("zurueckSek", 10) }) { it.toString() }
-    var forwardSeconds by remembered("vorSek", { figure("vorSek", 30) }) { it.toString() }
+    var forwardSeconds by remembered("vorSek", { figure("vorSek", 10) }) { it.toString() }
     /** Off until someone looks for it: it changes nothing about playback, it only shows what it does. */
     var techBadge by remembered("technikschild", { bool("technikschild", false) }, yesNo)
+    /** "Nächste-Folge-Knopf ausblenden": only the button with the controls open; the countdown card follows "next episode automatically". */
+    var hideNextButton by remembered("naechsteKnopfAus", { bool("naechsteKnopfAus", false) }, yesNo)
     /** "Endzeit im Player": "Endet um HH:MM" instead of the remaining time. Off by default, shared key with iOS. */
     var endTimeInPlayer by remembered("endzeitImPlayer", { bool("endzeitImPlayer", false) }, yesNo)
     /**

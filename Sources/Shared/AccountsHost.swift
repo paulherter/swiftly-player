@@ -45,6 +45,16 @@ final class AccountsHost {
         }
     }
 
+    /// The key of the account the core stored last and made active (what `done` carries back).
+    var activeAccountKey: String? { (try? fresh())?.accounts().first(where: \.active)?.key }
+    /// The active account's user name (Quick Connect: the server picks the user, not the page).
+    var activeAccountName: String? { (try? fresh())?.accounts().first(where: \.active)?.userName }
+    /// The active account's own picture on its server (no token needed for a user's picture; Plex has none here).
+    var activeAccountImage: URL? {
+        guard let a = (try? fresh())?.accounts().first(where: \.active), a.kind != .plex, let base = URL(string: a.serverUrl) else { return nil }
+        return ImageAddress(base: base, token: nil, kind: a.kind == .emby ? .emby : .jellyfin).user(a.userId, border: AppModel.userImageEdge)
+    }
+
     private func fresh() throws -> AccountsModel {
         Self.adoptSingleSession()
         let m: AccountsModel
@@ -57,7 +67,7 @@ final class AccountsHost {
     }
 
     /// u7-1b (UNBUILT, no xcodebuild): the core's one-time notice when saved accounts could not be read, naming the
-    /// server ("Dein Konto bei Emby konnte nicht gelesen werden. Melde dich neu an."), nil when all could be read.
+    /// server ("Dein Konto bei Emby konnte nicht gelesen werden."), nil when all could be read.
     /// The profile list shows it above the accounts and lists `needsSignInKinds()` as rows with `needsSignInLabel()`.
     func unreadableNotice() -> String? { try? fresh().unreadableNotice() }
 
@@ -75,7 +85,25 @@ final class AccountsHost {
     /// u7-5: where this kind was signed in before, so its sign-in form opens with the address filled in; nil when unknown.
     func signInURL(for kind: SwiftlyCore.ServerKind) -> URL? { (try? fresh())?.signInURL(for: kind) }
 
+    /// The core's address check (`checkServer`): who answers at `address`. An Engine also answers the old public info as
+    /// "Jellyfin Server 10.x", so kind, name and version are taken from here, never from that answer.
+    func check(address: URL) async -> SwiftlyCore.ServerCheck? {
+        guard let m = try? fresh() else { return nil }
+        return try? await m.checkServer(address: address.absoluteString, kind: .jellyfin)
+    }
+
     #if DEBUG
+    /// `-SwiftlyEngineSignIn`: the core's address check and sign-in with the kind the check found (no UI).
+    func debugCheck(address: URL) async throws -> SwiftlyCore.ServerCheck {
+        try await fresh().checkServer(address: address.absoluteString, kind: .jellyfin)
+    }
+    func debugSignIn(address: URL, kind: SwiftlyCore.ServerKind, user: String, password: String) async throws {
+        let m = try fresh()
+        NetworkMemory.shared.clear()
+        do { _ = try await m.signIn(address: address.absoluteString, kind: kind, user: user, password: password) }
+        catch { throw Self.failure(error, in: m) }
+    }
+
     /// `-SwiftlyLiveRevoked <kind> <address>`: marks that kind as refused through the core's own `markRevoked`.
     func debugMarkRevoked(arguments: [String]) {
         guard let i = arguments.firstIndex(of: "-SwiftlyLiveRevoked"), i + 2 < arguments.count,
@@ -108,17 +136,20 @@ final class AccountsHost {
     // MARK: Password
 
     /// Signs in at `address` and saves the account (it becomes the one in use).
-    func signIn(address: URL, kind: JellyfinKit.ServerKind, user: String, password: String) async throws {
+    @discardableResult
+    func signIn(address: URL, kind: JellyfinKit.ServerKind, user: String, password: String) async throws -> SwiftlyCore.SignedIn {
         let m = try fresh()
         NetworkMemory.shared.clear()
+        let signed: SwiftlyCore.SignedIn
         do {
-            _ = try await m.signIn(
+            signed = try await m.signIn(
                 address: address.absoluteString, kind: Self.coreKind(kind), user: user, password: password)
         } catch { throw Self.failure(error, in: m) }
         // Seerr signs in with this account without asking: the password goes to the Keychain, nowhere else.
         if kind != .plex {
             KeychainSeerrPassword(server: Session.serverIdentity(of: address), user: user).remember(password: password)
         }
+        return signed
     }
 
     // MARK: Quick Connect

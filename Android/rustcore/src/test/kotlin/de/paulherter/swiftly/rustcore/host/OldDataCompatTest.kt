@@ -41,7 +41,7 @@ class OldDataCompatTest {
     )
 
     private fun facts() = SettingsFacts(
-        platform = SettingsPlatform.PHONE, seerr = false, settingsSync = true, downloads = true, server = "", canConvert = true,
+        platform = SettingsPlatform.PHONE, seerr = false, settingsSync = true, downloads = true, server = "", serverName = null, serverVersion = null, canConvert = true,
         watchersPlugin = false, landscapeLockPossible = true, seerrConnected = false, ownHeaders = 0u, subtitleLookSummary = "",
         storedDownloads = 0u, storedBytes = 0L, accountNextAuto = null, libraries = emptyList(),
     )

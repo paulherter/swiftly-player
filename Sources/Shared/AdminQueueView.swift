@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **"Verwaltung"**: the tabs "Anfragen" and "Probleme" (each only with its right), the filter row, and one row per
 /// request with "Freigeben" / "Ablehnen" (and "Nochmal" on a failed one). A row opens the request's detail card.
@@ -28,7 +29,7 @@ struct AdminQueueView: View {
             content
                 .opacity(flow.settled ? 1 : 0)
                 .animation(Theme.reveal, value: flow.settled)
-                .hubSheet(id: "decline") { DeclineSheet(opened: $declineOpen, title: declining?.title ?? "") { decline() } }
+                .hubSheet(id: "decline") { DeclineHost(opened: $declineOpen, title: declining?.title ?? "") { decline() } }
                 .task { await flow.load(model) }
         } else {
             page
@@ -50,9 +51,9 @@ struct AdminQueueView: View {
             }
             .scrollIndicators(.hidden)
             .fadingUnderSubpageHeader(title: String(localized: "Verwaltung")) { back() }
-            .refreshable { await flow.load(model) }
+            .swiftlyRefreshable { await flow.load(model) }
 
-            DeclineSheet(opened: $declineOpen, title: declining?.title ?? "") {
+            DeclineHost(opened: $declineOpen, title: declining?.title ?? "") {
                 guard let row = declining else { return }
                 Task { await flow.decline(row.id) }
             }
@@ -67,14 +68,14 @@ struct AdminQueueView: View {
 
     @ViewBuilder private var content: some View {
         if flow.settled, !flow.connected || flow.tabs.isEmpty {
-            EmptyState(symbol: "tray", headerLine: "Nichts zu verwalten",
+            SwiftlyStatusPage(symbol: "tray", title: "Nichts zu verwalten",
                        text: "Hier erscheint, worüber du bei Seerr entscheidest.")
                 .frame(minHeight: 420)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 if flow.tabs.count > 1, !embedded {
                     PageTab(title: flow.tabs.map { LocalizedStringKey("\($0.title) \($0.count)") }, selected: $tab)
-                        .padding(.bottom, 4)
+                        .padding(.bottom, SwiftlyTokens.Spacing.xs)
                 }
                 switch embedded ? .requests : current {
                 case .requests: queue
@@ -82,7 +83,7 @@ struct AdminQueueView: View {
                 case nil: EmptyView()
                 }
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -91,9 +92,9 @@ struct AdminQueueView: View {
     @ViewBuilder private var queue: some View {
         if let info = flow.queue {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     ForEach(info.pills, id: \.pill) { pill in
-                        SelectionChip(text: "\(pill.title) \(pill.count)", an: pill.selected) {
+                        AppParts.chip("\(pill.title) \(pill.count)", selected: pill.selected) {
                             Theme.jerk(.lightweight)
                             withAnimation(Theme.reveal) { flow.selectPill(pill.pill) }
                         }
@@ -101,14 +102,14 @@ struct AdminQueueView: View {
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, SwiftlyTokens.Spacing.md)
             if info.rows.isEmpty {
-                EmptyState(symbol: "checkmark.circle", headerLine: "Nichts zu entscheiden",
+                SwiftlyStatusPage(symbol: "checkmark.circle", title: "Nichts zu entscheiden",
                            text: "Neue Anfragen erscheinen hier.")
                     .frame(minHeight: 320)
             }
             ForEach(info.rows) { row in
-                AdminQueueRow(
+                AdminQueueEntry(
                     row: row,
                     detail: RequestDetailView(model: model, flow: flow, id: row.id),
                     approve: { Theme.jerk(.medium); Task { await flow.approve(row.id) } },
@@ -124,7 +125,7 @@ struct AdminQueueView: View {
 
 /// One request of the queue: poster, title, who asked and what, its state, and the verbs the core allows.
 /// The poster and words open the detail card; the verbs are siblings of that link, never inside it.
-private struct AdminQueueRow: View {
+private struct AdminQueueEntry: View {
     let row: SwiftlyCore.SeerrRequestRow
     let detail: RequestDetailView
     let approve: () -> Void
@@ -134,74 +135,71 @@ private struct AdminQueueRow: View {
     @Environment(\.wide) private var wide
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NavigationLink { detail } label: { summary }
-                .buttonStyle(Theme.PressRow())
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+            // The verbs stand in the text column at the poster's foot (Emil pass 1, #10): no dead band under the status line,
+            // and every row is as tall as its poster. They stay siblings of the link, never inside it.
+            ZStack(alignment: .bottomLeading) {
+                NavigationLink { detail } label: { summary }
+                    .buttonStyle(Theme.PressRow())
+                if row.work != .working, row.canApprove || row.canDecline || row.canRetry { verbs }
+            }
             if row.work == .working {
                 Text(verbatim: row.workText ?? "")
-                    .font(.app(size: 13, weight: .medium))
+                    .font(.app(size: SwiftlyTokens.TypeScale.captionDefault.size, weight: .medium))
                     .foregroundStyle(Theme.accent)
-                    .padding(.leading, 64 + 12)
-            } else if row.canApprove || row.canDecline || row.canRetry {
-                HStack(spacing: 8) {
-                    if row.canApprove {
-                        ValuePill(symbol: "checkmark", text: String(localized: "Freigeben"), perform: approve)
-                            .accessibilityIdentifier("approve-\(row.id)")
-                    }
-                    if row.canDecline {
-                        ValuePill(symbol: "xmark", text: String(localized: "Ablehnen"), perform: decline)
-                            .accessibilityIdentifier("decline-\(row.id)")
-                    }
-                    if row.canRetry {
-                        ValuePill(symbol: "arrow.clockwise", text: String(localized: "Nochmal"), perform: retry)
-                            .accessibilityIdentifier("retry-\(row.id)")
-                    }
-                }
-                .padding(.leading, 64 + 12)
-                if row.work == .failed, let text = row.workText {
-                    Text(verbatim: text)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.error)
-                        .padding(.leading, 64 + 12)
-                }
+                    .padding(.leading, SwiftlyPartsTheme.posterLineIndent)
+            } else if row.work == .failed, let text = row.workText {
+                Text(verbatim: text)
+                    .font(Theme.small)
+                    .foregroundStyle(Theme.error)
+                    .padding(.leading, SwiftlyPartsTheme.posterLineIndent)
             }
         }
         .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.vertical, 10)
+        .padding(.vertical, SwiftlyTokens.Spacing.sm)
         .accessibilityElement(children: .contain)
     }
 
-    private var summary: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
-                .frame(width: 64, height: 96)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.title)
-                    .growing(15, .semibold)
-                    .foregroundStyle(Theme.font)
-                    .lineLimit(2)
-                Text(verbatim: meta)
-                    .growing(12)
-                    .foregroundStyle(Theme.fontVeryQuiet)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Image(icon: row.badge.symbol, size: 11)
-                        .font(.app(size: 11, weight: .semibold))
-                        .accessibilityHidden(true)
-                    Text(verbatim: row.badge.line)
-                        .growing(13, .medium)
-                        .lineLimit(2)
-                }
-                .foregroundStyle(row.badge.kind.tint)
-                .padding(.top, 2)
-                if let progress = row.badge.progress {
-                    ProgressBar(share: Double(progress), round: true)
-                        .padding(.top, 5)
-                }
+    private var verbs: some View {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            if row.canApprove {
+                AppParts.chip(String(localized: "Freigeben"), symbol: "checkmark", action: approve)
+                    .accessibilityIdentifier("approve-\(row.id)")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if row.canDecline {
+                AppParts.chip(String(localized: "Ablehnen"), symbol: "xmark", action: decline)
+                    .accessibilityIdentifier("decline-\(row.id)")
+            }
+            if row.canRetry {
+                AppParts.chip(String(localized: "Nochmal"), symbol: "arrow.clockwise", action: retry)
+                    .accessibilityIdentifier("retry-\(row.id)")
+            }
         }
+        .padding(.leading, SwiftlyPartsTheme.posterLineIndent)
+    }
+
+    private var summary: some View {
+        SwiftlyPosterRow(title: row.title, poster: {
+            Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
+        }, lines: {
+            Text(verbatim: meta)
+                .growing(12)
+                .foregroundStyle(Theme.fontVeryQuiet)
+                .lineLimit(1)
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                Image(icon: row.badge.symbol, size: 11)
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelIndex.size, weight: .semibold))
+                    .accessibilityHidden(true)
+                Text(verbatim: row.badge.line)
+                    .growing(13, .medium)
+                    .lineLimit(2)
+            }
+            .foregroundStyle(row.badge.kind.tint)
+            if let progress = row.badge.progress {
+                AppParts.bar(Double(progress), round: true)
+                    .padding(.top, SwiftlyTokens.Spacing.xs)
+            }
+        })
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

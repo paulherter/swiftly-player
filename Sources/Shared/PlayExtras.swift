@@ -3,6 +3,7 @@ import JellyfinKit
 import class SwiftlyCore.Core
 import enum SwiftlyCore.PlayerSectionKind
 import struct SwiftlyCore.AccountRef
+import struct SwiftlyCore.PlayerTrickplay
 
 /// **Skip sections, trickplay sheets and chapters of a title, asked through the core** (`playSections`,
 /// `playTrickplay`, `playChapters`: the Rust port of `JellyfinClient.sections` / `trickplay` / `chapter` and the
@@ -30,9 +31,18 @@ enum PlayExtras {
     static func trickplay(
         core: Core, account: AccountRef, itemID: String, source: String?, locale: String
     ) async -> Trickplay? {
-        guard let found = (try? await core.playTrickplay(
-            account: account, locale: locale, itemId: itemID, source: source)) ?? nil
-        else { return nil }
+        let answer: SwiftlyCore.PlayerTrickplay?
+        do {
+            answer = try await core.playTrickplay(account: account, locale: locale, itemId: itemID, source: source)
+        } catch {
+            // Was swallowed: "keins" in the log could not tell a failed request from a title without previews.
+            AppLog.writeOut("[Trickplay] \(itemID): Abfrage fehlgeschlagen (Quelle \(source ?? "-")): \(error)")
+            return nil
+        }
+        guard let found = answer else {
+            AppLog.writeOut("[Trickplay] \(itemID): Server nennt keine Vorschaubilder (Quelle \(source ?? "-"))")
+            return nil
+        }
         return Trickplay(
             width: Int(found.width), height: Int(found.height), tilesWide: Int(found.tilesWide),
             tilesUp: Int(found.tilesUp), count: Int(found.count), interval: Int(found.interval))

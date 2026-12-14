@@ -20,6 +20,8 @@ pub struct CheckState {
     pub running: bool,
     /// The sentence of the last check; stays until the next one.
     pub result: Option<String>,
+    /// The last check got an answer from the server (the core composes the sentence from it).
+    pub reachable: bool,
 }
 
 /// The check as the Settings page uses it.
@@ -38,6 +40,7 @@ pub fn reachable(kind: ServerKind, version: Option<&str>) -> String {
         ServerKind::Jellyfin => "Jellyfin",
         ServerKind::Emby => "Emby",
         ServerKind::Plex => "Plex",
+        ServerKind::Swiftly => "Swiftly",
     };
     format!("Erreichbar — {name} {}", version.unwrap_or("?"))
 }
@@ -78,6 +81,7 @@ impl ServerCheck for ScriptedCheck {
         if !g.0.running {
             g.0.running = true;
             g.0.result = None;
+            g.0.reachable = false;
             g.1 = now + 600.0;
         }
     }
@@ -88,6 +92,7 @@ impl ServerCheck for ScriptedCheck {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if g.0.running && now >= g.1 {
             g.0.running = false;
+            g.0.reachable = true;
             let v = g.0.version.clone();
             g.0.result = Some(reachable(ServerKind::Jellyfin, v.as_deref()));
         }
@@ -124,6 +129,7 @@ impl LiveCheck {
         if shown && let Ok(mut s) = out.lock() {
             s.running = true;
             s.result = None;
+            s.reachable = false;
         }
         let kind = account.server_kind;
         let worker = Arc::clone(&core);
@@ -151,6 +157,7 @@ impl LiveCheck {
                         s.version = info.version.clone();
                     }
                     if shown {
+                        s.reachable = true;
                         s.result = Some(reachable(kind, info.version.as_deref()));
                     }
                 }

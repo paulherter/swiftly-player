@@ -35,6 +35,7 @@ use crate::home::{Client, build_client};
 use crate::host::Host;
 use crate::load_state::LoadFailure;
 use crate::parts::{ImageRef, Tile};
+use crate::engine_source::EngineSource;
 use crate::plex::{Plex, build_plex_client, is_plex};
 use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use crate::title_text::{
@@ -210,6 +211,8 @@ pub struct ActionsPart {
     pub play: PlayButton,
     /// Watched.
     pub watched: bool,
+    /// The watchlist state; `Loading` until the fresh title answers.
+    pub watchlist: crate::series::WatchlistState,
     /// On the watchlist.
     pub favorite: bool,
     /// "Gemerkt" or "Merken".
@@ -440,6 +443,8 @@ struct Live<T: HttpTransport + 'static> {
     client: Option<Arc<Client<T>>>,
     /// A Plex account: the page asks Plex for the title, the plan and the lists.
     plex: Option<Arc<Plex<T>>>,
+    /// A Swiftly Engine account: the v1 layer next to `client`.
+    engine: Option<Arc<EngineSource<T>>>,
     /// The stored copy of the title from an earlier visit, without its `MediaSources`: it paints
     /// the page until the fresh answer arrives and never enables Play (only `fresh` does).
     cached: Option<Item>,
@@ -451,7 +456,7 @@ struct Live<T: HttpTransport + 'static> {
     /// What kind of failure `versions_failed` was (for the page's own error text).
     title_failure: Option<LoadFailure>,
     watched: bool,
-    favorite: bool,
+    watchlist: crate::series::WatchlistState,
     downloaded: bool,
     toggle_error: Option<String>,
     similar: Vec<Item>,
@@ -591,6 +596,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
         let live = Live {
             switch: 1,
             scope,
+            engine: engine_layer(&transport, &host, account.as_ref(), client.as_ref()),
             client,
             plex,
             cached: None,
@@ -603,11 +609,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
                 .as_ref()
                 .and_then(|d| d.played)
                 .unwrap_or(false),
-            favorite: item
-                .user_data
-                .as_ref()
-                .and_then(|d| d.is_favorite)
-                .unwrap_or(false),
+            watchlist: crate::series::WatchlistState::Loading,
             downloaded: false,
             toggle_error: None,
             similar: Vec::new(),
@@ -638,6 +640,7 @@ impl<T: HttpTransport + 'static> DetailVm<T> {
                 },
                 watched: false,
                 favorite: false,
+                watchlist: crate::series::WatchlistState::Loading,
                 favorite_caption: String::new(),
                 toggle_error: None,
                 proof: ProofPart {
@@ -1023,10 +1026,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
             version: live.actions.version,
             play,
             watched: live.watched,
-            favorite: live.favorite,
+            favorite: live.watchlist == crate::series::WatchlistState::On,
+            watchlist: live.watchlist,
             favorite_caption: self
                 .text
-                .key(if live.favorite { "Gemerkt" } else { "Merken" }),
+                .key(if live.watchlist == crate::series::WatchlistState::On { "Gemerkt" } else { "Merken" }),
             toggle_error: live.toggle_error.clone(),
             proof: ProofPart {
                 // The chips depend on the title (stars, age rating) and on the plan (Direct Play or a hint). The answer
@@ -1252,8 +1256,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
             }
             if live.fresh.is_some() {
                 let data = live.fresh.as_ref().and_then(|f| f.user_data.clone());
-                live.favorite = data.as_ref().and_then(|d| d.is_favorite).unwrap_or(false);
+                live.watchlist = crate::series::WatchlistState::from_data(data.as_ref());
                 live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
+            } else if live.watchlist == crate::series::WatchlistState::Loading {
+                // The fresh title failed: fall back to what the list knew rather than stay unknown.
+                live.watchlist = crate::series::WatchlistState::from_data(inner.item.user_data.as_ref());
             }
             inner.publish(&mut live, false);
         }));
@@ -1392,7 +1399,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         };
         live.toggle_error = None;
         if watchlist {
-            live.favorite = on;
+            live.watchlist = crate::series::WatchlistState::from_flag(on);
         } else {
             live.watched = on;
         }
@@ -1422,7 +1429,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             }
             if let Err(e) = done {
                 if watchlist {
-                    live.favorite = !on;
+                    live.watchlist = crate::series::WatchlistState::from_flag(!on);
                 } else {
                     live.watched = !on;
                 }
@@ -1621,6 +1628,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.scope = account.as_ref().map(crate::cache::ViewCache::scope);
             (live.client, live.plex) =
                 clients(&self.transport, &self.host, account.as_ref()).unwrap_or((None, None));
+            live.engine = engine_layer(&self.transport, &self.host, account.as_ref(), live.client.as_ref());
             live.cached = None;
             live.fresh = None;
             live.versions_failed = false;
@@ -1641,7 +1649,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.effects.clear();
             let data = self.item.user_data.clone();
             live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
-            live.favorite = data.as_ref().and_then(|d| d.is_favorite).unwrap_or(false);
+            live.watchlist = crate::series::WatchlistState::Loading;
             self.publish(&mut live, false);
         }
         self.start_fresh(true);
@@ -1789,6 +1797,61 @@ pub async fn replan_for_subtitle<T: HttpTransport>(
     (again.method == DeliveryMethod::Transcode).then_some(again)
 }
 
+/// The plan again for one chosen audio track (`AudioStreamIndex`), so the server transcodes or remuxes exactly that track
+/// and a player that cannot decode it directly still gets it. Direct play stays off: the track must come through the
+/// server. A bitmap subtitle (`subtitle`) is burned in as in [`replan_for_subtitle`]. `None`: the server failed.
+pub async fn replan_for_audio<T: HttpTransport>(
+    client: &JellyfinClient<T>,
+    item_id: &str,
+    profile: &DeviceProfile,
+    plan: &PlaybackPlan,
+    streams: &[swiftly_model::MediaStream],
+    audio: i64,
+    subtitle: i64,
+) -> Option<PlaybackPlan> {
+    use swiftly_playback::transcode_subtitle::is_bitmap;
+    let bitmap_subtitle = subtitle >= 0
+        && streams
+            .iter()
+            .find(|s| s.index == Some(subtitle))
+            .and_then(|s| s.codec.as_deref())
+            .is_some_and(is_bitmap);
+    let burning;
+    let profile = if bitmap_subtitle {
+        burning = profile.burning_bitmap_subtitles();
+        &burning
+    } else {
+        profile
+    };
+    let source_id = plan.media_source_id.as_deref();
+    let info = client
+        .playback_info_with(
+            item_id,
+            profile,
+            profile.max_streaming_bitrate,
+            Some(audio),
+            bitmap_subtitle.then_some(subtitle),
+            source_id,
+            false,
+        )
+        .await
+        .ok()?;
+    PlaybackPlan::make(
+        &info,
+        item_id,
+        profile,
+        |id, source, session| {
+            client
+                .stream_url(id, source, session)
+                .map(|u| u.to_string())
+                .map_err(|_| PlanError::InvalidServerUrl)
+        },
+        client.base_url().as_str(),
+        source_id,
+    )
+    .ok()?
+}
+
 /// The titles of a collection's row: the members of the section the title is in, without doubles and without the title.
 fn rail_titles(members: &[Item], art: &str, title: &Item) -> Vec<Item> {
     let in_section: Vec<Item> = members
@@ -1839,12 +1902,15 @@ pub async fn account_directory<T: HttpTransport + 'static>(
 pub(crate) enum Server<T: HttpTransport + 'static> {
     Jelly(Arc<Client<T>>),
     Plex(Arc<Plex<T>>),
+    /// A Swiftly Engine account: the Jellyfin client and the v1 layer over it (the title and its cast).
+    Engine(Arc<Client<T>>, Arc<EngineSource<T>>),
 }
 
 impl<T: HttpTransport + 'static> Clone for Server<T> {
     fn clone(&self) -> Self {
         match self {
             Self::Jelly(c) => Self::Jelly(Arc::clone(c)),
+            Self::Engine(c, e) => Self::Engine(Arc::clone(c), Arc::clone(e)),
             Self::Plex(c) => Self::Plex(Arc::clone(c)),
         }
     }
@@ -1852,10 +1918,13 @@ impl<T: HttpTransport + 'static> Clone for Server<T> {
 
 impl<T: HttpTransport + 'static> Live<T> {
     pub(crate) fn server(&self) -> Option<Server<T>> {
-        self.plex
-            .clone()
-            .map(Server::Plex)
-            .or_else(|| self.client.clone().map(Server::Jelly))
+        self.plex.clone().map(Server::Plex).or_else(|| {
+            let client = self.client.clone()?;
+            Some(match self.engine.clone() {
+                Some(engine) => Server::Engine(client, engine),
+                None => Server::Jelly(client),
+            })
+        })
     }
 }
 
@@ -1864,7 +1933,7 @@ impl<T: HttpTransport + 'static> Server<T> {
     /// person's `thumb` there is already a full address).
     pub(crate) fn addresses(&self) -> Option<ImageAddress> {
         match self {
-            Self::Jelly(c) => addresses(&**c),
+            Self::Jelly(c) | Self::Engine(c, _) => addresses(&**c),
             Self::Plex(c) => Some(ImageAddress::new(
                 c.base_url(),
                 Some(c.access_token()),
@@ -1873,20 +1942,23 @@ impl<T: HttpTransport + 'static> Server<T> {
         }
     }
 
+    /// The seasons the series page lists (with the placeholders while "Fehlende Folgen zeigen" is on).
     pub(crate) async fn seasons(&self, id: &str) -> Result<Vec<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => c.seasons(id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => c.seasons_listing(id).await,
             Self::Plex(c) => MediaServer::seasons(&**c, id).await,
         }
     }
 
+    /// The episodes the series page lists (with the placeholders while "Fehlende Folgen zeigen" is on); nothing that
+    /// picks an episode to play may use this list unfiltered.
     pub(crate) async fn episodes(
         &self,
         id: &str,
         season: Option<&str>,
     ) -> Result<Vec<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => c.episodes(id, season).await,
+            Self::Jelly(c) | Self::Engine(c, _) => c.episodes_listing(id, season).await,
             Self::Plex(c) => MediaServer::episodes(&**c, id, season).await,
         }
     }
@@ -1897,7 +1969,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         id: &str,
     ) -> Result<Option<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => swiftly_library::client_ext::state_in_series_checked(&**c, id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => swiftly_library::client_ext::state_in_series_checked(&**c, id).await,
             Self::Plex(c) => MediaServer::state_in_series_checked(&**c, id).await,
         }
     }
@@ -1911,7 +1983,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         move || {
             Box::pin(async move {
                 match &server {
-                    Self::Jelly(c) => jelly_directory(&**c).await,
+                    Self::Jelly(c) | Self::Engine(c, _) => jelly_directory(&**c).await,
                     Self::Plex(c) => MediaServer::collection_directory(&**c, &[]).await.ok(),
                 }
             })
@@ -1934,7 +2006,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         }
         let began = crate::offered::stamp(who);
         let list = match self {
-            Self::Jelly(c) => c.collection_members(collection).await.ok()?,
+            Self::Jelly(c) | Self::Engine(c, _) => c.collection_members(collection).await.ok()?,
             Self::Plex(c) => c.collection_items(collection).await.ok()?,
         };
         Some(crate::offered::remember_members(
@@ -1970,13 +2042,14 @@ impl<T: HttpTransport + 'static> Server<T> {
 
     pub(crate) fn tile(&self, item: &Item, words: &Words) -> Tile {
         match self {
-            Self::Jelly(c) => grid_tile(item, &**c, words),
+            Self::Jelly(c) | Self::Engine(c, _) => grid_tile(item, &**c, words),
             Self::Plex(c) => plex_grid_tile(item, &**c, words),
         }
     }
 
     pub(crate) async fn item(&self, id: &str) -> Result<Item, ErrorKind> {
         match self {
+            Self::Engine(_, e) => e.item(id).await,
             Self::Jelly(c) => c.item(id).await,
             Self::Plex(c) => MediaServer::item(&**c, id).await,
         }
@@ -1984,21 +2057,21 @@ impl<T: HttpTransport + 'static> Server<T> {
 
     pub(crate) async fn similar(&self, id: &str, limit: i64) -> Result<Vec<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => c.similar(id, limit).await,
+            Self::Jelly(c) | Self::Engine(c, _) => c.similar(id, limit).await,
             Self::Plex(c) => MediaServer::similar(&**c, id, limit).await,
         }
     }
 
     pub(crate) async fn extras(&self, id: &str) -> Result<Vec<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => c.extras(id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => c.extras(id).await,
             Self::Plex(c) => MediaServer::extras(&**c, id).await,
         }
     }
 
     pub(crate) async fn trailers(&self, id: &str) -> Result<Vec<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => c.trailers(id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => c.trailers(id).await,
             Self::Plex(c) => MediaServer::trailer(&**c, id).await,
         }
     }
@@ -2011,7 +2084,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         source_id: Option<&str>,
     ) -> Result<Option<PlaybackPlan>, ErrorKind> {
         match self {
-            Self::Jelly(c) => fetch_plan(&**c, id, max_bitrate, source_id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => fetch_plan(&**c, id, max_bitrate, source_id).await,
             Self::Plex(c) => c
                 .plan_for(id, source_id, None, None)
                 .await
@@ -2023,7 +2096,7 @@ impl<T: HttpTransport + 'static> Server<T> {
     /// The episode after `id` in its series (`AppModel.episodePost` without the downloads).
     pub(crate) async fn episode_post(&self, id: &str, series: &str) -> Option<Item> {
         match self {
-            Self::Jelly(c) => c.episode_post(id, series).await.ok().flatten(),
+            Self::Jelly(c) | Self::Engine(c, _) => c.episode_post(id, series).await.ok().flatten(),
             Self::Plex(c) => MediaServer::episode_post(&**c, id, series)
                 .await
                 .ok()
@@ -2039,8 +2112,8 @@ impl<T: HttpTransport + 'static> Server<T> {
         watchlist: bool,
     ) -> Result<(), ErrorKind> {
         match (self, watchlist) {
-            (Self::Jelly(c), true) => c.set_watchlist(id, on).await,
-            (Self::Jelly(c), false) => c.set_watched(id, on).await,
+            (Self::Jelly(c) | Self::Engine(c, _), true) => c.set_watchlist(id, on).await,
+            (Self::Jelly(c) | Self::Engine(c, _), false) => c.set_watched(id, on).await,
             (Self::Plex(c), true) => c.set_favorite(id, on).await.map_err(|e| e.into_kind()),
             (Self::Plex(c), false) => c.set_watched_key(id, on).await.map_err(|e| e.into_kind()),
         }
@@ -2048,10 +2121,26 @@ impl<T: HttpTransport + 'static> Server<T> {
 
     pub(crate) async fn metadata_refresh(&self, id: &str) -> Result<(), ErrorKind> {
         match self {
-            Self::Jelly(c) => c.metadata_refresh(id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => c.metadata_refresh(id).await,
             Self::Plex(c) => MediaServer::metadata_refresh(&**c, id).await,
         }
     }
+}
+
+/// The v1 layer of a Swiftly Engine account, next to its Jellyfin client.
+pub(crate) fn engine_layer<T: HttpTransport + 'static>(
+    transport: &Arc<T>,
+    host: &Host,
+    account: Option<&AccountRef>,
+    client: Option<&Arc<Client<T>>>,
+) -> Option<Arc<EngineSource<T>>> {
+    let (account, client) = (account?, client?);
+    if account.server_kind != swiftly_jellyfin::ServerKind::Swiftly {
+        return None;
+    }
+    EngineSource::new(transport, host, account, Arc::clone(client))
+        .ok()
+        .map(Arc::new)
 }
 
 pub(crate) type Clients<T> = (Option<Arc<Client<T>>>, Option<Arc<Plex<T>>>);

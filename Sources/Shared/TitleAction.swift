@@ -1,10 +1,11 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// An action a sheet offers: icon, label, what it does.
 ///
-/// Deliberately **not** in `ActionSheet`. There it was tied as
-/// `ActionSheet.Handlung` to a component that exists only on iPhone, so TV
+/// Deliberately **not** in `SwiftlySheet`. There it was tied as
+/// `SwiftlySheet.Handlung` to a component that exists only on iPhone, so TV
 /// and Mac could not build the same lists although the actions themselves are
 /// the same everywhere: "play from start", "reset progress", "refresh metadata".
 ///

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>keychain-access-groups</key>
+	<array>
+		<!-- First entry is the default group: Music's own, the one the previous Music app used. -->
+		<string>$(AppIdentifierPrefix)de.paulherter.swiftly.music</string>
+		<!-- The Player's group, for the shared supporter item only. -->
+		<string>$(AppIdentifierPrefix)de.paulherter.swiftly</string>
+	</array>
+</dict>
+</plist>

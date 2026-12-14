@@ -7,7 +7,6 @@ use swiftly_net::{ErrorKind, HttpTransport, Method, Url};
 
 use crate::client::{JellyfinClient, Query};
 use crate::query::build_url;
-use crate::session::ServerKind;
 
 /// One person who watched a title (Watchers.swift). Every field but the user id is read
 /// leniently, like the Swift decoder.
@@ -119,7 +118,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// Jelly Twiggy: who watched a title. `None` when the server has no such plugin; once the
     /// plugin has answered "not here" the client does not ask again (:876).
     pub async fn watchers(&self, item_id: &str) -> Option<Vec<Watcher>> {
-        if self.config.kind != ServerKind::Jellyfin || self.current_session().is_none() {
+        if !self.config.kind.is_jellyfin_wire() || self.current_session().is_none() {
             return None;
         }
         if self.state().watchers_absent {

@@ -103,10 +103,10 @@ pub(crate) fn seerr_tile_card(k: &Kit, t: &SeerrTileCard, key: &str) -> Node {
         );
     }
     let kind = match t.art.as_str() {
-        "tv" => "Serie",
-        "person" => "Person",
-        "collection" => "Sammlung",
-        _ => "Film",
+        "tv" => swiftly_l10n::tr("Serie"),
+        "person" => swiftly_l10n::tr("Person"),
+        "collection" => swiftly_l10n::tr("Sammlung"),
+        _ => swiftly_l10n::tr("Film"),
     };
     let sub = t
         .year
@@ -151,24 +151,54 @@ pub(crate) fn seerr_tile_card(k: &Kit, t: &SeerrTileCard, key: &str) -> Node {
     }
 }
 
-/// The tiles in rows of `per`, keys `{prefix}:{index}`.
+/// Size of a [`seerr_tile_card`]: the 150 x 225 picture, 8, the two lines of text.
+pub(crate) fn seerr_card_size(k: &Kit) -> Size {
+    Size::new(
+        150.0,
+        225.0
+            + 8.0
+            + crate::browse::two_lines_height(
+                k.cx,
+                weight(k.lk.tile, 13.0, 500),
+                weight(k.lk.small, 12.0, 400),
+                1.0,
+            ),
+    )
+}
+
+/// Builds tile `i` of `tiles` with key `{prefix}:{i}` from owned parts, for the lazy rows and rails (which build a tile
+/// only when it nears the window, so only those ask for their picture).
+fn card_builder(k: &Kit, tiles: &[SeerrTileCard], prefix: &str) -> impl Fn(usize) -> Node + 'static {
+    let (cx, env, icons, art) = (k.cx.clone(), *k.env, k.icons.clone(), k.art.clone());
+    let (tiles, prefix) = (Arc::new(tiles.to_vec()), prefix.to_owned());
+    move |i| {
+        let k = Kit {
+            cx: &cx,
+            env: &env,
+            lk: look(&env),
+            art: &art,
+            icons: &icons,
+            mood: (false, None),
+        };
+        seerr_tile_card(&k, &tiles[i], &format!("{prefix}:{i}"))
+    }
+}
+
+/// The tiles in rows of `per`, keys `{prefix}:{index}`, built a row at a time when the row nears the window (the library
+/// grids' `lazy_rows`; the tv builds every row).
 pub(crate) fn seerr_card_grid(k: &Kit, tiles: &[SeerrTileCard], per: usize, prefix: &str) -> Node {
     let per = per.max(1);
-    let rows: Vec<Node> = tiles
-        .chunks(per)
-        .enumerate()
-        .map(|(r, c)| {
-            Node::hstack(
-                Align::Start,
-                Some(16.0),
-                c.iter()
-                    .enumerate()
-                    .map(|(i, t)| seerr_tile_card(k, t, &format!("{prefix}:{}", r * per + i)))
-                    .collect(),
-            )
-        })
-        .collect();
-    Node::vstack(Align::Start, Some(20.0), rows)
+    let card = seerr_card_size(k);
+    let row = Size::new(per as f32 * card.w + (per - 1) as f32 * 16.0, card.h);
+    crate::browse::lazy_rows(
+        k.lk.form != Form::Tv,
+        tiles.len(),
+        per,
+        16.0,
+        20.0,
+        row,
+        card_builder(k, tiles, prefix),
+    )
 }
 
 fn sub_heading(k: &Kit, text: &str) -> Node {
@@ -252,7 +282,7 @@ pub(crate) fn search_block(
                     ),
                     txt(
                         k.cx,
-                        "Erneut versuchen",
+                        swiftly_l10n::tr("Erneut versuchen"),
                         weight(k.lk.body, 15.0, 500),
                         crate::look_glow::accent(),
                         Some(1),
@@ -286,19 +316,15 @@ pub(crate) fn discover_rails(k: &Kit, rails: &swiftly_vm::SeerrDiscoverRails) ->
         .enumerate()
         .filter(|(_, r)| !r.tiles.is_empty())
         .map(|(ri, r)| {
-            let tiles: Vec<Node> = r
-                .tiles
-                .iter()
-                .enumerate()
-                .map(|(i, t)| seerr_tile_card(k, t, &format!("rail-{ri}:{i}")))
-                .collect();
-            crate::detail_screen::segment(
+            crate::detail_screen::segment_lazy(
                 k,
                 &format!("rail-{ri}"),
                 &r.title,
-                tiles,
+                r.tiles.len(),
+                seerr_card_size(k),
                 16.0,
                 225.0 + 8.0 + 36.0,
+                card_builder(k, &r.tiles, &format!("rail-{ri}")),
             )
         })
         .collect();
@@ -593,7 +619,7 @@ fn request_sheet(k: &Kit, s: &SeerrSheetInfo, list_scroll: (bool, bool)) -> Node
     let half = (SHEET_WIDTH - 2.0 * SHEET_SIDE - 10.0) / 2.0;
     let cancel = txt(
         k.cx,
-        "Abbrechen",
+        swiftly_l10n::tr("Abbrechen"),
         weight(k.lk.body, 14.0, 500),
         color::TEXT_PRIMARY,
         Some(1),
@@ -712,7 +738,7 @@ fn episodes_block(k: &Kit, i: &SeerrTitleInfo, picked: Option<i64>) -> Option<No
     let current = i.episode_season(picked)?;
     let edge = k.lk.edge;
     let mut kids = vec![
-        crate::detail_screen::rail_title(k, "Folgen")
+        crate::detail_screen::rail_title(k, swiftly_l10n::tr("Folgen"))
             .frame(
                 Some((k.env.size.w - 2.0 * edge).max(40.0)),
                 None,
@@ -817,10 +843,10 @@ pub(crate) fn title_page(
         }
         TitleLoad::Offline | TitleLoad::Failed | TitleLoad::Unavailable => {
             let (head, text) = if i.load == TitleLoad::Unavailable {
-                ("Seerr ist nicht verbunden".to_owned(), String::new())
+                (swiftly_l10n::tr("Seerr ist nicht verbunden").to_owned(), String::new())
             } else {
                 (
-                    "Seerr antwortet gerade nicht".to_owned(),
+                    swiftly_l10n::tr("Seerr antwortet gerade nicht").to_owned(),
                     i.error
                         .clone()
                         .unwrap_or_else(|| format!("{address} antwortet nicht.")),
@@ -832,7 +858,7 @@ pub(crate) fn title_page(
                     "hard-drive-x",
                     &head,
                     &text,
-                    Some(("Erneut versuchen", "retry")),
+                    Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
                 ),
                 None,
             );
@@ -943,7 +969,7 @@ pub(crate) fn title_page(
         rows.push(crate::detail_screen::segment(
             k,
             "similar",
-            "Ähnliche Titel",
+            swiftly_l10n::tr("Ähnliche Titel"),
             tiles,
             16.0,
             225.0 + 8.0 + 36.0,
@@ -1015,7 +1041,7 @@ fn request_row(k: &Kit, r: &SeerrRequestRow, index: usize, admin: bool) -> Node 
         col.push(progress_bar(p, 240.0));
     }
     let detail = if admin {
-        let art = if r.art == "tv" { "Serie" } else { "Film" };
+        let art = if r.art == "tv" { swiftly_l10n::tr("Serie") } else { swiftly_l10n::tr("Film") };
         let parts: Vec<&str> = [Some(art), r.detail.as_deref(), r.requested_by.as_deref()]
             .into_iter()
             .flatten()
@@ -1053,9 +1079,9 @@ fn request_row(k: &Kit, r: &SeerrRequestRow, index: usize, admin: bool) -> Node 
     ];
     if admin && r.work != RowWork::Working {
         for (on, label, verb, warn) in [
-            (r.can_approve, "Freigeben", "approve", false),
-            (r.can_decline, "Ablehnen", "decline", true),
-            (r.can_retry, "Nochmal", "retry", false),
+            (r.can_approve, swiftly_l10n::tr("Freigeben"), "approve", false),
+            (r.can_decline, swiftly_l10n::tr("Ablehnen"), "decline", true),
+            (r.can_retry, swiftly_l10n::tr("Nochmal"), "retry", false),
         ] {
             if on {
                 row.push(verb_pill(k, label, &format!("{verb}:{}", r.id), warn));
@@ -1067,7 +1093,7 @@ fn request_row(k: &Kit, r: &SeerrRequestRow, index: usize, admin: bool) -> Node 
         row.push(
             txt(
                 k.cx,
-                "Zurückziehen",
+                swiftly_l10n::tr("Zurückziehen"),
                 weight(k.lk.body, 14.0, 500),
                 crate::look_glow::accent(),
                 Some(1),
@@ -1103,7 +1129,7 @@ pub(crate) fn requests_page(
     let mut kids = vec![
         header(
             k,
-            "Meine Anfragen",
+            swiftly_l10n::tr("Meine Anfragen"),
             i.quota_summary.as_ref().map(|q| {
                 txt(
                     k.cx,
@@ -1152,7 +1178,7 @@ pub(crate) fn requests_page(
         ListLoad::Idle | ListLoad::Loading if i.rows.is_empty() => kids.push(
             txt(
                 k.cx,
-                "Lade …",
+                swiftly_l10n::tr("Lade …"),
                 weight(k.lk.body, 15.0, 400),
                 color::TEXT_TERTIARY,
                 Some(1),
@@ -1162,15 +1188,15 @@ pub(crate) fn requests_page(
         ListLoad::Offline | ListLoad::Failed => kids.push(empty_state(
             k,
             "hard-drive-x",
-            "Seerr antwortet gerade nicht",
+            swiftly_l10n::tr("Seerr antwortet gerade nicht"),
             i.error.as_deref().unwrap_or(""),
-            Some(("Erneut versuchen", "retry")),
+            Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
         )),
         _ if i.rows.is_empty() => kids.push(empty_state(
             k,
             "tray",
-            "Noch nichts angefragt",
-            "Was du bei Seerr anfragst, steht hier mit seinem Stand.",
+            swiftly_l10n::tr("Noch nichts angefragt"),
+            swiftly_l10n::tr("Was du bei Seerr anfragst, steht hier mit seinem Stand."),
             None,
         )),
         _ => kids.push(
@@ -1405,7 +1431,7 @@ fn arrival_card(
         tail.push(arrival_control(
             txt(
                 k.cx,
-                "Abspielen",
+                swiftly_l10n::tr("Abspielen"),
                 weight(k.lk.body, 14.0, 600),
                 color::SURFACE_BASE,
                 Some(1),
@@ -1423,7 +1449,7 @@ fn arrival_card(
             k.icons
                 .node("x", 16.0, true, color(color::TEXT_SECONDARY))
                 .frame(Some(32.0), Some(32.0), Alignment::CENTER)
-                .a11y_label(swiftly_ui::a11y::Role::Button, "Ausblenden"),
+                .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Ausblenden")),
             &format!("arrival-dismiss:{id}"),
             16.0,
             tv,
@@ -1436,7 +1462,7 @@ fn arrival_card(
     } else {
         let body = arrival_control(body, body_key, 14.0, tv);
         if body_key == "arrival-expand" {
-            body.a11y_label(swiftly_ui::a11y::Role::Button, "Alle Meldungen anzeigen")
+            body.a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Alle Meldungen anzeigen"))
         } else {
             body
         }
@@ -1500,7 +1526,7 @@ fn arrival_stack(
                 arrival_control(
                     txt(
                         k.cx,
-                        "Weniger anzeigen",
+                        swiftly_l10n::tr("Weniger anzeigen"),
                         weight(k.lk.body, 13.0, 600),
                         color::TEXT_SECONDARY,
                         Some(1),
@@ -2171,7 +2197,7 @@ impl AdminUi {
             pane: st.pane.clone(),
             card: st.card.clone(),
             issue,
-            reply: st.reply.view("Antwort schreiben \u{2026}", false, st.now),
+            reply: st.reply.view(swiftly_l10n::tr("Antwort schreiben \u{2026}"), false, st.now),
             reply_state: st.reply_state,
         }
     }
@@ -2480,17 +2506,17 @@ fn decline_sheet(k: &Kit, title: &str) -> Node {
     modal(
         k,
         vec![
-            modal_text(k, "Anfrage ablehnen?", 20.0, 700, color::TEXT_PRIMARY),
+            modal_text(k, swiftly_l10n::tr("Anfrage ablehnen?"), 20.0, 700, color::TEXT_PRIMARY),
             modal_text(k, title, 15.0, 600, color::TEXT_PRIMARY),
             modal_text(
                 k,
-                "Wer sie gestellt hat, sieht nur \u{201e}Abgelehnt\u{201c}.",
+                swiftly_l10n::tr("Wer sie gestellt hat, sieht nur \u{201e}Abgelehnt\u{201c}."),
                 13.0,
                 400,
                 color::TEXT_SECONDARY,
             ),
-            modal_button(k, "Ablehnen", "decline-confirm", color::STATE_WARNING),
-            modal_button(k, "Abbrechen", "sheet-close", color::TEXT_SECONDARY),
+            modal_button(k, swiftly_l10n::tr("Ablehnen"), "decline-confirm", color::STATE_WARNING),
+            modal_button(k, swiftly_l10n::tr("Abbrechen"), "sheet-close", color::TEXT_SECONDARY),
         ],
     )
 }
@@ -2614,12 +2640,12 @@ fn reply_row(k: &Kit, b: &AdminBody) -> Node {
     .a11y(swiftly_ui::a11y::A11yNode::new(
         "reply-field",
         swiftly_ui::a11y::Role::TextField,
-        "Antwort schreiben \u{2026}",
+        swiftly_l10n::tr("Antwort schreiben \u{2026}"),
     ));
     let ready = !b.reply.display.text.trim().is_empty() && b.reply_state == ReplyState::Writing;
     let send = txt(
         k.cx,
-        "Senden",
+        swiftly_l10n::tr("Senden"),
         weight(k.lk.small, 13.0, 600),
         if ready {
             color::ACCENT_SELECTION
@@ -2635,7 +2661,7 @@ fn reply_row(k: &Kit, b: &AdminBody) -> Node {
     )
     .key("reply-send")
     .on_tap(Action::from("reply-send"))
-    .a11y_label(swiftly_ui::a11y::Role::Button, "Senden".to_owned());
+    .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Senden").to_owned());
     Node::hstack(Align::Center, Some(8.0), vec![field, send])
 }
 
@@ -2660,7 +2686,7 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
         )
         .frame(Some(80.0), Some(120.0), Alignment::CENTER);
     let text_w = CARD_WIDTH - 2.0 * CARD_SIDE - 80.0 - 14.0;
-    let art = if r.art == "tv" { "Serie" } else { "Film" };
+    let art = if r.art == "tv" { swiftly_l10n::tr("Serie") } else { swiftly_l10n::tr("Film") };
     let kind = [Some(art), r.detail.as_deref()]
         .into_iter()
         .flatten()
@@ -2793,16 +2819,16 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
     };
     let mut verbs = vec![];
     if r.can_approve {
-        verbs.push(verb("Freigeben", format!("approve:{id}"), true));
+        verbs.push(verb(swiftly_l10n::tr("Freigeben"), format!("approve:{id}"), true));
     }
     if r.can_retry {
-        verbs.push(verb("Nochmal", format!("retry:{id}"), true));
+        verbs.push(verb(swiftly_l10n::tr("Nochmal"), format!("retry:{id}"), true));
     }
     if r.can_decline {
-        verbs.push(verb("Ablehnen", format!("decline:{id}"), false));
+        verbs.push(verb(swiftly_l10n::tr("Ablehnen"), format!("decline:{id}"), false));
     }
     if r.can_withdraw {
-        verbs.push(verb("Zur\u{fc}ckziehen", format!("withdraw:{id}"), false));
+        verbs.push(verb(swiftly_l10n::tr("Zur\u{fc}ckziehen"), format!("withdraw:{id}"), false));
     }
     if !verbs.is_empty() {
         kids.push(Node::vstack(Align::Start, Some(10.0), verbs));
@@ -2814,7 +2840,7 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
 fn request_card_sheet(k: &Kit, card: &CardState, id: i64) -> Node {
     let room = CARD_WIDTH - 2.0 * CARD_SIDE;
     let body = match card {
-        CardState::Loading => modal_text(k, "Lade \u{2026}", 15.0, 400, color::TEXT_TERTIARY)
+        CardState::Loading => modal_text(k, swiftly_l10n::tr("Lade \u{2026}"), 15.0, 400, color::TEXT_TERTIARY)
             .frame(Some(room), Some(160.0), Alignment::CENTER),
         // `RequestDetailView`: "Seerr antwortet gerade nicht" over the line that names the request.
         CardState::Failed => Node::vstack(
@@ -2823,14 +2849,14 @@ fn request_card_sheet(k: &Kit, card: &CardState, id: i64) -> Node {
             vec![
                 modal_text(
                     k,
-                    "Seerr antwortet gerade nicht",
+                    swiftly_l10n::tr("Seerr antwortet gerade nicht"),
                     17.0,
                     600,
                     color::TEXT_PRIMARY,
                 ),
                 modal_text(
                     k,
-                    "Diese Anfrage l\u{e4}sst sich gerade nicht lesen.",
+                    swiftly_l10n::tr("Diese Anfrage l\u{e4}sst sich gerade nicht lesen."),
                     14.0,
                     400,
                     color::TEXT_SECONDARY,
@@ -2852,7 +2878,7 @@ fn request_card_sheet(k: &Kit, card: &CardState, id: i64) -> Node {
         .on_tap(Action::from("sheet-close"))
         .hover_surface(rgba(color::TEXT_PRIMARY, 0.08), 14.0)
         .press_style(PressStyle::Button)
-        .a11y_label(swiftly_ui::a11y::Role::Button, "Schlie\u{df}en".to_owned())
+        .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Schlie\u{df}en").to_owned())
         .padding(ins(12.0, 12.0, 12.0, 12.0));
     let card = Node::zstack(
         Alignment::TOP_TRAILING,
@@ -2891,13 +2917,13 @@ fn modal_button(k: &Kit, label: &str, key: &str, c: swiftly_design::Colour) -> N
 /// The administrator page: the tabs, the queue or the problems, and the pane that lies over them.
 pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
     let edge = k.lk.edge;
-    let mut kids = vec![header(k, "Verwaltung", None).padding(ins(58.0, 0.0, 0.0, 0.0))];
+    let mut kids = vec![header(k, swiftly_l10n::tr("Verwaltung"), None).padding(ins(58.0, 0.0, 0.0, 0.0))];
     if b.tabs.is_empty() {
         kids.push(empty_state(
             k,
             "tray",
-            "Nichts zu verwalten",
-            "Hier erscheint, worüber du bei Seerr entscheidest.",
+            swiftly_l10n::tr("Nichts zu verwalten"),
+            swiftly_l10n::tr("Hier erscheint, worüber du bei Seerr entscheidest."),
             None,
         ));
         return (Node::vstack(Align::Start, Some(0.0), kids), None);
@@ -2924,7 +2950,7 @@ pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
             ListLoad::Idle | ListLoad::Loading if i.rows.is_empty() => kids.push(
                 txt(
                     k.cx,
-                    "Lade …",
+                    swiftly_l10n::tr("Lade …"),
                     weight(k.lk.body, 15.0, 400),
                     color::TEXT_TERTIARY,
                     Some(1),
@@ -2934,15 +2960,15 @@ pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
             ListLoad::Offline | ListLoad::Failed => kids.push(empty_state(
                 k,
                 "hard-drive-x",
-                "Seerr antwortet gerade nicht",
+                swiftly_l10n::tr("Seerr antwortet gerade nicht"),
                 i.error.as_deref().unwrap_or(""),
-                Some(("Erneut versuchen", "retry")),
+                Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
             )),
             _ if i.rows.is_empty() => kids.push(empty_state(
                 k,
                 "check-circle",
-                "Nichts zu entscheiden",
-                "Neue Anfragen erscheinen hier.",
+                swiftly_l10n::tr("Nichts zu entscheiden"),
+                swiftly_l10n::tr("Neue Anfragen erscheinen hier."),
                 None,
             )),
             _ => kids.push(
@@ -2970,7 +2996,7 @@ pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
             ListLoad::Idle | ListLoad::Loading if i.rows.is_empty() => kids.push(
                 txt(
                     k.cx,
-                    "Lade …",
+                    swiftly_l10n::tr("Lade …"),
                     weight(k.lk.body, 15.0, 400),
                     color::TEXT_TERTIARY,
                     Some(1),
@@ -2980,15 +3006,15 @@ pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
             ListLoad::Offline | ListLoad::Failed => kids.push(empty_state(
                 k,
                 "hard-drive-x",
-                "Seerr antwortet gerade nicht",
+                swiftly_l10n::tr("Seerr antwortet gerade nicht"),
                 i.error.as_deref().unwrap_or(""),
-                Some(("Erneut versuchen", "retry")),
+                Some((swiftly_l10n::tr("Erneut versuchen"), "retry")),
             )),
             _ if i.rows.is_empty() => kids.push(empty_state(
                 k,
                 "tray",
-                "Keine Probleme",
-                "Gemeldete Probleme erscheinen hier.",
+                swiftly_l10n::tr("Keine Probleme"),
+                swiftly_l10n::tr("Gemeldete Probleme erscheinen hier."),
                 None,
             )),
             _ => kids.push(
@@ -3068,17 +3094,17 @@ pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
             }
             let mut verbs = vec![];
             if d.can_resolve {
-                verbs.push(verb_pill(k, "Erledigt", "issue-resolve", false));
+                verbs.push(verb_pill(k, swiftly_l10n::tr("Erledigt"), "issue-resolve", false));
             }
             if d.can_reopen {
-                verbs.push(verb_pill(k, "Wieder öffnen", "issue-reopen", false));
+                verbs.push(verb_pill(k, swiftly_l10n::tr("Wieder öffnen"), "issue-reopen", false));
             }
             if !verbs.is_empty() {
                 sheet.push(Node::hstack(Align::Center, Some(8.0), verbs));
             }
             sheet.push(modal_button(
                 k,
-                "Schließen",
+                swiftly_l10n::tr("Schließen"),
                 "sheet-close",
                 color::TEXT_SECONDARY,
             ));

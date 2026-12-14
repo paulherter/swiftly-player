@@ -1,5 +1,6 @@
 import JellyfinKit
 import StoreKit
+import SwiftlyDesign
 import SwiftUI
 
 struct RootView: View {
@@ -39,26 +40,62 @@ struct RootView: View {
         WindowButtons.inWindow(windowWidthValue: windowWidthValue)
     }
 
+    /// Which of the three roots stands (the cross-fade's key; names and versions inside a phase do not count).
+    private var phaseStage: Int {
+        switch model.phase {
+        case .disconnected, .connecting: 0
+        case .needsLogin: 1
+        case .ready: 2
+        }
+    }
+
     var body: some View {
         ZStack {
             Theme.reason.ignoresSafeArea()
-            switch model.phase {
-            case .disconnected, .connecting:
-                FirstStartView(model: model)
-            case let .needsLogin(serverName, version):
+            // **Start is built under the hello page, which leaves only once Start stands** (Pruefer iPad E18, measured: ~0.4 s
+            // of empty ground between "Hallo, <Name>" and Start, the time MainView needs for its first frame). The first-start
+            // flow stays one view (so its hello page keeps its state) on top of Start for `handOverHold`, then fades.
+            if case let .needsLogin(serverName, version) = model.phase {
                 LoginView(model: model, serverName: serverName, version: version)
-            case .ready:
+                    .transition(.opacity)
+            }
+            if case .ready = model.phase {
                 MainView(model: model)
+                    .transition(.opacity)
+            }
+            if phaseStage == 0 || model.handOverHold {
+                FirstStartView(model: model)
+                    .allowsHitTesting(phaseStage == 0)
+                    .transition(.opacity)
+                    .zIndex(1)
             }
         }
+        .swiftlyAnimation(SwiftlyMotion.standard, value: phaseStage)
+        .swiftlyAnimation(SwiftlyMotion.standard, value: model.handOverHold)
         // **Once at the root, not on every tile.** A setting decides which tile
         // shows its progress bar, and the 33 call sites passing `progress:`
         // through should not have to know about it. It is read where the bar is
         // created. See `EnvironmentValues.progressOnTiles`.
         .environment(\.progressOnTiles, model.progressOnTiles)
+        .environment(\.swiftlyTileShowsProgress, model.progressOnTiles)
+        #if os(iOS)
+        .modifier(WhoWatchesAtLaunch(model: model, wide: wide))
+        #endif
         .insecureServerAlert(model.insecureAsk) { model.insecureAnswer($0) }
         .environment(\.watchlistShown, model.watchlistShown)
+        // How far the big player is open: only the page content recedes under it (`.swiftlyRecedesForPlayer()`).
+        .swiftlyPlayerPresentationRoot()
+        // The blur veils stay out of the cold start's first frames and come up once the page stands (`SwiftlyVeilGate`).
+        .onChange(of: model.phase, initial: true) { _, now in
+            switch now {
+            case .ready: SwiftlyVeilGate.shared.releaseAfterFirstFrame()
+            case .connecting: break
+            default: SwiftlyVeilGate.shared.release()
+            }
+        }
+        .environment(\.liveTvShown, model.liveTvOn)
         #if os(iOS)
+        .task(id: model.session?.accountKey) { await model.refreshLiveTv() }
         // **Only after the player, and with a beat of delay.** The prompt comes
         // when someone has just finished watching something, not in the middle
         // of playback and not at launch.
@@ -99,14 +136,13 @@ struct RootView: View {
         // `.default` was the last motion in the app without a token; now the
         // same curve as every tab switch.
         .animation(Theme.sectionSwitch, value: model.phase)
-        // Cap for the type size.
-        //
-        // The design is built on fixed point dimensions: tiles 112 x 168, bar 54,
-        // buttons 44. The top steps of the system setting (up to "AX5") triple
-        // the type, which breaks each of these heights. Everything up to
-        // `accessibility1` is supported; above that only a rework of every fixed
-        // height would help, which is a project of its own.
+        // No app-wide cap on the type size: text that flows (descriptions, rows, sheets, page titles) follows the system
+        // up to AX5. Parts built on fixed heights (tiles 112 x 168, bar 54, buttons 44) cap themselves at their own root
+        // with `swiftlyFixedHeightType()`.
+        // Apple TV keeps the cap on the whole app until its screens get the same treatment.
+        #if os(tvOS)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        #endif
         // There is no light theme: the design is built for dark.
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
@@ -118,152 +154,17 @@ struct RootView: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { new in
             trailingInset = new
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveMeasure") { print("[LiveMeasure] root trailingInset \(new) upright \(openedUpright) wide \(wide) class \(String(describing: widthClass)) roomy \(Theme.roomy) idiom \(UIDevice.current.userInterfaceIdiom.rawValue)") }
+            #endif
         }
         .environment(\.wide, wide)
-        .environment(\.duoColumn, trailingInset > 40 && !openedUpright)
+        // The Duo's status column only exists on an upright phone; a notched iPhone held sideways has the same 62 pt
+        // trailing inset (the notch side) and must keep the page, not get the symbol bar in it.
+        .environment(\.duoColumn, trailingInset > 40 && !openedUpright && windowHeightValue > windowWidthValue)
         .environment(\.broad, wide && windowWidthValue >= Theme.landscapeHeaderOffWidth)
         .environment(\.windowButtons, inWindow)
-    }
-}
-
-// MARK: - Enter server
-
-/// First step: where the server is.
-///
-/// Deliberately only the wordmark, no logo beside it: two marks stacked
-/// are one too many. And no heading plus label plus placeholder: saying
-/// the same thing three times was the earlier mistake, one sentence is
-/// enough.
-struct ConnectView: View {
-    let model: AppModel
-    /// Reached through the kind picker: then a subpage with its arrow back to the
-    /// picker and "Mit Jellyfin anmelden" on top, and the wordmark stays on the picker,
-    /// where it already stood. `nil` = the page as it always was.
-    var back: (() -> Void)? = nil
-    /// An address another page already knows (Emby found a Jellyfin there).
-    var presetAddress: String? = nil
-    @State private var address = ""
-    /// "Advanced": custom headers for a service in front of the server.
-    @State private var headers: [HeaderRow] = []
-    @State private var found: [FoundServer] = []
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                if back == nil {
-                    AppIconMark(height: 40)
-                        .padding(.top, 172)
-                }
-
-                // Pushed from the server choice: the same build as the Emby page.
-                if back != nil {
-                    ServerKindMark(kind: .jellyfin, size: 44)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 8)
-                }
-
-                Text("Wo steht dein Jellyfin-Server?")
-                    .font(Theme.body)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .frame(maxWidth: .infinity, alignment: back == nil ? .center : .leading)
-                    .padding(.top, back == nil ? 44 : 20)
-
-                InputField(text: $address, symbol: "globe",
-                            placeholder: "jellyfin.beispiel.de",
-                            keyboard: .address,
-                            completion: linkUp)
-                    .padding(.top, back == nil ? 18 : 14)
-
-                Text("https:// kannst du weglassen.")
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.fontVeryQuiet)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 9)
-                    .padding(.leading, 2)
-
-                AdvancedSection(rows: $headers)
-                    .padding(.top, 6)
-
-                // **The button stays and says what is running.** Here it swapped for a
-                // spinner: the page jumped and where you had pressed was gone.
-                do {
-                    Button(model.phase == .connecting ? "Verbinden…" : "Verbinden",
-                           action: linkUp)
-                        .buttonStyle(PrimaryButtonStyle())
-                        .padding(.top, 22)
-                        .disabled(address.isEmpty || model.phase == .connecting)
-                }
-
-                if let error = model.errorMessage {
-                    // The error appears under the field that caused it, not at the end of the
-                    // page.
-                    // **`error`, not `warning`.** A rejected sign-in went wrong; it is not
-                    // waiting for someone, and both carried the same color.
-                    Text(error)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.error)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 14)
-                }
-
-                // Without the server under "Zuletzt verbunden", but only while that row is
-                // there: with its address already in the field the row is gone, and the
-                // server would vanish from both places.
-                FoundServersSection(
-                    found: ServerDiscovery.shown(found, except: [recentShown?.address])
-                ) { server in
-                    address = server.address
-                    linkUp()
-                }
-                .padding(.top, 36)
-
-                if let last = recentShown {
-                    recent(last)
-                }
-            }
-            .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.bottom, 40)
-            // Otherwise the field stretches across the whole iPad width.
-            .frame(maxWidth: Theme.formWidth)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let back {
-                SubpageHeader(title: String(localized: "Mit Jellyfin anmelden"), back: back)
-            }
-        }
-        .onAppear { if address.isEmpty { address = presetAddress ?? model.lastServer?.address ?? "" } }
-        // Changing the address during the check cancels it.
-        .onChange(of: address) { _, new in model.addressChanged(new) }
-        .serverSearch($found)
-    }
-
-    /// The last server, unless its address is already in the field.
-    private var recentShown: ServerReminder? {
-        model.lastServer.flatMap { $0.address != address ? $0 : nil }
-    }
-
-    /// The second time nobody types the address again.
-    private func recent(_ last: ServerReminder) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            GroupsTitle(text: "Zuletzt verbunden")
-            SeparatorLine()
-            ServerRow(name: last.name, detail: "\(last.address) · Jellyfin \(last.version)") {
-                address = last.address
-                linkUp()
-            }
-            SeparatorLine()
-        }
-        .padding(.top, 36)
-    }
-
-    /// The button and the keyboard's Send key meet here; a second send during
-    /// the check discards the model.
-    private func linkUp() {
-        guard !address.isEmpty else { return }
-        model.connectStart(address, headers: headers.headers)
+        .environment(\.windowPortrait, windowHeightValue > windowWidthValue)
     }
 }
 
@@ -303,7 +204,7 @@ struct LoginView: View {
                 if model.can(.quickConnect) { quickConnectDistance }
             }
             .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .frame(maxWidth: Theme.formWidth)
             .frame(maxWidth: .infinity)
         }
@@ -329,7 +230,7 @@ struct LoginView: View {
                     // 12 Regular from the scale; 13 Regular is not in it.
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
-                    .padding(.bottom, 22)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl)
             }
         }
         #if os(iOS)
@@ -357,6 +258,7 @@ struct LoginView: View {
                 user = knownOnes[0].name
             }
         }
+        // lint-components: allow the quick-connect sign-in is a full-screen flow; the package has no full-screen host
         .fullScreenCover(isPresented: $quickConnect) {
             QuickConnectLogin(model: model)
         }
@@ -365,12 +267,12 @@ struct LoginView: View {
     /// "Another account" on a connected Emby is this page too; the first sign-in on
     /// this page is always Jellyfin.
     private var kindName: String {
-        (moreAccount ? model.session?.kind : nil)?.displayName ?? ServerKind.jellyfin.displayName
+        (moreAccount ? model.session?.serverKindName : nil) ?? ServerKind.jellyfin.displayName
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Circle().fill(Theme.accent).frame(width: 7, height: 7)
                 Text("Verbunden · \(kindName) \(version)")
                     // The scale's info grade, 12 Regular. Before it was a literal.
@@ -382,14 +284,14 @@ struct LoginView: View {
                 .foregroundStyle(Theme.font)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 48)
+        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.xl)
     }
 
     private var choice: some View {
         VStack(alignment: .leading, spacing: 0) {
             GroupsTitle(text: "Wer schaut?")
             ScrollView(.horizontal) {
-                HStack(spacing: 16) {
+                HStack(spacing: SwiftlyTokens.Spacing.lg) {
                     ForEach(knownOnes) { person in
                         Button { user = person.name } label: {
                             AccountCharacter(name: person.name,
@@ -399,26 +301,26 @@ struct LoginView: View {
                         .buttonStyle(Theme.PressRow())
                     }
                 }
-                .padding(.vertical, 2)
+                
             }
             .scrollIndicators(.hidden)
         }
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private var fields: some View {
-        VStack(spacing: 10) {
-            InputField(text: $user, symbol: "person",
-                        placeholder: "Benutzername")
-            InputField(text: $password, symbol: "lock",
-                        placeholder: "Passwort", secret: true,
-                        completion: signIn)
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
+            SwiftlyField.app(text: $user, symbol: "person",
+                             placeholder: "Benutzername", kind: .username)
+            SwiftlyField.app(text: $password, symbol: "lock",
+                             placeholder: "Passwort", secret: true,
+                             kind: .password, onSubmit: signIn)
 
             // The same reason as above: the button stays.
             do {
                 Button(model.isWorking ? "Anmelden…" : "Anmelden", action: signIn)
-                    .buttonStyle(PrimaryButtonStyle())
-                    .padding(.top, 10)
+                    .buttonStyle(.primary())
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
                     .disabled(model.isWorking)
                     .disabled(user.isEmpty)
             }
@@ -430,14 +332,14 @@ struct LoginView: View {
                     .multilineTextAlignment(.center)
             }
         }
-        .padding(.top, 28)
+        .padding(.top, SwiftlyTokens.Spacing.pageWide)
     }
 
     /// Equal rank, not hidden: a password with special characters is hard to
     /// type on a glass screen.
     private var quickConnectDistance: some View {
-        VStack(spacing: 20) {
-            HStack(spacing: 12) {
+        VStack(spacing: SwiftlyTokens.Spacing.page) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 Rectangle().fill(Theme.line).frame(height: 1)
                 Text("oder")
                     // The scale's info grade, 12 Regular. Before it was a literal.
@@ -448,15 +350,15 @@ struct LoginView: View {
             Button {
                 quickConnect = true
             } label: {
-                HStack(spacing: 9) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Image(icon: "tv")
                         .accessibilityHidden(true)
                     Text("Mit Quick Connect anmelden")
                 }
             }
-            .buttonStyle(SecondaryButtonStyle(accent: true))
+            .buttonStyle(.secondary(accent: true))
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private func signIn() {

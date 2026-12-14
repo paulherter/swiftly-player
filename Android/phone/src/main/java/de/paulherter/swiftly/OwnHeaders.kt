@@ -105,14 +105,17 @@ object OwnHeadersCatch : okhttp3.Interceptor {
  * entered masked, stored in the vault, never logged.
  */
 @Composable
-fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = false, modifier: Modifier = Modifier) {
+fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = false, modifier: Modifier = Modifier, intro: String? = null,
+                    designRows: Boolean = false) {
     var opened by rememberSaveable { mutableStateOf(false) }
     // Whoever already entered headers should see them.
     LaunchedEffect(Unit) { if (rows.isNotEmpty()) opened = true }
+    // Design `HROW`: opening the fold shows one empty Name | Wert row (empty rows never go out: the core cleans them).
+    LaunchedEffect(opened) { if (designRows && opened && rows.isEmpty()) rows.add(HeaderRow()) }
     val rotation by animateFloatAsState(if (opened) 90f else 0f, Motion.reveal(), label = "erweitert")
     Column(modifier.fillMaxWidth()) {
         if (!expanded) {
-            Row(Modifier.heightIn(min = 44.dp).tapOn { opened = !opened },
+            Row(Modifier.then(if (designRows) Modifier.align(Alignment.CenterHorizontally) else Modifier).heightIn(min = 44.dp).tapOn { opened = !opened },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(translated("Erweitert"), style = Theme.small, color = Theme.fontQuiet)
                 Symbol(Glyph.AngleRight, 11.dp, Modifier.rotate(rotation), color = Theme.fontQuiet, strength = Strength.Semibold)
@@ -121,21 +124,26 @@ fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = fals
         AnimatedVisibility(opened || expanded, enter = fadeIn(Motion.reveal()) + expandVertically(Motion.reveal()),
                            exit = fadeOut(Motion.reveal()) + shrinkVertically(Motion.reveal())) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(translated("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
+                Text(intro?.takeIf { it.isNotEmpty() } ?: translated("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
                      style = Theme.small, color = Theme.fontVeryQuiet)
                 rows.forEach { row ->
                     androidx.compose.runtime.key(row.id) {
                         Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.weight(1f)) {
-                                    InputField(row.name, { row.name = it }, Glyph.Tag, translated("Header-Name"))
+                                    InputField(row.name, { row.name = it }, if (designRows) null else Glyph.Tag, translated(if (designRows) "Name" else "Header-Name"))
+                                }
+                                if (designRows) Box(Modifier.weight(1f)) {
+                                    // autofill-ok: header value, not an account password
+                                    InputField(row.value, { row.value = it }, null, translated("Wert"), secret = true, eye = !designRows)
                                 }
                                 Box(Modifier.size(44.dp).tapOn { rows.removeAll { it.id == row.id } },
                                     contentAlignment = Alignment.Center) {
-                                    Symbol(Glyph.MinusCircle, 17.dp, color = Theme.fontVeryQuiet, description = translated("Entfernen"))
+                                    Symbol(if (designRows) Glyph.Cross else Glyph.MinusCircle, 17.dp, color = Theme.fontVeryQuiet, description = translated("Entfernen"))
                                 }
                             }
-                            Box(Modifier.padding(end = 52.dp)) {
+                            if (!designRows) Box(Modifier.padding(end = 52.dp)) {
+                                // autofill-ok: header value, not an account password
                                 InputField(row.value, { row.value = it }, Glyph.Keys, translated("Wert"), secret = true)
                             }
                             if (row.locked) {

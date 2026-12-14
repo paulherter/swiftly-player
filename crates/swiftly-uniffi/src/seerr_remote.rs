@@ -7,7 +7,7 @@ use swiftly_vm::{
     PrimaryKind, ProfileRowKind, RailId, RequestPill, RowWork, SearchGroupKind, SeerrArrival,
     SeerrAttention, SeerrBadge, SeerrCast, SeerrChoiceOption, SeerrChoiceRow, SeerrDeleteInfo,
     SeerrDeleteStep, SeerrDeleteVersion, SeerrDetailRow, SeerrDiscoverRails, SeerrEpisodeInfo,
-    SeerrHomeInfo, SeerrHomeShape, SeerrHomeState, SeerrHubInfo, SeerrIssueDetail,
+    SeerrGenre, SeerrHomeInfo, SeerrHomeShape, SeerrHomeState, SeerrHubInfo, SeerrIssueDetail,
     SeerrIssueMessage, SeerrIssuePill, SeerrIssueRow, SeerrIssuesInfo, SeerrPillInfo, SeerrPrimary,
     SeerrProfileRow, SeerrRail, SeerrRequestRow, SeerrRequestsInfo, SeerrSearchGroup,
     SeerrSearchInfo, SeerrSeasonRowInfo, SeerrSheetInfo, SeerrTabInfo, SeerrTileCard,
@@ -209,6 +209,12 @@ pub struct SeerrHubInfo {
     pub counts: HubCounts,
     pub profile_rows: Vec<SeerrProfileRow>,
     pub admin_line: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SeerrGenre {
+    pub name: String,
+    pub picture: Option<String>,
 }
 
 #[uniffi::remote(Record)]

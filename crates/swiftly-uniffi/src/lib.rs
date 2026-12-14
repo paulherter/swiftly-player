@@ -10,6 +10,8 @@ mod core;
 mod core_words_contract;
 mod detail;
 mod diagnostics;
+mod engine;
+mod engine_ladder;
 mod downloads;
 mod error;
 mod gift_flow;
@@ -33,8 +35,10 @@ mod legacy_support;
 #[cfg(test)]
 mod legacy_support_golden;
 mod library;
+mod livetv;
 mod load_selection;
 mod login;
+mod login_flow;
 mod looks;
 mod pages;
 mod play_start;
@@ -50,6 +54,7 @@ mod seerr;
 mod server_admin;
 mod settings;
 mod settings_sync;
+mod settings_tree;
 mod state;
 mod state_more;
 mod subtitle_search;
@@ -76,6 +81,7 @@ mod support;
 mod takeover;
 mod takeover_calls;
 mod transport;
+mod typed_store;
 mod update;
 
 pub use accounts::{
@@ -89,12 +95,29 @@ pub use detail::{
 };
 pub use diagnostics::{
     DiscordAction, DiscordDisplayInfo, DiscordPresenceModel, DiscordSocketEnv,
-    DiscordSocketPlatform, DiscordStep, LogRingModel, LogoMeasurement, LogoSize, MarksFrame,
+    DiscordSocketPlatform, DiscordStep, LogLinkAnswer, LogLinkModel, LogRingModel, LogoMeasurement, LogoSize, MarksFrame,
     log_redact, log_share_text, title_marks_density_factor, title_marks_is_dark,
     title_marks_measure, title_marks_size,
 };
 pub use downloads::{
     DownloadHost, DownloadRequest, DownloadsIntent, DownloadsVm, RunningTransferInfo,
+};
+pub use engine::{
+    EngineBandwidthTest, EngineCall, EngineCapabilities, EngineChange, EngineExtra, EngineExtraKind,
+    EngineFailureInfo, EngineFailureKind, EngineHealth, EnginePerson, EnginePersonDetail,
+    EnginePersonHit, EnginePrepared, EngineProgress, EngineQuickConnectInfo,
+    EngineQuickConnectStart, EngineSearchResults,
+    EngineHome, EngineImage, EngineItem, EngineItemKind, EngineItemPage, EngineItemsQuery,
+    EngineLatestRow, EngineLibrary, EngineLibraryKind, EngineLogin, EngineMe, EngineMediaFile,
+    EngineModel, EnginePlan, EnginePlanChapter, EnginePlanRequest, EnginePlanSegment,
+    EnginePlanStream, EnginePlanTrickplay, EnginePlanVersion, EnginePlayMethod, EngineSegmentKind,
+    EngineSyncPage, EngineSystemInfo, EngineUser, EngineUserData, EngineUserDataPatch,
+    engine_all_calls, engine_failure_info, engine_required_feature, engine_uses_v1,
+};
+pub use engine_ladder::{
+    EngineLadderAction, EngineLadderConfig, EngineLadderInput, EngineLadderState, EngineLadderStep,
+    EngineSwitchDirection, EngineSwitchReason, engine_ladder_default_config, engine_ladder_start,
+    engine_ladder_step,
 };
 pub use error::CoreError;
 pub use gift_flow::{
@@ -108,6 +131,12 @@ pub use login::{
     DatagramHost, DiscoverInterface, DiscoverTiming, FoundServerInfo, LoginModel, LoginScreenKind,
     LoginState, ServerReminderInfo, discover, discover_parse, discover_probe, discover_targets,
     discover_timing,
+};
+pub use login_flow::{
+    CodeWaitPart, LoginFlowCertificate, LoginFlowEffect, LoginFlowEntry, LoginFlowError,
+    LoginFlowIntent, LoginFlowModel, LoginFlowPoll, LoginFlowState, LoginFlowStep, LoginPinInput,
+    LoginPlexLink, LoginPlexProfile, LoginPlexServer, NeedsSignInInfo, ProfilePinPart, ServerCardInfo,
+    WhoUserInfo, quick_connect_expires_in,
 };
 pub use looks::{
     LookAccentInfo, LookEffectContext, LookEffectPage, LookInfo, LookKeep, LookModel,
@@ -131,10 +160,17 @@ pub use seerr::{
     own_headers_of, set_own_headers,
 };
 pub use settings_sync::{
-    ProfileSlotPlan, SeerrSyncOutcome, SettingsSyncModel, SettingsSyncOutcome, SettingsSyncRound,
-    SettingsSyncSettle, SettleKind, SlotMove, SyncEntry, SyncSetting,
-    settings_sync_account_switched, settings_sync_entries, settings_sync_profile_slots,
-    settings_sync_settle,
+    CloudRanInfo, CloudSyncModel, ProfileSlotPlan, SeerrSyncOutcome, SettingsSyncModel,
+    SettingsSyncOutcome, SettingsSyncRound, SettingsSyncSettle, SettleKind, SlotMove, SyncEntry,
+    SyncEventInfo, SyncFailInfo, SyncKind, SyncReduced, SyncSetting, SyncStateInfo, SyncWhyInfo,
+    settings_sync_account_switched, settings_sync_entries, settings_sync_event,
+    settings_sync_profile_slots, settings_sync_settle,
+};
+pub use settings_tree::{
+    SettingsAccountCard, SettingsAddable, SettingsAppFacts, SettingsAppFactsNow, SettingsIdName,
+    SettingsPage, SettingsPageLoad, SettingsReorderItem, SettingsRowControl, SettingsShowsOn,
+    SettingsSyncLine, SettingsTreeInput, SettingsTreeRow, SettingsTreeSection, settings_addable,
+    settings_tree_input,
 };
 pub use state::{
     AccountSessionEvent, AccountSessionPart, AccountSessionState, AccountSignInMethod,
@@ -156,7 +192,7 @@ pub use forwarder::{
     forward_request, forward_response_head,
 };
 pub use player::{
-    PlayerBuffer, PlayerEngineEvent, PlayerEngineState, PlayerLoad, PlayerMethod, PlayerPip,
+    PlayerBuffer, PlayerEngineEvent, PlayerEngineState, PlayerLoad, PlayerMethod, PlayerPictureMode, PlayerPip,
     PlayerRect, PlayerStream, PlayerSubtitleRoute,
 };
 pub use probe::{
@@ -175,8 +211,10 @@ pub use search::SearchVm;
 pub use seerr_screen::{
     SeerrCastInfo, SeerrDiscoverInfo, SeerrPageInfo, SeerrScreen, SeerrSeasonInfo, SeerrTileInfo,
 };
-pub use settings::{SettingsFacts, SettingsIntent, SettingsPlatform, SettingsVm};
-pub use stores::{KeyValueStore, SecretError, SecretStore};
+pub use settings::{SettingsFacts, SettingsHomeEdit, SettingsIntent, SettingsPlatform, SettingsVm};
+pub use stores::{
+    CloudAvailabilityInfo, CloudBlobInfo, CloudStore, KeyValueStore, SecretError, SecretStore,
+};
 pub use support::{
     WhatsNewAction, WhatsNewLine, WhatsNewSheet, readable_network_error, version_is_newer,
     whats_new_decide, whats_new_sheet,

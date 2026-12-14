@@ -24,7 +24,7 @@ final class CoreAetherPort: PlayerEnginePort {
     // What the engine gets as soon as it exists (the core may send these before the first load).
     private var tempo: Float = 1
     private var volume: UInt8?
-    private var fill = false
+    private var picture = PlayerPictureMode.original
     private var audioDelay = Delay.null
     private var subtitleDelay = Delay.null
 
@@ -49,6 +49,21 @@ final class CoreAetherPort: PlayerEnginePort {
     /// The engine while a title is loaded (`nil` before the first `load` ran): the screens read position, picture
     /// and tracks from it directly, as they always did.
     var current: AetherPlayerEngine? { engine }
+
+    /// The live session's picture signal (all platforms): the engine's first frame ends the session's "waiting for the
+    /// picture" phase. The live port has no `PlayerVm`, so its `tap` is free for this.
+    func feedLiveSession(_ vm: LiveTvVm, driver: PlayerEngineDriver) {
+        // The engine's events (first frame, clock, load failure) must reach the live player's core model: without this
+        // link its `picture_shown` stays false, the session's picture deadline retunes a channel that plays, and an
+        // engine error (HTTP 404) is never seen. The VOD backend does the same in `CorePlaybackBackend`.
+        let player = vm.player()
+        // Strong on purpose: `player` is a local wrapper nobody else holds, so a weak capture died when this
+        // function returned and every engine event was dropped (no first frame ever reached the core).
+        driver.connect { event in player.engineEvent(event: event) }
+        tap = { event in
+            if case .firstFrame = event { vm.sendSession(intent: .firstFrame) }
+        }
+    }
 
     private func deliver(_ event: PlayerEngineEvent) {
         tap?(event)
@@ -84,7 +99,7 @@ final class CoreAetherPort: PlayerEnginePort {
                 made.events = { [weak self] event in self?.deliver(event) }
                 made.subtitleDelay = subtitleDelay
                 made.audioDelay = audioDelay
-                made.fill(fill)
+                made.picture(picture)
                 if let volume { made.volume(Int(volume)) }
                 if tempo != 1 { made.tempo = tempo }
                 engine = made
@@ -94,6 +109,7 @@ final class CoreAetherPort: PlayerEnginePort {
                 return
             }
         }
+        engine?.liveProfile = load.live
         engine?.load(start: load.start ?? 0)
     }
 
@@ -133,9 +149,11 @@ final class CoreAetherPort: PlayerEnginePort {
         if engine?.selectSubtitle(index) == false { engine?.emitTracks() }
     }
 
-    func setFill(_ on: Bool) {
-        fill = on
-        engine?.fill(on)
+    func setFill(_ on: Bool) { setPicture(on ? .fill : .original) }
+
+    func setPicture(_ mode: PlayerPictureMode) {
+        picture = mode
+        engine?.picture(mode)
     }
 
     func place(_ rect: PlayerRect) {

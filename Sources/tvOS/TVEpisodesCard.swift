@@ -1,11 +1,12 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **The next episode as a card at the bottom right, on the TV.** As on iPhone, with focus:
 /// while the card is shown it has focus and grows by 6 %; a click presses it in briefly and
 /// starts playback, Menu slides it out and the credits keep playing. Timings, springs and
 /// sizes come from ``EpisodeCard``, shared parts from `EpisodeCardParts.swift`.
-struct TVEpisodesCard: View {
+struct TVEpisodesPane: View {
     let episode: Item
     let imageAddress: URL?
     let present: Bool
@@ -30,7 +31,7 @@ struct TVEpisodesCard: View {
                                y: g.size.height - Theme.edgeTop - rows - height,
                                width: width, height: height)
             ZStack(alignment: .topLeading) {
-                CardsScrim()
+                EpisodesScrim()
                     .opacity(detailsPresent && present ? 1 : 0)
                     .animation(detailsCurve, value: detailsPresent)
                     .allowsHitTesting(false)
@@ -83,8 +84,8 @@ struct TVEpisodesCard: View {
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 24) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Text(verbatim: abbreviation)
                 Spacer(minLength: 0)
                 Text("in \(rest) s")
@@ -96,13 +97,14 @@ struct TVEpisodesCard: View {
                 .font(.app(size: CGFloat(metrics.title), weight: .semibold))
                 .foregroundStyle(Theme.font)
                 .lineLimit(1)
+                .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
         }
     }
 }
 
 /// Focus raises the card (``Folgenkarte/fokusmass``), a click presses it in, via a spring
 /// from the current state. None of this while zooming.
-private struct CardsStyle: ButtonStyle {
+private struct CardsStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     let zoomed: Bool
 
     func makeBody(configuration: Configuration) -> some View {

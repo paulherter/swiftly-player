@@ -16,6 +16,7 @@ import de.paulherter.swiftly.shared.Texts
  */
 class StartRowsFromCore(
     val separate: SettingsRow?,
+    val oneRow: SettingsRow?,
     val rewatch: SettingsRow?,
     val maxDays: SettingsRow?,
 ) {
@@ -32,7 +33,7 @@ class StartRowsFromCore(
     companion object {
         fun read(sections: SettingsSections): StartRowsFromCore {
             val rows = sections.sections.flatMap { it.rows }.associateBy { it.key }
-            return StartRowsFromCore(rows["neuGetrennt"], rows["naechsteWiederschauen"], rows["naechsteMaxTage"])
+            return StartRowsFromCore(rows["neuGetrennt"], rows["weiterschauenEineReihe"], rows["naechsteWiederschauen"], rows["naechsteMaxTage"])
         }
 
         /** The rows for the current stored values; `null` when the core did not start (the rows are then left out, no fallback text). */
@@ -40,7 +41,7 @@ class StartRowsFromCore(
             val prefs = SharedStringPrefs(app.getSharedPreferences("swiftly", android.content.Context.MODE_PRIVATE))
             val facts = SettingsFacts(
                 platform = if (app.isTv) SettingsPlatform.TV else SettingsPlatform.PHONE, seerr = false, settingsSync = true,
-                downloads = false, server = "", canConvert = false, watchersPlugin = false, landscapeLockPossible = false,
+                downloads = false, server = "", serverName = null, serverVersion = null, canConvert = false, watchersPlugin = false, landscapeLockPossible = false,
                 seerrConnected = false, ownHeaders = 0u, subtitleLookSummary = "", storedDownloads = 0u, storedBytes = 0L,
                 accountNextAuto = null, libraries = emptyList(),
             )

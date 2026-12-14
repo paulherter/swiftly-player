@@ -604,6 +604,32 @@ impl DrawList {
         }
     }
 
+    /// A trimmed rounded-rectangle stroke: the outline of `r` (corner radius `radius`) from `from` to `to` in turns of its
+    /// length (0..1), starting after the top-left corner and running clockwise (SVG `rect` with `pathLength=1` and a
+    /// `stroke-dasharray`), round caps. The stroke lies inside `r`. Drawn as a chain of round dots like [`arc`](Self::arc).
+    pub fn trimmed_stroke(&mut self, r: Rect, color: Color, width: f32, radius: f32, from: f32, to: f32) {
+        let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+        if r.w <= 0.0 || r.h <= 0.0 || width <= 0.0 || color.a <= 0.0 || to <= from {
+            return;
+        }
+        let inner = Rect::new(r.x + width / 2.0, r.y + width / 2.0, r.w - width, r.h - width);
+        if inner.w <= 0.0 || inner.h <= 0.0 {
+            return;
+        }
+        let rad = (radius - width / 2.0).clamp(0.0, inner.w.min(inner.h) / 2.0);
+        let total = rounded_perimeter(inner, rad);
+        let steps = (((to - from) * total / (width * 0.2)).ceil() as usize).clamp(1, 4000);
+        for i in 0..=steps {
+            let t = from + (to - from) * i as f32 / steps as f32;
+            let (x, y) = point_on_rounded_rect(inner, rad, t * total);
+            self.fill(
+                Rect::new(x - width / 2.0, y - width / 2.0, width, width),
+                color,
+                width / 2.0,
+            );
+        }
+    }
+
     /// The soft shadow of a rounded rectangle `r` (the casting shape; draw the shape itself afterwards).
     pub fn shadow(&mut self, r: Rect, s: ShadowStyle, radii: impl Into<Corners>) {
         let cast = r.offset(s.dx, s.dy).outset(s.spread);
@@ -683,6 +709,53 @@ impl DrawList {
     }
 }
 
+/// The length of the outline of `r` with corner radius `rad`.
+fn rounded_perimeter(r: Rect, rad: f32) -> f32 {
+    2.0 * (r.w - 2.0 * rad) + 2.0 * (r.h - 2.0 * rad) + std::f32::consts::TAU * rad
+}
+
+/// The point `d` points along the outline of `r` (corner radius `rad`), from the end of the top-left corner, clockwise.
+fn point_on_rounded_rect(r: Rect, rad: f32, d: f32) -> (f32, f32) {
+    let (top, side) = (r.w - 2.0 * rad, r.h - 2.0 * rad);
+    let quarter = std::f32::consts::FRAC_PI_2 * rad;
+    let total = rounded_perimeter(r, rad);
+    let mut d = d.rem_euclid(total.max(f32::EPSILON));
+    let corner = |cx: f32, cy: f32, start: f32, d: f32| {
+        let a = start + if rad > 0.0 { d / rad } else { 0.0 };
+        (cx + rad * a.cos(), cy + rad * a.sin())
+    };
+    let pi = std::f32::consts::PI;
+    if d <= top {
+        return (r.x + rad + d, r.y);
+    }
+    d -= top;
+    if d <= quarter {
+        return corner(r.x + r.w - rad, r.y + rad, -pi / 2.0, d);
+    }
+    d -= quarter;
+    if d <= side {
+        return (r.x + r.w, r.y + rad + d);
+    }
+    d -= side;
+    if d <= quarter {
+        return corner(r.x + r.w - rad, r.y + r.h - rad, 0.0, d);
+    }
+    d -= quarter;
+    if d <= top {
+        return (r.x + r.w - rad - d, r.y + r.h);
+    }
+    d -= top;
+    if d <= quarter {
+        return corner(r.x + rad, r.y + r.h - rad, pi / 2.0, d);
+    }
+    d -= quarter;
+    if d <= side {
+        return (r.x, r.y + r.h - rad - d);
+    }
+    d -= side;
+    corner(r.x + rad, r.y + rad, pi, d)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,6 +803,31 @@ mod tests {
         );
         let mut none = DrawList::new(60.0, 60.0, 1.0);
         none.arc(Rect::new(0.0, 0.0, 60.0, 60.0), Color::WHITE, 4.0, 0.3, 0.3);
+        assert!(none.quads().is_empty());
+    }
+
+    #[test]
+    fn trimmed_stroke_starts_after_the_top_left_corner_and_follows_the_outline() {
+        let r = Rect::new(0.0, 0.0, 100.0, 60.0);
+        let mut l = DrawList::new(100.0, 60.0, 1.0);
+        l.trimmed_stroke(r, Color::WHITE, 4.0, 20.0, 0.0, 0.25);
+        let q = l.quads();
+        assert!(q.len() > 10);
+        // First dot: top edge, right after the corner (inner rect starts at 2, radius 18).
+        let first = q.first().unwrap().rect;
+        assert!((first.x + 2.0 - 20.0).abs() < 0.01 && (first.y + 2.0 - 2.0).abs() < 0.01);
+        // Every dot lies on the outline, none outside the rectangle.
+        for d in q {
+            let b = d.rect;
+            assert!(b.x >= -0.01 && b.y >= -0.01 && b.x + b.w <= 100.01 && b.y + b.h <= 60.01);
+        }
+        // A full trim ends where it began.
+        let mut full = DrawList::new(100.0, 60.0, 1.0);
+        full.trimmed_stroke(r, Color::WHITE, 4.0, 20.0, 0.0, 1.0);
+        let (a, z) = (full.quads().first().unwrap().rect, full.quads().last().unwrap().rect);
+        assert!((a.x - z.x).abs() < 0.1 && (a.y - z.y).abs() < 0.1);
+        let mut none = DrawList::new(100.0, 60.0, 1.0);
+        none.trimmed_stroke(r, Color::WHITE, 4.0, 20.0, 0.4, 0.4);
         assert!(none.quads().is_empty());
     }
 

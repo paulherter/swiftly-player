@@ -1,5 +1,6 @@
 import SwiftUI
 import JellyfinKit
+import SwiftlyDesign
 
 /// Sizes, font sizes and base shapes for the Mac.
 ///
@@ -36,6 +37,7 @@ extension Theme {
     /// **The same two styles as on iPhone**, so the shared components in
     /// `Sources/Shared` find them here too. A row gets a highlight surface, a
     /// button shrinks. Every button responds to a press.
+    // lint-components: allow Mac press/hover look; shared-name shim for Sources/Shared, DimPressStyle.mac differs
     struct PressRow: ButtonStyle {
         func makeBody(configuration: Configuration) -> some View { BodyShell(pressed: configuration.isPressed) { configuration.label } }
 
@@ -52,12 +54,15 @@ extension Theme {
                     .background(Theme.hoverArea.opacity(pressed || focused ? 1 : 0),
                                 in: RoundedRectangle(cornerRadius: Theme.corner,
                                                      style: .continuous))
+                    .contrastOutline(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous),
+                                     shown: pressed || focused)
                     .animation(Theme.pressCurve(pressed), value: pressed)
                     .animation(Theme.timeFloat, value: focused)
             }
         }
     }
 
+    // lint-components: allow Mac press/hover look; shared-name shim for Sources/Shared, DimPressStyle.mac differs
     struct PressButton: ButtonStyle {
         func makeBody(configuration: Configuration) -> some View { BodyShell(pressed: configuration.isPressed) { configuration.label } }
 
@@ -96,15 +101,26 @@ extension Theme {
     /// because it was repeated as a literal in many call sites. Hover is the one
     /// state that exists only on the Mac, and it means "the pointer is here", not
     /// "selected".
-    static let hoverArea = Color.white.opacity(0.06)
+    ///
+    /// With "Increase contrast" on it takes the focus surface (12 percent); off, unchanged.
+    static var hoverArea: Color { contrastHigh ? Color(token: SwiftlyDesignTokens.Palette.surfaceFocus) : hoverAreaNormal }
+    private static let hoverAreaNormal = Color.white.opacity(0.06)
 
     // MARK: - Motion
+    //
+    // Token roles as plain animations (no Reduce Motion switch; callers that need it use the named ones below).
+    static let tokenPage = Animation.token(SwiftlyDesignTokens.Desktop.motionPageCurve, SwiftlyDesignTokens.Desktop.motionPageDuration)
+    static let tokenSelect = Animation.token(SwiftlyDesignTokens.Desktop.motionSelectCurve, SwiftlyDesignTokens.Desktop.motionSelectDuration)
+    static let tokenQuick = Animation.token(SwiftlyDesignTokens.Desktop.motionQuickCurve, SwiftlyDesignTokens.Desktop.motionQuickDuration)
+    static let tokenToggle = Animation.token(SwiftlyDesignTokens.Desktop.motionToggleCurve, SwiftlyDesignTokens.Desktop.motionToggleDuration)
+    static let tokenStandard = Animation.token(SwiftlyDesignTokens.Desktop.motionStandardCurve, SwiftlyDesignTokens.Desktop.motionStandardDuration)
+    static let tokenLand = Animation.token(SwiftlyDesignTokens.Desktop.motionEmphasizedLandCurve, SwiftlyDesignTokens.Desktop.motionEmphasizedLandDuration)
     //
     // **Same names and same numbers as on iPhone.** The `.linear(0.14)` fallback
     // for Reduce Motion gets its own name instead of being repeated in the code.
 
     /// What replaces every animation curve when Reduce Motion is on.
-    static let linearReduced = Animation.linear(duration: 0.14)
+    static let linearReduced = Animation.linear(duration: SwiftlyDesignTokens.Desktop.motionReducedDuration)
 
     /// Press: instant in, 0.12 s out.
     static func pressCurve(_ pressed: Bool) -> Animation? {
@@ -118,7 +134,7 @@ extension Theme {
 
     /// Panels, expanding sections, action list: 0.22 s.
     static var leap: Animation {
-        motionReduced ? linearReduced : .snappy(duration: 0.22)
+        motionReduced ? linearReduced : .token(SwiftlyDesignTokens.Desktop.motionLeapCurve, SwiftlyDesignTokens.Desktop.motionLeapDuration)
     }
 
     /// How strongly the incoming area scales up as it arrives.
@@ -177,6 +193,9 @@ extension Theme {
     /// It should be a bar, not a second header.
     static let headerBarHeight: CGFloat = toolbarHeight
     /// **The toolbar of the design:** ‹ › and the title, 52 high on every page.
+    /// Root pages (Start, Filme, Serien, Suche, Anfragen, Merkliste, Downloads): the iPad's top row (search field and
+    /// profile picture) stands above them, so their first row keeps the iPad's air under it.
+    static let rootContentTop: CGFloat = contentTop + SwiftlyTokens.Spacing.xl
     static let toolbarHeight: CGFloat = CGFloat(SwiftlyDesignTokens.Desktop.sizeToolbarHeight)   // token size.toolbar-height
 
 
@@ -324,7 +343,9 @@ extension Theme {
     // MARK: Durations - verbatim from the iPhone version
 
     /// Hover: 0.12 s, the same duration as the press.
-    static let timeFloat = Animation.token(SwiftlyDesignTokens.Desktop.motionQuickCurve, SwiftlyDesignTokens.Desktop.motionQuickDuration)   // token motion.quick
+    static var timeFloat: Animation {
+        motionReduced ? linearReduced : .token(SwiftlyDesignTokens.Desktop.motionQuickCurve, SwiftlyDesignTokens.Desktop.motionQuickDuration)   // token motion.quick
+    }
 
     /// The paging arrows of a row fade in and out softly (`FadeTimes.arrows`),
     /// the same on Linux and Windows.
@@ -351,7 +372,7 @@ extension Theme {
     /// How content appears once it has arrived, the same curve as on iPhone.
     /// **Nothing appears abruptly**: images fade in, content replaces placeholders.
     static var reveal: Animation {
-        motionReduced ? linearReduced : .easeInOut(duration: 0.28)
+        motionReduced ? linearReduced : .token(SwiftlyDesignTokens.Desktop.motionEmphasizedLandCurve, SwiftlyDesignTokens.Desktop.motionEmphasizedLandDuration)
     }
 
     // MARK: Switching in the bar - first out, then in
@@ -376,7 +397,7 @@ extension Theme {
 
     /// Cross-fade when replacing. 180 ms ease-out, the same duration in which the
     /// player controls appear on iPhone.
-    static let timePage = Animation.easeOut(duration: 0.18)
+    static let timePage = Animation.token(SwiftlyDesignTokens.Desktop.motionPageCurve, SwiftlyDesignTokens.Desktop.motionPageDuration)
 
     /// The slide when going deeper.
     ///
@@ -426,14 +447,27 @@ struct SeparatorLine: View {
     }
 }
 
-/// **The divider in a panel or sheet: full width.**
-///
-/// The shared component `Uebernahmeauswahl` reads it. An inset is right in a list
-/// at the screen edge; in a panel the rounded edge already is the group, and an
-/// inset would only be a second edge that aligns with nothing. The full reasoning
-/// is in `Sources/Shared/Style.swift`, where the iPhone version carries it.
-struct SheetLine: View {
-    var body: some View {
-        Rectangle().fill(Theme.line).frame(height: 1)
+/// **A row's outline with "Increase contrast" on.** Drawn where the row shows its hover,
+/// pressed or selected surface, so the state no longer depends on a faint fill alone.
+/// Off, nothing is drawn: the normal look of both apps stays as it is.
+private struct ContrastOutline<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let shown: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if shown && contrast == .increased {
+                shape.strokeBorder(Color(token: TokensPending.borderContrast),
+                                   lineWidth: TokensPending.borderContrastWidth)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+extension View {
+    func contrastOutline<S: InsettableShape>(_ shape: S, shown: Bool) -> some View {
+        modifier(ContrastOutline(shape: shape, shown: shown))
     }
 }

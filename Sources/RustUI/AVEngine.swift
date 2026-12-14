@@ -33,6 +33,7 @@ enum EngineCommand: String, CaseIterable {
     case place
     case stop
     case pip
+    case liveedge
 }
 
 /// The Apple half of the player contract: AVPlayer drawing into a `VideoView` under the UI. It speaks to Rust in JSON
@@ -136,7 +137,7 @@ final class AVEngine: NSObject, AVPlayerItemOutputPushDelegate, AVPlayerItemLegi
             case .sub: select(c["i"] as? Int ?? -1, audio: false)
             case .fill: view.playerLayer.videoGravity = (c["on"] as? Bool) == true ? .resizeAspectFill : .resizeAspect
             case .stop: stop()
-            case .delay, .subdelay, .place, .pip:
+            case .delay, .subdelay, .place, .pip, .liveedge:
                 // Not wired in this shell (ios-shell.md). Logged once per command, not dropped silently.
                 if warnedUnwired.insert(cmd).inserted { NSLog("[AVEngine] command not wired yet: \(name)") }
             }

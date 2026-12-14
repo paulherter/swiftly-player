@@ -589,6 +589,31 @@ impl<T: HttpTransport + 'static> HomePageSource for PlexClient<T> {
         self.views().await.ok()
     }
 
+    async fn items_by_ids(&self, ids: &[String]) -> Option<Vec<Item>> {
+        // A library id is its section key, not an item id: resolve those through the views and
+        // ask /library/metadata only for the rest (collections).
+        let views = self.views().await.unwrap_or_default();
+        let rest: Vec<String> = ids
+            .iter()
+            .filter(|id| !views.iter().any(|v| &v.id == *id))
+            .cloned()
+            .collect();
+        let found = if rest.is_empty() {
+            Vec::new()
+        } else {
+            self.items_by_id(&rest).await.ok()?.items
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(v) = views.iter().find(|v| &v.id == id) {
+                out.push(v.clone());
+            } else if let Some(i) = found.iter().find(|i| &i.id == id) {
+                out.push(i.clone());
+            }
+        }
+        Some(out)
+    }
+
     async fn new_arrivals(&self, genre: &str, fetch: i64, show_item: i64) -> Option<Vec<Item>> {
         self.last_added_kinds(None, fetch, show_item, genre).await
     }

@@ -1,0 +1,101 @@
+# Profile "Profil" sub=None load=Ready
+## "" footer=None badge=None
+- konto | "Profil" | under=None | AccountCard(AccountCardPart { name: "Paul", server: "Heimserver", kind: Jellyfin })
+- kontoWechseln | "Konto wechseln" | under=None | action None None
+- kontoHinzufuegen | "Konto hinzufügen" | under=None | action None None
+- serverHinzufuegen | "Server hinzufügen" | under=None | action None None
+- quickConnect | "Quick Connect" | under=None | action None None
+- abmelden | "Abmelden" | under=None | action Some(SignOut) None | destructive
+## "Funktionen" footer=None badge=None
+- downloadsAn | "Downloads" | under=Some("Titel offline schauen") | switch false
+- liveAktiv | "Live TV" | under=Some("Dieser Server hat kein Live TV.") | switch false | dimmed
+## "" footer=None badge=None
+- look | "Dein Look" | under=None | LookCard(NoLook)
+## "" footer=None badge=None
+- verwaltung | "Verwaltung" | under=None | link Management None None
+## "" footer=None badge=None
+- startseite | "Startseite" | under=None | link Home Some("5 Reihen") None
+- wiedergabe | "Wiedergabe" | under=None | link Playback Some("Original") None
+- kachelnUndListen | "Kacheln und Listen" | under=None | link Tiles None None
+- serverUndAbgleich | "Server und Abgleich" | under=Some("Heimserver") | link ServerSync None None
+## "Swiftly" footer=None badge=None
+- unterstuetzen | "Swiftly unterstützen" | under=None | action None None
+- bewerten | "Swiftly bewerten" | under=None | action None None
+- discord | "Discord beitreten" | under=None | action None None
+- fehlerMelden | "Fehler melden" | under=None | action None None
+- protokollTeilen | "Protokoll teilen" | under=None | action None None
+- lizenzen | "Open-Source-Lizenzen" | under=None | link Profile None None
+## "" footer=None badge=None
+- version | "Version" | under=None | Version { text: "Swiftly Player 1.1.2", supporter: false }
+# Home "Startseite" sub=None load=Ready
+## "Reihen" footer=None badge=None
+- reihen | "Reihen" | under=None | reorder [weiterschauen:Weiterschauen+, naechsteFolge:Nächste Folge+, live:now:Läuft gerade+, neueFilme:Neue Filme+, neueSerien:Neue Serien+]
+- reiheHinzufuegen | "Reihe hinzufügen" | under=None | link HomeAddRow None None
+## "Anzeige" footer=None badge=None
+- neuGetrennt | "Neuzugänge trennen" | under=None | switch true
+- weiterschauenEineReihe | "Weiterschauen und Nächste Folge in einer Reihe" | under=Some("Erst, was du angefangen hast, dann die nächste Folge anderer Serien") | switch false
+- genreChips | "Genres zeigen als" | under=None | choice rails (Reihen) [rails=Reihen, chips=Chips]
+## "Nächste Folge" footer=None badge=None
+- naechsteWiederschauen | "Wiederholungen" | under=None | switch false
+- naechsteMaxTage | "Ausblenden nach" | under=None | choice 365 (1 Jahr) [30=30 Tage, 90=90 Tage, 365=1 Jahr, 1000=Nie]
+## "" footer=None badge=None
+- startZuruecksetzen | "Zurücksetzen" | under=None | action Some(ResetHome) None | destructive
+# HomeAddRow "Reihe hinzufügen" sub=None load=Empty { text: "Nichts mehr zum Hinzufügen" }
+# Playback "Wiedergabe" sub=None load=Ready
+## "Bild und Ton" footer=None badge=None
+- quality | "Qualität" | under=None | choice original (Original) [original=Original, auto=Automatisch, 20=20 Mbit/s, 8=8 Mbit/s, 4=4 Mbit/s]
+- tonSprache | "Ton" | under=None | choice  (Automatisch) [=Automatisch, Original=Originalsprache, Deutsch=Deutsch, English=English, Français=Français, Español=Español, Italiano=Italiano, 日本語=日本語, العربية=العربية, Български=Български, Català=Català, Čeština=Čeština, Dansk=Dansk, Ελληνικά=Ελληνικά, עברית=עברית, हिन्दी=हिन्दी, Hrvatski=Hrvatski, Indonesia=Indonesia, Magyar=Magyar, Nederlands=Nederlands, Norsk=Norsk, Polski=Polski, Português=Português, Română=Română, Русский=Русский, Slovenčina=Slovenčina, Slovenščina=Slovenščina, Suomi=Suomi, Svenska=Svenska, ไทย=ไทย, Türkçe=Türkçe, Українська=Українська, Tiếng Việt=Tiếng Việt, 中文=中文, 한국어=한국어]
+- subtitles | "Untertitel" | under=None | choice auto (Automatisch) [off=Aus, auto=Automatisch, lang:Deutsch=Deutsch, lang:English=Englisch, lang:Français=Französisch, lang:Español=Spanisch, lang:Italiano=Italienisch, lang:日本語=Japanisch, lang:العربية=Arabisch, lang:Български=Bulgarisch, lang:Català=Català, lang:Čeština=Čeština, lang:中文=Chinesisch, lang:Dansk=Dansk, lang:עברית=Hebräisch, lang:हिन्दी=Hindi, lang:Hrvatski=Hrvatski, lang:Indonesia=Indonesia, lang:한국어=Koreanisch, lang:Magyar=Magyar, lang:Nederlands=Nederlands, lang:Norsk=Norsk, lang:Polski=Polski, lang:Português=Portugiesisch, lang:Română=Română, lang:Slovenčina=Slovenčina, lang:Slovenščina=Slovenščina, lang:Suomi=Suomi, lang:Svenska=Svenska, lang:ไทย=Thailändisch, lang:Tiếng Việt=Tiếng Việt, lang:Türkçe=Türkçe, lang:Ελληνικά=Ελληνικά, lang:Русский=Русский, lang:Українська=Українська, lang:ab=Abchasisch, lang:aa=Afar, lang:af=Afrikaans, lang:ak=Akan, lang:sq=Albanisch, lang:am=Amharisch, lang:an=Aragonesisch, lang:hy=Armenisch, lang:az=Aserbaidschanisch, lang:as=Assamesisch, lang:ae=Avestisch, lang:av=Awarisch, lang:ay=Aymara, lang:bm=Bambara, lang:ba=Baschkirisch, lang:eu=Baskisch, lang:be=Belarussisch, lang:bn=Bengalisch, lang:bh=Bhodschpuri, lang:my=Birmanisch, lang:bi=Bislama, lang:bs=Bosnisch, lang:br=Bretonisch, lang:ch=Chamorro, lang:cr=Cree, lang:da=Dänisch, lang:dv=Dhivehi, lang:dz=Dzongkha, lang:eo=Esperanto, lang:et=Estnisch, lang:ee=Ewe, lang:fo=Färöisch, lang:fj=Fidschi, lang:fi=Finnisch, lang:ff=Ful, lang:gl=Galicisch, lang:gd=Gälisch (Schottland), lang:lg=Ganda, lang:ka=Georgisch, lang:el=Griechisch, lang:kl=Grönländisch, lang:gn=Guaraní, lang:gu=Gujarati, lang:ht=Haiti-Kreolisch, lang:ha=Haussa, lang:hz=Herero, lang:ho=Hiri-Motu, lang:io=Ido, lang:ig=Igbo, lang:id=Indonesisch, lang:ia=Interlingua, lang:ie=Interlingue, lang:iu=Inuktitut, lang:ik=Inupiak, lang:ga=Irisch, lang:is=Isländisch, lang:jv=Javanisch, lang:ji=Jiddisch, lang:kn=Kannada, lang:kr=Kanuri, lang:kk=Kasachisch, lang:ks=Kaschmiri, lang:ca=Katalanisch, lang:km=Khmer, lang:ki=Kikuyu, lang:rw=Kinyarwanda, lang:cu=Kirchenslawisch, lang:ky=Kirgisisch, lang:kv=Komi, lang:kg=Kongolesisch, lang:kw=Kornisch, lang:co=Korsisch, lang:hr=Kroatisch, lang:ku=Kurdisch, lang:kj=Kwanyama, lang:lo=Laotisch, lang:la=Latein, lang:lv=Lettisch, lang:li=Limburgisch, lang:ln=Lingala, lang:lt=Litauisch, lang:lu=Luba-Katanga, lang:lb=Luxemburgisch, lang:mg=Malagasy, lang:ms=Malaiisch, lang:ml=Malayalam, lang:mt=Maltesisch, lang:gv=Manx, lang:mi=Māori, lang:mr=Marathi, lang:mh=Marschallesisch, lang:mk=Mazedonisch, lang:mn=Mongolisch, lang:na=Nauruisch, lang:nv=Navajo, lang:ng=Ndonga, lang:ne=Nepalesisch, lang:nl=Niederländisch, lang:nd=Nord-Ndebele, lang:se=Nordsamisch, lang:no=Norwegisch, lang:nb=Norwegisch (Bokmål), lang:nn=Norwegisch (Nynorsk), lang:ny=Nyanja, lang:oj=Ojibwa, lang:oc=Okzitanisch, lang:or=Oriya, lang:om=Oromo, lang:os=Ossetisch, lang:pi=Pali, lang:ps=Paschtu, lang:fa=Persisch, lang:pl=Polnisch, lang:pa=Punjabi, lang:qu=Quechua, lang:rm=Rätoromanisch, lang:mo=Rumänisch, lang:rn=Rundi, lang:ru=Russisch, lang:sm=Samoanisch, lang:sg=Sango, lang:sa=Sanskrit, lang:sc=Sardisch, lang:sv=Schwedisch, lang:sr=Serbisch, lang:sh=Serbo-Kroatisch, lang:sn=Shona, lang:sd=Sindhi, lang:si=Singhalesisch, lang:sk=Slowakisch, lang:sl=Slowenisch, lang:so=Somali, lang:sw=Suaheli, lang:nr=Süd-Ndebele, lang:st=Süd-Sotho, lang:su=Sundanesisch, lang:ss=Swazi, lang:tg=Tadschikisch, lang:tl=Tagalog, lang:ty=Tahitisch, lang:ta=Tamil, lang:tt=Tatarisch, lang:te=Telugu, lang:bo=Tibetisch, lang:ti=Tigrinya, lang:to=Tongaisch, lang:cs=Tschechisch, lang:ce=Tschetschenisch, lang:cv=Tschuwaschisch, lang:ts=Tsonga, lang:tn=Tswana, lang:tr=Türkisch, lang:tk=Turkmenisch, lang:tw=Twi, lang:ug=Uigurisch, lang:uk=Ukrainisch, lang:hu=Ungarisch, lang:ur=Urdu, lang:uz=Usbekisch, lang:ve=Venda, lang:vi=Vietnamesisch, lang:vo=Volapük, lang:cy=Walisisch, lang:wa=Wallonisch, lang:fy=Westfriesisch, lang:wo=Wolof, lang:xh=Xhosa, lang:ii=Yi, lang:yo=Yoruba, lang:za=Zhuang, lang:zu=Zulu]
+- utAussehen | "Untertitel-Aussehen" | under=None | link SubtitleLook Some("Standard") None
+## "Ablauf" footer=None badge=None
+- naechsteAuto | "Nächste Folge automatisch" | under=None | switch true
+- introAbspannAuto | "Intro und Abspann überspringen" | under=Some("Auch Werbung, wenn der Server sie kennt") | switch false
+- naechsteKnopfAus | "Nächste-Folge-Knopf ausblenden" | under=Some("Automatisch weiter bleibt, wie du es eingestellt hast") | switch false
+- skip | "Sprungweite" | under=None | choice 10/10 (10 / 10 s) [10/10=10 / 10 s, 15/15=15 / 15 s, 5/15=5 / 15 s]
+## "Im Player" footer=None badge=None
+- technikschild | "Technische Daten" | under=Some("Zeigt Format und Bitrate") | switch false
+- endzeitImPlayer | "Endzeit im Player" | under=Some("Zeigt, wann der Titel endet") | switch false
+# SubtitleLook "Untertitel-Aussehen" sub=None load=Ready
+## "Aussehen" footer=None badge=None
+- utGroesse | "Größe" | under=None | choice normal (Normal) [small=Klein, normal=Normal, large=Groß, huge=Sehr groß]
+- utFarbe | "Farbe" | under=None | choice white (Weiß) [white=Weiß, yellow=Gelb, grey=Grau]
+- utRand | "Rand" | under=None | choice normal (Normal) [off=Aus, thin=Dünn, normal=Normal]
+- utSchatten | "Schatten" | under=None | switch false
+- utHintergrund | "Dunkler Hintergrund" | under=None | switch false
+- utHintergrundStaerke | "Deckkraft" | under=None | choice medium (Mittel) [light=Leicht, medium=Mittel, strong=Stark] | dimmed
+- utPosition | "Position" | under=None | choice bottom (Unten) [bottom=Unten, raised=Höher]
+## "Aufwendige Untertitel" footer=None badge=None
+- utDateiStil | "Gestaltung aus der Datei übernehmen" | under=None | switch true
+- utZuruecksetzen | "Zurücksetzen" | under=None | action Some(ResetSubtitleLook) None | dimmed
+# Tiles "Kacheln und Listen" sub=None load=Ready
+## "Kacheln" footer=None badge=None
+- fortschritt | "Fortschritt auf Kacheln" | under=None | switch true
+- merklisteAn | "Merkliste" | under=None | switch true
+- gesehenVonAn | "Gesehen von" | under=Some("Wer es auf deinem Server schon gesehen hat") | switch true
+## "Listen" footer=None badge=None
+- alphabetAn | "Alphabet in Listen" | under=None | switch true
+- leereSerienAusblenden | "Leere Serien ausblenden" | under=None | switch true
+- fehlendeFolgenAn | "Fehlende Folgen zeigen" | under=Some("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut") | switch false
+- folgenbildInListen | "Folgenbild in Listen" | under=Some("Folgen zeigen ihr eigenes Bild statt des Serienposters") | switch false
+- sammlungenQuer | "Sammlungen im Querformat" | under=None | switch false
+# Downloads "Downloads" sub=None load=Ready
+# ServerSync "Server und Abgleich" sub=None load=Ready
+## "" footer=None badge=None
+- serverInfo | "Heimserver" | under=None | info 10.10.7
+- verbindungPruefen | "Verbindung prüfen" | under=None | action None None
+## "Abgleich" footer=None badge=None
+- einstellungenSync | "Auf allen Geräten gleich" | under=None | switch true
+## "" footer=None badge=None
+- seerr | "Seerr" | under=Some("Anfragen, was noch nicht da ist") | link Seerr None None
+- erweitert | "Erweitert" | under=Some("Netzwerk, Header, Löschen") | link Advanced None None
+# Advanced "Erweitert" sub=None load=Ready
+## "" footer=None badge=None
+- eigeneHeader | "Eigene Header" | under=Some("Für einen Dienst vor dem Server") | link Headers Some("Keine") None
+- loeschenSperren | "Löschen vom Server sperren" | under=None | switch false
+## "Netzwerk" footer=None badge=None
+- pufferstufe | "Netzwerk" | under=None | choice normal (Normal) [normal=Normal, schlecht=Schlecht]
+## "" footer=None badge=None
+- discordAnzeigen | "Discord" | under=None | switch false
+# Seerr "Seerr" sub=None load=Ready
+## "" footer=None badge=None
+- seerrStatus | "Seerr" | under=None | status Quiet Nicht verbunden

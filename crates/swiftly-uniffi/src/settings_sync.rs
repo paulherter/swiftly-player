@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 use swiftly_jellyfin::OwnHeaders;
 use swiftly_net::{HttpRequest, HttpTransport, Method, Url};
+use swiftly_settings::sync_state::{
+    CloudAvailability, Effect as SyncEffect, Fail, SyncEvent, SyncState, Why, reduce as sync_reduce,
+};
 use swiftly_sync::{Decision, DisplayPreferencesCopy, SettingsSync, Value};
 use swiftly_vm::{AccountRef, Host};
 
@@ -32,6 +35,23 @@ pub struct SyncEntry {
     pub name: String,
     /// The local key carries a server suffix (`startBibliotheken|<server>`).
     pub per_server: bool,
+    /// How the value is encoded; hosts read and validate by it instead of keeping their own lists.
+    pub kind: SyncKind,
+}
+
+/// How a synced value is encoded as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncKind {
+    /// `true` / `false`.
+    Bool,
+    /// Whole number 0...3600.
+    Int,
+    /// Text.
+    Text,
+    /// A JSON array of strings.
+    List,
+    /// A JSON document kept as text.
+    Json,
 }
 
 /// What one run did.
@@ -54,6 +74,29 @@ pub enum SettingsSyncOutcome {
     Nothing,
     /// The server did not answer; try again later.
     Unreachable,
+    /// The server refused the write: the account may not save settings.
+    ReadOnly,
+    /// The server cannot hold display preferences at all.
+    NoCapability,
+}
+
+/// The FFI case of one run's outcome; `ReadOnly` and `NoCapability` keep their own cases.
+pub(crate) fn settings_outcome(o: swiftly_vm::SyncOutcome) -> SettingsSyncOutcome {
+    use swiftly_vm::SyncOutcome as O;
+    match o {
+        O::Apply { values, changed } => SettingsSyncOutcome::Apply {
+            values: values
+                .into_iter()
+                .map(|(name, value)| SyncSetting { name, value })
+                .collect(),
+            changed,
+        },
+        O::Pushed { changed } => SettingsSyncOutcome::Pushed { changed },
+        O::Nothing => SettingsSyncOutcome::Nothing,
+        O::ReadOnly => SettingsSyncOutcome::ReadOnly,
+        O::NoCapability => SettingsSyncOutcome::NoCapability,
+        O::Unreachable => SettingsSyncOutcome::Unreachable,
+    }
 }
 
 /// Every setting that is synced.
@@ -64,6 +107,13 @@ pub fn settings_sync_entries() -> Vec<SyncEntry> {
         .map(|e| SyncEntry {
             name: e.name.to_owned(),
             per_server: e.per_server,
+            kind: match e.kind {
+                swiftly_sync::Kind::Bool => SyncKind::Bool,
+                swiftly_sync::Kind::Int => SyncKind::Int,
+                swiftly_sync::Kind::Text => SyncKind::Text,
+                swiftly_sync::Kind::List => SyncKind::List,
+                swiftly_sync::Kind::Json => SyncKind::Json,
+            },
         })
         .collect()
 }
@@ -358,7 +408,7 @@ impl SettingsSyncModel {
         seerr: Option<String>,
         seerr_changed: Option<f64>,
     ) -> SettingsSyncRound {
-        use swiftly_vm::{SeerrOutcome, SyncOutcome};
+        use swiftly_vm::SeerrOutcome;
         let local: Vec<(String, String)> = local.into_iter().map(|s| (s.name, s.value)).collect();
         let round = self
             .core
@@ -373,18 +423,7 @@ impl SettingsSyncModel {
             )
             .await;
         SettingsSyncRound {
-            settings: match round.settings {
-                SyncOutcome::Apply { values, changed } => SettingsSyncOutcome::Apply {
-                    values: values
-                        .into_iter()
-                        .map(|(name, value)| SyncSetting { name, value })
-                        .collect(),
-                    changed,
-                },
-                SyncOutcome::Pushed { changed } => SettingsSyncOutcome::Pushed { changed },
-                SyncOutcome::Nothing => SettingsSyncOutcome::Nothing,
-                SyncOutcome::Unreachable => SettingsSyncOutcome::Unreachable,
-            },
+            settings: settings_outcome(round.settings),
             remote_changed: round.remote_changed,
             seerr: match round.seerr {
                 SeerrOutcome::Nothing => SeerrSyncOutcome::Nothing,
@@ -397,8 +436,319 @@ impl SettingsSyncModel {
     }
 }
 
+// MARK: sync state (CORE-PLAN 3.2)
+
+/// Why the sync cannot run at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncWhyInfo {
+    ReadOnlyUser,
+    NoCapability,
+    CloudOff,
+    NoCloud,
+}
+
+/// What went wrong in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncFailInfo {
+    Net,
+    ReadOnly,
+}
+
+/// Where the sync of the active account is (seconds are since 1970).
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum SyncStateInfo {
+    Off,
+    Running { since: f64, failures: u32 },
+    Idle { last: Option<f64> },
+    Failed { failures: u32, retry_at: f64 },
+    Unavailable { why: SyncWhyInfo },
+}
+
+/// What happens to the sync.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum SyncEventInfo {
+    SwitchOn {
+        now: f64,
+    },
+    SwitchOff,
+    Tick {
+        now: f64,
+    },
+    LocalChange {
+        now: f64,
+    },
+    Foreground {
+        now: f64,
+    },
+    Retry {
+        now: f64,
+    },
+    Pulled {
+        now: f64,
+        first_on_device: bool,
+    },
+    Pushed {
+        now: f64,
+    },
+    Agreed {
+        now: f64,
+    },
+    Failed {
+        now: f64,
+        fail: SyncFailInfo,
+    },
+    Capability {
+        available: bool,
+        stored_on: bool,
+        last: Option<f64>,
+    },
+    Cloud {
+        now_state: crate::stores::CloudAvailabilityInfo,
+        stored_on: bool,
+        last: Option<f64>,
+    },
+    AccountSwitched {
+        stored_on: bool,
+        last: Option<f64>,
+    },
+}
+
+fn why_in(w: SyncWhyInfo) -> Why {
+    match w {
+        SyncWhyInfo::ReadOnlyUser => Why::ReadOnlyUser,
+        SyncWhyInfo::NoCapability => Why::NoCapability,
+        SyncWhyInfo::CloudOff => Why::CloudOff,
+        SyncWhyInfo::NoCloud => Why::NoCloud,
+    }
+}
+
+fn why_out(w: Why) -> SyncWhyInfo {
+    match w {
+        Why::ReadOnlyUser => SyncWhyInfo::ReadOnlyUser,
+        Why::NoCapability => SyncWhyInfo::NoCapability,
+        Why::CloudOff => SyncWhyInfo::CloudOff,
+        Why::NoCloud => SyncWhyInfo::NoCloud,
+    }
+}
+
+impl From<SyncStateInfo> for SyncState {
+    fn from(s: SyncStateInfo) -> Self {
+        match s {
+            SyncStateInfo::Off => Self::Off,
+            SyncStateInfo::Running { since, failures } => Self::Running { since, failures },
+            SyncStateInfo::Idle { last } => Self::Idle { last },
+            SyncStateInfo::Failed { failures, retry_at } => Self::Failed { failures, retry_at },
+            SyncStateInfo::Unavailable { why } => Self::Unavailable { why: why_in(why) },
+        }
+    }
+}
+
+impl From<SyncState> for SyncStateInfo {
+    fn from(s: SyncState) -> Self {
+        match s {
+            SyncState::Off => Self::Off,
+            SyncState::Running { since, failures } => Self::Running { since, failures },
+            SyncState::Idle { last } => Self::Idle { last },
+            SyncState::Failed { failures, retry_at } => Self::Failed { failures, retry_at },
+            SyncState::Unavailable { why } => Self::Unavailable { why: why_out(why) },
+        }
+    }
+}
+
+impl From<SyncEventInfo> for SyncEvent {
+    fn from(e: SyncEventInfo) -> Self {
+        use crate::stores::CloudAvailabilityInfo as A;
+        match e {
+            SyncEventInfo::SwitchOn { now } => Self::SwitchOn { now },
+            SyncEventInfo::SwitchOff => Self::SwitchOff,
+            SyncEventInfo::Tick { now } => Self::Tick { now },
+            SyncEventInfo::LocalChange { now } => Self::LocalChange { now },
+            SyncEventInfo::Foreground { now } => Self::Foreground { now },
+            SyncEventInfo::Retry { now } => Self::Retry { now },
+            SyncEventInfo::Pulled {
+                now,
+                first_on_device,
+            } => Self::Pulled {
+                now,
+                first_on_device,
+            },
+            SyncEventInfo::Pushed { now } => Self::Pushed { now },
+            SyncEventInfo::Agreed { now } => Self::Agreed { now },
+            SyncEventInfo::Failed { now, fail } => Self::Failed {
+                now,
+                fail: match fail {
+                    SyncFailInfo::Net => Fail::Net,
+                    SyncFailInfo::ReadOnly => Fail::ReadOnly,
+                },
+            },
+            SyncEventInfo::Capability {
+                available,
+                stored_on,
+                last,
+            } => Self::Capability {
+                available,
+                stored_on,
+                last,
+            },
+            SyncEventInfo::Cloud {
+                now_state,
+                stored_on,
+                last,
+            } => Self::Cloud {
+                now_state: match now_state {
+                    A::On => CloudAvailability::On,
+                    A::Off => CloudAvailability::Off,
+                    A::NoCloud => CloudAvailability::NoCloud,
+                },
+                stored_on,
+                last,
+            },
+            SyncEventInfo::AccountSwitched { stored_on, last } => {
+                Self::AccountSwitched { stored_on, last }
+            }
+        }
+    }
+}
+
+/// The one place the sync state changes. Returns the new state and whether the shell shows the toast
+/// "Einstellungen von deinem Server geholt".
+#[uniffi::export]
+pub fn settings_sync_event(state: SyncStateInfo, event: SyncEventInfo) -> SyncReduced {
+    let (next, effect) = sync_reduce(state.into(), event.into());
+    SyncReduced {
+        state: next.into(),
+        toast: effect == SyncEffect::ToastFromServer,
+    }
+}
+
+/// The new sync state and the one thing the shell does besides drawing it.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct SyncReduced {
+    pub state: SyncStateInfo,
+    /// Show "Einstellungen von deinem Server geholt".
+    pub toast: bool,
+}
+
+// MARK: cloud sync (Plex and other servers that cannot hold the settings)
+
+/// What a cloud run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CloudRanInfo {
+    Off,
+    Unavailable {
+        cloud: crate::stores::CloudAvailabilityInfo,
+    },
+    Unreachable,
+    Applied,
+    Pushed,
+    Nothing,
+}
+
+/// The settings sync of one account over the host's cloud.
+#[derive(uniffi::Object)]
+pub struct CloudSyncModel {
+    sync: swiftly_vm::CloudSync,
+}
+
+#[uniffi::export]
+impl CloudSyncModel {
+    /// The sync of `account_key` (per-server keys carry `suffix`) through `cloud`; values live in `store`.
+    #[uniffi::constructor]
+    pub fn new(
+        cloud: Arc<dyn crate::stores::CloudStore>,
+        store: Arc<dyn crate::stores::KeyValueStore>,
+        suffix: String,
+        account_key: String,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            sync: swiftly_vm::CloudSync::new(
+                Arc::new(crate::stores::CloudAdapter(cloud)),
+                Arc::new(crate::settings::TypedStore::new(store)),
+                &suffix,
+                &account_key,
+            ),
+        })
+    }
+
+    /// One run; `now` is seconds since 1970.
+    pub fn run(&self, now: f64) -> CloudRanInfo {
+        use swiftly_settings::cloud::CloudState as S;
+        use swiftly_vm::CloudRan as R;
+        let avail = |s: S| match s {
+            S::On => crate::stores::CloudAvailabilityInfo::On,
+            S::Off => crate::stores::CloudAvailabilityInfo::Off,
+            S::NoCloud => crate::stores::CloudAvailabilityInfo::NoCloud,
+        };
+        match self.sync.run(now) {
+            R::Off => CloudRanInfo::Off,
+            R::Unavailable(c) => CloudRanInfo::Unavailable { cloud: avail(c) },
+            R::Unreachable => CloudRanInfo::Unreachable,
+            R::Applied => CloudRanInfo::Applied,
+            R::Pushed => CloudRanInfo::Pushed,
+            R::Nothing => CloudRanInfo::Nothing,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_exported_entries_equal_the_settings_crate_list() {
+        use swiftly_settings::sync::{ENTRIES, Kind};
+        let got = settings_sync_entries();
+        assert_eq!(got.len(), ENTRIES.len());
+        for (g, e) in got.iter().zip(ENTRIES.iter()) {
+            assert_eq!(g.name, e.name);
+            assert_eq!(g.per_server, e.per_server, "{}", e.name);
+            let kind = match e.kind {
+                Kind::Bool => SyncKind::Bool,
+                Kind::Int => SyncKind::Int,
+                Kind::Text => SyncKind::Text,
+                Kind::List => SyncKind::List,
+                Kind::Json => SyncKind::Json,
+            };
+            assert_eq!(g.kind, kind, "{}", e.name);
+        }
+    }
+
+    #[test]
+    fn a_read_only_account_and_a_server_without_the_capability_have_their_own_cases() {
+        use swiftly_vm::SyncOutcome;
+        assert_eq!(
+            settings_outcome(SyncOutcome::ReadOnly),
+            SettingsSyncOutcome::ReadOnly
+        );
+        assert_eq!(
+            settings_outcome(SyncOutcome::NoCapability),
+            SettingsSyncOutcome::NoCapability
+        );
+        assert_eq!(
+            settings_outcome(SyncOutcome::Nothing),
+            SettingsSyncOutcome::Nothing
+        );
+    }
+
+    #[test]
+    fn the_state_machine_is_the_core_one() {
+        let first = settings_sync_event(SyncStateInfo::Off, SyncEventInfo::SwitchOn { now: 10.0 });
+        assert!(matches!(first.state, SyncStateInfo::Running { .. }));
+        assert!(!first.toast);
+        let state = settings_sync_event(
+            first.state,
+            SyncEventInfo::Failed {
+                now: 11.0,
+                fail: SyncFailInfo::ReadOnly,
+            },
+        )
+        .state;
+        assert_eq!(
+            state,
+            SyncStateInfo::Unavailable {
+                why: SyncWhyInfo::ReadOnlyUser
+            }
+        );
+    }
+
     use super::*;
     use crate::transport::{HttpClient, HttpFailure, NetRequest, NetResponse};
     use std::sync::Mutex;
@@ -463,6 +813,7 @@ mod tests {
             locale: Locale::parse("en"),
             device_name: "t".into(),
             client_version: "1".into(),
+            zone: swiftly_vm::utc_zone(),
             cache: None,
         };
         let account = AccountRef {
@@ -560,7 +911,8 @@ mod tests {
         assert_eq!(posts.len(), 1, "{posts:?}");
         assert!(
             posts[0].contains("swiftly.seerrChanged")
-                && posts[0].contains("connect.sid=abc")
+                && posts[0].contains("https://seerr.example")
+                && !posts[0].contains("connect.sid=abc")
                 && posts[0].contains("swiftly.tonSprache"),
             "{}",
             posts[0]
@@ -616,7 +968,8 @@ mod tests {
         let posts = server.posts.lock().unwrap().clone();
         assert_eq!(posts.len(), 1);
         assert!(
-            posts[0].contains("connect.sid=abc")
+            posts[0].contains("https://seerr.example")
+                && !posts[0].contains("connect.sid=abc")
                 && posts[0].contains("\"swiftly.tonSprache\":\"de\""),
             "{}",
             posts[0]

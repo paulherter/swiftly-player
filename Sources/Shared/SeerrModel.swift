@@ -37,14 +37,23 @@ final class SeerrModel {
 
     private(set) var access: SeerrAccess?
     /// What the last check (or sign-in) found. `.unreachable` is not an expired session.
-    private(set) var sessionState = SeerrSessionState.invalid
+    private(set) var sessionState = SeerrSessionState.invalid {
+        didSet {
+            // The moment the session is valid the discover rails are read once, so the core's stash has them when Search opens.
+            if sessionState == .valid, oldValue != .valid { warmDiscover() }
+        }
+    }
     var carries: Bool { sessionState == .valid }
     private(set) var error: String?
 
     /// Is a sign-in running? The view disables its button while it is.
     private(set) var reportAn = false
 
-    var connected: Bool { access != nil }
+    /// The Engine's admin switch "Anfragen" (core `ServerFacts`); true for every other server. When false the whole
+    /// requests side (tab, Start row, search section) reads as not connected.
+    private(set) var requestsEnabled = true
+    func setRequestsEnabled(_ on: Bool) { if requestsEnabled != on { requestsEnabled = on } }
+    var connected: Bool { access != nil && requestsEnabled }
     var address: String? { access?.address.absoluteString }
 
     /// The core's Seerr for the stored connection (search, detail, request, session check).
@@ -122,6 +131,19 @@ final class SeerrModel {
         if check { Task { await lookUp() } }
     }
     #endif
+
+    /// **The Engine is its own request server**. It serves Seerr's `/api/v1` itself
+    /// and takes the account's own token as the `connect.sid` session, so no Seerr address and no second sign-in. In memory
+    /// only: not stored, not synced; a Seerr the person connected by hand keeps the upper hand.
+    func useEngine(address: URL, token: String) {
+        guard access == nil || access?.address == address else { return }
+        let new = SeerrAccess(address: address, cookie: "connect.sid=\(token)")
+        guard new != access else { return }
+        access = new
+        sessionState = .invalid
+        error = nil
+        Task { await lookUp() }
+    }
 
     /// When switching to an account on another server, that server's credentials
     /// apply.

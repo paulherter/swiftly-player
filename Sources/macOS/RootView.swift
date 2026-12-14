@@ -1,6 +1,8 @@
 import JellyfinKit
 import StoreKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// The same three states as on iPhone and TV, from the same `AppModel`. Only the
 /// views behind them are specific to the Mac.
@@ -60,6 +62,7 @@ struct RootView: View {
         // know. It is read where the bar is created. See
         // `EnvironmentValues.progressOnTiles`.
         .environment(\.progressOnTiles, model.progressOnTiles)
+        .environment(\.swiftlyTileShowsProgress, model.progressOnTiles)
         .environment(\.watchlistShown, model.watchlistShown)
         // **Only once the player is closed, with a short pause**, as on iPhone. An
         // episode change counts as the player being open.
@@ -106,7 +109,7 @@ struct DiscordHint: View {
     @Environment(\.openURL) private var open
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Swiftly hat einen Discord")
                     .font(Theme.listTitle)
@@ -126,114 +129,19 @@ struct DiscordHint: View {
                 .font(Theme.secondLine)
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
-            PrimaryButton(label: "Discord beitreten", symbol: "bubble.left.and.bubble.right") {
+            SwiftlyButton("Discord beitreten", symbol: "bubble.left.and.bubble.right") {
                 open(Community.discord)
                 close()
             }
-            .padding(.top, 4)
+            .padding(.top, SwiftlyTokens.Spacing.xs)
         }
-        .padding(16)
+        .padding(SwiftlyTokens.Spacing.lg)
         .frame(width: 320, alignment: .leading)
         // No shadow anywhere.
         .background {
             let form = RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
             form.fill(Theme.raised).overlay { form.strokeBorder(Theme.margin, lineWidth: 1) }
         }
-    }
-}
-
-// MARK: - Enter server
-
-/// Where the server is. One sentence, one field, one button, as on iPhone but
-/// centred in the window instead of at the top of the screen.
-///
-/// **Reached through the kind picker** (`back` set): the wordmark gives way to the
-/// subpage header with its arrow, which also answers Escape, and an address Emby
-/// recognised as Jellyfin is already in the field.
-struct ServerView: View {
-    let model: AppModel
-    /// The arrow back to the kind picker; `nil` where this is the page itself.
-    var back: (() -> Void)?
-    var presetAddress: String?
-    @State private var address = ""
-    /// "Advanced": custom headers for a service in front of the server.
-    @State private var headers: [HeaderRow] = []
-    @State private var found: [FoundServer] = []
-    @FocusState private var inField: Bool
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if back == nil { AppIconMark(height: 44) }
-
-            Text("Wo steht dein Jellyfin-Server?")
-                .font(Theme.body)
-                .foregroundStyle(Theme.fontQuiet)
-                .padding(.top, back == nil ? 40 : 0)
-
-            InputRow(text: $address, symbol: "globe",
-                         placeholder: "tv.beispiel.de", completion: linkUp)
-                .frame(width: Theme.formWidth)
-                .padding(.top, 24)
-                .focused($inField)
-
-            MacAdvanced(rows: $headers)
-                .frame(width: Theme.formWidth)
-                .padding(.top, 10)
-
-            if let error = model.errorMessage {
-                Text(error)
-                    .font(Theme.secondLine)
-                    .foregroundStyle(Theme.warning)
-                    .multilineTextAlignment(.center)
-                    .frame(width: Theme.formWidth)
-                    .padding(.top, 12)
-            }
-
-            // The label says that a check is running, as on iPhone.
-            // **As wide as the field above it.** `PrimaryButton` fills what it is given, and
-            // here that was the whole window: a bar from edge to edge under a centred field.
-            // On iPhone the button sits in the same column as the field.
-            PrimaryButton(label: model.phase == .connecting ? "Verbinden…" : "Verbinden",
-                       symbol: "arrow.right", pick: linkUp)
-                .frame(width: Theme.formWidth)
-                .padding(.top, 24)
-                .disabled(address.isEmpty || model.isWorking || model.phase == .connecting)
-                .opacity(address.isEmpty ? 0.4 : 1)
-
-            FoundServersSection(found: found) { server in
-                address = server.address
-                linkUp()
-            }
-            .frame(width: Theme.formWidth)
-            .padding(.top, 32)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if let back {
-                SubpageHeader(title: "Mit Jellyfin anmelden", back: back)
-                    .frame(width: Theme.formWidth)
-                    .padding(.top, Theme.contentTop)
-                    .background {
-                        Button(action: back) { Color.clear.frame(width: 0, height: 0) }
-                            .keyboardShortcut(.cancelAction)
-                            .accessibilityHidden(true)
-                    }
-            }
-        }
-        .onAppear {
-            if address.isEmpty, let presetAddress { address = presetAddress }
-            inField = true
-        }
-        // Changing the address during the check cancels it.
-        .onChange(of: address) { _, new in model.addressChanged(new) }
-        .serverSearch($found)
-    }
-
-    /// The button and the keyboard's submit key meet here; a second submit during the
-    /// check discards the model.
-    private func linkUp() {
-        guard !address.isEmpty else { return }
-        model.connectStart(address, headers: headers.headers)
     }
 }
 
@@ -263,11 +171,11 @@ struct SignInView: View {
             Text(serverName)
                 .font(Theme.subpageTitle).tracking(Theme.lockSubpage)
                 .foregroundStyle(Theme.font)
-                .padding(.top, 34)
+                .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
             Text(verbatim: "Jellyfin \(version)")
                 .font(Theme.secondLine)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 4)
+                .padding(.top, SwiftlyTokens.Spacing.xs)
 
             if perCode { codePart } else { formSheet }
         }
@@ -288,13 +196,13 @@ struct SignInView: View {
         InputRow(text: $user, symbol: "person",
                      placeholder: String(localized: "Benutzername")) { inputField = .passphrase }
             .frame(width: Theme.formWidth)
-            .padding(.top, 28)
+            .padding(.top, SwiftlyTokens.Spacing.pageWide)
             .focused($inputField, equals: .user)
 
         InputRow(text: $passphrase, symbol: "lock", secret: true,
                      placeholder: String(localized: "Passwort"), completion: signIn)
             .frame(width: Theme.formWidth)
-            .padding(.top, 10)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
             .focused($inputField, equals: .passphrase)
 
         if let error = model.errorMessage {
@@ -303,14 +211,14 @@ struct SignInView: View {
                 .foregroundStyle(Theme.warning)
                 .multilineTextAlignment(.center)
                 .frame(width: Theme.formWidth)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
         }
 
         // As wide as the fields, like "Verbinden" on the page before.
-        PrimaryButton(label: "Anmelden", symbol: "arrow.right",
-                   pick: signIn)
+        SwiftlyButton("Anmelden", symbol: "arrow.right",
+                   action: signIn)
             .frame(width: Theme.formWidth)
-            .padding(.top, 24)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             .disabled(user.isEmpty || model.isWorking)
             .opacity(user.isEmpty ? 0.4 : 1)
 
@@ -318,7 +226,7 @@ struct SignInView: View {
         // Whoever is signed in on the TV approves the code there and types no
         // password here.
         if quickConnectOffered {
-            HStack(spacing: 12) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 Rectangle().fill(Theme.line).frame(height: 1)
                 Text("oder")
                     .font(Theme.small)
@@ -326,12 +234,11 @@ struct SignInView: View {
                 Rectangle().fill(Theme.line).frame(height: 1)
             }
             .frame(width: Theme.formWidth)
-            .padding(.top, 18)
+            .padding(.top, SwiftlyTokens.Spacing.lg)
 
-            OutlineButton(label: "Mit Quick Connect anmelden",
-                          symbol: "rectangle.and.text.magnifyingglass") { perCode = true }
+            SwiftlyButton("Mit Quick Connect anmelden", symbol: "rectangle.and.text.magnifyingglass", style: .secondary(accent: true)) { perCode = true }
                 .frame(width: Theme.formWidth)
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
         }
     }
 
@@ -349,15 +256,15 @@ struct SignInView: View {
                 .foregroundStyle(Theme.warning)
                 .multilineTextAlignment(.center)
                 .frame(width: Theme.formWidth)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
         }
 
-        OutlineButton(label: "Lieber Name und Passwort", symbol: "person") {
+        SwiftlyButton("Lieber Name und Passwort", symbol: "person", style: .secondary(accent: true)) {
             state.halt()
             perCode = false
         }
         .frame(width: Theme.formWidth)
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private func signIn() {
@@ -371,17 +278,21 @@ struct SignInView: View {
 /// A custom field instead of `TextField` with the system frame, which brings a
 /// light surface and its own corner on the Mac. The border is a hairline at white
 /// 12 %, corner radius 10, the same values as on iPhone.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct InputRow: View {
     @Binding var text: String
     let symbol: String
     var secret = false
     let placeholder: String
     var completion: () -> Void = {}
+    /// An eye at the right edge of a secret field: shown or hidden, nothing else.
+    var eye = false
 
     @FocusState private var inside: Bool
+    @State private var revealed = false
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             // Character 17 in a 20-wide column.
             Image(icon: symbol)
                 .font(Theme.categoryLarge.weight(.regular))
@@ -391,7 +302,11 @@ struct InputRow: View {
 
             Group {
                 if secret {
-                    SecureField("", text: $text, prompt: slot)
+                    if revealed {
+                        TextField("", text: $text, prompt: slot) // secure-swap-ok: the eye keeps the same binding
+                    } else {
+                        SecureField("", text: $text, prompt: slot) // secure-swap-ok: the eye keeps the same binding
+                    }
                 } else {
                     TextField("", text: $text, prompt: slot)
                 }
@@ -401,8 +316,15 @@ struct InputRow: View {
             .foregroundStyle(Theme.font)
             .focused($inside)
             .onSubmit(completion)
+            if secret && eye {
+                Button { revealed.toggle() } label: {
+                    Image(icon: revealed ? "eye.slash" : "eye").foregroundStyle(Theme.fontVeryQuiet)
+                }
+                .buttonStyle(Theme.PressButton())
+                .accessibilityLabel(Text(revealed ? "Passwort verbergen" : "Passwort zeigen"))
+            }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
         .frame(height: 38)
         .background(Theme.area,
                     in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))

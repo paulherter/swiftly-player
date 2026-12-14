@@ -20,6 +20,21 @@ struct OfferingLayerTests {
         return triggered
     }
 
+    @Test("Nächste Folge ohne Auto steht von selbst über dem Bild, blendet nach sechs Sekunden aus und kommt mit den Bedienelementen wieder")
+    func nextWithoutAutoShowsByItself() {
+        var e = OfferingLayer()
+        runningCount(&e, 1, offering: .nextEpisode, card: false)
+        #expect(e.display == .button(.nextEpisode))
+        runningCount(&e, 7, offering: .nextEpisode, card: false)
+        #expect(e.display == .nothing)
+        e.controls(opened: true)
+        #expect(e.display == .button(.nextEpisode))
+        e.controls(opened: false)
+        #expect(e.display == .nothing)
+        // Without the automatic advance nothing continues by itself at the end of the file.
+        #expect(!e.nextAtEnd)
+    }
+
     @Test("Eine offene Menüleiste hält die Uhren an")
     func menuHoldsClocks() {
         #expect(OfferingLayer.clocksRun(playing: true, menuOpen: false))

@@ -314,7 +314,10 @@ struct Running {
     /// Fingerprint of the last picture an idle poll looked at.
     last_fp: Option<u64>,
     size_px: (u32, u32),
+    /// The scale factor of the OS for this window (the interface draws at `scale * ui_factor`).
     scale: f32,
+    /// The chosen interface size (`oberflaecheGroesse`) as a factor, 1.0 = as the OS says.
+    ui_factor: f32,
     /// The screen-reader adapter (UI Automation on Windows, AT-SPI on Linux).
     adapter: accesskit_winit::Adapter,
     /// A screen reader is connected: the tree is rebuilt and published after frames.
@@ -331,6 +334,9 @@ struct Running {
     player_window: crate::window_rules::PlayerWindow,
     /// The system's media widgets (SMTC, MPRIS); only in the real app.
     media: Option<crate::media_keys::MediaSync<crate::os_media::OsMedia>>,
+    /// Embedded libmpv has no native video window to keep the screen awake for us (Windows power request, Linux portal).
+    #[cfg(any(windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+    keep_awake: crate::keep_awake::KeepAwake,
     /// The Discord presence worker (the real app only, and only where it can run).
     discord: Option<crate::discord_link::Presence>,
     /// When the presence was last looked at without another reason to draw (ms, app clock).
@@ -378,7 +384,7 @@ impl Running {
     /// Publishes the tree of the screen in front when a screen reader is connected.
     fn publish_tree(&mut self) {
         let (title, nodes) = self.shell.a11y_nodes();
-        let scale = self.scale;
+        let scale = self.shell.scale();
         let centres = &mut self.a11y_centres;
         self.adapter.update_if_active(|| {
             let built = crate::a11y_bridge::build(title, &nodes, scale);
@@ -540,14 +546,19 @@ impl App {
             run.window.set_cursor_visible(!hide);
         }
         let scale = run.window.scale_factor() as f32;
+        let ui_factor = crate::desk::ui_factor();
         let size_changed = (size.width, size.height) != run.size_px;
         // Where the milliseconds of this frame go (printed with `SWIFTLY_DESKTOP_TRACE=1`).
         let (mut t_refit, mut t_shell) = (0.0f64, 0.0f64);
         let redraw_began = Instant::now();
         let t_head = redraw_began.duration_since(entered).as_secs_f64() * 1000.0;
-        if size_changed || (scale - run.scale).abs() > f32::EPSILON {
+        if size_changed
+            || (scale - run.scale).abs() > f32::EPSILON
+            || (ui_factor - run.ui_factor).abs() > f32::EPSILON
+        {
             run.size_px = (size.width, size.height);
             run.scale = scale;
+            run.ui_factor = ui_factor;
             let refit_began = Instant::now();
             run.gpu.resize(size.width, size.height);
             t_refit = refit_began.elapsed().as_secs_f64() * 1000.0;
@@ -555,7 +566,7 @@ impl App {
                 self.resize_latency.configure_cost(t_refit);
             }
             let shell_began = Instant::now();
-            run.shell.resize(run.size_px, scale);
+            run.shell.resize(run.size_px, scale * ui_factor);
             t_shell = shell_began.elapsed().as_secs_f64() * 1000.0;
         }
         // The idle poll of the real app only looks: build the picture, and present nothing when it equals the last one
@@ -1002,7 +1013,7 @@ impl ApplicationHandler<UserEvent> for App {
             _ if self.opts.live => match crate::live::Core::open() {
                 Ok(core) => Shell::new_live(
                     (size.width, size.height),
-                    scale,
+                    scale * crate::desk::ui_factor(),
                     crate::frame_surface::app_cx(),
                     self.opts.form,
                     std::sync::Arc::new(core),
@@ -1015,7 +1026,7 @@ impl ApplicationHandler<UserEvent> for App {
             },
             _ if self.opts.app => Shell::new_suite_state(
                 (size.width, size.height),
-                scale,
+                scale * crate::desk::ui_factor(),
                 crate::frame_surface::app_cx(),
                 self.opts.form,
                 self.opts
@@ -1024,13 +1035,13 @@ impl ApplicationHandler<UserEvent> for App {
             ),
             Some(scenario) => Shell::new_home(
                 (size.width, size.height),
-                scale,
+                scale * crate::desk::ui_factor(),
                 crate::frame_surface::app_cx(),
                 scenario,
             ),
             None => Shell::new(
                 (size.width, size.height),
-                scale,
+                scale * crate::desk::ui_factor(),
                 crate::frame_surface::app_cx(),
             ),
         };
@@ -1072,6 +1083,7 @@ impl ApplicationHandler<UserEvent> for App {
             last_fp: None,
             size_px: (size.width, size.height),
             scale,
+            ui_factor: crate::desk::ui_factor(),
             adapter,
             a11y_active: false,
             a11y_centres: std::collections::HashMap::new(),
@@ -1080,6 +1092,8 @@ impl ApplicationHandler<UserEvent> for App {
             cursor_hidden: false,
             player_window: crate::window_rules::PlayerWindow::default(),
             media,
+            #[cfg(any(windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+            keep_awake: crate::keep_awake::KeepAwake::default(),
             discord: (self.opts.live && !self.opts.offscreen && crate::discord_link::AVAILABLE)
                 .then(crate::discord_link::Presence::real),
             discord_at: 0.0,
@@ -1353,7 +1367,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(x, y) => WheelDelta::Lines(x, y),
                     MouseScrollDelta::PixelDelta(p) => {
-                        let s = f64::from(run.scale);
+                        let s = f64::from(run.shell.scale());
                         WheelDelta::Points((p.x / s) as f32, (p.y / s) as f32)
                     }
                 };
@@ -1398,6 +1412,17 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = self.now();
         self.note_quit(event_loop);
+        // This runs even when minimised, when there is no drawable surface. Pausing or closing must still release
+        // the request, and audio/video that continues in the background must still prevent idle sleep.
+        #[cfg(any(windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+        if let Some(run) = self.run.as_mut() {
+            let playing = self.opts.live
+                && !self.opts.offscreen
+                && run.shell.now_playing().is_some_and(|p| p.playing);
+            if let Err(error) = run.keep_awake.update(playing) {
+                eprintln!("swiftly-desktop: could not keep the screen awake: {error}");
+            }
+        }
         let mut wake: Option<f64> = None;
         if let Some(s) = self.stats.as_mut() {
             if let Some(line) = s.report(now) {
@@ -1778,7 +1803,10 @@ impl App {
                         "escape" => Key::Named(NamedKey::Escape),
                         "tab" => Key::Named(NamedKey::Tab),
                         // The player's letter keys (M mute, T tracks, F fullscreen).
-                        letter @ ("m" | "t" | "f") => Key::Character(letter.into()),
+                        // Live TV: L opens the channel list, digits and the dot type a channel number.
+                        letter @ ("m" | "t" | "f" | "l" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | ".") => {
+                            Key::Character(letter.into())
+                        }
                         _ => continue,
                     };
                     crate::script::trace(&format!("script key {name}"));
@@ -1798,7 +1826,7 @@ impl App {
                     let at = self.run.as_ref().and_then(|r| {
                         let (_, nodes) = r.shell.a11y_nodes();
                         find_label(&nodes, &text).map(|b| {
-                            let s = f64::from(r.scale);
+                            let s = f64::from(r.shell.scale());
                             (
                                 f64::from(b[0] + b[2] / 2.0) * s,
                                 f64::from(b[1] + b[3] / 2.0) * s,
@@ -1831,7 +1859,7 @@ impl App {
                 Step::MoveFrom(dx, dy) => {
                     if let (Some((ax, ay)), Some(scale)) = (
                         self.script_anchor,
-                        self.run.as_ref().map(|r| f64::from(r.scale)),
+                        self.run.as_ref().map(|r| f64::from(r.shell.scale())),
                     ) {
                         self.pointer_moved((ax + dx) * scale, (ay + dy) * scale, now);
                     }
@@ -1870,6 +1898,13 @@ impl App {
                     if let Some(run) = self.run.as_ref() {
                         let _ = run.window.request_inner_size(LogicalSize::new(w, h));
                     }
+                }
+                Step::Command(name) => {
+                    let ok = self
+                        .run
+                        .as_mut()
+                        .is_some_and(|r| r.shell.run_command(&name, now));
+                    crate::script::trace(&format!("script command {name}: {ok}"));
                 }
                 Step::Fullscreen => {
                     if let Some(run) = self.run.as_ref() {

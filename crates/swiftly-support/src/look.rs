@@ -118,6 +118,15 @@ impl LookAccent {
         on: c(0x1A0C02),
         warning: Some(AMBER),
     };
+    /// Winter's ice blue (the looks list's value table, 10.12.).
+    pub const FROST: LookAccent = LookAccent {
+        id: "frost",
+        main: c(0xA9DCFF),
+        light: c(0xCBEBFF),
+        quiet: c(0x1A2B3A),
+        on: c(0x06121C),
+        warning: None,
+    };
     /// Aurora's cyan.
     pub const AURORA: LookAccent = LookAccent {
         id: "aurora",
@@ -127,25 +136,34 @@ impl LookAccent {
         on: c(0x04141A),
         warning: None,
     };
-    /// Ice's pale blue.
+    /// Mondlicht's pale violet-blue (looks list round 3).
     pub const ICE: LookAccent = LookAccent {
         id: "ice",
-        main: c(0xA9DCFF),
-        light: c(0xCBEBFF),
-        quiet: c(0x1A2B3A),
-        on: c(0x06121C),
+        main: c(0xAAB6FF),
+        light: c(0xC8D0FF),
+        quiet: c(0x1E2340),
+        on: c(0x080B1C),
         warning: None,
     };
-    /// Ember's red-orange; its warning turns amber.
+    /// Kino's red; its warning turns amber.
     pub const EMBER: LookAccent = LookAccent {
         id: "ember",
-        main: c(0xFF4D4F),
-        light: c(0xFF8082),
-        quiet: c(0x3F1416),
-        on: c(0x1A0404),
+        main: c(0xFF5A66),
+        light: c(0xFF8A92),
+        quiet: c(0x3F1418),
+        on: c(0x1A0406),
         warning: Some(AMBER),
     };
-    /// Sunset's pink.
+    /// Silber's light grey (looks list round 3).
+    pub const SILVER: LookAccent = LookAccent {
+        id: "silver",
+        main: c(0xE6E8EE),
+        light: c(0xFFFFFF),
+        quiet: c(0x2A2C31),
+        on: c(0x0B0B0D),
+        warning: None,
+    };
+    /// The old Sunset pink: kept so a stored accent id still reads.
     pub const ROSE: LookAccent = LookAccent {
         id: "rose",
         main: c(0xFF7DB0),
@@ -173,9 +191,11 @@ impl LookAccent {
             Self::GOLD,
             Self::EMERALD,
             Self::PUMPKIN,
+            Self::FROST,
             Self::AURORA,
             Self::ICE,
             Self::EMBER,
+            Self::SILVER,
             Self::ROSE,
         ]
         .into_iter()
@@ -195,26 +215,37 @@ impl LookAccent {
     }
 }
 
-/// How strong the glow at the top of the home page is. The raw values are stored.
+/// **The home glow setting: Aus · Dynamisch · Farbe**. The raw values are stored, so the old words keep their place: `off` always showed the glow taken from
+/// the page's picture, so it is "Dynamisch" now; `soft` is the look's colour at the one strength; an old `bright` is the
+/// colour too (drawn at the same strength). `none` is new: no glow at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LookGlow {
-    /// No glow.
+    /// "Aus": no glow.
+    None,
+    /// "Dynamisch": the colour of the page's first picture (free, the default).
     Off,
-    /// 20 percent at its centre.
+    /// "Farbe": the look's own colour, 20 percent at its centre (supporters only).
     Soft,
-    /// 32 percent at its centre.
+    /// Stored by earlier versions: the colour, as `Soft`.
     Bright,
 }
 
 impl LookGlow {
-    /// Opacity of the one tone at its centre.
+    /// The three choices of the setting, in order.
+    pub const CHOICES: [LookGlow; 3] = [LookGlow::None, LookGlow::Off, LookGlow::Soft];
+
+    /// Opacity of the look's tone at its centre (0 for "Aus" and "Dynamisch", which draws the picture's colour itself).
     pub fn opacity(self) -> f64 {
         match self {
-            Self::Off => 0.0,
-            Self::Soft => 0.20,
-            Self::Bright => 0.32,
+            Self::None | Self::Off => 0.0,
+            Self::Soft | Self::Bright => 0.20,
         }
+    }
+
+    /// The look's own colour: only supporters wear it.
+    pub fn is_colour(self) -> bool {
+        matches!(self, Self::Soft | Self::Bright)
     }
 }
 
@@ -243,7 +274,8 @@ pub struct Look {
     pub availability: Option<LookSeason>,
 }
 
-const GROUND: LookColor = c(0x101010);
+/// `surface.base` (looks list round 3: the background of every look).
+const GROUND: LookColor = c(0x0A0A0B);
 
 impl Look {
     /// The second tone of the glow: the last colour of a gradient mark, `None` for a flat one.
@@ -271,12 +303,12 @@ impl Look {
     /// Violet on the same dark ground.
     pub const NEON_NIGHT: Look = Look {
         id: "neonNight",
-        name_key: "Neon-Nacht",
+        name_key: "Neon",
         accent: LookAccent::VIOLET,
-        glow_color: c(0x8B5CF6),
-        default_glow: LookGlow::Soft,
+        glow_color: c(0x7B5CFF),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0x5B7CFF), c(0xC24BFF)],
+        logo_gradient: &[c(0x5AA8FF), c(0x8B5CFF), c(0xE14BFF)],
         icon_name: Some("AppIcon-NeonNight"),
         is_gift: false,
         availability: None,
@@ -287,22 +319,36 @@ impl Look {
         name_key: "Halloween",
         accent: LookAccent::PUMPKIN,
         glow_color: c(0xFF8A2B),
-        default_glow: LookGlow::Soft,
+        default_glow: LookGlow::Off,
         background: GROUND,
         logo_gradient: &[c(0xFF8A2B)],
         icon_name: Some("AppIcon-Halloween"),
         is_gift: true,
         availability: Some(LookSeason::HALLOWEEN),
     };
+    /// Winter, a gift for everyone (20 Dec to 15 Jan): ice-blue accent, a cool glow, snowfall on Start.
+    /// The snow on the cards is Andrey Lysikov's idea (community pull request #97).
+    pub const WINTER: Look = Look {
+        id: "winter",
+        name_key: "Winter",
+        accent: LookAccent::FROST,
+        glow_color: c(0x8FCBFF),
+        default_glow: LookGlow::Off,
+        background: GROUND,
+        logo_gradient: &[c(0xFFFFFF), c(0xBFE6FF), c(0x5FA8FF)],
+        icon_name: Some("AppIcon-Winter"),
+        is_gift: true,
+        availability: Some(LookSeason::WINTER),
+    };
     /// Sunset.
     pub const SUNSET: Look = Look {
         id: "sunset",
-        name_key: "Sunset",
-        accent: LookAccent::ROSE,
-        glow_color: c(0xFF5A9E),
-        default_glow: LookGlow::Soft,
+        name_key: "Abendrot",
+        accent: LookAccent::CORAL,
+        glow_color: c(0xFF7A59),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0xFFCB57), c(0xFF6E7F), c(0xB83FD0)],
+        logo_gradient: &[c(0xFFD66B), c(0xFF8F5A), c(0xF0507A)],
         icon_name: Some("AppIcon-LookSunset"),
         is_gift: false,
         availability: None,
@@ -310,12 +356,12 @@ impl Look {
     /// Aurora.
     pub const AURORA: Look = Look {
         id: "aurora",
-        name_key: "Aurora",
+        name_key: "Polarlicht",
         accent: LookAccent::AURORA,
-        glow_color: c(0x3F7BFF),
-        default_glow: LookGlow::Soft,
+        glow_color: c(0x2FC8B5),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0x46DCD8), c(0x3F7BFF), c(0x9B5CFF)],
+        logo_gradient: &[c(0x6BF5C9), c(0x38B6FF), c(0x7D5CFF)],
         icon_name: Some("AppIcon-LookAurora"),
         is_gift: false,
         availability: None,
@@ -323,12 +369,12 @@ impl Look {
     /// Ice.
     pub const ICE: Look = Look {
         id: "ice",
-        name_key: "Eis",
+        name_key: "Mondlicht",
         accent: LookAccent::ICE,
-        glow_color: c(0x6FB6FF),
-        default_glow: LookGlow::Soft,
+        glow_color: c(0x7C8CFF),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0xF2FAFF), c(0x6FB6FF)],
+        logo_gradient: &[c(0xF4F7FF), c(0xA9B8FF), c(0x6676F0)],
         icon_name: Some("AppIcon-LookIce"),
         is_gift: false,
         availability: None,
@@ -336,12 +382,12 @@ impl Look {
     /// Ember.
     pub const EMBER: Look = Look {
         id: "ember",
-        name_key: "Glut",
+        name_key: "Kino",
         accent: LookAccent::EMBER,
-        glow_color: c(0xF02F45),
-        default_glow: LookGlow::Soft,
+        glow_color: c(0xFF3B4E),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0xFFB13B), c(0xB3122B)],
+        logo_gradient: &[c(0xFF8A5C), c(0xFF3B5C), c(0xB0124A)],
         icon_name: Some("AppIcon-LookEmber"),
         is_gift: false,
         availability: None,
@@ -351,10 +397,10 @@ impl Look {
         id: "gold",
         name_key: "Gold",
         accent: LookAccent::GOLD,
-        glow_color: c(0xE0B050),
-        default_glow: LookGlow::Soft,
+        glow_color: c(0xE8B455),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0xFFF0C2), c(0xF1CB76), c(0xD19B3C), c(0x9C6B1E)],
+        logo_gradient: &[c(0xFFF3CF), c(0xF3C96F), c(0xC48A2E)],
         icon_name: Some("AppIcon-LookGold"),
         is_gift: false,
         availability: None,
@@ -364,18 +410,33 @@ impl Look {
         id: "emerald",
         name_key: "Smaragd",
         accent: LookAccent::EMERALD,
-        glow_color: c(0x19C58F),
-        default_glow: LookGlow::Soft,
+        glow_color: c(0x1FC98A),
+        default_glow: LookGlow::Off,
         background: GROUND,
-        logo_gradient: &[c(0x5BE6C9), c(0x0E9E6E)],
+        logo_gradient: &[c(0x8BF7D0), c(0x2BD49A), c(0x0E8F66)],
         icon_name: Some("AppIcon-LookEmerald"),
         is_gift: false,
         availability: None,
     };
 
+    /// Silber, new in round 3.
+    pub const SILVER: Look = Look {
+        id: "silver",
+        name_key: "Silber",
+        accent: LookAccent::SILVER,
+        glow_color: c(0xC9CDD6),
+        default_glow: LookGlow::Off,
+        background: GROUND,
+        logo_gradient: &[c(0xFFFFFF), c(0xC9CDD6), c(0x8A909C)],
+        icon_name: Some("AppIcon-LookSilver"),
+        is_gift: false,
+        availability: None,
+    };
+
     /// In the order of the looks sheet.
-    pub const ALL: [Look; 9] = [
+    pub const ALL: [Look; 11] = [
         Self::ORIGINAL,
+        Self::WINTER,
         Self::HALLOWEEN,
         Self::NEON_NIGHT,
         Self::SUNSET,
@@ -384,6 +445,7 @@ impl Look {
         Self::EMBER,
         Self::GOLD,
         Self::EMERALD,
+        Self::SILVER,
     ];
 
     /// The looks everyone may use: the original and the gifts.
@@ -546,4 +608,7 @@ pub mod storage_key {
     pub const GIFT_OFFERED: &str = "look.gift.offered";
     /// "Bats and details"; default on.
     pub const EFFECTS: &str = "look.effects";
+    /// The selection worn before a seasonal look was picked, JSON `LookSelection`: the app goes
+    /// back to it when the season ends.
+    pub const BEFORE_SEASON: &str = "look.beforeSeason";
 }

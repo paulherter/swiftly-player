@@ -1431,24 +1431,16 @@ mod preview_tests {
 
 // ---- Home page choices ----------------------------------------------------------------------------------------------
 
-/// What a "Bibliothek hinzufügen" / "Genre hinzufügen" page shows (`GenreSelectionView`, `LibrarySelectionView`).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct PickView {
-    /// The server's answer.
-    pub offer: crate::home_choices::Offer<(String, String, bool)>,
-    /// The sentence for "the list is empty" (nothing there at all / everything chosen already).
-    pub none: &'static str,
-    /// The sentence when every entry is chosen already.
-    pub all_chosen: &'static str,
-    /// How many entries the server has, chosen ones included.
-    pub total: usize,
-    /// Libraries (true) or genres (false): decides the icon of an entry.
-    pub libraries: bool,
-}
-
-/// The page of choices: group "Auf deinem Server" with one row per entry (a tap adds it and goes back), or a sentence.
-pub fn pick_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, title: &str, v: &PickView) -> Node {
-    use crate::home_choices::Offer;
+/// "Reihe hinzufügen": the core's `HomeAddRow` page (Bibliotheken, Genres, Sammlungen), one row per entry; a tap adds it
+/// and goes back. Row keys are `pick.<core row key>`.
+pub fn pick_page(
+    cx: &Cx,
+    icons: &Icons,
+    env: &Env,
+    f: &Fm,
+    page: &swiftly_vm::settings_tree::Page,
+) -> Node {
+    use swiftly_vm::settings_tree::PageLoad;
     let mut col: Vec<Node> = Vec::new();
     let sentence = |t: &str| {
         wide(
@@ -1465,68 +1457,62 @@ pub fn pick_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, title: &str, v: &Pic
         )
         .padding(ins(22.0, 0.0, 0.0, 0.0))
     };
-    match &v.offer {
-        Offer::Failed => {
+    if let PageLoad::Empty { text } = &page.load {
+        col.push(sentence(text));
+    }
+    if page.load == PageLoad::Offline {
+        if page.sections.is_empty() {
             col.push(sentence(
                 "Der Server antwortet nicht. Läuft er noch, oder hängt das WLAN?",
             ));
-            col.push(
-                forms::button(
+        }
+        col.push(
+            forms::button(
+                cx,
+                icons,
+                f,
+                "pick.retry",
+                "Erneut versuchen",
+                Some("arrows-clockwise"),
+                true,
+                false,
+                true,
+            )
+            .padding(ins(12.0, 0.0, 0.0, 0.0)),
+        );
+    }
+    for sec in &page.sections {
+        let rows = sec
+            .rows
+            .iter()
+            .map(|r| {
+                forms::row_kb(
                     cx,
                     icons,
                     f,
-                    "pick.retry",
-                    "Erneut versuchen",
-                    Some("arrows-clockwise"),
-                    true,
-                    false,
+                    &format!("pick.{}", r.key),
+                    if r.key.starts_with("add:genre:") {
+                        "tag"
+                    } else if r.key.starts_with("add:collection:") {
+                        "stack"
+                    } else {
+                        "rows"
+                    },
+                    &r.title,
+                    None,
+                    Trail::None,
                     true,
                 )
-                .padding(ins(12.0, 0.0, 0.0, 0.0)),
-            );
-        }
-        Offer::Ready(list) if list.is_empty() => {
-            col.push(sentence(if v.total == 0 { v.none } else { v.all_chosen }));
-        }
-        Offer::Ready(list) => {
-            let rows = list
-                .iter()
-                .enumerate()
-                .map(|(i, (_, name, kind))| {
-                    forms::row_kb(
-                        cx,
-                        icons,
-                        f,
-                        &format!("pick.add.{i}"),
-                        match (v.libraries, *kind) {
-                            (false, _) => "tag",
-                            (true, true) => "stack",
-                            (true, false) => "rows",
-                        },
-                        name,
-                        None,
-                        Trail::None,
-                        true,
-                    )
-                })
-                .collect();
-            col.push(forms::setting_group_at(
-                cx,
-                f,
-                "Auf deinem Server",
-                22.0,
-                rows,
-                52.0,
-            ));
-        }
-        Offer::Idle | Offer::Loading => {}
+            })
+            .collect();
+        col.push(forms::setting_group_at(cx, f, &sec.title, 22.0, rows, 52.0));
     }
     shell(
         cx,
         icons,
         env,
         f,
-        title,
+        &page.title,
         forms::Cols::One,
         vec![vec![Node::vstack(Align::Start, Some(0.0), col)]],
         None,

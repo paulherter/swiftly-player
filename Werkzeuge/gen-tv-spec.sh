@@ -80,6 +80,14 @@ for p, t in outputs.items():
     if not p.exists() or p.read_text() != t:
         bad.append(f"{p.relative_to(root)} does not match tv-spec.json (run Werkzeuge/gen-tv-spec.sh)")
 
+# The package tile cannot import TVSpec: its tv constants must equal the spec.
+tile = (root / "Packages/SwiftlyDesign/Sources/SwiftlyDesign/Parts/Tile.swift").read_text()
+for name, val in (("tvFocusScale", spec["scales"]["focusMagnifierTile"]), ("tvRimWidth", spec["lengths"]["focusRim"]),
+                  ("tvRimTop", spec["opacities"]["focusRimTop"]), ("tvRimBottom", spec["opacities"]["focusRimBottom"]),
+                  ("tvTiltDegrees", spec["scales"]["tileTiltDegrees"]), ("tvSheen", spec["opacities"]["tileSheen"]), ("focusCaptionDrop", spec["lengths"]["tileCaptionDrop"])):
+    m = re.search(r"static let " + name + r": \w+ = ([\d.]+)", tile)
+    if not m or float(m.group(1)) != float(val): bad.append(f"Tile.swift {name} does not match tv-spec.json")
+
 # Guarded views: no literal of a spec number. Lengths below 13 dp are too common to mean anything.
 lengths = sorted({dp(v) for v in spec["lengths"].values() if v / 2 >= 13})
 ms = sorted({int(round(v * 1000)) for k, v in spec["durations"].items() if v >= 0.1})

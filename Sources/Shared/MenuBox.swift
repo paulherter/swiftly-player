@@ -226,7 +226,7 @@ struct MenuBox<Root: View, Pushed: View>: View {
         // A solid surface, no blur: the film stays as it is behind it.
         .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: MenuMetric.radius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: MenuMetric.radius, style: .continuous).strokeBorder(Theme.margin, lineWidth: 1))
-        .shadow(color: .black.opacity(0.4), radius: 16, y: 12)
+        .softShadow(corner: MenuMetric.radius)
         .accessibilityElement(children: .contain)
     }
 }
@@ -242,7 +242,7 @@ private struct MenuAppear: ViewModifier {
             content.opacity(shown ? 1 : 0)
         } else {
             content
-                .scaleEffect(shown ? 1 : 0.92, anchor: anchor)
+                .scaleEffect(shown ? 1 : (SwiftlyTokens.Motion.menu.scale ?? 1), anchor: anchor)
                 .offset(y: shown ? 0 : -6)
                 .opacity(shown ? 1 : 0)
         }

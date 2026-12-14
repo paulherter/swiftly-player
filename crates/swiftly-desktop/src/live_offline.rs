@@ -19,6 +19,17 @@ pub fn offline_spec(item: &DownloadItem, file: &Path, since: f64) -> Result<Play
     swiftly_vm::offline_player_spec(item, &list, file, since)
 }
 
+/// "S1 · E3" in the app language; empty without season and episode.
+pub(crate) fn episode_tag(season: Option<impl Into<i64>>, episode: Option<impl Into<i64>>) -> String {
+    match (season, episode) {
+        (Some(s), Some(e)) => swiftly_l10n::t_args(
+            "S%lld · F%lld",
+            &[swiftly_l10n::Arg::Int(s.into()), swiftly_l10n::Arg::Int(e.into())],
+        ),
+        _ => String::new(),
+    }
+}
+
 /// Everything the player needs for the finished download `id`, from `liste.json` and the file; no network.
 ///
 /// # Errors
@@ -28,10 +39,7 @@ pub fn prepare_offline(core: &Core, account: &AccountRef, id: &str) -> Result<Pr
         "Dieser Titel liegt nicht mehr auf dem Gerät.",
     ))?;
     let spec = offline_spec(&item, &file, item.resume_from())?;
-    let second = match (item.season, item.episode) {
-        (Some(s), Some(e)) => format!("S{s} · F{e}"),
-        _ => String::new(),
-    };
+    let second = episode_tag(item.season, item.episode);
     // Whatever the account's kind: the reports of the stop go to that server (Jellyfin `ClientReporter`, Plex timeline).
     let server = core.server_for(account).map_err(|e| crate::live::say(&e))?;
     Ok(Prepared::offline(

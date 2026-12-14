@@ -18,6 +18,7 @@ const NAMES: &[(&str, &str)] = &[
     ("merklisteAn", "bool"),
     ("alphabetAn", "bool"),
     ("neuGetrennt", "bool"),
+    ("weiterschauenEineReihe", "bool"),
     ("startReihen", "list"),
     ("startAus", "list"),
     ("genreChips", "bool"),

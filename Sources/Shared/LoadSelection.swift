@@ -1,6 +1,8 @@
+import SwiftlyDesign
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 // The selection tree's logic (what is already loaded, the footer's space verdict, the quality/audio
 // choice, the season fetch plan) comes from the core through `LoadSelectionState`; this file keeps the layout.
@@ -21,7 +23,7 @@ import SwiftUI
 /// selects. Flipping it does not lose the selection; it is recalculated.
 ///
 /// Nothing is downloaded here. At the end the sheet hands the chosen episodes to
-/// `LoadSheet`, where the same three cases apply unchanged: space, Wi-Fi, normal
+/// `LoadFlow`, where the same three cases apply unchanged: space, Wi-Fi, normal
 /// case. Selection is a step **before**, not a second path beside it.
 ///
 /// **Layout like the Mac panel (`MacLadeauswahl`), tones as there.** This had
@@ -34,9 +36,13 @@ struct LoadSelection: View {
     @Binding var opened: Bool
     let model: AppModel
     let series: Item
-    let seasons: [Item]
-    /// The episodes the series page already has, usually the selected season.
-    let preloaded: [String: [Item]]
+    /// The season ids, cheap to compare in every body pass; `seasons` itself is only read when the selection primes or loads.
+    let seasonIDs: [String]
+    /// The seasons as items. A closure: decoding them (one JSON each) must not run in the series page's body.
+    let seasons: () -> [Item]
+    /// The episodes the series page already has, usually the selected season; a closure for the same reason
+    /// (a season switch used to decode every episode of the new season in the next body pass).
+    let preloaded: () -> [String: [Item]]
     /// What the selection yields: the episodes to download and in what quality.
     let proceed: ([Item], DownloadQuality, DownloadAudioChoice) -> Void
 
@@ -47,12 +53,12 @@ struct LoadSelection: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) { content }
+            .swiftlySheet(opened: $opened) { content }
             .task(id: opened) { if opened { await loadAll() } }
             // sheet-complete-ok: the rows stand before the sheet opens (`prime`, see `LoadSelectionState.prime`);
             // the task above only fills in episode counts and sizes in place.
             .onAppear(perform: prime)
-            .onChange(of: seasons.map(\.id)) { if !opened { prime() } }
+            .onChange(of: seasonIDs) { if !opened { prime() } }
             .onChange(of: model.downloads.free) { _, new in sheet.spaceChanged(new) }
     }
 
@@ -64,19 +70,19 @@ struct LoadSelection: View {
 
     private var content: some View {
         VStack(spacing: 0) {
-            SheetCategory(text: Text(verbatim: series.name))
+            SwiftlySheetTitle(text: Text(verbatim: series.name))
 
             if sheet.disrupted, sheet.allEpisodes.isEmpty {
                 DisturbHint(model: model, retry: { Task { await loadAll() } },
                              spacingTop: 10)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, SwiftlyTokens.Spacing.lg)
             } else {
                 ScrollView {
-                    VStack(spacing: 12) {
+                    VStack(spacing: SwiftlyTokens.Spacing.md) {
                         seriesCard
                         seasonCard
                     }
-                    .padding(.bottom, 12)
+                    .padding(.bottom, SwiftlyTokens.Spacing.md)
                     // Measured, not assumed.
                     .onGeometryChange(for: CGFloat.self) { $0.size.height }
                         action: { heightSet($0) }
@@ -131,9 +137,9 @@ struct LoadSelection: View {
                   right: sheet.seriesRight) {
                 withAnimation(Theme.toggle) { sheet.toggleAll() }
             }
-            SheetLine()
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 13) {
+            SwiftlySheetLine()
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
                     Text("Nur ungesehene")
                         // **Growing, not fixed**. Row titles and sublines follow
                         // the system font, and the row heights are minimums for that. The number column
@@ -141,7 +147,7 @@ struct LoadSelection: View {
                         .growing(15, .semibold)
                         .foregroundStyle(Theme.font)
                     Spacer(minLength: 12)
-                    ToggleSwitch(an: $sheet.onlyUnwatched)
+                    SwiftlySwitch($sheet.onlyUnwatched)
                         // Same cause as the request sheet: the switch takes every height it is offered.
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -149,14 +155,14 @@ struct LoadSelection: View {
                     .growing(12)
                     .foregroundStyle(Theme.fontVeryQuiet)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+            .padding(.vertical, SwiftlyTokens.Spacing.md)
             // A toggle with a name instead of title, sentence and "On".
             .accessibilityRepresentation { Toggle(isOn: $sheet.onlyUnwatched) { Text("Nur ungesehene") } }
             .accessibilityHint(Text("Entscheidet, was ein Haken auswählt."))
         }
         .background(Theme.raised, in: cardsShape)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
     }
 
     private var seasonCard: some View {
@@ -179,8 +185,8 @@ struct LoadSelection: View {
                     ForEach(own?.episodes ?? [], id: \.id) { episode in
                         // Full width, also under the indented episodes: a line starting at 38 while
                         // the one above starts at 18 has no edge to align with. The reasoning is at
-                        // `SheetLine`.
-                        SheetLine()
+                        // `SwiftlySheetLine`.
+                        SwiftlySheetLine()
                         let entries = model.downloads.entries(for: episode.id)
                         row(box: entries != nil ? .present
                                       : (episode.selected ? .full : .empty),
@@ -192,11 +198,11 @@ struct LoadSelection: View {
                         }
                     }
                 }
-                if nr < sheet.seasons.count - 1 { SheetLine() }
+                if nr < sheet.seasons.count - 1 { SwiftlySheetLine() }
             }
         }
         .background(Theme.raised, in: cardsShape)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         // The toggle removes episodes from the list; they leave softly, not abruptly,
         // and the sheet shrinks in the same curve.
         .animation(Theme.sheetMotion, value: sheet.onlyUnwatched)
@@ -226,9 +232,9 @@ struct LoadSelection: View {
     /// afterwards, not what is free now. The number you want is the one after
     /// downloading.
     private var footer: some View {
-        VStack(spacing: 10) {
-            SheetLine()
-            HStack(spacing: 10) {
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
+            SwiftlySheetLine()
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: sheet.selectedCount == 0
                      ? String(localized: "Nichts gewählt")
                      : sheet.numberAndSize(sheet.selectedCount, sheet.bytes))
@@ -240,22 +246,22 @@ struct LoadSelection: View {
                 Spacer(minLength: 8)
                 spaceDetail
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             // **The quality is shown, not in fine print.** Swiftly downloads the original
             // file, and at 35 GB that is the explanation for the number above, not a
             // side note. If the server may transcode, the badge is also the choice of a
             // smaller version.
-            QualityBadge(choice: $sheet.quality, offered: sheet.qualities,
+            QualityPicker(choice: $sheet.quality, offered: sheet.qualities,
                                selectable: model.downloadQualitySelectable,
                                size: { q in sheet.selectedEpisodes.reduce(0) {
                                    $0 + q.estimatedBytes(original: Int64($1.mediaSources?.first?.size ?? 0),
                                                          runtimeTicks: $1.runTimeTicks) } })
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             if sheet.audioOffered {
-                AudioBadge(choice: $sheet.audioChoice, options: sheet.audioOptions)
+                AudioPicker(choice: $sheet.audioChoice, options: sheet.audioOptions)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             }
 
             // **With arrow, as on the Mac.** The same arrow is in the series' button row,
@@ -266,7 +272,7 @@ struct LoadSelection: View {
                 opened = false
                 proceed(sheet.selectedEpisodes, sheet.quality, sheet.audio)
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Image(icon: "arrow.down")
                         .font(Theme.categoryLarge)
                         .accessibilityHidden(true)
@@ -277,12 +283,12 @@ struct LoadSelection: View {
             }
             // Disabled on `erhoeht`: on a sheet in `area` a disabled button in `area`
             // would be just quiet text.
-            .buttonStyle(PrimaryButtonStyle(lockedArea: Theme.raised))
+            .buttonStyle(.primary(lockedArea: Theme.raised))
             .disabled(sheet.selectedCount == 0)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         }
-        .padding(.top, 4)
-        .padding(.bottom, 8)
+        .padding(.top, SwiftlyTokens.Spacing.xs)
+        .padding(.bottom, SwiftlyTokens.Spacing.sm)
     }
 
     /// **Right in the footer: free afterwards, or what is missing.** With too little
@@ -298,9 +304,9 @@ struct LoadSelection: View {
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .monospacedDigit()
         case .few(let missing):
-            HStack(spacing: 5) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Image(icon: "info.circle", size: 12)
-                    .font(.app(size: 12, weight: .semibold))
+                    .font(.swiftlyFixed(SwiftlyTokens.TypeScale.captionStrong))
                     .accessibilityHidden(true)
                 Text(verbatim: String(localized: "\(DownloadRules.size(missing)) zu wenig"))
                     .font(Theme.small)
@@ -328,7 +334,7 @@ struct LoadSelection: View {
         // **Circle 22, hit area 44**. The 44 extends 11 beyond the circle on
         // each side; inset and spacing subtract it again so the circle stays where it
         // was.
-        HStack(spacing: 13 - 11) {
+        HStack(spacing: 0) {
             Button(action: perform) {
                 boxImage(box)
                     .frame(width: 44, height: 44)
@@ -344,7 +350,7 @@ struct LoadSelection: View {
             .accessibilityHidden(expand == nil)
 
             Button { (expand ?? perform)() } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Text(verbatim: title)
                         .growing(small ? 13 : 15, small ? .medium : .semibold)
                         .foregroundStyle(box == .present || quiet ? Theme.fontQuiet : Theme.font)
@@ -356,7 +362,7 @@ struct LoadSelection: View {
                         .monospacedDigit()
                     if let expanded {
                         Image(icon: "chevron.down", size: 12)
-                            .font(.app(size: 12, weight: .semibold))
+                            .font(.swiftlyFixed(SwiftlyTokens.TypeScale.captionStrong))
                             .foregroundStyle(Theme.font)
                             .rotationEffect(.degrees(expanded ? 0 : -90))
                             .accessibilityHidden(true)
@@ -371,7 +377,7 @@ struct LoadSelection: View {
                                ?? Text(verbatim: ""))
         }
         .padding(.leading, inset - 11)
-        .padding(.trailing, 16)
+        .padding(.trailing, SwiftlyTokens.Spacing.lg)
         // **The episode row carries the 52 of the other sheets, the season row one
         // step above.**
         //
@@ -405,7 +411,7 @@ struct LoadSelection: View {
             case .part:
                 Circle().fill(Theme.accent)
                 // Semibold, not `.heavy`: three weights, and `.heavy` is dropped.
-                Image(icon: "minus", size: 12).font(.app(size: 12, weight: .semibold))
+                Image(icon: "minus", size: 12).font(.swiftlyFixed(SwiftlyTokens.TypeScale.captionStrong))
                     .foregroundStyle(Theme.onAccent)
             case .full:
                 Circle().fill(Theme.accent)
@@ -440,7 +446,7 @@ struct LoadSelection: View {
     /// otherwise the empty list would later stand as fact.
     private func prime() {
         let model = model
-        sheet.prime(seasons: seasons, preloaded: preloaded, audioLanguage: model.audioLanguage,
+        sheet.prime(seasons: seasons(), preloaded: preloaded(), audioLanguage: model.audioLanguage,
                     selectQuality: model.downloadQualitySelectable, free: model.downloads.free,
                     isPresent: { model.downloads.entries(for: $0) != nil })
     }
@@ -450,7 +456,7 @@ struct LoadSelection: View {
         let model = model
         let seriesIdentifier = series.id
         await sheet.load(
-            seasons: seasons, preloaded: preloaded, audioLanguage: model.audioLanguage,
+            seasons: seasons(), preloaded: preloaded(), audioLanguage: model.audioLanguage,
             selectQuality: model.downloadQualitySelectable, free: model.downloads.free,
             isPresent: { model.downloads.entries(for: $0) != nil },
             learned: { id, list in SeriesCache.shared.remember(seriesIdentifier) { $0.episodes[id] = list } },
@@ -468,7 +474,7 @@ struct LoadSelection: View {
 ///
 /// A system menu and not a list of our own: it sits over the sheet instead of
 /// pushing a second sheet in, and brings VoiceOver and checkmarks.
-struct QualityBadge: View {
+struct QualityPicker: View {
     @Binding var choice: DownloadQuality
     let offered: [DownloadQuality]
     let selectable: Bool
@@ -477,7 +483,7 @@ struct QualityBadge: View {
 
     var body: some View {
         if selectable, offered.count > 1 {
-            Menu {
+            SwiftlyPopupMenu {
                 ForEach(offered) { q in
                     Button {
                         withAnimation(Theme.toggle) { choice = q }
@@ -499,7 +505,7 @@ struct QualityBadge: View {
             .accessibilityLabel(Text("Qualität"))
             .accessibilityValue(Text(verbatim: choice.badge()))
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 badge(expandable: false)
                 if !selectable {
                     Text("Kleinere Fassungen gibt der Server für dieses Konto nicht frei.")
@@ -517,36 +523,18 @@ struct QualityBadge: View {
     }
 
     private func badge(expandable: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(icon: choice.isOriginal ? "checkmark" : "arrow.down.right.and.arrow.up.left")
-                .font(Theme.group)
-                .accessibilityHidden(true)
-            Text(verbatim: choice.badge())
-                .font(Theme.small)
-                .monospacedDigit()
-                .contentTransition(.numericText())
-            if expandable {
-                Image(icon: "chevron.up.chevron.down", size: 10)
-                    .font(.app(size: 10, weight: .semibold))
-                    .accessibilityHidden(true)
-            }
-        }
-        .foregroundStyle(Theme.accent)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Theme.accent.opacity(0.15),
-                    in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-        // Tappable, the hit area grows to 44 while the badge stays as small as it was
-        //.
-        .frame(minHeight: expandable ? 44 : nil)
-        .contentShape(Rectangle())
+        SwiftlyBadge(.tinted, choice.badge(),
+                     icon: Image(icon: choice.isOriginal ? "checkmark" : "arrow.down.right.and.arrow.up.left"),
+                     trailing: expandable ? Image(icon: "chevron.up.chevron.down", size: 10) : nil, tint: Theme.accent,
+                     touchHeight: expandable ? SwiftlyChipTheme.badgeTouch : nil)
+            .appParts()
     }
 }
 
 /// **The audio choice, as a pill like the quality one.** A system menu with a
 /// checkmark, "All audio tracks" first. Used in the series selection and in the load
 /// sheet of a film.
-struct AudioBadge: View {
+struct AudioPicker: View {
     @Binding var choice: DownloadAudioChoice
     let options: [DownloadAudioOption]
 
@@ -555,20 +543,18 @@ struct AudioBadge: View {
     }
 
     var body: some View {
-        Menu {
+        SwiftlyPopupMenu {
             ForEach(options) { option in
                 Button {
                     withAnimation(Theme.toggle) { choice = option.choice }
                 } label: {
-                    if option.choice == choice {
-                        Label(option.label, icon: "checkmark")
-                    } else {
-                        Text(verbatim: option.label)
-                    }
-                }
+            SwiftlyBadge(.tinted, current, icon: Image(icon: "speaker.wave.2"), trailing: Image(icon: "chevron.up.chevron.down", size: 10),
+                         tint: Theme.accent, touchHeight: SwiftlyChipTheme.badgeTouch)
+                .appParts()
+        }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Image(icon: "speaker.wave.2")
                     .font(Theme.group)
                     .accessibilityHidden(true)
@@ -577,12 +563,12 @@ struct AudioBadge: View {
                     .lineLimit(1)
                     .contentTransition(.numericText())
                 Image(icon: "chevron.up.chevron.down", size: 10)
-                    .font(.app(size: 10, weight: .semibold))
+                    .font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelMicroTitle))
                     .accessibilityHidden(true)
             }
             .foregroundStyle(Theme.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
+            .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+            .padding(.vertical, SwiftlyTokens.Spacing.xs)
             .background(Theme.accent.opacity(0.15),
                         in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
             .frame(minHeight: 44)

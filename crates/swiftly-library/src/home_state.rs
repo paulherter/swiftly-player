@@ -95,6 +95,8 @@ pub struct HomePrefs {
     /// Days a series stays in "next episode" after it was last watched (`naechsteMaxTage`, 0 to
     /// 1000, 0 = from today on); `None`: Jellyfin Web's 365.
     pub next_up_max_days: Option<i64>,
+    /// `true`: "Continue Watching" and "Next Up" are one row (`weiterschauenEineReihe`, off by default).
+    pub one_row: bool,
 }
 
 impl Default for HomePrefs {
@@ -105,6 +107,7 @@ impl Default for HomePrefs {
             start_genres: Vec::new(),
             next_up_skip_rewatched: true,
             next_up_max_days: None,
+            one_row: false,
         }
     }
 }
@@ -139,6 +142,8 @@ pub struct HomeState {
     pub new_movies: Vec<Item>,
     /// New series; only filled when split.
     pub new_series: Vec<Item>,
+    /// New anime, split off the new series; only filled when split.
+    pub new_anime: Vec<Item>,
     /// The chosen genres as their own rows.
     pub genre_rails: Vec<GenreRail>,
     /// The chosen libraries and collections as their own rows (use [`HomeState::library_rails_for`]).
@@ -219,6 +224,7 @@ impl HomeState {
             && self.recent.is_empty()
             && self.new_movies.is_empty()
             && self.new_series.is_empty()
+            && self.new_anime.is_empty()
             && self.genre_rails.iter().all(|r| r.items.is_empty())
             && self.library_rails.is_empty()
     }
@@ -254,6 +260,7 @@ impl HomeState {
         self.recent.clear();
         self.new_movies.clear();
         self.new_series.clear();
+        self.new_anime.clear();
         self.genre_rails.clear();
         self.library_rails.clear();
         self.loaded = false;
@@ -270,9 +277,27 @@ impl HomeState {
     /// on): nothing changed and no request is due. Until [`HomeState::removal_confirmed`] or
     /// [`HomeState::removal_failed`], every source of the rows (server run, stored preview) leaves the title out, so a
     /// run that was already in flight cannot bring it back.
+    ///
+    /// A title that is only in the next-episode row (the one-row Home lists it among the resume items) leaves that
+    /// row: Next Up has no server-side "remove", so it stays out until the account changes (see [`Self::in_continue`]).
     pub fn remove_from_continue(&mut self, id: &str, also_next_episode: bool) -> bool {
         let Some(at) = self.continue_watching.iter().position(|i| i.id == id) else {
-            return false;
+            let Some(at) = self.next_episode.iter().position(|i| i.id == id) else {
+                return false;
+            };
+            let anchor = self.anchor_before(RemovedFrom::NextEpisode, at);
+            let taken = vec![Taken {
+                row: RemovedFrom::NextEpisode,
+                index: at,
+                anchor,
+                item: self.next_episode.remove(at),
+            }];
+            self.removals.push(Removal {
+                id: id.to_owned(),
+                taken,
+                confirmed_after: None,
+            });
+            return true;
         };
         let anchor = self.anchor_before(RemovedFrom::Continue, at);
         let mut taken = vec![Taken {
@@ -296,6 +321,11 @@ impl HomeState {
             confirmed_after: None,
         });
         true
+    }
+
+    /// Is the title in the Continue Watching row (a removal then asks the server; a next-episode-only title does not)?
+    pub fn in_continue(&self, id: &str) -> bool {
+        self.continue_watching.iter().any(|i| i.id == id)
     }
 
     /// The server refused: the title goes back behind the title it followed (see [`Taken::anchor`]), or at the place
@@ -509,6 +539,11 @@ impl HomeState {
         } else {
             Vec::new()
         };
+        self.new_anime = if prefs.disconnected {
+            store.new_anime.clone()
+        } else {
+            Vec::new()
+        };
         self.genre_rails = if prefs.genre_chips {
             Vec::new()
         } else {
@@ -615,9 +650,11 @@ impl HomeState {
             self.recent = Vec::new();
             self.new_movies = adopt(&home.new_movies, &self.new_movies);
             self.new_series = adopt(&home.new_series, &self.new_series);
+            self.new_anime = adopt(&home.new_anime, &self.new_anime);
         } else {
             self.new_movies = Vec::new();
             self.new_series = Vec::new();
+            self.new_anime = Vec::new();
             self.recent = adopt(&home.recent, &self.recent);
         }
         self.disrupted = !cancelled && home.disrupted;
@@ -709,6 +746,7 @@ impl HomeState {
         rows.extend(self.next_episode.iter().cloned());
         rows.extend(self.recent.iter().cloned());
         rows.extend(self.new_series.iter().cloned());
+        rows.extend(self.new_anime.iter().cloned());
         commands.push(HomeCommand::PrefetchSeries(rows));
         self.end();
         Step::Continue(commands)
@@ -731,6 +769,7 @@ impl HomeState {
                 })
                 .collect(),
         )
+        .with_new_anime(self.new_anime.clone())
     }
 }
 
@@ -761,6 +800,7 @@ mod tests {
             recent,
             new_movies: None,
             new_series: None,
+            new_anime: None,
             genre_rails: vec![],
             disrupted,
             failure: None,
@@ -1172,6 +1212,19 @@ mod tests {
         // Nothing left to settle: a late second answer changes nothing.
         assert!(!s.removal_failed("b"));
         assert_eq!(ids(&s.continue_watching), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_next_up_only_title_leaves_the_next_episode_row_and_stays_out_of_later_runs() {
+        let mut s = standing();
+        s.next_episode = vec![t("n1"), t("n2")];
+        assert!(!s.in_continue("n1"));
+        assert!(s.remove_from_continue("n1", false));
+        assert_eq!(ids(&s.next_episode), ["n2"]);
+        assert_eq!(ids(&s.continue_watching), ["a", "b", "c"]);
+        assert!(s.removal_failed("n1"), "a refusal would put it back");
+        assert_eq!(ids(&s.next_episode), ["n1", "n2"]);
+        assert!(!s.remove_from_continue("zzz", false));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 
 // MARK: - The row section
@@ -81,6 +82,7 @@ func strip<ContentBody: View>(state: Binding<String?>? = nil,
     // tile starts at `edgePage`, exactly where the mask is fully opaque.
     .mask {
         HStack(spacing: 0) {
+            // glass-check: allow an alpha mask, not a sheen.
             LinearGradient(colors: [.clear, .white],
                            startPoint: .leading, endPoint: .trailing)
                 .frame(width: Theme.edgePage)
@@ -151,7 +153,7 @@ struct CastStrip: View {
                 // A button with an empty action used to sit here. It looked like a way
                 // forward and was none: built but not wired up.
                 NavigationLink(value: PersonRoute(person: person, origin: origin)) {
-                    CastTile(image: model.personImage(person, maxHeight: 440),
+                    SwiftlyTile(person: model.personImage(person, maxHeight: 440),
                                      name: person.name, role: person.role)
                 }
                 .buttonStyle(TileStyle())
@@ -176,7 +178,7 @@ struct TitleStrip: View {
             ForEach(items) { item in
                 if let start {
                     Button { start(item) } label: {
-                        TileContent(image: model.landscapeImageURL(for: item, width: 900)
+                        SwiftlyTile(image: model.landscapeImageURL(for: item, width: 900)
                                            ?? model.imageURL(for: item, maxHeight: 600),
                                      title: item.name, landscape: true,
                                      symbolText: item.tileCharacter)
@@ -184,7 +186,7 @@ struct TitleStrip: View {
                     .buttonStyle(TileStyle())
                 } else {
                     NavigationLink(value: item) {
-                        TileContent(image: looks?[item.id]?.image ?? model.portraitURL(item),
+                        SwiftlyTile(image: looks?[item.id]?.image ?? model.portraitURL(item),
                                      title: looks?[item.id]?.title ?? item.name,
                                      progress: item.userData?.playedPercentage
                                          .map { $0 / 100 },
@@ -218,6 +220,8 @@ struct EpisodesStrip: View {
     /// The stills' BlurHashes by episode id, from the core's rows: each slot shows its hash in final size until the
     /// sharp still replaces it in place; the stills fill in index order (`ArrivalOrder`).
     var blurs: [String: String] = [:]
+    /// The episodes the server lists without a file (the missing-episodes switch): dimmed, a press does nothing, no menu.
+    var missing: Set<String> = []
     @State private var order = ArrivalOrder(limit: 4)
     /// Reports which episode is under focus and receives the initial focus.
     @FocusState.Binding var atEpisode: String?
@@ -256,11 +260,13 @@ struct EpisodesStrip: View {
          atEpisode: FocusState<String?>.Binding,
          inPlayer: Bool = false,
          blurs: [String: String] = [:],
+         missing: Set<String> = [],
          afterwards: (() async -> Void)? = nil,
          start: @escaping (Item) -> Void) {
         self.model = model
         self.episodes = episodes
         self.blurs = blurs
+        self.missing = missing
         self.inPlayer = inPlayer
         self.afterwards = afterwards
         self.start = start
@@ -276,12 +282,12 @@ struct EpisodesStrip: View {
                  // The last episode may sit at the front; see `runOut`.
                  runOut: Theme.screenWidth - Theme.edgePage - Theme.landscapeWidth) {
             ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
-                Button { start(episode) } label: {
+                Button { if !missing.contains(episode.id) { start(episode) } } label: {
                     // `landscapeImageURL` builds the address from `seriesId ?? id`; for an episode
                     // `seriesId` is set, so every episode would get the same series backdrop.
                     // `imageURL` resolves the episode's own thumbnail through
                     // `imageTags["Primary"]`.
-                    TileContent(image: model.imageURL(for: episode, maxHeight: 360)
+                    SwiftlyTile(image: model.imageURL(for: episode, maxHeight: 360)
                                        ?? model.landscapeImageURL(for: episode, width: 640),
                                  title: episode.stripHeaderLine,
                                  subline: episode.stripDurationLine,
@@ -293,10 +299,13 @@ struct EpisodesStrip: View {
                                  symbolText: episode.tileCharacter,
                                  blur: blurs[episode.id],
                                  slot: ArrivalSlot(order: order, index: index))
+                    .opacity(missing.contains(episode.id) ? 0.55 : 1)
+                    .animation(SwiftlyMotion.select, value: missing.contains(episode.id))
+                    .accessibilityValue(missing.contains(episode.id) ? Text("Nicht auf dem Server") : Text(verbatim: ""))
                 }
                 .buttonStyle(TileStyle())
                 .focused($atEpisode, equals: episode.id)
-                .tileMenu(episode, model: model, landscape: true,
+                .tileMenuUnlessMissing(missing.contains(episode.id), episode, model: model, landscape: true,
                              inPlayer: inPlayer, afterwards: afterwards)
             }
         }
@@ -353,7 +362,7 @@ struct EpisodesStrip: View {
 extension EpisodesStrip: @MainActor Equatable {
     static func == (left: EpisodesStrip, right: EpisodesStrip) -> Bool {
         left.episodes == right.episodes && left.inPlayer == right.inPlayer
-            && left.nextWith == right.nextWith && left.blurs == right.blurs
+            && left.nextWith == right.nextWith && left.blurs == right.blurs && left.missing == right.missing
             && left.model === right.model
     }
 }
@@ -366,7 +375,7 @@ struct EpisodesStripPlaceholder: View {
     var body: some View {
         strip(runOut: Theme.screenWidth - Theme.edgePage - Theme.landscapeWidth) {
             ForEach(0 ..< count, id: \.self) { _ in
-                TileContent(image: nil, title: " ", subline: " ", landscape: true)
+                SwiftlyTile(image: nil, title: " ", subline: " ", landscape: true)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -376,42 +385,3 @@ struct EpisodesStripPlaceholder: View {
 
 // MARK: - Part of the collection
 
-/// **The "Teil der Sammlung" row on the movie page**: the other titles of
-/// the collection, in order. Same rule as on the iPhone (`Sammlungsreihe` in
-/// `CollectionDetailPage.swift`): membership comes from the ``CollectionDirectory``,
-/// only the posters are fetched fresh; at most two rows; no collection, no
-/// row.
-/// **The way to the collection page is a capsule next to the heading.** On
-/// the iPhone the heading itself is the button; on TV a heading is no focus
-/// target, and a path focus cannot reach is none. The capsule carries the
-/// collection's name, the same detail the iPhone shows below.
-/// **Loading happens on the movie page, not here**, as on the iPhone. The row
-/// used to fetch its titles itself and arrived after everything else; now
-/// the movie page waits for it like for extras and similar and fades
-/// everything in together.
-struct CollectionRail: View {
-    let model: AppModel
-    let title: Item
-    let rails: [AppModel.CollectionRailsData]
-
-    private var art: String? { LibraryGenre.art(toType: title.type) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(rails, id: \.collection.id) { rail in
-                railsSection {
-                    HStack(alignment: .center, spacing: 24) {
-                        RailTitle(text: "Teil der Sammlung")
-                        NavigationLink(value: CollectionRoute(collection: rail.collection.item, art: art)) {
-                            Text(verbatim: rail.collection.item.name)
-                        }
-                        .buttonStyle(CapsuleStyle(arrow: "chevron.right"))
-                    }
-                    .focusSection()
-                } content: {
-                    TitleStrip(model: model, items: rail.title)
-                }
-            }
-        }
-    }
-}

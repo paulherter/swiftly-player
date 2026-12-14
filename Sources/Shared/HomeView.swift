@@ -1,10 +1,19 @@
 import enum SwiftlyCore.HomeRowOrder
+import func SwiftlyCore.homeLivePlace
+import func SwiftlyCore.ruleTileTarget
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// The home page. Rows of portrait posters, with whatever is in progress first.
 struct HomeView: View {
     let model: AppModel
+
+    /// `state` lets a test or a gate cell hand in a model that is already in some state.
+    init(model: AppModel, state: HomeModel = HomeModel()) {
+        self.model = model
+        _state = State(initialValue: state)
+    }
 
     @Environment(\.wide) private var wide
     @Environment(\.duoColumn) private var duoColumn
@@ -16,7 +25,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     #if DEBUG
-    /// Inside the looks preview: the page scrolls, nothing on it reacts to a tap.
+    /// Inside the looks preview: the page scrolls and titles open under the sheet; playing and the settings stay off.
     @Environment(\.looksPreviewing) private var previewing
     #else
     private let previewing = false
@@ -24,10 +33,13 @@ struct HomeView: View {
 
     /// Loading and ordering live in `HomeModel`, shared with the tvOS
     /// version.
-    @State private var state = HomeModel()
+    @State private var state: HomeModel
+    #if os(iOS)
+    /// The Live TV store the "Läuft gerade" shelf reads. Loaded here, on the page, because the shelf draws nothing while it
+    /// is empty and a task on an empty view never starts.
+    @State private var liveStore: LiveStore?
+    #endif
     @State private var play: PlayRequest?
-    /// Counts finished pull-to-refreshes; drives the selection haptic.
-    @State private var refreshTicks = 0
     @State private var prepares = false
     @State private var message: String?
     /// The Seerr block above the rows (arrival banner, "Angefragt", the manager's line); the core decides if it shows.
@@ -38,12 +50,17 @@ struct HomeView: View {
     @AppStorage(SeerrArrival.requestsKey) private var requestsOn = false
     /// The title of an arrival card the viewer tapped: its page opens.
     @State private var arrivedPage: Item?
+    #if DEBUG
+    /// Proof hooks only: a person page and a season page opened by flag (`-SwiftlyOpenPerson`, `-SwiftlyOpenSeason`).
+    @State private var proofPerson: PersonRoute?
+    @State private var proofSeason: SeasonRoute?
+    #endif
     /// Switching server signs out: ask for confirmation first.
-    @State private var signOutSheet = false
     /// None of the requests succeeded.
     @State private var loadsNew = false
-    /// How far the page has scrolled, **only for the header gradient.**
-    @State private var distance = ScrollDistance()
+    #if DEBUG
+    @State private var debugScroll = ScrollPosition()
+    #endif
     /// **A silent server over rows that are already there** (the stored page, shown at once): the core says
     /// `Offline` once the refresh failed. The rows stay and the notice stands above them. Only for the two
     /// failures whose words are "does not answer"; the page without any rows has its full-page notice.
@@ -69,9 +86,9 @@ struct HomeView: View {
 
     /// The rows are showing; no switch in progress. On a tap in the profile picker
     /// they go off immediately, before the account changes.
-    private var showItem: Bool { !change && !AccountSwitchTransition.shared.waits && !seerr.holdsPage(model) }
+    private var showItem: Bool { !change && !AccountSwitchTransition.shared.waits && !LaunchEntrance.shared.hold && !seerr.holdsPage(model) }
     /// The rows are in the tree, except between the tap and the release.
-    private var built: Bool { showItem || structure }
+    private var built: Bool { showItem || structure || LaunchEntrance.shared.building }
     @State private var structure = false
 
     /// There is something to show and nothing in front of it anymore.
@@ -79,27 +96,34 @@ struct HomeView: View {
         (!state.allEmpty || state.loaded) && !AccountSwitchTransition.shared.waits
     }
 
-    var body: some View {
+
+    /// The rows in their page frame: the iPhone/iPad/Mac tab frame, or on the TV just the rows (its tab bar sits above).
+    @ViewBuilder private var framed: some View {
+        #if os(tvOS)
+        // The TV has its own frame (the tab bar on top); the rows are the same view, below the bar.
+        content.padding(.top, Theme.contentTop)
+        #else
+        TabPage(Text(Region.start.name), model: model, inactive: previewing, titleless: true,
+                // The top glow arrives with the first row, not before (the launch picker holds both).
+                glowImage: LaunchEntrance.shared.hold ? nil : glowImage) { content }
+        #endif
+    }
+
+    var body: some View { stageB }
+
+    // The long modifier chain in two halves: one expression this size does not type-check in reasonable time.
+    private var stageA: some View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
 
-            content
-                // The switch pulls in the scroll area; the header above stays fixed, see
-                // `areaContent()`.
-                // **The look's glow** (`lookGlow()`) goes up with the rows; nothing for the
-                // original look, which keeps the plain dark page. A colored glow used to sit
-                // here for everyone and was removed; a look brings it back for those who
-                // choose one.
-                .lookGlow()
-                // The backdrop is empty: the glow above belongs to the content, not here.
-                .areaContent {
-                    EmptyView()
-                }
+            // **A root page in the tab frame** (``TabPage``): header, scroll fade, the look's glow (it goes up with the
+            // rows; nothing for the original look), margins and the scroll to the top come from there.
+            framed
+                .onChange(of: glowImage, initial: true) { _, url in if let url { StartGlow.image = url } }
+                .onChange(of: driftPictures, initial: true) { _, urls in if !urls.isEmpty { StartPictures.urls = urls } }
                 // Below the header and the takeover selection, above the content; see
                 // `sectionBar()`.
                 .sectionBar()
-
-            header
 
             // **Now and then a bat across the page**, in a seasonal look's window, never during
             // playback or with "Reduce Motion". Above the rows and the header, also under the
@@ -107,14 +131,14 @@ struct HomeView: View {
             BatLayer(playing: model.playerOpen, foreground: lifeStatus == .active && sectionActive,
                      reduceMotion: reduceMotion, lowPower: lowPower)
                 .ignoresSafeArea()
+            Color.clear.frame(width: 0, height: 0)
                 .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
                     .receive(on: DispatchQueue.main)) { _ in
                     lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
                 }
 
             if let message {
-                HintStrip(text: message) { self.message = nil }
-                    .padding(.bottom, wide ? 0 : Theme.stripHeight)
+                SwiftlyToast(text: message) { self.message = nil }
             }
 
             // **`allEmpty`, not three separate checks.** This used to check Continue
@@ -123,7 +147,7 @@ struct HomeView: View {
             // nothing in progress, "Nothing here yet" was laid **over** a full home page:
             // `recent` is always empty then, because the titles are in the separate rows.
             // Mac and TV have always asked `allEmpty`; only this older copy remained here.
-            if state.loaded, state.allEmpty {
+            if state.loaded, state.allEmpty, !liveShelfFilled {
                 // The "when" for the "how" from `Leerzustand`: without an animated insertion,
                 // the `.transition` there has no effect.
                 notPresent
@@ -150,7 +174,13 @@ struct HomeView: View {
         // `.task { if !state.loaded … }`; both ran on appearing, the second still saw
         // `loaded` as false and fetched all rows a second time (two runs in the same
         // millisecond).
-        .task(id: "\(model.newAccessDisconnected)|\(model.genreChips)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))|\(model.effectiveLibrariesOff.joined(separator: "|"))") {
+        .task(id: loadKey) {
+            // **Not again on coming back from a pushed page.** The stack keeps Start as its root, but SwiftUI restarts a
+            // root's `.task` when the page above is popped; the whole load (core model, settings, row adoption on the
+            // main thread) then ran inside the pop's frames. Same key and rows already there: nothing is owed
+            // (a changed setting changes the key; a stale page is the job of `catchUp` and the foreground check).
+            if state.loaded, loadedKey == loadKey, !AccountSwitchTransition.shared.waits { return }
+            loadedKey = loadKey
             // If an account switch is running, it does the loading, not the return to the
             // page that coincides with it (otherwise it would fetch the old account again).
             let counter = model.accountSwitch
@@ -167,8 +197,16 @@ struct HomeView: View {
         // `.ready` and does not change, so the home page never reloaded and showed the
         // previous account's titles. On tvOS this is exactly what `accountSwitch` is for:
         // the counter exists for this.
+        // The finished downloads reach the core when they change (they load after the page; B23 "Geladen" offline).
+        .onChange(of: model.downloads.entries) { _, _ in state.feedDownloaded(model) }
         .onChange(of: model.accountSwitch) { _, _ in
             // First off, then load, then staggered in (experiment `experiment-glas`).
+            // The launch picker's choice: Start stands held by the entrance and its rows come in on the v3 timeline, at their
+            // fixed places (the shapes), filling when the answer arrives. No page-wide hold, no waiting for the load.
+            if LaunchEntrance.shared.hold {
+                Task { await load() }
+                return
+            }
             AccountSwitchTransition.note("wechsel: startseite blendet aus")
             change = true
             Task {
@@ -189,6 +227,10 @@ struct HomeView: View {
         // Refetch happens after the end report, not on closing: when closing, it is
         // still in flight (`AppModel.playbackEnded`).
         .catchUp(at: model.pagesRefresh) { Task { await load() } }
+    }
+
+    private var stageB: some View {
+        stageA
         // Return to the foreground (30 s grace): someone who kept
         // watching on another device does not see yesterday's state.
         .onChange(of: lifeStatus) { _, new in
@@ -196,16 +238,13 @@ struct HomeView: View {
                   !AccountSwitchTransition.shared.waits else { return }
             Task { await load() }
         }
-        .overlay(alignment: .topTrailing) {
-            ActionSheet(opened: $signOutSheet,
-                           title: String(localized: "Von \(model.session?.userName ?? "") abmelden?"),
-                           actions: [
-                TitleAction(symbol: "rectangle.portrait.and.arrow.right",
-                              text: "Abmelden", cautionary: true) { model.signOut() },
-            ], note: "Du kannst dich jederzeit wieder anmelden.")
-        }
         // Seerr signs in after the first rows: the block follows when the connection comes or goes (shared modifier).
         .seerrHomeReload(seerr, model: model)
+        #if os(iOS)
+        // Builds the big player's and Profile's view types once while Start is idle, so their first open does not
+        // stall (see `FirstOpenPrewarm`).
+        .task { await FirstOpenPrewarm.once(model: model) }
+        #endif
         #if DEBUG
         // Proof hook: `-SwiftlyOpenSeries <id>` opens that series page straight from a bare stand-in (id only, no season
         // count), as a link or a cold open does, so a recording sees the page's very first frames.
@@ -216,64 +255,94 @@ struct HomeView: View {
             let json = #"{"Id":"\#(args[at + 1])","Name":"","Type":"Series"}"#
             arrivedPage = try? JSONDecoder().decode(Item.self, from: Data(json.utf8))
         }
+        #if !os(tvOS)
+        // Proof hook: `-SwiftlyOpenEpisode <seriesId>` opens a bare episode stand-in the way a tile does (`none` = an episode that
+        // names no series), so a run sees the waiting, the failed and the arrived state of the page an episode leads to.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let at = args.firstIndex(of: "-SwiftlyOpenEpisode"), at + 1 < args.count else { return }
+            try? await Task.sleep(for: .seconds(4))
+            let series = args[at + 1] == "none" ? "" : #","SeriesId":"\#(args[at + 1])""#
+            arrivedPage = try? JSONDecoder().decode(Item.self, from: Data(#"{"Id":"ep-proof","Name":"","Type":"Episode"\#(series)}"#.utf8))
+        }
         #endif
+        // Proof hooks: `-SwiftlyOpenPerson <id>:<name>` and `-SwiftlyOpenSeason <seriesId>:<seasonId>` open those pages the
+        // way a cast tile and a season row do (their own routes), so a walkthrough sees them without a tap.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            func value(_ flag: String) -> [String]? {
+                guard let at = args.firstIndex(of: flag), at + 1 < args.count else { return nil }
+                let parts = args[at + 1].split(separator: ":").map(String.init)
+                return parts.count == 2 ? parts : nil
+            }
+            guard value("-SwiftlyOpenPerson") != nil || value("-SwiftlyOpenSeason") != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if let p = value("-SwiftlyOpenPerson") {
+                proofPerson = PersonRoute(person: Person(id: p[0], name: p[1], type: "Actor"), origin: nil)
+            }
+            if let p = value("-SwiftlyOpenSeason") {
+                let series = try? JSONDecoder().decode(Item.self, from: Data(#"{"Id":"\#(p[0])","Name":"","Type":"Series"}"#.utf8))
+                let season = try? JSONDecoder().decode(Item.self, from: Data(#"{"Id":"\#(p[1])","Name":"","Type":"Season","SeriesId":"\#(p[0])"}"#.utf8))
+                if let series, let season { proofSeason = SeasonRoute(series: series, season: season) }
+            }
+        }
+        .navigationDestination(item: $proofPerson) { route in PersonView(model: model, route: route) }
+        #if !os(tvOS) // the TV pushes its own pages (Sources/tvOS/MainView.swift)
+        .navigationDestination(item: $proofSeason) { route in SeasonView(model: model, series: route.series, season: route.season) }
+        #endif
+        // Proof hook: `-SwiftlyAutoPlay` starts the first Continue Watching title once, so a run can check the player's turn.
+        // Once only: the task runs again when Start reappears after the player, and a second player under test spoiled
+        // the close measurements (PlayerRecedeTests).
+        // `-SwiftlyAutoPlayAfter <seconds>` sets the pause after the row arrived (default 2): a test that measures Start's
+        // header first needs more than its snapshots take.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard args.contains("-SwiftlyAutoPlay"), !AutoPlayProof.fired else { return }
+            AutoPlayProof.fired = true
+            for _ in 0..<20 where state.continueWatching.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+            var pause = 2.0
+            if let at = args.firstIndex(of: "-SwiftlyAutoPlayAfter"), at + 1 < args.count, let s = Double(args[at + 1]) { pause = s }
+            try? await Task.sleep(for: .seconds(pause))
+            // `-SwiftlyAutoPlayEpisode <series id>`: that series' first episode instead (the Folgen menu needs a series).
+            var episode: Item?
+            if let e = args.firstIndex(of: "-SwiftlyAutoPlayEpisode"), e + 1 < args.count {
+                episode = await model.episodes(series: args[e + 1], season: nil)?.first
+            }
+            if let first = episode ?? state.continueWatching.first { launch(first) }
+        }
+        // Proof hook (GestureProofTests P32): `-SwiftlyPlayDuringClose` starts the first Continue Watching title 0.3 s after
+        // a title page began to close, while its card still flies back (the player left with the closing page).
+        .onReceive(NotificationCenter.default.publisher(for: .swiftlyTitleCoverCloses)) { _ in
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyPlayDuringClose") else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                AppLog.writeOut("[Probe] Abspielen während des Schließens")
+                if let first = state.continueWatching.first { launch(first) }
+            }
+        }
+        #endif
+        #if !os(tvOS) // the TV pushes its own pages (Sources/tvOS/MainView.swift)
         .navigationDestination(item: $arrivedPage) { title in
             if title.type == "Series" {
                 SeriesDetailView(model: model, series: title)
+            } else if title.opensCollection {
+                CollectionView(model: model, collection: title, art: nil)
+            } else if title.type == "Episode" {
+                // An episode has no page of its own: it leads to its season, as ``TitlePage`` says.
+                SeasonTarget(model: model, episode: title)
             } else {
                 ItemDetailView(model: model, item: title)
             }
         }
+        #endif
+        #if !os(tvOS) // the TV's player is opened by its own main view (`tvPlayForward`)
         .playerCover(item: $play) { wish in
             PlayerScreen(model: model, item: wish.item,
                          plan: wish.plan, startAt: wish.startAt)
         }
-    }
-
-    /// The page title on the left (the first tab's name), profile picture on the right.
-    ///
-    /// Content visibly scrolls underneath instead of being cut off at a hard black
-    /// edge. The magnifier is gone; Search is now its own section in the bar below.
-    ///
-    /// **Wide as well as narrow.** On iPad the first page used to start straight with its first row
-    /// and the system bar above it said "Swiftly": every other root page there shows its own title.
-    @ViewBuilder private var header: some View {
-        headerLine
-    }
-
-    private var headerLine: some View {
-        // **The gradient only pulls in when scrolling.** At rest there is no content
-        // under the header yet, so it covers nothing.
-        HeaderReader(distance: distance) {
-            HStack(alignment: .center, spacing: 0) {
-                // **A title like every other root page**: the first tab's own name, set the way
-                // Movies, Series, Downloads and Search set theirs. The wordmark stood here until
-                // the launch animation went; the name of the app is not repeated on a page.
-                Text(Region.start.name).font(Theme.titleLarge).tracking(Theme.lockTitle)
-                Spacer(minLength: 0)
-
-                // **Three symbols, one language.**
-                //
-                // The offer was a circle with fill and border. That was right as long as it
-                // stood alone next to the profile picture: it is an offer, not a permanent
-                // button, and should stand out. Once Watchlist was added, the same circle next
-                // to a bare symbol read as two different kinds of button.
-                //
-                // What sets it apart is now not the **shape** but the **color**, which is our
-                // rule anyway: the accent carries state, not surfaces.
-                //
-                // **The offer is no longer here** but in `HeaderTargets` itself: it belongs with
-                // Watchlist and Profile and so on every root page, not just this one.
-                // **The heart is in `HeaderTargets` itself**, on every main page.
-                // Wide, the sidebar carries these.
-                if !wide {
-                    HeaderTargets(name: model.session?.userName ?? "?",
-                              image: model.userImageURL())
-                }
-            }
-            .foregroundStyle(Theme.font)
-            .disabled(previewing)
-        }
+        #else
+        .tvPlayForward($play)
+        #endif
     }
 
     /// Instead of an empty black screen: say what is going on and offer a way back.
@@ -283,15 +352,14 @@ struct HomeView: View {
     /// only said something had failed.
     @ViewBuilder private var notPresent: some View {
         if state.disrupted {
-            EmptyState.serverDived(model, loads: loadsNew, trouble: state.trouble,
-                                         retry: { newTry() },
-                                         switchTo: { signOutSheet = true })
+            SwiftlyStatusPage.serverDived(model, loads: loadsNew, trouble: state.trouble,
+                                         retry: { newTry() })
         } else {
-            EmptyState(
+            SwiftlyStatusPage(
                 symbol: "tray",
-                headerLine: "Hier ist noch nichts",
-                text: "Sobald in Jellyfin etwas liegt, taucht es hier auf.",
-                quietButton: ("Aktualisieren", { newTry() }))
+                title: "Hier ist noch nichts",
+                text: "Sobald auf deinem Server etwas liegt, taucht es hier auf.",
+                quiet: ("Aktualisieren", { newTry() }))
         }
     }
 
@@ -311,23 +379,20 @@ struct HomeView: View {
 
     private var content: some View {
         ScrollView {
-            // **Full stack.** It fixed the reported bug: the lazy one estimates the height
-            // of unloaded rows, and since rows are not equally tall, the last one appeared
-            // too late and vanished again when scrolling up.
-            //
-            // It was suspected of crashing the app for one build. It was not: the crashes
-            // came from the library, not from here. What remains of the suspicion is correct
-            // and stays: the row uses a `LazyHStack`, and every image is decoded only as
-            // large as it is shown.
-            VStack(alignment: .leading, spacing: Theme.railsSpacing) {
+            // **Lazy stack again.** The old full stack was a workaround for the lazy stack's height estimate (the last
+            // row appeared late, vanished when scrolling up). Every rail now has a fixed height (`railsHeightValue`),
+            // so there is nothing to estimate, and a full stack built every row's tiles, pictures, menu and zoom
+            // source at Start open and on every reload. The row uses a `LazyHStack`, and every image is decoded only
+            // as large as it is shown.
+            LazyVStack(alignment: .leading, spacing: Theme.railsSpacing) {
                 // **The rows stand before they have content.** Instead of a spinner in the
                 // middle of the page: two rows in their shape that cross-fade once the titles
                 // are there. You see at once what kind of page it will be.
                 // Not during an account switch: the page stays empty until the rows come in
                 // staggered.
-                if !state.loaded, showItem {
-                    RailsPlaceholder(landscape: true)
-                    RailsPlaceholder()
+                if !state.loaded, showItem || LaunchEntrance.shared.building {
+                    RailsPlaceholder(landscape: true).railEntrance(1, present: showItem)
+                    RailsPlaceholder().railEntrance(2, present: showItem)
                 }
                 // **A silent server over rows that are already there** (the stored page, shown at once): the
                 // core says `Offline` once the refresh failed, and the page used to draw nothing for it, because
@@ -338,6 +403,13 @@ struct HomeView: View {
                     DisturbHint(model: model, retry: { newTry() }, spacingTop: 0, loads: loadsNew)
                         .transition(.opacity)
                 }
+                // **The rare support notice, at the very top**: free for everyone, one tap closes it.
+                // Rules in the core's `SupportPrompt`.
+                #if !os(tvOS) // the TV has its own support page
+                if state.loaded, SupportModel.shared.cardVisible {
+                    SupportAsk()
+                }
+                #endif
                 // **Genres as chips, at the very top**, when enabled. An entry point, not
                 // content: a tap opens the genre.
                 // **Not built at all during the switch** (experiment `experiment-glas`): on tap
@@ -354,8 +426,23 @@ struct HomeView: View {
                 // **The fixed rows, libraries and collections in ONE configured order**
                 // (Settings → Appearance → Home; the core heals the stored list). A library row
                 // has its name as the title and opens the library or collection.
+                // **"Läuft gerade" is a row of the same list** (`live:now`, only while Live TV is on): the core puts it
+                // behind Continue watching and Next episode until the user drags it elsewhere in Settings → Startseite.
+                // **Offline, the titles on this device come first** ("Geladen", the core's first rail while the server
+                // does not answer, B23).
+                if let r = state.downloadedRail {
+                    Rail(model: model, title: "", name: r.name, items: r.items,
+                         // Offline the title page cannot load: a tap plays the file on the device, as on the Downloads page.
+                         direct: playDownloaded,
+                         looks: state.rustTileLooks(rail: "downloaded", on: model.coreServes))
+                        .transition(.opacity)
+                        .railEntrance(0, present: showItem)
+                }
                 ForEach(Array(orderedRows.enumerated()), id: \.element.id) { i, row in
                     switch row {
+                    case .live:
+                        liveShelf
+
                     case .fixed(let rail):
                         pinned(rail).railEntrance(i + 1, present: showItem)
                     case .seerrArrival:
@@ -384,18 +471,11 @@ struct HomeView: View {
                         .transition(.opacity)
                         .railEntrance(orderedRows.count + 1 + j, present: showItem)
                 }
-                // **At the very end, after the last row.** Never above content: whoever
-                // came to watch sees the rows first. Rules in `SupportPrompt`.
-                if state.loaded, SupportModel.shared.cardVisible {
-                    SupportCard()
-                }
                 }
                 // The "Libraries" row is gone; Movies and Series are now in the bar below.
             }
-            .padding(.top, 8)
-            // In the looks preview the rows are off, the scroll area itself is not: the page
-            // moves under the finger, a tap does nothing.
-            .disabled(previewing)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
+            // In the looks preview the page stays in use: a title opens its page under the look sheet; what is not for looking (play, "Alle", settings) is off, in `Rail`.
             // **As wide as the page, even without content.** The scroll area takes its
             // width from its content; measured in the simulator: with an empty home page it
             // shrank to zero, and the bar below, which sits on it as an overlay, with it.
@@ -404,44 +484,44 @@ struct HomeView: View {
         .animation(Theme.reveal, value: state.loaded)
         // The notice above the rows opens and closes in an explicit transaction (`settleNotice`), only at the top.
         .onAppear { noticeOpen = noticeOverRows }
+        #if os(iOS)
+        // Restarts when Live TV availability arrives (asked after the first frame), then loads the list.
+        .task(id: "\(model.session?.accountKey ?? "")|\(model.liveTvOn)") {
+            guard model.liveTvOn else { liveStore?.stopObserving("home"); liveStore = nil; return }
+            // Coming back from a pushed page restarts this task: observe again, but do not `open()` the guide (four
+            // intents and a refresh on the main thread, inside the pop) for the store that was already open.
+            let store = LiveStore.shared(app: model)
+            let fresh = liveStore !== store
+            liveStore = store
+            store?.startObserving("home")
+            if fresh { store?.open() }
+        }
+        .onDisappear { liveStore?.stopObserving("home") }
+        #endif
         .onChange(of: noticeOverRows) { _, _ in settleNotice() }
         .onChange(of: atTop) { _, _ in settleNotice() }
         // The "when" for the "how" above: the genre rows cross-fade when they arrive.
         .animation(Theme.reveal, value: state.genreRails.map(\.name))
         .scrollIndicators(.hidden)
-        // Run under the blurred header at the top, end above the bar at the bottom.
-        //
-        // When wide there is no bar at the bottom; it is on the left. The space
-        // `stripHeight` keeps free would be an empty strip there.
-        .contentMargins(.top, (wide ? Theme.headerTop + 58 : 58)
-                        + (duoColumn ? Theme.duoTop : 0)
-                        + (windowButtons ? WindowButtons.height : 0),
-                        for: .scrollContent)
-        .contentMargins(.bottom, wide ? 24 : Theme.stripHeight + 12,
-                        for: .scrollContent)
-        // Zero at rest: `contentOffset` starts at minus the top inset, and what is
-        // needed here is the distance traveled.
-        .onScrollGeometryChange(for: CGFloat.self) {
-            $0.contentOffset.y + $0.contentInsets.top
-        } action: { _, new in
-            // **Not every frame, and not beyond 240.** The offset used to be `@State` in
-            // this view; every scroll step rebuilt the whole scroll area including
-            // `refreshable` and `contentMargins`, and on iOS 18 the page bounced up and down.
-            // Now only the header reads it, and above 240 nothing visibly changes anymore.
-            let value = min(max(new, 0), 240)
-            if abs(value - distance.value) >= 0.5 { distance.value = value }
+        #if DEBUG
+        // Proof hook: `-SwiftlyHomeScrollY <pt>` scrolls the page that far after the rows arrived (screenshots of the bars).
+        .scrollPosition($debugScroll)
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let at = args.firstIndex(of: "-SwiftlyHomeScrollY"), at + 1 < args.count, let y = Double(args[at + 1]) else { return }
+            try? await Task.sleep(for: .seconds(6))
+            debugScroll.scrollTo(y: y)
         }
+        #endif
         // Only the flip changes anything here, so scrolling does not rebuild the page.
         .onScrollGeometryChange(for: Bool.self) {
             $0.contentOffset.y + $0.contentInsets.top < 40
         } action: { _, atTop in
             self.atTop = atTop
         }
-        .refreshable {
+        .swiftlyRefreshable {
             await load()
-            refreshTicks += 1
         }
-        .selectionHaptic(refreshTicks)
     }
 
     /// From the continue rows straight into the episode, without an intermediate
@@ -484,6 +564,21 @@ struct HomeView: View {
         }
     }
 
+    /// The core says what a tap on the Continue Watching row does; `nil` leaves the tap to the tile's own page.
+    private func continueDirect() -> ((Item) -> Void)? {
+        guard ruleTileTarget(rail: .continueWatching, itemType: nil, hasSeries: false, collectionType: nil) == .play else { return nil }
+        return { launch($0) }
+    }
+
+    /// Plays a title of the "Geladen" row from disk at its remembered position (same as `DownloadsView.playItem`).
+    private func playDownloaded(_ item: Item) {
+        Theme.jerk(.medium)
+        Task {
+            guard let entry = model.downloads.entries(for: item.id), let plan = await model.plan(for: item.id) else { return }
+            play = PlayRequest(item: entry.asItem, plan: plan, startAt: entry.resumeFrom ?? 0)
+        }
+    }
+
     private func launch(_ item: Item) {
         // On press, not after the answer (see `Theme.jerk`).
         Theme.jerk(.medium)
@@ -506,7 +601,9 @@ struct HomeView: View {
         case .continueWatching:
             if !state.continueWatching.isEmpty {
                 Rail(model: model, title: "Weiterschauen",
-                      items: state.continueWatching, landscape: true, remainingTime: true, direct: launch,
+                      items: state.continueWatching, landscape: true, remainingTime: true,
+                      // The core says what a tap on this row does: continue watching plays.
+                      direct: continueDirect(),
                       remove: removeFromContinue,
                       looks: state.rustTileLooks(rail: rail.rawValue, on: model.coreServes))
             }
@@ -520,7 +617,12 @@ struct HomeView: View {
         // Here the tap leads to the page: what you have not started you want to look at
         // first.
         case .newMovies:
-            if !state.newMovies.isEmpty {
+            // A small server (core: one "mediathek" row) never fills the split rows; its one row stands where the first
+            // of them would, else it was never drawn with "split new additions" on.
+            if let small = state.smallRow {
+                Rail(model: model, title: "", name: small.title, items: small.items, newAccess: true,
+                      looks: state.rustTileLooks(rail: "mediathek", on: model.coreServes))
+            } else if !state.newMovies.isEmpty {
                 Rail(model: model, title: "Zuletzt hinzugefügte Filme",
                       items: state.newMovies, jump: rail.libraryJump, allLink: true, newAccess: true,
                       looks: state.rustTileLooks(rail: rail.rawValue, on: model.coreServes))
@@ -531,8 +633,17 @@ struct HomeView: View {
                       items: state.newSeries, jump: rail.libraryJump, allLink: true, newAccess: true,
                       looks: state.rustTileLooks(rail: rail.rawValue, on: model.coreServes))
             }
+            // The core splits the anime off the new series; it follows right behind and hides when empty.
+            if !state.newAnime.isEmpty {
+                Rail(model: model, title: "Zuletzt hinzugefügte Anime",
+                      items: state.newAnime, jump: rail.libraryJump, allLink: true, newAccess: true,
+                      looks: state.rustTileLooks(rail: "neueAnime", on: model.coreServes))
+            }
         case .newArrivals:
-            if !state.recent.isEmpty {
+            if let small = state.smallRow {
+                Rail(model: model, title: "", name: small.title, items: small.items, newAccess: true,
+                      looks: state.rustTileLooks(rail: "mediathek", on: model.coreServes))
+            } else if !state.recent.isEmpty {
                 Rail(model: model, title: "Zuletzt hinzugefügt",
                       items: state.recent, newAccess: true,
                       looks: state.rustTileLooks(rail: rail.rawValue, on: model.coreServes))
@@ -544,29 +655,32 @@ struct HomeView: View {
     /// Corner like a button, not round: round is what an image is.
     private var genreChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 ForEach(model.startGenres, id: \.self) { name in
                     NavigationLink(value: GenreRoute(name: name)) {
                         // From the server, so not translated.
-                        Text(verbatim: name)
-                            // `tile` is 13 medium; the number stood here.
-                            .font(Theme.tile)
-                            .foregroundStyle(Theme.font)
-                            .padding(.horizontal, 14)
-                            // `minHeight`: a fixed height would clip the genre name once the system font
-                            // grows.
-                            .frame(minHeight: 34)
-                            .modifier(ChipSurface(an: false))
+                        Text(verbatim: name).lineLimit(1)
                     }
-                    .buttonStyle(Theme.PressButton())
+                    .buttonStyle(SwiftlyChipStyle(selected: false))
+                    .appParts()
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
     }
 
+    /// What the Start load depends on; the `.task` restarts, and reloads, only when this changes.
+    private var loadKey: String {
+        "\(model.newAccessDisconnected)|\(model.genreChips)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))|\(model.effectiveLibrariesOff.joined(separator: "|"))"
+    }
+    @State private var loadedKey: String?
+
     private func load() async {
         AccountSwitchTransition.note("startseite: laden (konto \(model.accountSwitch))")
+        #if DEBUG
+        // `-SwiftlyStartDelay <seconds>`: Start's server answers come late, to try slow loading (the shapes stay, the rows fill).
+        if let late = LiveRun.value("-SwiftlyStartDelay").flatMap(Double.init), late > 0 { try? await Task.sleep(for: .seconds(late)) }
+        #endif
         let interval = AccountSwitchTransition.symbolText.beginInterval("startseiteLaden")
         let a = CACurrentMediaTime()
         // What the core raises by itself (a refused removal puts the title back) shows with the row's change motion.
@@ -583,6 +697,25 @@ struct HomeView: View {
         AccountSwitchTransition.note("startseite: geladen nach \(Int((CACurrentMediaTime() - a) * 1000)) ms")
     }
 
+    /// The Start page switch of the "Läuft gerade" row (`startLive`, the same key the settings write).
+    @AppStorage("startLive") private var liveRowOn = true
+
+    /// "Läuft gerade" has tiles: the page is not empty, so the empty state must not lie over the row.
+    private var liveShelfFilled: Bool {
+        #if os(iOS)
+        guard model.liveTvOn, let liveStore else { return false }
+        return !liveStore.onNow.isEmpty || liveStore.lastChannel != nil
+        #else
+        return false
+        #endif
+    }
+
+    @ViewBuilder private var liveShelf: some View {
+        #if os(iOS)
+        if model.liveTvOn { LiveNowShelf(store: liveStore) }
+        #endif
+    }
+
     private var libraries: [Home.LibraryRail] {
         state.libraryRails(for: model.startLibraries)
     }
@@ -591,9 +724,11 @@ struct HomeView: View {
         case fixed(StartRail)
         case seerrArrival
         case seerrRequests
+        case live
         case library(Home.LibraryRail)
         var id: String {
             switch self {
+            case .live: HomeRowOrder.live
             case .fixed(let rail): rail.rawValue
             case .seerrArrival: HomeRowOrder.seerrArrival
             case .seerrRequests: HomeRowOrder.seerrRequests
@@ -611,9 +746,45 @@ struct HomeView: View {
             // The core lists the Seerr sections only while Seerr is connected; each one has its own switch.
             if id == HomeRowOrder.seerrArrival { return arrivalOn ? OrderedRow.seerrArrival : nil }
             if id == HomeRowOrder.seerrRequests { return requestsOn ? OrderedRow.seerrRequests : nil }
+            if id == HomeRowOrder.live { return liveRowOn ? OrderedRow.live : nil }
             if let lib = HomeRowOrder.library(of: id) { return byId[lib].map(OrderedRow.library) }
             return StartRail(rawValue: id).flatMap { fixed.contains($0) ? OrderedRow.fixed($0) : nil }
         }
+    }
+
+    /// The first picture of the page: the picture of the first tile of the first row that has one, found the way the
+    /// tile finds it (`homeTileImageURL`: the core's own address first). Reading `imageTags` here instead found
+    /// nothing wherever the core feeds the rows, so the top glow stayed black.
+    private var glowImage: URL? {
+        let rows: [(StartRail, [Item], Bool)] = [(.continueWatching, state.continueWatching, true),
+                                                (.nextEpisode, state.nextEpisode, false),
+                                                (.newMovies, state.newMovies, false),
+                                                (.newSeries, state.newSeries, false),
+                                                (.newSeries, state.newAnime, false),
+                                                (.newArrivals, state.recent, false)]
+        for (rail, items, landscape) in rows {
+            guard let first = items.first else { continue }
+            let look = state.rustTileLooks(rail: rail.rawValue, on: model.coreServes)?[first.id]
+            if let url = model.homeTileImageURL(first, landscape: landscape, look: look) { return url }
+        }
+        return nil
+    }
+
+    /// A few pictures of the page for the launch picker's ground (`LaunchGround`): the first tiles of Continue Watching, then
+    /// Next Episode and the new rows. Kept on the device so the next cold start has the ground before any load.
+    private var driftPictures: [URL] {
+        let rows: [(StartRail, [Item], Bool)] = [(.continueWatching, state.continueWatching, true),
+                                                (.nextEpisode, state.nextEpisode, false),
+                                                (.newMovies, state.newMovies, false),
+                                                (.newSeries, state.newSeries, false)]
+        var out: [URL] = []
+        for (rail, items, landscape) in rows {
+            let looks = state.rustTileLooks(rail: rail.rawValue, on: model.coreServes)
+            for item in items.prefix(rail == .continueWatching ? 4 : 3) {
+                if let url = model.homeTileImageURL(item, landscape: landscape, look: looks?[item.id]), !out.contains(url) { out.append(url) }
+            }
+        }
+        return Array(out.prefix(12))
     }
 
     private var fixedRails: [StartRail] {
@@ -641,7 +812,9 @@ struct HomeView: View {
 
 /// A horizontally scrolling row.
 private struct Rail: View {
+    @Environment(\.looksPreviewing) private var previewing
     @Environment(\.wide) private var wide
+    @Environment(\.swiftlyZoomPick) private var zoomPick
     let model: AppModel
     let title: LocalizedStringKey
     /// Instead of `title`, when the heading comes from the server; a genre is not
@@ -690,7 +863,11 @@ private struct Rail: View {
     /// The head picture of the page (exact size, front of the queue) starts at the same moment: a page that waited for
     /// its own request began it half a second after the tap, and for a title the server had not resized yet the head
     /// stayed blurry until that finished.
+    /// The row's name for the zoom open: one title in two rows gives two sources (Parts/ZoomTransition.swift).
+    private var zoomRow: String { name ?? "\(title)" }
+
     private func warmSeries(of item: Item) {
+        zoomPick?.note(row: zoomRow, id: item.id)
         // The head picture of the page this tile opens: on its way (exact size, front of the queue) while the page opens.
         if let head = model.core.headPictureAhead(session: model.session, item: item) {
 #if os(macOS)
@@ -712,7 +889,7 @@ private struct Rail: View {
     var body: some View {
         // 12, not 11: the same role (section label above a row) used 12 on the detail
         // page and 11 here, both next to the grid scale.
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md + Theme.railHeadGap) {
             // **The same margin as the tiles below.** Since extraction the component sets
             // none of its own; tvOS has no `edgeSpacing`. It must read `rand(wide:)` here,
             // or the heading is narrower than its row on iPad.
@@ -723,15 +900,44 @@ private struct Rail: View {
             Group {
                 if let target {
                     NavigationLink(value: target) { RailTitle(text: title, name: name, all: allLink) }
-                        .buttonStyle(Theme.PressButton())
+                        .buttonStyle(Theme.PressButton()).disabled(previewing)
                 } else if let jump {
                     Button { model.openLibrary(jump) } label: { RailTitle(text: title, name: name, all: allLink) }
-                        .buttonStyle(Theme.PressButton())
+                        .buttonStyle(Theme.PressButton()).disabled(previewing)
                 } else {
                     RailTitle(text: title, name: name)
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
+            #if DEBUG
+            // Proof hook: `-SwiftlyProofTapTile <row name>` opens the first tile of that row the way a click does (the row is
+            // noted for the zoom, then the page is pushed), so a run sees where the page grows from without a pointer;
+            // `-SwiftlyProofTapAfter <seconds>` says when (8).
+            .task {
+                let args = ProcessInfo.processInfo.arguments
+                guard let at = args.firstIndex(of: "-SwiftlyProofTapTile"), at + 1 < args.count, zoomRow.contains(args[at + 1]),
+                      let item = items.first else { return }
+                let wait = args.firstIndex(of: "-SwiftlyProofTapAfter").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 8
+                // A cancelled wait opens nothing: the task starts again whenever the Start page comes back into the window.
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                warmSeries(of: item)
+                // **At the point of the run loop where a click's page change lands**: a click changes the path while its event
+                // is handled and SwiftUI carries it out at the end of that turn, right before the frame is drawn. Opened from
+                // this task's own queue instead, the push and everything it schedules finish before any frame, and a run never
+                // sees the one frame a click shows (the Mac's push hold).
+                let open = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, false, 0) { _, _ in
+                    MainActor.assumeIsolated { LiveRun.showDetail?(item) }
+                }
+                CFRunLoopAddObserver(CFRunLoopGetMain(), open, .commonModes)
+                // `-SwiftlyProofTapBack <seconds>`: goes back again after that long, as the back button does.
+                guard let back = args.firstIndex(of: "-SwiftlyProofTapBack").flatMap({ $0 + 1 < args.count ? Double(args[$0 + 1]) : nil }) else { return }
+                // Its own task: this one ends with the Start page leaving the window.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(back))
+                    LiveRun.popPage?()
+                }
+            }
+            #endif
 
             ScrollView(.horizontal, showsIndicators: false) {
                 // Align top: without it the stack centers, and a tile with only one text line
@@ -741,28 +947,32 @@ private struct Rail: View {
                 // each between 650 KB and 1.7 MB.
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(items) { item in
-                        if let direct {
-                            Button { direct(item) } label: {
-                                Tile(model: model, item: item, landscape: landscape, newAccess: newAccess, remainingTime: remainingTime,
-                                     look: looks?[item.id])
+                        // Playing is no part of looking: in the looks preview the tile opens the title page under the bar instead
+                        // (a dead tile for the length of the preview was Pruefer Mac 7b4e6fb3d).
+                        if let direct, !previewing {
+                            Button { if !SwiftlyPressGate.swallowsTap { direct(item) } } label: {
+                                tile(item)
                                     .opacity(loads == item.id ? 0.5 : 1)
                                     .overlay {
                                         if loads == item.id {
-                                            LoadingSpinner()
+                                            SwiftlySpinner(color: Theme.font)
                                         }
                                     }
                             }
-                            .buttonStyle(Theme.PressButton())
+                            .buttonStyle(Theme.PressButton(onDown: { warmSeries(of: item) }))
+                            // Same source as the linked tiles: "Go to overview" in the tile menu pushes the series page and
+                            // zooms out of this very tile (the destination matches by title id).
+                            .swiftlyZoomSource(id: item.id, row: zoomRow)
                             // The series is still reachable, just no longer on the playback path: "Go to
                             // overview" is in the tile menu, along with everything every tile can do.
                             .tileMenu(item, model: model, continueWatching: true, landscape: landscape, onRemove: remove,
                                       image: model.homeTileImageURL(item, landscape: landscape, look: looks?[item.id]))
                         } else {
-                            NavigationLink(value: item) {
-                                Tile(model: model, item: item, landscape: landscape, newAccess: newAccess, remainingTime: remainingTime,
-                                     look: looks?[item.id])
+                            TitleLink(item) {
+                                tile(item)
                             }
                             .buttonStyle(Theme.PressButton(onDown: { warmSeries(of: item) }))
+                            .swiftlyZoomSource(id: item.id, row: zoomRow)
                             .tileMenu(item, model: model, landscape: landscape,
                                       image: model.homeTileImageURL(item, landscape: landscape, look: looks?[item.id]))
                         }
@@ -770,6 +980,8 @@ private struct Rail: View {
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
+            .swiftlyRailHoverRoom()
             .scrollIndicators(.hidden)
         }
         // So `LazyVStack` does not have to estimate; the reasoning is at `railsHeightValue`.
@@ -778,121 +990,23 @@ private struct Rail: View {
     }
 }
 
-private struct Tile: View {
-    @Environment(\.wide) private var wide
-    let model: AppModel
-    let item: Item
-    var landscape = false
-    var newAccess = false
-    var remainingTime = false
-    /// What the Rust core says for this tile; takes the place of the three expressions below.
-    var look: RustTileLook? = nil
-
-    /// Horizontal 16:9, as wide as two posters side by side; otherwise the row looks
-    /// empty.
-    private var width: CGFloat {
-        landscape ? Theme.railsLandscapeWidth(wide: wide) : Theme.railsWidth(wide: wide)
-    }
-    private var height: CGFloat {
-        landscape ? Theme.railsLandscapeHeight(wide: wide) : Theme.railsHeight(wide: wide)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picture(url: model.homeTileImageURL(item, landscape: landscape, look: look),
-                 width: width, height: height, corner: Theme.cornerTile,
-                 progress: progress) {
-                // If the title has no landscape image, the poster steps in: cropped, but still
-                // the cover and not a still.
-                Picture(url: model.imageURL(for: item, maxHeight: 600, portrait: true),
-                     width: width, height: height, corner: Theme.cornerTile) {
-                    // **And if that is missing too, a symbol instead of emptiness.**
-                    //
-                    // A blank surface looks like a bug in the app, and was reported exactly that
-                    // way. A symbol says: an image belongs here, the server has none.
-                    Theme.area.overlay {
-                        Image(icon: item.tileCharacter, size: 22)
-                            .font(.app(size: 22))
-                            .foregroundStyle(Theme.font)
-                    }
-                }
-            }
-            #if DEBUG
-            // Debug build only: in the shipped version this would be a built address per
-            // tile, for nothing.
-            .onAppear {
-                guard landscape, model.landscapeImageURL(for: item) == nil else { return }
-                AppLog.writeOut("[Bild] \(item.seriesName ?? item.name): kein Querbild — "
-                    + "eigen=\(item.imageTags?.keys.sorted().joined(separator: ",") ?? "-") "
-                    + "Serienposter=\(item.seriesPrimaryImageTag != nil) "
-                    + "Serienhintergrund=\(item.parentBackdropImageTags?.count ?? 0) "
-                    + "Serienvorschau=\(item.parentThumbImageTag != nil)")
-            }
-            #endif
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(look?.title ?? item.seriesName ?? item.name)
-                    .font(Theme.tile)
-                    .frame(height: 16, alignment: .leading)
-                    .foregroundStyle(Theme.font)
-                    .lineLimit(1)
-                if let abbreviation = subline {
-                    Text(abbreviation)
-                        .font(Theme.small)
-                        .monospacedDigit()
-                        .frame(height: 15, alignment: .leading)
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .lineLimit(1)
-                }
-            }
-            .frame(width: width, alignment: .leading)
-        }
-        // One announcement per tile instead of three fragments, and progress is
-        // included. It is a drawing in the image and was missing entirely for
-        // VoiceOver. Only from one percent: "zero percent watched" is no information.
-        //
-        // The announcement comes from `Item.tileAnnouncement` (title, year or season and
-        // episode), the state from `tileState`, identical on all Apple platforms.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: item.tileAnnouncement))
-        .accessibilityValue(Text(verbatim: item.tileState))
-    }
-
-    private var progress: Double? {
-        guard let percent = item.userData?.playedPercentage, percent > 0 else { return nil }
-        return percent / 100
-    }
-
-    /// The quiet line under the name. For "Continue Watching" with the remaining
-    /// time, "S2 · E5 · 12 min left": the image stays free, the detail sits where
-    /// the code stood anyway.
-    private var subline: String? {
-        if let look { return remainingTime ? (look.remaining ?? look.subtitle) : look.subtitle }
-        if remainingTime, let row = item.continueWatchingRow { return row }
-        return newAccess ? item.newArrivalsRow : item.episodeCode
-    }
-}
-
-
-/// **How far the home page has scrolled, outside the page.**
-///
-/// As `@State` in `HomeView` every scroll step rebuilt the whole page. As an
-/// observed object, only the views that actually read `value` are rebuilt: the
-/// header.
-@Observable
-final class ScrollDistance {
-    var value: CGFloat = 0
-
-    /// **Only write when someone sees it.** The detail header varies between 150 and
-    /// 220 pt; beyond that and for fractions of a point the value stays put and
-    /// nobody is rebuilt. The bounds themselves are always reached so the header
-    /// never stops half-way.
-    func setDown(_ new: CGFloat, until: CGFloat = 240) {
-        let clamped = min(max(new, 0), until)
-        guard clamped != value else { return }
-        if abs(clamped - value) >= 0.5 || clamped == 0 || clamped == until {
-            value = clamped
-        }
+extension Rail {
+    /// One title of the row: the package tile in the row's size, with the core's picture and wording where it serves.
+    @ViewBuilder
+    func tile(_ item: Item) -> some View {
+        let look = looks?[item.id]
+        let size = AppTile.size(wide: wide)
+        let mode: SwiftlyTileMode = landscape ? .landscape : .poster
+        let share = item.userData?.playedPercentage.flatMap { $0 > 0 ? $0 / 100 : nil }
+        let subline: String? = {
+            if let look { return remainingTime ? (look.remaining ?? item.continueWatchingRow ?? look.subtitle) : look.subtitle }
+            if remainingTime, let row = item.continueWatchingRow { return row }
+            return newAccess ? item.newArrivalsRow : item.episodeCode
+        }()
+        SwiftlyTile(mode: mode, size: size, url: model.homeTileImageURL(item, landscape: landscape, look: look),
+                    fallback: model.imageURL(for: item, maxHeight: 600, portrait: true), symbolText: item.tileCharacter,
+                    title: look?.title ?? item.seriesName ?? item.name, subtitle: subline, progress: share,
+                    accessibilityLabel: item.tileAnnouncement, accessibilityValue: item.tileState)
     }
 }
 
@@ -902,34 +1016,64 @@ struct DetailHeaderReader<Right: View>: View {
     let title: String
     let distance: ScrollDistance
     let back: () -> Void
-    /// Header image of a mood-coloured page; the top edge then takes its background colour.
-    var mood: URL? = nil
     /// What sits on the right in the bar; on most pages nothing.
     @ViewBuilder var right: () -> Right
 
     var body: some View {
         DetailHeader(title: title, offset: distance.value, back: back,
-                   right: AnyView(right()), mood: mood)
+                   right: AnyView(right()))
+    }
+}
+
+/// The detail header's right side on movie and series pages: share the title's public page. The link is TMDB's, else IMDb's; a title the server
+/// knows by neither gets no button, so nobody shares a server-private address.
+struct ShareTitleLink: View {
+    let name: String
+    let url: URL?
+
+    init(item: Item) {
+        name = item.name
+        url = Self.link(for: item)
+    }
+
+    /// A title Seerr knows by its TMDB id (the page of a title the server does not have): TMDB's public page.
+    init(tmdb: Int, series: Bool, name: String) {
+        self.name = name
+        url = URL(string: "https://www.themoviedb.org/\(series ? "tv" : "movie")/\(tmdb)")
+    }
+
+    static func link(for item: Item) -> URL? {
+        let ids = item.providerIds ?? [:]
+        let kind = item.type == "Series" ? "tv" : item.type == "Movie" ? "movie" : nil
+        if let kind, let tmdb = ids["Tmdb"], !tmdb.isEmpty {
+            return URL(string: "https://www.themoviedb.org/\(kind)/\(tmdb)")
+        }
+        if let imdb = ids["Imdb"], !imdb.isEmpty { return URL(string: "https://www.imdb.com/title/\(imdb)") }
+        return nil
+    }
+
+    var body: some View {
+        #if os(tvOS)
+        EmptyView()
+        #else
+        if let url {
+            // The package's header share button: the back arrow's twin on the right side, on the same glass disc.
+            SwiftlyShareButton(url: url, subject: Text(verbatim: name),
+                               glyph: Image(icon: "square.and.arrow.up", size: SwiftlyPartsTheme.iconGlyph),
+                               label: Text("Teilen"), surface: .glass)
+        }
+        #endif
     }
 }
 
 extension DetailHeaderReader where Right == EmptyView {
-    init(title: String, distance: ScrollDistance, mood: URL? = nil, back: @escaping () -> Void) {
-        self.init(title: title, distance: distance, back: back, mood: mood) { EmptyView() }
+    init(title: String, distance: ScrollDistance, back: @escaping () -> Void) {
+        self.init(title: title, distance: distance, back: back) { EmptyView() }
     }
 }
 
-/// The home page header, which reads the scroll distance itself so `HomeView`
-/// does not.
-private struct HeaderReader<ContentBody: View>: View {
-    let distance: ScrollDistance
-    @ViewBuilder var content: () -> ContentBody
-
-    var body: some View {
-        // **The same edge as on Movies and Series.** With `offset`, `BlurHeader`
-        // puts the full background under the header and fades in the thin line below it
-        // when scrolling; before, the home page was the only one with a soft colored
-        // gradient.
-        BlurHeader(offset: distance.value, content: content)
-    }
-}
+#if DEBUG
+/// Proof hook state for `-SwiftlyAutoPlay`: fires once per launch.
+@MainActor
+enum AutoPlayProof { static var fired = false }
+#endif

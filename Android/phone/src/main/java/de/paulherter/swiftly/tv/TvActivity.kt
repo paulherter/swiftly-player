@@ -161,7 +161,7 @@ class TvActivity : ComponentActivity() {
                         val blurs = android.os.Build.VERSION.SDK_INT >= 31
                         Box(Modifier.fillMaxSize()
                                 .then(if (pickerOpen && blurs) Modifier.blur(30.dp) else Modifier)) {
-                            CompositionLocalProvider(LocalFocusLocked provides pickerOpen) {
+                            CompositionLocalProvider(LocalFocusLocked provides (pickerOpen || crashNoticeShown.value)) {
                                 key(app.accountSwitch.intValue) { TvMain(app) }
                             }
                             if (pickerOpen) Box(Modifier.fillMaxSize().background(Theme.reason.copy(alpha = if (blurs) 0.6f else 1f)))
@@ -180,6 +180,7 @@ class TvActivity : ComponentActivity() {
                 de.paulherter.swiftly.AccountSwitchLayer()
                 // "Continue watching here": the card grows out of the badge (`Handoff.kt`).
                 de.paulherter.swiftly.HandoffLayer(inPlayer = false)
+                TvCrashNotice()
                 // The one-time Discord notice, only once the player is closed, as in `RootView` on tvOS.
                 var discordHint by remember { mutableStateOf(false) }
                 LaunchedEffect(app.discordHintDue.value, app.play.value == null) {

@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use swiftly_l10n::Locale;
 use swiftly_library::Store;
+use swiftly_livetv::time::{FixedOffset, ZoneOffset};
 use swiftly_net::{ErrorKind, HttpRequest, HttpResponse, HttpTransport};
 
 /// Runs the effects of a view model. The task must not be polled inside `spawn` (the caller
@@ -70,6 +71,42 @@ pub struct Host {
     /// The persistent cache (first paint from disk, refresh in the background); `None`: every
     /// screen loads from the server only, as before the cache existed.
     pub cache: Option<crate::cache::ViewCache>,
+    /// The local time zone (DST-correct), from the platform; the guide cuts its days and rounds its
+    /// window to the half hour in it. Everything else in the core counts UTC.
+    pub zone: Arc<dyn ZoneOffset + Send + Sync>,
+}
+
+/// A zone without any offset: for hosts that have no platform zone yet and for tests.
+pub fn utc_zone() -> Arc<dyn ZoneOffset + Send + Sync> {
+    Arc::new(FixedOffset(0))
+}
+
+/// The host's zone, installed once per process by [`set_zone_source`]; read at every use, so a zone the
+/// host installs after a screen was built (or that changes while the app runs) is still followed.
+static ZONE: std::sync::RwLock<Option<Arc<dyn ZoneOffset + Send + Sync>>> =
+    std::sync::RwLock::new(None);
+
+/// Installs (or, with `None`, removes) the platform's time zone for the whole process.
+pub fn set_zone_source(zone: Option<Arc<dyn ZoneOffset + Send + Sync>>) {
+    *ZONE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = zone;
+}
+
+struct SharedZone;
+
+impl ZoneOffset for SharedZone {
+    fn offset_minutes(&self, utc_ms: swiftly_livetv::UtcMs) -> i32 {
+        ZONE.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, |z| z.offset_minutes(utc_ms))
+    }
+}
+
+/// The zone for a [`Host`]: the one the platform installed with [`set_zone_source`], UTC until then.
+pub fn system_zone() -> Arc<dyn ZoneOffset + Send + Sync> {
+    Arc::new(SharedZone)
 }
 
 impl Host {

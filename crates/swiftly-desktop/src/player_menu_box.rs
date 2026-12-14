@@ -200,16 +200,13 @@ impl Page {
     }
 }
 
-/// What a desktop cannot do from the core's rows: the host has no screen lock and no start-together sheet over the
-/// player, and no AirPlay (the host tells `airplay: false`). "Problem melden" is listed only while the Seerr account
+/// What a desktop cannot do from the core's rows: the host has no screen lock and no AirPlay (the host tells `airplay: false`). "Gemeinsam schauen" is listed only while the hub may create a group (`desk::together_offered`), "Problem melden" only while the Seerr account
 /// may report (`desk::report_offered`, the core's title menu).
 fn supported(a: &MenuAction) -> bool {
     match a {
         MenuAction::ReportProblem => crate::desk::report_offered(),
-        _ => !matches!(
-            a,
-            MenuAction::LockScreen | MenuAction::StartTogether | MenuAction::AirPlay
-        ),
+        MenuAction::StartTogether => crate::desk::together_offered(),
+        _ => !matches!(a, MenuAction::LockScreen | MenuAction::AirPlay),
     }
 }
 
@@ -321,8 +318,12 @@ pub fn page(
                 if let Some(b) = &e.season_button {
                     let act = p.add(b.action.clone());
                     p.items.push(Item::Season {
-                        text: format!("{} {}", words(&b.title), words(&b.value))
-                            .replace("Staffel Staffel", swiftly_l10n::tr("Staffel")),
+                        text: {
+                            // "Staffel" + "Staffel 1" would say the word twice.
+                            let word = swiftly_l10n::tr("Staffel");
+                            format!("{} {}", words(&b.title), words(&b.value))
+                                .replace(&format!("{word} {word}"), word)
+                        },
                         act,
                     });
                 }

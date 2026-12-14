@@ -146,6 +146,15 @@ extension PlayRequest {
 /// (`restzeitAlsEnde`), which turned it on by accident and never showed where it came
 /// from; now it is a setting under Settings → Playback → Player, and the time is plain
 /// text. A new key, so nobody keeps the accidentally tapped state.
+/// **"Next episode" button hidden in the player** (setting `naechsteKnopfAus`, off by default, synced).
+///
+/// Only the button that shows with the controls open goes. The card with its countdown belongs to
+/// "Next episode automatically" and stays as that setting says.
+enum PlayerNextButton {
+    static let key = "naechsteKnopfAus"
+    static var hidden: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
 enum PlayerEndTime {
     /// `@AppStorage(PlayerEndTime.key) var showsEnd = PlayerEndTime.standard`
     static let key = "endzeitImPlayer"

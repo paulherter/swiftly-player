@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **"Advanced": custom headers for a service in front of the server.**
 ///
@@ -19,19 +20,24 @@ struct AdvancedSection: View {
     @Binding var rows: [HeaderRow]
     /// On its own page in settings there is nothing to expand.
     var expanded = false
+    /// The intro from the core (`LoginFlowState.headersIntro`); when set it replaces the built-in text.
+    var intro: String?
 
     @State private var opened = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             if !expanded {
+                HStack(spacing: 0) {
+                Spacer(minLength: 0)
                 Button {
-                    withAnimation(Theme.reveal) { opened.toggle() }
+                    // The design opens with one empty Name / Wert row, so the first tap already shows where to type.
+                    withAnimation(Theme.reveal) { opened.toggle(); if opened, rows.isEmpty { rows.append(HeaderRow()) } }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
                         Text("Erweitert")
                         Image(icon: "chevron.right", size: 11)
-                            .font(.app(size: 11, weight: .semibold))
+                            .font(.app(size: SwiftlyTokens.TypeScale.labelIndex.size, weight: .semibold))
                             .rotationEffect(.degrees(opened ? 90 : 0))
                             .accessibilityHidden(true)
                     }
@@ -42,6 +48,8 @@ struct AdvancedSection: View {
                 }
                 .buttonStyle(Theme.PressButton())
                 .accessibilityHint(opened ? Text("Zuklappen") : Text("Aufklappen"))
+                Spacer(minLength: 0)
+                }
             }
 
             if opened || expanded { content }
@@ -52,52 +60,56 @@ struct AdvancedSection: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse.")
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+            // The sign-in page (not expanded) carries the wording of design LG-17.
+            Text(intro ?? (expanded
+                 ? "Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."
+                 : "Nur nötig, wenn vor deinem Server noch ein Dienst sitzt, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."))
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach($rows) { $row in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        InputField(text: $row.name, symbol: "tag",
-                                    placeholder: "Header-Name")
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                    // Name and value side by side, an x at the end (design LG-17).
+                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                        SwiftlyField.app(text: $row.name, symbol: "", placeholder: "Name")
+                            .accessibilityLabel(Text("Header-Name"))
+                        SwiftlyField.app(text: $row.value, symbol: "", placeholder: "Wert",
+                                         secret: true, reveal: false)
+                            .accessibilityLabel(Text("Header-Wert"))
                         Button {
                             withAnimation(Theme.reveal) { rows.removeAll { $0.id == row.id } }
                         } label: {
-                            Image(icon: "minus.circle", size: Theme.rowTitleSize)
-                                .font(.app(size: Theme.rowTitleSize))
-                                .foregroundStyle(Theme.font)
+                            Image(icon: "xmark", size: 18)
+                                .font(.app(size: SwiftlyTokens.TypeScale.labelAccount.size))
+                                .foregroundStyle(Theme.fontVeryQuiet)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(Theme.PressButton())
-                        .accessibilityLabel(Text("Entfernen"))
+                        .accessibilityLabel(Text("Header entfernen"))
                     }
-                    InputField(text: $row.value, symbol: "key", placeholder: "Wert",
-                                secret: true)
-                        .padding(.trailing, 52)
                     if row.locked {
                         Text("Den setzt Swiftly selbst.")
                             .font(Theme.small)
                             .foregroundStyle(Theme.warning)
                     }
                 }
-                .padding(.top, 4)
+                .padding(.top, SwiftlyTokens.Spacing.xs)
             }
 
             Button {
                 withAnimation(Theme.reveal) { rows.append(HeaderRow()) }
             } label: {
-                HStack(spacing: 9) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Image(icon: "plus")
                         .accessibilityHidden(true)
                     Text("Header hinzufügen")
                 }
             }
-            .buttonStyle(SecondaryButtonStyle())
-            .padding(.top, 4)
+            .buttonStyle(.secondary())
+            .padding(.top, SwiftlyTokens.Spacing.xs)
         }
     }
 }
@@ -123,19 +135,19 @@ struct OwnHeadersPage: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         AdvancedSection(rows: $rows, expanded: true)
-                            .padding(.top, 10)
+                            .padding(.top, SwiftlyTokens.Spacing.sm)
                         if rows.headers != secured {
                             Button("Sichern") {
                                 guard let server else { return }
                                 model.ownHeadersSafe(rows.headers, for: server)
                                 secured = model.ownHeaders(for: server)
                             }
-                            .buttonStyle(PrimaryButtonStyle())
-                            .padding(.top, 22)
+                            .buttonStyle(.primary())
+                            .padding(.top, SwiftlyTokens.Spacing.xl)
                         }
                     }
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.bottom, 40)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     .frame(maxWidth: Theme.formWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: wide ? .center : .leading)
                 }

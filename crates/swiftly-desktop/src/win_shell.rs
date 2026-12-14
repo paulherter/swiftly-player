@@ -70,6 +70,55 @@ pub fn cancel_modal_loop(window: &winit::window::Window) {
     }
 }
 
+/// Takes the thin DWM frame off a fullscreen window and gives it back on leaving: Windows 11 still draws a 1 px light
+/// border with round corners around a borderless fullscreen window. Fullscreen asks for square corners and no border
+/// colour (`DWMWA_COLOR_NONE`); leaving restores the system defaults.
+#[cfg(all(feature = "window", target_os = "windows"))]
+pub fn set_fullscreen_frame(window: &winit::window::Window, fullscreen: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    let corner: i32 = if fullscreen {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_DEFAULT
+    };
+    let border: u32 = if fullscreen {
+        DWMWA_COLOR_NONE
+    } else {
+        DWMWA_COLOR_DEFAULT
+    };
+    // SAFETY: the handle belongs to a live window of this process; each value is a 4-byte integer that lives for the
+    // call. Windows older than 11 refuse the attributes with an error code, which is ignored on purpose.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            std::ptr::from_ref(&corner).cast(),
+            4,
+        );
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            std::ptr::from_ref(&border).cast(),
+            4,
+        );
+    }
+}
+
+/// Not Windows: the system draws no such frame.
+#[cfg(not(all(feature = "window", target_os = "windows")))]
+pub fn set_fullscreen_frame(_window: &winit::window::Window, _fullscreen: bool) {}
+
 /// Not Windows: no modal loop to end.
 #[cfg(not(all(feature = "window", target_os = "windows")))]
 pub fn cancel_modal_loop(_window: &winit::window::Window) {}

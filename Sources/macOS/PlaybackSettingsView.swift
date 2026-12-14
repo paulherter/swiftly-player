@@ -1,5 +1,7 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
+import SwiftlyCore
 
 /// Playback: quality, language, behavior.
 ///
@@ -16,31 +18,24 @@ struct PlaybackSettingsView: View {
     @Environment(Navigator.self) private var navigator
     @Environment(\.section) private var section
 
-    enum ListKind { case bitrate, audio, subtitle, back, forward }
+    enum ListKind { case quality, audio, subtitles, skip }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 SubpageHeader(title: "Wiedergabe", back: back)
 
-                // **Two columns, left-aligned, as on iPad.** Left: everything audio-related
-                // (quality and language). Right: behavior alone. The gap is twice the page margin
-                // so the cards sit apart the same way they sit from the window edge.
-                HStack(alignment: .top, spacing: Theme.edgeSpacing * 2) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        quality
-                        language
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    behavior
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                // **One column, as the iPad's page** (it stands beside the profile list there): Bild und Ton, Ablauf,
+                // Im Player, one under the other.
+                imageAndSound
+                flow
+                inPlayer
             }
-            .frame(maxWidth: Theme.settingWidth, alignment: .leading)
+            .frame(maxWidth: Theme.readWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         // **The milky bar at the top edge.** macOS 26 adds it over every scroll view by
@@ -53,73 +48,65 @@ struct PlaybackSettingsView: View {
 
     // MARK: Groups
 
-    /// Rows, titles, second lines, dimming, options and validation come from the Rust core; the
-    /// symbols, the groups and the Mac wording (`SettingsWording`) stay here.
+    /// The rows of the core's tree page "Wiedergabe" (titles, second lines, choices as the design draws them); the symbols and the
+    /// groups stay here. Writes go through the feed with the same keys.
     private let feed = SettingsRowsFeed.shared
+    private var rows: [String: SwiftlyCore.SettingsTreeRow] { feed.treeRows(.playback, model) }
 
     @ViewBuilder private func switchRow(_ key: String, _ symbol: String) -> some View {
-        if let row = feed.row(key) {
-            ToggleRow(symbol: symbol, title: feed.title(key), under: feed.under(key), an: feed.binding(key))
+        if let row = rows[key], row.showsOn.desktop {
+            SwiftlyRow(.toggle, symbol: symbol, title: Text(verbatim: row.title), under: row.under.map { Text(verbatim: $0) }, isOn: feed.binding(key))
                 .disabled(!row.enabled)
         }
     }
 
     /// A row with a value whose list opens below it.
     @ViewBuilder private func listRow(_ key: String, _ symbol: String, _ kind: ListKind) -> some View {
-        if let row = feed.row(key) {
-            ValuesRow(symbol: symbol, title: feed.title(key), under: feed.under(key),
-                      value: feed.shown(key), arrow: true, action: { toggle(kind) })
+        if let row = rows[key], row.showsOn.desktop, case .choice(let selected, let shown, let options) = row.control {
+            SwiftlyRow(.navigation, symbol: symbol, title: Text(verbatim: row.title), under: row.under.map { Text(verbatim: $0) },
+                      value: shown, action: { toggle(kind) })
                 .disabled(!row.enabled)
                 .opacity(row.enabled ? 1 : 0.4)
             if openList == kind {
-                ValuesList(entries: feed.choices(key), label: { $0.label }, isSelected: { $0.selected },
+                ValuesList(entries: options.map { FeedChoice(value: $0.value, label: $0.label, selected: $0.value == selected) },
+                           label: { $0.label }, isSelected: { $0.selected },
                            select: { feed.choose(key, $0.value); close() })
             }
         }
     }
 
-    private var quality: some View {
-        SettingGroup(title: "Qualität") {
-            switchRow("immerDirectPlay", "play.fill")
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            listRow("bitratenGrenze", "chart.bar", .bitrate)
-        }
+    private struct FeedChoice: Identifiable {
+        let value: String
+        let label: String
+        let selected: Bool
+        var id: String { value }
     }
 
-    private var language: some View {
-        SettingGroup(title: "Sprache") {
-            listRow("tonSprache", "speaker.wave.2", .audio)
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            listRow("utSprache", "captions.bubble", .subtitle)
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            switchRow("utAuto", "text.alignleft")
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            // The page for size, colour, outline and so on (spec: subtitle look, section 1).
-            ValuesRow(symbol: "textformat.size", title: feed.title("utAussehen"),
-                      value: feed.shown("utAussehen") ?? "", arrow: true,
+    /// R5 "Bild und Ton": quality, sound, subtitles, subtitle look.
+    private var imageAndSound: some View {
+        SettingGroup(title: "Bild und Ton") {
+            listRow("quality", "speedometer", .quality)
+            listRow("tonSprache", SettingsRowsFeed.symbol("tonSprache"), .audio)
+            listRow("subtitles", SettingsRowsFeed.symbol("utSprache"), .subtitles)
+            SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol("utAussehen"), title: Text(verbatim: rows["utAussehen"]?.title ?? ""),
+                      value: rows["utAussehen"].flatMap { if case .link(_, let v, _) = $0.control { v } else { nil } } ?? "",
                       action: { navigator.openIt(.subtitleLook, in: section) })
         }
     }
 
-    private var behavior: some View {
-        SettingGroup(title: "Verhalten") {
-            switchRow("naechsteAuto", "forward.end.fill")
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            switchRow("introAbspannAuto", "forward.fill")
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            // **The switch for the technical badge.**
-            //
-            // It lives under "Verhalten" rather than with the picture options: it changes
-            // nothing about playback, it only shows what playback does. Off by default, like
-            // downloads and Seerr.
-            switchRow("technikschild", "waveform.badge.magnifyingglass")
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            // "Endet um 18:38" instead of the remaining time; off by default (`PlayerEndTime`).
-            switchRow("endzeitImPlayer", "clock")
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            listRow("zurueckSek", "gobackward", .back)
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            listRow("vorSek", "goforward", .forward)
+    private var flow: some View {
+        SettingGroup(title: "Ablauf") {
+            switchRow("naechsteAuto", SettingsRowsFeed.symbol("naechsteAuto"))
+            switchRow("introAbspannAuto", SettingsRowsFeed.symbol("introAbspannAuto"))
+            switchRow("naechsteKnopfAus", SettingsRowsFeed.symbol("naechsteKnopfAus"))
+            listRow("skip", "gobackward", .skip)
+        }
+    }
+
+    private var inPlayer: some View {
+        SettingGroup(title: "Im Player") {
+            switchRow("technikschild", SettingsRowsFeed.symbol("technikschild"))
+            switchRow("endzeitImPlayer", SettingsRowsFeed.symbol("endzeitImPlayer"))
         }
     }
 

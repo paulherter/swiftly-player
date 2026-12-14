@@ -2,6 +2,7 @@ import JellyfinKit
 import OSLog
 import QuartzCore
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - Account switch, shared by iPhone, iPad, Mac and TV
 //
@@ -91,7 +92,7 @@ final class AccountSwitchTransition {
     }
     static let symbolText = OSSignposter(subsystem: "de.paulherter.swiftly", category: "kontowechsel")
     /// The old profile steps back: from 80 ms, linear over 0.2 s.
-    static var lift: Animation { .linear(duration: 0.2).delay(0.08) }
+    static var lift: Animation { .linear(duration: SwiftlyTokens.Motion.select.response).delay(0.08) }
 
     /// **When the account really switches**: 0.3 s before the image rests. The
     /// switch and everything hanging off it costs the main thread time; shortly
@@ -313,16 +314,22 @@ struct RailsEntrance: ViewModifier {
 
     func body(content: Content) -> some View {
         let calm = Theme.motionReduced
-        let lag = Double(index) * AccountSwitchCurve.railsSeason
-        content
-            .scaleEffect(present || calm ? 1 : AccountSwitchCurve.railsMass, anchor: .top)
-            .offset(y: present || calm ? 0 : AccountSwitchCurve.railsOffset)
-            .animation(calm ? Theme.fadeReduced
-                       : present ? .spring(response: 0.55, dampingFraction: 0.82).delay(lag)
-                            : .easeOut(duration: 0.12), value: present)
+        // From the launch picker: land spring, 12 pt up, the table's own start per row, no scale (`LaunchTiming`). One chain
+        // for both timings, so the rows keep their identity when the launch entrance is over.
+        let launch = LaunchEntrance.shared.entering && !calm
+        let lag = launch ? LaunchTiming.rowDelay(index) : Double(index) * AccountSwitchCurve.railsSeason
+        let move: Animation = calm ? Theme.fadeReduced
+            : !present ? SwiftlyMotion.quick
+            : launch ? LaunchTiming.rowMove(lag) : SwiftlyMotion.sheet.delay(lag)
+        let fade: Animation = calm ? Theme.fadeReduced
+            : !present ? SwiftlyMotion.quick
+            : launch ? LaunchTiming.rowFade(lag) : .linear(duration: AccountSwitchCurve.railsFade).delay(lag)
+        return content
+            .scaleEffect(present || calm || launch ? 1 : AccountSwitchCurve.railsMass, anchor: .top)
+            .offset(y: present || calm ? 0 : launch ? LaunchTiming.rowRise : AccountSwitchCurve.railsOffset)
+            .animation(move, value: present)
             .opacity(present ? 1 : 0)
-            .animation(calm ? Theme.fadeReduced
-                       : present ? .linear(duration: AccountSwitchCurve.railsFade).delay(lag) : .easeOut(duration: 0.12), value: present)
+            .animation(fade, value: present)
     }
 }
 
@@ -348,7 +355,7 @@ struct AccountSwitchPart: ViewModifier {
             .offset(y: present || calm ? 0 : AccountSwitchCurve.railsOffset)
             .opacity(present ? 1 : 0)
             .animation(present ? (calm ? Theme.fadeReduced
-                                   : .spring(response: 0.55, dampingFraction: 0.82).delay(lag))
+                                   : SwiftlyMotion.sheet.delay(lag))
                           : nil, value: present)
     }
 }

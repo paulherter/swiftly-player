@@ -1,6 +1,7 @@
 package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.ServerKind
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -225,14 +226,14 @@ fun SeerrSettingsPage(app: SwiftlyApplication, back: () -> Unit) {
                         }
                         val chosen = host.methodsOf(i).firstOrNull { it.method == method } ?: host.methodsOf(i).firstOrNull()
                         if (chosen != null) {
-                            if (chosen.method == SignInMethod.LOCAL) InputField(email, { email = it }, Glyph.Person, chosen.userLabel ?: translated("E-Mail"))
-                            else if (chosen.method == SignInMethod.JELLYFIN) InputField(user, { user = it }, Glyph.Person, chosen.userLabel ?: translated("Name"))
-                            if (chosen.needsPassword) InputField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true) { signIn() }
+                            if (chosen.method == SignInMethod.LOCAL) InputField(email, { email = it }, Glyph.Person, chosen.userLabel ?: translated("E-Mail"), content = FieldContent.Username)
+                            else if (chosen.method == SignInMethod.JELLYFIN) InputField(user, { user = it }, Glyph.Person, chosen.userLabel ?: translated("Name"), content = FieldContent.Username)
+                            if (chosen.needsPassword) InputField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true, content = FieldContent.Password) { signIn() }
                         }
                     }
                 }
                 i.error?.let { Text(it, style = Theme.small, color = Theme.error, modifier = Modifier.padding(top = 14.dp)) }
-                val ready = i.entry != SetupEntry.NOT_SET_UP && host.methodsOf(i).isNotEmpty() && (i.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && password.isNotBlank()
+                val ready = i.entry != SetupEntry.NOT_SET_UP && host.methodsOf(i).isNotEmpty() && (i.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && (((host.methodsOf(i).firstOrNull { it.method == method } ?: host.methodsOf(i).firstOrNull())?.passwordRequired) != true || password.isNotBlank())
                 // No disabled button: it appears as soon as everything is there.
                 when {
                     i.busy != null -> Text(i.busy.orEmpty(), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 20.dp))

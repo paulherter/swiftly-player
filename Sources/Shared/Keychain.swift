@@ -1,7 +1,13 @@
 import Foundation
 import OSLog
 import Security
+#if SWIFTLY_MUSIC
+#if canImport(SwiftlyMusicCore)
+import SwiftlyMusicCore
+#endif
+#else
 import SwiftlyCore
+#endif
 
 /// Minimal Keychain access for the access token.
 /// Deliberately not UserDefaults: the token is a full server credential.

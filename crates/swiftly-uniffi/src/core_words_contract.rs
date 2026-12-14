@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 
 use swiftly_downloads::state::DownloadState;
 use swiftly_library::library_filter::LibraryFilter;
-use swiftly_player_surface::wire::command;
+use swiftly_player_surface::wire::{command, live_event};
 use swiftly_rules::download_quality::DownloadQuality;
 use swiftly_vm::core_words::{
-    angebot, einblendung, ergebnis, first_frame_rat, info_art, stream_watch_rat,
+    angebot, einblendung, ergebnis, first_frame_rat, info_art, live_cause, stream_watch_rat,
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/core-words.json");
@@ -48,6 +48,8 @@ fn groups() -> BTreeMap<&'static str, Vec<&'static str>> {
         ),
         ("engine.command", command::ALL.to_vec()),
         ("engine.pip", command::PIP_VALUES.to_vec()),
+        ("engine.liveEvent", live_event::ALL.to_vec()),
+        ("playback.liveCause", live_cause::ALL.to_vec()),
     ])
 }
 

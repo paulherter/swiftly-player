@@ -80,6 +80,29 @@ pub(crate) struct ProgressBody {
     audio_stream_index: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     subtitle_stream_index: Option<i64>,
+    /// Live TV only: the open stream this report belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_stream_id: Option<String>,
+}
+
+/// The body of a live report: the VOD body plus the live stream id (jf-42/43/45).
+pub(crate) fn live_report_body(
+    item_id: &str,
+    plan: &ReportPlan,
+    live_stream_id: &str,
+    position_ticks: i64,
+    paused: bool,
+) -> ProgressBody {
+    ProgressBody {
+        live_stream_id: Some(live_stream_id.to_owned()),
+        ..report_body(
+            item_id,
+            plan,
+            position_ticks,
+            paused,
+            TrackIndices::default(),
+        )
+    }
 }
 
 pub(crate) fn report_body(
@@ -99,6 +122,7 @@ pub(crate) fn report_body(
         can_seek: true,
         audio_stream_index: tracks.audio,
         subtitle_stream_index: tracks.subtitle,
+        live_stream_id: None,
     }
 }
 
@@ -153,6 +177,28 @@ impl<T: HttpTransport> JellyfinClient<T> {
             TrackIndices::default(),
         )
         .await
+    }
+
+    /// A live channel's session report: `Sessions/Playing` (`start`) or `Sessions/Playing/Progress`, position 0,
+    /// carrying the open stream's id. There is no `Stopped` here: the live session closes the stream.
+    pub async fn report_live(
+        &self,
+        item_id: &str,
+        plan: &ReportPlan,
+        paused: bool,
+        start: bool,
+        live_stream_id: &str,
+    ) -> Result<(), ErrorKind> {
+        self.require_session()?;
+        let body = live_report_body(item_id, plan, live_stream_id, 0, paused);
+        let path = if start {
+            "Sessions/Playing"
+        } else {
+            "Sessions/Playing/Progress"
+        };
+        let body = Self::json_body(&body)?;
+        let req = self.request(path, Method::Post, &Query::new(), Some(body))?;
+        self.send_ignoring_body(req).await
     }
 
     /// `DELETE Videos/ActiveEncodings?deviceId&playSessionId`: ends the conversion job of a

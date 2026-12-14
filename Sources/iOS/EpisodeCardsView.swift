@@ -1,9 +1,11 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
-/// **The next episode as a card at the bottom right** (variant C of the
-/// design). Timings, springs and dimensions live in ``EpisodeCard`` in the
-/// package; here only the drawing for iPhone and iPad.
+/// **The next episode as a glass card at the bottom right** (v2 `.nx`: the still and two lines on top, the quiet
+/// pill "Abspann" and the filled countdown pill under them). Timings and springs live in ``EpisodeCard`` in the
+/// package; the card itself is ``SwiftlyPlayerNextCard``; here the placement, the still that zooms into the
+/// picture, and the motion for iPhone and iPad.
 ///
 /// Everything hangs on three values the player moves with springs: `present` (slide
 /// in/out), `zoom` (card to full image) and `image` (opacity of the thumbnail
@@ -19,7 +21,7 @@ import SwiftUI
 /// away to the right or down. Tapping the image brings up the controls; the card
 /// then leaves, the countdown waits, and the card returns with the controls
 /// (`OfferingLayer.cardWaitsControls`).
-struct EpisodeCardsView: View {
+struct EpisodeNextLayer: View {
     let episode: Item
     let imageAddress: URL?
     let pad: Bool
@@ -37,10 +39,6 @@ struct EpisodeCardsView: View {
     @State private var drag: CGSize = .zero
 
     private var metrics: EpisodeCard.Metrics { EpisodeCard.iPhone }
-    /// Height of the two lines below the card, including spacing.
-    private var rows: CGFloat {
-        CGFloat(metrics.spacing) + ceil(CGFloat(metrics.small) * 1.2) + 3 + ceil(CGFloat(metrics.title) * 1.2)
-    }
 
     /// **The window's safe margins.** The reader itself extends beyond the safe
     /// area and then reports zero (measured in the simulator, iPhone 17 Pro Max in
@@ -54,16 +52,21 @@ struct EpisodeCardsView: View {
                           bottom: max(e.bottom, f.bottom), trailing: max(e.trailing, f.right))
     }
 
-    /// Where the card sits, inside the safe area.
+    /// Where the glass card sits, inside the safe area: on the right margin of the controls, 16 above the bottom edge.
     private func card(_ g: GeometryProxy) -> CGRect {
         let safe = safe(g)
         let safeWidth = g.size.width - safe.leading - safe.trailing
-        let width = CGFloat(EpisodeCard.width(metrics, safeWidth: Double(safeWidth), large: pad))
-        let height = width * 9 / 16
-        let bottom = safe.bottom + CGFloat(EpisodeCard.bottomSpacing)
+        let width = min(SwiftlyPending.playerNextWidth, safeWidth * 0.6)
+        let height = SwiftlyPlayerNextCard.height
         return CGRect(x: g.size.width - safe.trailing - page - width,
-                      y: g.size.height - bottom - rows - height,
+                      y: g.size.height - safe.bottom - SwiftlyPending.playerBottom - height,
                       width: width, height: height)
+    }
+
+    /// The still inside the card: the part that zooms into the picture.
+    private func thumb(_ card: CGRect) -> CGRect {
+        CGRect(x: card.minX + SwiftlyPending.playerNextPad, y: card.minY + SwiftlyPending.playerNextPad,
+               width: SwiftlyPending.playerNextThumbWidth, height: SwiftlyPending.playerNextThumbHeight)
     }
 
     var body: some View {
@@ -72,40 +75,37 @@ struct EpisodeCardsView: View {
             let offset = zoom > 0 ? .zero : drag
             ZStack(alignment: .topLeading) {
                 // The gradient only fades; it does not move with the card.
-                CardsScrim()
+                EpisodesScrim()
                     .opacity(detailsPresent && present ? 1 : 0)
                     .animation(detailsCurve, value: detailsPresent)
                     .allowsHitTesting(false)
 
                 Group {
+                    SwiftlyPlayerNextCard(
+                        kicker: Text("Nächste Folge"), title: title,
+                        endLabel: Text("Abspann"), playLabel: Text("In \(rest) s"),
+                        playHint: Text("Startet in \(rest) Sekunden"),
+                        fill: { fillContent.share(now: $0) },
+                        onEnd: { AppLog.writeOut("[Karte] Abspann gedrückt"); cancel() }, onPlay: onTap)
+                        .appParts()
+                        .appMenuLook()
+                        .frame(width: card.width, height: card.height)
+                        .offset(x: card.minX, y: card.minY)
+                        .opacity(zoom > 0 ? 1 - zoom : (detailsPresent ? 1 : 0))
+                        .animation(detailsCurve, value: detailsPresent)
+                        .allowsHitTesting(detailsPresent && zoom == 0)
+
                     Button(action: onTap) {
                         cardImage
-                            .modifier(CardsShape(zoom: zoom, card: card, whole: g.size,
-                                                 corner: CGFloat(metrics.corner)))
+                            .modifier(CardsShape(zoom: zoom, card: thumb(card), whole: g.size,
+                                                 corner: SwiftlyPending.playerNextThumbRadius))
                     }
                     .buttonStyle(Theme.PressButton())
                     .disabled(zoom > 0)
-                    .modifier(CardsStatus(zoom: zoom, card: card, whole: g.size))
+                    .modifier(CardsStatus(zoom: zoom, card: thumb(card), whole: g.size))
                     .accessibilityLabel(Text("Nächste Folge abspielen: \(abbreviation)"))
                     .accessibilityValue(Text("Startet in \(rest) Sekunden"))
                     .accessibilityAction(named: Text("Karte schließen"), cancel)
-
-                    details
-                        .frame(width: card.width, alignment: .leading)
-                        .offset(x: card.minX, y: card.maxY + CGFloat(metrics.spacing))
-                        .opacity(detailsPresent ? 1 : 0)
-                        .offset(y: detailsPresent || Theme.motionReduced ? 0 : 6)
-                        .animation(detailsCurve, value: detailsPresent)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-
-                    // The round X at the card corner: card gone, countdown off, credits keep
-                    // playing.
-                    closeButton
-                        .position(x: card.maxX - 18, y: card.minY + 18)
-                        .opacity(detailsPresent ? 1 : 0)
-                        .animation(detailsCurve, value: detailsPresent)
-                        .allowsHitTesting(detailsPresent)
                 }
                 .offset(offset)
                 .gesture(swipe, including: zoom > 0 ? .none : .all)
@@ -121,9 +121,9 @@ struct EpisodeCardsView: View {
             .onChange(of: card, initial: true) { _, k in
                 let s = safe(g)
                 AppLog.writeOut("[Karte] Rahmen \(Int(k.minX)),\(Int(k.minY)) \(Int(k.width))×\(Int(k.height))"
-                    + " · Zeilen bis \(Int(k.maxY + rows)) · Schirm \(Int(g.size.width))×\(Int(g.size.height))"
+                    + " · Karte bis \(Int(k.maxY)) · Schirm \(Int(g.size.width))×\(Int(g.size.height))"
                     + " · sicher o\(Int(s.top)) l\(Int(s.leading)) u\(Int(s.bottom)) r\(Int(s.trailing))"
-                    + " · unten frei \(Int(g.size.height - s.bottom - k.maxY - rows))"
+                    + " · unten frei \(Int(g.size.height - s.bottom - k.maxY))"
                     + " · rechts frei \(Int(g.size.width - s.trailing - k.maxX))")
             }
             #endif
@@ -157,35 +157,21 @@ struct EpisodeCardsView: View {
                     cancel()
                 } else {
                     let f = EpisodeCard.spring(EpisodeCard.distanceOmega)
+                    // The spring carries the finger's release speed: the share of the way back per second (0 without a drag).
+                    let d2 = Double(drag.width * drag.width + drag.height * drag.height)
+                    let v0 = d2 > 0 ? -Double(w.velocity.width * drag.width + w.velocity.height * drag.height) / d2 : 0
                     withAnimation(Theme.motionReduced ? Theme.fadeReduced
                                   : .interpolatingSpring(mass: 1, stiffness: f.stiffness,
-                                                         damping: f.damping)) {
+                                                         damping: f.damping, initialVelocity: v0)) {
                         drag = .zero
                     }
                 }
             }
     }
 
-    /// Bare symbol at the card corner like the other player icons (no circle: a
-    /// circle is an image, not a button), 44 point hit area.
-    private var closeButton: some View {
-        Button {
-            AppLog.writeOut("[Karte] × gedrückt")
-            cancel()
-        } label: {
-            Image(icon: "xmark", size: 13)
-                .font(.app(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.font)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(Text("Karte schließen"))
-    }
-
     /// The ring and lines go into ``Folgenkarte/angabenAus`` at the start.
     private var detailsCurve: Animation {
-        Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: EpisodeCard.detailsOut)
+        SwiftlyMotion.resolve(SwiftlyMotion.toggle, reduceMotion: Theme.motionReduced)
     }
 
     // From the package (`episodeCode`), no longer by hand: it was hard-coded
@@ -194,32 +180,16 @@ struct EpisodeCardsView: View {
         episode.episodeCode ?? episode.name
     }
 
+    /// "S2 · F3 · Name" in the card's title line.
+    private var title: String {
+        [episode.episodeCode, episode.name].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private var cardImage: some View {
         ZStack {
             Color.black
             Picture(url: imageAddress, corner: 0)
                 .opacity(image)
-            CountdownRing(fillContent: fillContent, throughMeasure: CGFloat(metrics.ring))
-                .opacity(detailsPresent ? 1 : 0)
-                .animation(detailsCurve, value: detailsPresent)
-        }
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 12) {
-                Text(verbatim: abbreviation)
-                Spacer(minLength: 0)
-                Text("in \(rest) s")
-                    .monospacedDigit()
-            }
-            .font(.app(size: CGFloat(metrics.small), weight: .semibold))
-            .foregroundStyle(Theme.fontVeryQuiet)
-            .lineLimit(1)
-            Text(verbatim: episode.name)
-                .font(.app(size: CGFloat(metrics.title), weight: .semibold))
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
         }
     }
 }

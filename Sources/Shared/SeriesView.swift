@@ -1,8 +1,10 @@
 import JellyfinKit
 import OSLog
+import SwiftlyDesign
 import SwiftUI
 
 import SwiftlyCore
+import SwiftlyDesign
 
 /// The series page.
 ///
@@ -28,7 +30,11 @@ struct SeriesDetailView: View {
     @State private var distance = ScrollDistance()
 
     /// The page's data owner, the core's `SeriesVm` (`SeriesCore`); `nil` when there is no account.
-    @State private var page: SeriesCore?
+    @State private var holder = PageCoreHolder<SeriesCore>()
+    private var page: SeriesCore? {
+        if prewarm { return nil }
+        return holder.core { SeriesCore(app: model, item: series, startSeasonID: startSeasonID, startSeasonNumber: startSeasonNumber) }
+    }
     @State private var loadSheet = false
     /// The count was unknown once on this page: the chevron's width stays reserved after the answer (see `PageTab`).
     @State private var seasonCountWasPending = false
@@ -54,9 +60,13 @@ struct SeriesDetailView: View {
         self.series = series
         self.startSeasonID = startSeasonID
         self.startSeasonNumber = startSeasonNumber
-        _page = State(
-            initialValue: SeriesCore(
-                app: model, item: series, startSeasonID: startSeasonID, startSeasonNumber: startSeasonNumber))
+    }
+
+    /// Display only, for ``FirstOpenPrewarm``: a stand-in series without a core, so nothing loads, starts or reports.
+    private var prewarm = false
+    @MainActor init(prewarmModel model: AppModel) {
+        self.init(model: model, series: Item(id: "prewarm", name: "", type: "Series"))
+        prewarm = true
     }
 
     private var current: Item { page?.item ?? series }
@@ -121,7 +131,8 @@ struct SeriesDetailView: View {
     }
     private var more: MorePart? { page?.model.more }
     private var title: String {
-        guard let name = button?.title, !name.isEmpty else { return series.name }
+        // The loaded item, not the one the page was opened with: a link or a row may carry only the id (film page: the same).
+        guard let name = button?.title, !name.isEmpty else { return current.name }
         return name
     }
 
@@ -133,107 +144,72 @@ struct SeriesDetailView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Theme.reason.ignoresSafeArea()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    // The same header as on the movie page, as its own building block so it is not written twice.
-                    hero
-                    VStack(alignment: .leading, spacing: Theme.blockGap) {
-                        // Above the button, directly under the name.
-                        proofRow
-                        // **Button and row are one block, so they sit closer.** The spacing was 14, as large as
-                        // to everything else, but horizontally the row's fields are only 8 apart. The gap above
-                        // was then larger than the gap between fields, and the row read as a separate thing
-                        // instead of a continuation of the button.
-                        VStack(alignment: .leading, spacing: Theme.actionGap) {
+        SeriesPageFrame(mode: .library, title: title, logo: logoImage, secondaryLine: button?.secondaryLine,
+                        headerImage: headerImage, blur: page?.model.button.imageBlurHash,
+                        stand: page?.model.button.tileImages.compactMap { URL(string: $0.address) } ?? [],
+                        distance: distance, back: { back() }, share: ShareTitleLink(item: current),
+                        onWidth: { pagesWidth = $0 }, hidden: seerrMenu.sheetOpen,
+                        proof: { proofRow },
+                        action: {
                             primaryButton
                             actionRail
-                        }
-                        // The row has its labels close under the circles; without extra padding they almost
-                        // touch the text below.
-                        .padding(.bottom, 8)
-                        description
-                    }
-                    .readColumn(wide: wide)
-                    .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 4)
-                    .padding(.bottom, 22)
-
-                    PageTab(title: ["Folgen", "Besetzung", "Ähnliches", "Extras"],
-                           selected: $tab,
-                           firstLabel: seasonList.isEmpty ? nil
-                               : (selectedSeason?.name ?? String(localized: "Staffel")),
-                           firstChevron: seasonsOffered,
-                           firstChevronReserved: seasonCountPending || seasonCountWasPending,
-                           chevronOpen: seasonListOpen,
-                           hiddenTabs: hiddenTabs,
-                           onReselect: { _ in
-                               if seasonsOffered { withAnimation(Theme.leap) { seasonListOpen.toggle() } }
-                           })
-                    .onChange(of: seasonCountPending, initial: true) { _, pending in
-                        if pending { seasonCountWasPending = true }
-                    }
-                    .onChange(of: chevronTrace, initial: true) { _, _ in
-                        let ms = Int(Date().timeIntervalSince(openedAt) * 1000)
-                        AppLog.writeOut("[Staffelpfeil] chevron \(seasonsOffered ? "shown" : "hidden") "
-                            + "at +\(ms) ms, source=core-always, series=\(series.id), seasons=\(seasonList.count), "
-                            + "expected=\(page?.model.seasons.expected ?? 0), core=\(page != nil)")
-                    }
-
-                    switch tab {
-                    case 0: episodesList.readColumn(wide: wide, inset: Theme.margin(wide: wide))
-                    case 1: cast
-                    case 3 where more?.extras.isEmpty == false: extrasSection
-                    default: similarSection
-                    }
-                    // **At the foot of the page, where its late arrival moves nothing.** "Seen by" comes with the
-                    // viewers' answer (after the first frame); above the season picker it pushed the picker and
-                    // the episode rows down. Like on the film page it joins the page's last block.
-                    WatchersRow(model: model, list: (more?.watchers ?? []).map(Watcher.init(core:)))
-                        .padding(.top, 8)
-                }
-                // **Never wider than the screen.** If a child gets wider, the whole page does, and a page wider
-                // than its scroll area can be dragged sideways.
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                // **The color of the header image beneath the page** (experiment `experiment-glas`), narrow and
-                // wide. When wide, `HeroHeader` carries its image as the background and fades it via
-                // `onImageTint` with a mask instead of `reason`; underneath lies the same mesh, computed from
-                // its minimum height (iPad).
-                .background(alignment: .top) {
-                    MoodReason(url: headerImage, since: Theme.heroHeightValue)
-                }
-                // Translucent instead of solid surfaces on top; see `Theme.flaecheDurchsichtig`.
-                .environment(\.onImageTint, true)
-                .environment(\.imageColorSource, headerImage)
-                .padding(.bottom, 32)
-            }
-            .scrollIndicators(.hidden)
-            .coordinateSpace(.named("blatt"))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pagesWidth = $0 }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
-                distance.setDown(new, until: Theme.heroHeightValue + MoodReason.runOut)
-            }
-            .ignoresSafeArea(edges: .top)
+                        },
+                        description: { description },
+                        tabs: {
+        PageTab(title: ["Folgen", "Besetzung", "Ähnliches", "Extras"],
+               selected: $tab,
+               firstLabel: seasonList.isEmpty ? nil
+                   : (selectedSeason?.name ?? String(localized: "Staffel")),
+               firstChevron: seasonsOffered,
+               firstChevronReserved: seasonCountPending || seasonCountWasPending,
+               chevronOpen: seasonListOpen,
+               hiddenTabs: hiddenTabs,
+               onReselect: { _ in
+                   if seasonsOffered { withAnimation(Theme.leap) { seasonListOpen.toggle() } }
+               })
+        .onChange(of: seasonCountPending, initial: true) { _, pending in
+            if pending { seasonCountWasPending = true }
+        }
+        .onChange(of: chevronTrace, initial: true) { _, _ in
+            guard !prewarm else { return }
+            let ms = Int(Date().timeIntervalSince(openedAt) * 1000)
+            AppLog.writeOut("[Staffelpfeil] chevron \(seasonsOffered ? "shown" : "hidden") "
+                + "at +\(ms) ms, source=core-always, series=\(series.id), seasons=\(seasonList.count), "
+                + "expected=\(page?.model.seasons.expected ?? 0), core=\(page != nil)")
+        }
+                        },
+                        content: {
+                            switch tab {
+                            case 0: episodesList.readColumn(wide: wide, inset: Theme.margin(wide: wide))
+                            case 1: cast
+                            case 3 where more?.extras.isEmpty == false: extrasSection
+                            default: similarSection
+                            }
+                        },
+                        foot: {
+                            WatchersStrip(model: model, list: (more?.watchers ?? []).map(Watcher.init(core:)))
+                                .padding(.top, SwiftlyTokens.Spacing.sm)
+                        },
+                        over: {
 
             // The sheet hangs on an empty surface; without the `if`, wide windows would get two paths to the
             // same actions.
-            ActionSheet(opened: $moreOpen, title: sheetTitle, actions: moreActions)
+            SwiftlySheet(opened: $moreOpen, title: sheetTitle, actions: moreActions)
                 .zIndex(20)
             SeerrTitleMenuSheets(menu: seerrMenu, model: model) { back() }
             // **The sheet is always in the tree, even when empty.** It used to hang on `if !loadItem.isEmpty`,
             // and on the **first** open the items and `opened` were set in the same pass: the view was created
             // at the moment it should already be open, with no closed state to slide in from.
-            LoadSheet(opened: $loadSheet, model: model, entries: loadItem,
+            LoadFlow(opened: $loadSheet, model: model, entries: loadItem,
                       title: loadTitle, images: loadImages,
                       failed: { message = $0 })
                 .zIndex(20)
             // **The selection sits in front of the load sheet, not beside it.** It only collects episodes;
-            // space, Wi-Fi and size are still computed by `LoadSheet`.
+            // space, Wi-Fi and size are still computed by `LoadFlow`.
             LoadSelection(opened: $selectionOpen, model: model, series: current,
-                        seasons: seasonItems,
-                        preloaded: selectedSeason.map { [$0.id: openEpisodes] } ?? [:]) { selected, quality, audio in
+                        seasonIDs: seasonList.map(\.id),
+                        seasons: { seasonItems },
+                        preloaded: { selectedSeason.map { [$0.id: openEpisodes] } ?? [:] }) { selected, quality, audio in
                 let newOne = selected.compactMap { episode in
                     entries(episode)?.inQuality(quality)
                         .withAudio(audio, streams: episode.mediaSources?.first?.mediaStreams ?? [])
@@ -243,12 +219,10 @@ struct SeriesDetailView: View {
             }
             .zIndex(20)
             if let message {
-                HintStrip(text: message) { self.message = nil; page?.model.dismissMessage() }
+                SwiftlyToast(text: message) { self.message = nil; page?.model.dismissMessage() }
                     .zIndex(21)
             }
-
-            DetailHeaderReader(title: title, distance: distance, mood: headerImage) { back() }
-        }
+                        })
         .animation(Theme.sectionSwitch, value: tab)
         // Nothing inside the page animates in: images, the logo and the colour mood appear in place.
         .arrivesStill()
@@ -262,7 +236,7 @@ struct SeriesDetailView: View {
         // not be reached. The sheet scrolls on its own and always shows every season.
         .overlay(alignment: .topTrailing) {
             ZStack {
-                SeasonPickerSheet(opened: $seasonListOpen,
+                SeasonPickerHost(opened: $seasonListOpen,
                                   library: seasonList,
                                   selectedID: selectedSeason?.id,
                                   seerr: seerr?.picker ?? [],
@@ -281,11 +255,18 @@ struct SeriesDetailView: View {
                          plan: wish.plan, startAt: wish.startAt)
         }
         #endif
+        #if os(tvOS)
+        .tvPlayForward($play)
+        #endif
         // The core loads the series, its seasons, the open season's episodes, the next episode with its plan,
         // then cast, extras, similar and watchers, and keeps the page current. Cancelled (page covered) is not a
         // failure; the task restarts on return.
-        .task { await page?.run(app: model) }
-        .task(id: seerrKey) { await startSeerr() }
+        .task {
+            // After the first frame: the page stands first, then the core starts loading.
+            await Task.yield()
+            await page?.run(app: model)
+        }
+        .task(id: seerrKey) { if !prewarm { await startSeerr() } }
         // **Refetch after the player**, and only once the end report has gone through; see
         // `AppModel.playbackEnded`. Otherwise progress and "watched" would stay at their pre-playback state.
         .catchUp(at: model.pagesRefresh) { page?.model.refresh() }
@@ -312,11 +293,9 @@ struct SeriesDetailView: View {
     // MARK: Parts
 
     private var hero: some View {
-        HeroImage(url: headerImage, blur: page?.model.button.imageBlurHash,
-                  stand: page?.model.button.tileImages.compactMap { URL(string: $0.address) } ?? [])
-            .overlay(alignment: .bottom) { HeroRunOut(image: headerImage) }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 4) {
+        TitleHeroTop(url: headerImage, blur: page?.model.button.imageBlurHash,
+                     stand: page?.model.button.tileImages.compactMap { URL(string: $0.address) } ?? []) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                     #if os(iOS)
                     TitleMark(title: title, logo: logoImage)
                     #else
@@ -325,14 +304,18 @@ struct SeriesDetailView: View {
                         .tracking(Theme.lockTitle)
                         .foregroundStyle(Theme.font)
                     #endif
-                    Text(button?.secondaryLine ?? "")
+                    // A blank keeps the line's height until the facts arrive, so the name above does not jump up
+                    // (the film page does the same).
+                    Text(verbatim: (button?.secondaryLine).flatMap { $0.isEmpty ? nil : $0 } ?? " ")
                         .font(Theme.small)
                         .foregroundStyle(Theme.fontQuiet)
                         .lineLimit(1)
+                        .accessibilityHidden((button?.secondaryLine ?? "").isEmpty)
                 }
+                .titleColumn(wide: wide)
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.bottom, 16)
-            }
+                .padding(.bottom, SwiftlyTokens.Spacing.lg)
+        }
     }
 
     /// All chips at once, in place: skeleton chips of the real size until the core says the row is final
@@ -346,15 +329,19 @@ struct SeriesDetailView: View {
                         hint: settled ? proof?.hint : nil,
                         ratingText: titleChips ? proof?.rating : nil,
                         sharing: titleChips ? proof?.ageRating : nil)
-            .frame(height: 26, alignment: .leading)
+            .frame(height: SwiftlyChipTheme.badgeCompactHeight, alignment: .leading)
             .transaction { $0.animation = nil }
     }
 
     /// **One button.** The core words it ("Weiter mit S2 · F3", "Staffel 1 starten", ...); until it knows, the
     /// button holds its place with a blank label.
+    #if os(tvOS)
+    @FocusState private var atPlayButton: Bool
+    #endif
+
     private var primaryButton: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PlayMenu(versions: page?.model.versionsNext() ?? []) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+            PlayMenu(versions: page?.model.nextVersionList ?? []) {
                 launch(page?.model.playNext())
             } pick: { version in
                 launch(page?.model.playNext(pick: version.id))
@@ -362,19 +349,28 @@ struct SeriesDetailView: View {
                 ZStack {
                     Text(verbatim: " ").hidden()
                     if button?.labelReady == true {
-                        HStack(spacing: 8) {
-                            Image(icon: "play.fill", size: 15).font(.app(size: 15))
-                                .opacity(prepares ? 0.5 : 1)
-                            Text(verbatim: button?.label ?? "")
-                        }
+                        PlayCapsuleLabel(text: button?.label ?? "")
                     }
                 }
                 // The label is put in place when the next episode is known: no fade, no transition.
                 .transaction { $0.animation = nil }
                 .accessibilityLabel(Text(verbatim: button?.label ?? ""))
             }
-            .buttonStyle(PrimaryButtonStyle(stretches: true, corner: Theme.primaryDetailCorner,
-                                            progress: button?.progress.map(Double.init)))
+            .buttonStyle(.play(progress: button?.progress.map(Double.init)))
+            #if os(tvOS)
+            .focused($atPlayButton)
+            .onChange(of: atPlayButton) { _, now in if now { TVFocusMemory.shared.last = "play" } }
+            .onChange(of: TVFocusMemory.shared.returned) { _, _ in
+                guard TVFocusMemory.shared.last == "play" else { return }
+                Task { @MainActor in
+                    for wait in [150, 450] {
+                        try? await Task.sleep(for: .milliseconds(wait))
+                        if atPlayButton { break }
+                        atPlayButton = true
+                    }
+                }
+            }
+            #endif
             // The remaining time is not drawn any more (the line inside the button says it); VoiceOver still gets it.
             .accessibilityValue(Text(verbatim: button?.remaining ?? ""))
             // A tap starts the next episode's default version; a long press lists its versions (and only them).
@@ -388,34 +384,14 @@ struct SeriesDetailView: View {
     }
 
     private var actionRail: some View {
-        let remembered = button?.favorite ?? false
-        let watched = button?.watched ?? false
-        return HStack(spacing: 8) {
-            if watchlistShown {
-                ActionButton(symbol: remembered ? "bookmark.fill" : "bookmark",
-                             title: "Merkliste", active: remembered, stretches: true,
-                             caption: remembered ? "Gemerkt" : "Merken") {
-                    page?.model.setWatchlist(!remembered)
-                }
-            }
-            // **The download button decides what sits here:** with it, "Laden" opens the episode selection
-            // (the trailer then lives in the More panel); without it, "Trailer".
-            if model.downloadButtonShow {
-                ActionButton(symbol: "arrow.down", title: "Laden", stretches: true, caption: "Laden") {
-                    selectionOpen = true
-                }
-            } else {
-                ActionButton(symbol: "play.rectangle", title: "Trailer", stretches: true,
-                             caption: "Trailer") { page?.model.trailer() }
-            }
-            ActionButton(symbol: watched ? "checkmark.circle.fill" : "checkmark.circle",
-                         title: "Gesehen", active: watched, stretches: true,
-                         caption: "Gesehen") {
-                page?.model.setWatched(!watched)
-            }
-            ActionButton(symbol: "ellipsis", title: "Mehr", stretches: true, caption: "Mehr") { moreOpen = true }
-                .asActionAnchor()
-        }
+        titleActionRow(
+            watchlistShown: watchlistShown, watchlist: button?.watchlist ?? .loading, watched: button?.watched ?? false,
+            // "Laden" opens the episode selection; the trailer lives in the More menu.
+            downloadShown: model.downloadButtonShow, downloadEntries: nil,
+            toggleWatchlist: { page?.model.setWatchlist(button?.watchlist == .off) },
+            toggleWatched: { page?.model.setWatched(!(button?.watched ?? false)) },
+            download: { selectionOpen = true },
+            more: { moreOpen = true })
     }
 
     @ViewBuilder
@@ -443,34 +419,69 @@ struct SeriesDetailView: View {
                 case .disturbed:
                     DisturbHint(model: model) { page?.model.retryEpisodes() }
                 case .empty:
-                    emptyHint(seasonList.isEmpty ? "Keine Folgen" : "Keine Folgen in dieser Staffel")
+                    SwiftlyStatusPage(placement: .inline, text: seasonList.isEmpty ? "Keine Folgen" : "Keine Folgen in dieser Staffel")
                 case .ready:
+                    #if os(tvOS)
+                    // The TV lists the episodes as a focusable strip, not as rows.
+                    TVEpisodesRail(model: model, rows: part?.rows ?? [],
+                                   item: { page?.episodeItem($0.id) ?? Item(id: $0.id, name: $0.title, type: "Episode") },
+                                   play: { launch(page?.model.playEpisode($0)) })
+                    #else
                     episodeRows(part?.rows ?? [], more: part?.moreAvailable ?? false)
+                    #endif
                 default:
                     // The shape of the rows that are coming (shipping showed four), not a blank gap.
                     VStack(spacing: 0) {
+                        #if os(tvOS)
+                        EpisodesStripPlaceholder()
+                        #else
                         ForEach(0 ..< 4, id: \.self) { _ in EpisodesPlaceholder() }
+                        #endif
                     }
                 }
             }
         }
     }
 
+#if !os(tvOS)
+    private func episodeRow(_ row: EpisodeRow) -> some View {
+        let episode = page?.episodeItem(row.id) ?? Item(id: row.id, name: row.title, type: "Episode")
+        if row.missing {
+            // No swipe, no menu, no tap: the server has no file for it.
+            return AnyView(EpisodesRow(model: model, episode: episode, ongoing: false, look: RustEpisodeLook(row: row)))
+        }
+        return AnyView(SwipeRow(symbol: row.watched ? "arrow.uturn.backward" : "checkmark",
+                        label: row.watched ? "Ungesehen" : "Gesehen",
+                        action: { page?.model.setEpisodeWatched(row.id, !row.watched) },
+                        onTap: { launch(page?.model.playEpisode(row.id)) }) {
+            EpisodesRow(model: model, episode: episode, ongoing: false, look: RustEpisodeLook(row: row))
+        }
+        .tileMenu(episode, model: model, landscape: true))
+    }
+#endif
+
+#if !os(tvOS)
     private func episodeRows(_ rows: [EpisodeRow], more: Bool) -> some View {
-        let items = page?.episodeItems() ?? [:]
+        // A plain stack: a LazyVStack here (nested in the page's VStack) built only the first row on the phone. Each row
+        // still decodes only itself (`episodeItem`), once per list change.
         return VStack(spacing: 0) {
-            ForEach(rows, id: \.id) { row in
-                let episode = items[row.id] ?? Item(id: row.id, name: row.title, type: "Episode")
-                SwipeRow(symbol: row.watched ? "arrow.uturn.backward" : "checkmark",
-                         label: row.watched ? "Ungesehen" : "Gesehen",
-                         action: { page?.model.setEpisodeWatched(row.id, !row.watched) },
-                         onTap: { launch(page?.model.playEpisode(row.id)) }) {
-                    EpisodesRow(model: model, episode: episode, ongoing: false, look: RustEpisodeLook(row: row))
+            // iPad (element-18 `.lok-eps`): the same rows in two columns, 32 apart; the phone keeps one. A plain grid, not a
+            // lazy one, for the reason above.
+            if wide {
+                // Each row carries the page margin on both sides; the grid takes it back so 32 stay visible between them.
+                Grid(horizontalSpacing: SwiftlyTokens.Spacing.cardGap - 2 * Theme.margin(wide: wide), verticalSpacing: 0) {
+                    ForEach(Array(stride(from: 0, to: rows.count, by: 2)), id: \.self) { i in
+                        GridRow(alignment: .top) {
+                            episodeRow(rows[i])
+                            if i + 1 < rows.count { episodeRow(rows[i + 1]) } else { Color.clear.gridCellUnsizedAxes([.horizontal, .vertical]) }
+                        }
+                    }
                 }
-                .tileMenu(episode, model: model, landscape: true)
+            } else {
+                ForEach(rows, id: \.id) { row in episodeRow(row) }
             }
             if more {
-                MoreEpisodesButton {
+                MoreEpisodesLink {
                     withAnimation(Theme.reveal) { page?.model.moreEpisodes() }
                 }
             }
@@ -478,48 +489,51 @@ struct SeriesDetailView: View {
         .id(selectedSeason?.id)
         .transition(.opacity)
     }
+#endif
 
     @ViewBuilder
     private var cast: some View {
         let folks = more?.cast ?? []
         if folks.isEmpty && more?.similarLoads != false {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 110), spacing: 14)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: SwiftlyPending.personTile, maximum: SwiftlyPending.personTileMax), spacing: SwiftlyTokens.Spacing.rowPadV)],
                       spacing: Theme.gridRowGap) {
                 ForEach(0 ..< 4, id: \.self) { _ in
-                    VStack(spacing: 7) {
-                        LoadField(corner: 38).frame(width: 76, height: 76)
-                        LoadField(corner: 4).frame(width: 60, height: 12)
+                    VStack(spacing: SwiftlyTokens.Spacing.sm) {
+                        SwiftlySkeleton(corner: SwiftlyPending.skeletonPerson / 2)
+                            .frame(width: SwiftlyPending.skeletonPerson, height: SwiftlyPending.skeletonPerson)
+                        SwiftlySkeleton(corner: SwiftlyPending.skeletonTextCorner)
+                            .frame(width: SwiftlyPending.skeletonPersonName, height: SwiftlyPartsTheme.skeletonTitleBar)
                     }
-                    .frame(width: 84)
+                    .frame(width: SwiftlyPending.personTile)
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 20)
+            .padding(.top, SwiftlyTokens.Spacing.page)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Lädt")
         } else if folks.isEmpty {
-            emptyHint("Keine Besetzung hinterlegt.")
+            SwiftlyStatusPage(placement: .inline, text: "Keine Besetzung hinterlegt.")
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 110), spacing: 14)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: SwiftlyPending.personTile, maximum: SwiftlyPending.personTileMax), spacing: SwiftlyTokens.Spacing.rowPadV)],
                       spacing: Theme.gridRowGap) {
                 ForEach(folks, id: \.rowKey) { person in
-                    NavigationLink(value: PersonRoute(person: Person(core: person), origin: series.name)) {
-                        CastTile(image: person.image.flatMap { URL(string: $0.address) },
+                    NavigationLink(value: PersonRoute(person: Person(core: person), origin: current.name)) {
+                        SwiftlyTile(person: person.image.flatMap { URL(string: $0.address) },
                                  name: person.name, role: person.role)
                     }
                     .buttonStyle(Theme.PressButton())
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 20)
+            .padding(.top, SwiftlyTokens.Spacing.page)
         }
     }
 
     private var extrasSection: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 12) {
+            LazyHStack(spacing: SwiftlyTokens.Spacing.md) {
                 ForEach(more?.extras ?? [], id: \.rowKey) { extra in
-                    ExtraTile(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
+                    ExtraEntry(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
                               missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") }) {
                         play = $0
                     }
@@ -527,13 +541,13 @@ struct SeriesDetailView: View {
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
-        .padding(.top, 20)
+        .padding(.top, SwiftlyTokens.Spacing.page)
     }
 
     @ViewBuilder
     private var similarSection: some View {
         let similar = more?.similar ?? []
-        let missing = seerr?.similar ?? []
+        let missing = (seerr?.similar ?? []).missing(besides: page?.model.tmdbId())
         if similar.isEmpty && missing.isEmpty && more?.similarFailed == true {
             DisturbHint(model: model) { page?.model.refresh() }
         } else if similar.isEmpty && missing.isEmpty && more?.similarLoads != false {
@@ -542,38 +556,31 @@ struct SeriesDetailView: View {
                               rails: 1)
                 .padding(.horizontal, Theme.margin(wide: wide))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
-                .padding(.top, 20)
+                .padding(.top, SwiftlyTokens.Spacing.page)
         } else if similar.isEmpty && missing.isEmpty {
-            emptyHint("Nichts Ähnliches gefunden.")
+            SwiftlyStatusPage(placement: .inline, text: "Nichts Ähnliches gefunden.")
         } else {
             let usableNow = gridWidth - 2 * Theme.margin(wide: wide)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
                                      count: Theme.columns(usableNow: usableNow, wide: wide)),
                       alignment: .leading, spacing: Theme.gridRowGap) {
                 ForEach(similar, id: \.rowKey) { tile in
-                    NavigationLink(value: Item(rust: tile)) {
-                        PosterTile(model: model, item: Item(rust: tile), width: nil)
+                    TitleLink(Item(rust: tile)) {
+                        SwiftlyTile(model: model, item: Item(rust: tile), width: nil, coreLook: RustTileLook(tile))
                     }
                     .buttonStyle(Theme.PressButton())
+                    .swiftlyZoomSource(id: tile.id)
                 }
                 // **Own titles first, then the ones Seerr could fetch**: dimmed poster, calm capsule.
                 ForEach(missing) { card in
-                    NavigationLink(value: card.route) { SeerrTile(card: card) }
+                    SeerrTitleLink(card) { SwiftlyTile(card: card) }
                         .buttonStyle(Theme.PressButton())
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
-            .padding(.top, 20)
+            .padding(.top, SwiftlyTokens.Spacing.page)
         }
-    }
-
-    private func emptyHint(_ text: LocalizedStringKey) -> some View {
-        Text(text)
-            .growing(15)
-            .foregroundStyle(Theme.fontVeryQuiet)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.top, 40)
     }
 
     // MARK: Downloads
@@ -731,13 +738,17 @@ struct SeriesDetailView: View {
         guard let state = page?.next, let st = state.parentIndexNumber, let fo = state.indexNumber else {
             return title
         }
-        return "\(title) · " + String(localized: "S\(st) · F\(fo)")
+        let episode = String(localized: "S\(st) · F\(fo)")
+        // A series opened from a bare link has no name yet: no leading separator then.
+        return title.isEmpty ? episode : "\(title) · " + episode
     }
 
     /// The long-press menu of the "Mehr" sheet: the core names the entries, the host runs what only it can.
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
-        return page.model.moreMenu().map { entry in
+        // The core lists the trailer only when the download field is on; the row has no trailer field any more.
+        let trailer = model.downloadButtonShow ? [] : [TitleAction(symbol: "film", text: "Trailer") { page.model.trailer() }]
+        return trailer + page.model.moreMenu().map { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 page.model.menu(entry.kind)
             }
@@ -759,6 +770,7 @@ struct SeriesDetailView: View {
     }
 }
 
+#if !os(tvOS) // the TV lists episodes as a strip (`TVEpisodesRail`)
 /// Placeholder of a `EpisodesRow`: **the same layout**, `EpisodesRowsLayout`, only
 /// with loading fields instead of image and text. It used to be a separate
 /// rebuild (first 132 × 74 with 10 padding, then with fixed-width bars and its
@@ -769,58 +781,14 @@ struct EpisodesPlaceholder: View {
         EpisodesRowsLayout(title: Text(verbatim: "10. Folgentitel"),
                            secondaryLine: Text(verbatim: "45 min"),
                            placeholder: true) {
-            LoadField().frame(width: Theme.episodeWidth, height: Theme.episodeHeight)
+            SwiftlySkeleton().frame(width: Theme.episodeWidth, height: Theme.episodeHeight)
         }
         .accessibilityHidden(true)
     }
 }
 
-/// The row in which an episode and its placeholder sit: one layout so both have
-/// the same dimensions.
-struct EpisodesRowsLayout<Preview: View>: View {
-    @Environment(\.wide) private var wide
-    let title: Text
-    let secondaryLine: Text
-    var titleColor: Color = Theme.font
-    /// The text is invisible but holds the row height; a loading field of its width
-    /// lies on top.
-    var placeholder = false
-    @ViewBuilder let preview: Preview
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            preview
-
-            VStack(alignment: .leading, spacing: 3) {
-                title
-                    // Title of a row with an image: 15 semibold. It used to be 14 medium, a size
-                    // that appears in no step of the scale, which made the row quieter than any
-                    // ordinary list row although it carries the same content.
-                    // **Scaling, not fixed**: a row with an image is a list row, and lists
-                    // follow the system font. Fixed on this page are the poster, the badges and the
-                    // tabular file details.
-                    .growing(15, .semibold)
-                    .foregroundStyle(placeholder ? .clear : titleColor)
-                    .overlay { if placeholder { LoadField(corner: 3).padding(.vertical, 3) } }
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2)
-
-                secondaryLine
-                    // The detail under the title grows with it, otherwise half the row would follow
-                    // the system font and the other half not.
-                    .growing(12)
-                    .foregroundStyle(placeholder ? .clear : Theme.fontVeryQuiet)
-                    .overlay { if placeholder { LoadField(corner: 3).padding(.vertical, 3) } }
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.vertical, 14)
-    }
-}
-
 /// An episode in the list: thumbnail, number, runtime, progress.
+// lint-components: allow episode row (thumbnail, number, progress) shared by iOS/macOS/tvOS; no episode mode in the package yet
 struct EpisodesRow: View {
     @Environment(\.wide) private var wide
     let model: AppModel
@@ -858,13 +826,18 @@ struct EpisodesRow: View {
         // surface; on the device it looked like a selection nobody made. What `ongoing`
         // does today is at the field: the image grows.
         EpisodesRowsLayout(title: Text(verbatim: look?.title ?? "\(episode.indexNumber.map { "\($0). " } ?? "")\(episode.name)"),
-                           secondaryLine: Text(secondaryLine).monospacedDigit(),
+                           secondaryLine: secondaryText,
                            // **Watched recedes, it does not vanish.** The dimmed title is the third signal
                            // besides the darkened image and the checkmark on it.
-                           titleColor: watched ? Theme.fontQuiet : Theme.font) {
+                           titleColor: watched ? Theme.fontQuiet : Theme.font,
+                           overview: look?.overview) {
             preview
         }
         .contentShape(Rectangle())
+        // **A placeholder the server knows without a file** (the missing-episodes switch) recedes like a watched one,
+        // further: the whole row is dimmed and the page does not make it playable (`episodeRows`).
+        .opacity(look?.missing == true ? 0.55 : 1)
+        .animation(SwiftlyMotion.select, value: look?.missing == true)
         // **One announcement per episode.** VoiceOver used to read the fragments
         // separately, plus "checkmark" for the watched mark on the image, and whether the
         // episode is downloaded did not appear at all.
@@ -876,9 +849,12 @@ struct EpisodesRow: View {
                 episode.indexNumber.map { String(localized: "Folge \($0)") }, episode.name,
             ].compactMap { $0 }.joined(separator: ", "),
             secondaryLine.isEmpty ? nil : secondaryLine,
+            // The star and the description are visible, so VoiceOver reads them too (the row ignores its children).
+            look?.rating.map { String(localized: "Bewertung \($0)") },
+            look?.overview,
         ].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityValue(Text(verbatim: [
-            episode.tileState,
+            look?.missing == true ? String(localized: "Nicht auf dem Server") : episode.tileState,
             loaded?.state == .done ? String(localized: "geladen") : "",
         ].filter { !$0.isEmpty }.joined(separator: ", ")))
     }
@@ -904,6 +880,16 @@ struct EpisodesRow: View {
     }
 
 
+    /// The detail line, with the community rating behind it where the core sent one.
+    private var secondaryText: Text {
+        let line = Text(secondaryLine).monospacedDigit()
+        guard let rating = look?.rating else { return line }
+        let star = Text(Image(icon: "star.fill", size: 10))
+        return secondaryLine.isEmpty
+            ? star + Text(verbatim: " \(rating)").monospacedDigit()
+            : line + Text(verbatim: "  ") + star + Text(verbatim: " \(rating)").monospacedDigit()
+    }
+
     private var secondaryLine: String {
         if let look { return look.secondaryLine }
         // `runtimeSeconds` is 0, not nil, for an episode without a value; the rule in
@@ -923,13 +909,13 @@ enum EpisodesSection {
 }
 
 /// "Show more episodes" at the end of a section.
-struct MoreEpisodesButton: View {
+struct MoreEpisodesLink: View {
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text("Weitere Folgen anzeigen")
-                .growing(15, .semibold)
+                .growing(SwiftlyTokens.TypeScale.bodyDefault.size, .semibold)
                 .foregroundStyle(Theme.accent)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .contentShape(Rectangle())
@@ -981,10 +967,10 @@ struct SeasonView: View {
                         }
                     } else if episodes.isEmpty {
                         Text("Keine Folgen in dieser Staffel")
-                            .growing(15)
+                            .growing(SwiftlyTokens.TypeScale.bodyDefault.size)
                             .foregroundStyle(Theme.fontVeryQuiet)
                             .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.top, 40)
+                            .padding(.top, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
                     }
                     ForEach(episodes.prefix(episodesCount)) { episode in
                         let watched = (episode.userData?.played ?? false)
@@ -1000,7 +986,7 @@ struct SeasonView: View {
                         // the series page stood here; both are gone.
                     }
                     if episodes.count > episodesCount {
-                        MoreEpisodesButton {
+                        MoreEpisodesLink {
                             withAnimation(Theme.reveal) {
                                 episodesCount += EpisodesSection.step
                             }
@@ -1024,8 +1010,11 @@ struct SeasonView: View {
                          plan: wish.plan, startAt: wish.startAt)
         }
         #endif
+        #if os(tvOS)
+        .tvPlayForward($play)
+        #endif
         .overlay {
-            if let message { HintStrip(text: message) { self.message = nil } }
+            if let message { SwiftlyToast(text: message) { self.message = nil } }
         }
         .task { await episodesLoad() }
         .catchUp(at: model.pagesRefresh) { Task { await episodesLoad() } }
@@ -1064,3 +1053,5 @@ extension SeasonView {
         }
     }
 }
+
+#endif

@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class TvSignInAgainStartTest {
     @get:Rule val rule = createComposeRule()
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.", listOf("emby"), "Neu anmelden nötig",
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("emby"), "Neu anmelden nötig",
         mapOf("emby" to "https://emby.example:8920"), mapOf("emby" to "paul"))
 
     @Test fun theTvShowsTheNoticeAndTheRowAndTheTapHandsOverAddressAndUser() {

@@ -208,104 +208,103 @@ fun QuickConnectPage(app: SwiftlyApplication, back: () -> Unit) {
     }
 }
 
-/** Mirrors `PlaybackSettingsView`: quality, language, behavior. */
+/**
+ * Mirrors `PlaybackSettingsView`: the rows, wording, second lines, options and validation come from the core's tree page
+ * "Wiedergabe" (`SettingsVm.page(PageId.PLAYBACK)`), as on iPhone, Mac and Apple TV; symbols and layout stay here. A choice opens
+ * the sheet with the core's options; every write goes to the core as an intent and the page is read again. Only the rows
+ * without a counterpart in the tree (buffer, pass-through, Dolby Vision 7, 5.1) stay Android-only, at the end of "Im Player".
+ */
 @Composable
 fun PlaybackSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: (Destination) -> Unit = {}) {
     val e = app.settings
-    val bitrates = remember { selectionRead(KernRules.bitrateLevels()) }
+    var tick by remember { mutableIntStateOf(0) }
+    val core = remember(tick, e.convertAllowed) { coreSettingsPage(app, de.paulherter.swiftly.rustcore.PageId.PLAYBACK, e.convertAllowed) } ?: return
+    val (vm, page) = core
+    fun rowOf(key: String) = page.sections.flatMap { it.rows }.firstOrNull { it.key == key }
+    fun send(i: de.paulherter.swiftly.rustcore.SettingsIntent) {
+        runCatching { vm.send(i) }; e.reloadAll(); app.qualityReport(); tick++
+    }
+    val glyphs = mapOf("quality" to Glyph.Gauge, "tonSprache" to Glyph.Speaker, "subtitles" to Glyph.Subtitle, "utAussehen" to Glyph.Palette,
+        "naechsteAuto" to Glyph.Skip, "introAbspannAuto" to Glyph.Skip, "naechsteKnopfAus" to Glyph.Skip, "skip" to Glyph.Rewind, "querformatFest" to Glyph.Rectangles,
+        "technikschild" to Glyph.WaveSearch, "endzeitImPlayer" to Glyph.Clock)
+    val buffer = remember { JSONArray(KernRules.bufferLevels()).let { a -> (0 until a.length()).map { a.getJSONObject(it).let { o -> Choice(o.getString("wert"), o.getString("text")) } } } }
     val passthrough = remember { listOf(
         Choice("auto", translated("Automatisch")),
         Choice("off", translated("Aus (nur PCM)")),
         Choice("ac3", translated("Nur Dolby Digital")),
         Choice("all", translated("Alle erzwingen (auch DTS, TrueHD)"))) }
     val dv7 = remember { listOf(Choice("auto", translated("Automatisch")), Choice("off", translated("Aus (spielt als HDR10)"))) }
-    val buffer = remember { JSONArray(KernRules.bufferLevels()).let { a -> (0 until a.length()).map { a.getJSONObject(it).let { o -> Choice(o.getString("wert"), o.getString("text")) } } } }
-    val seconds = remember { JSONArray(KernRules.span()).let { a -> (0 until a.length()).map { a.getInt(it) } } }
-    val audioChoice = remember { selectionRead(KernRules.audioLanguages()) }
-    val subtitleSelection = remember { selectionRead(KernRules.languages(translated("Aus"))) }
     fun sheet(title: String, entries: List<Choice>, selected: String, select: (String) -> Unit) {
         app.sheet.value = SheetRequest(title, entries, selected, select = select)
     }
-    fun secondsSelection(): List<Choice> = seconds.map { Choice(it.toString(), translated("%lld s", it)) }
 
-    SettingPage(translated("Wiedergabe"), back, trimFirstGroup = true) {
-        // If the server does not transcode, there is nothing to choose: Direct Play is fixed on and
-        // the bitrate is locked.
-        val free = e.convertAllowed
-        val directPlay = e.alwaysDirectPlay || !free
-
-        SettingGroup(translated("Qualität")) {
-            ChoiceRow(Glyph.Play, translated("Immer Direct Play"), translated("Der Server wandelt nie um"),
-                      directPlay, locked = !free) { e.alwaysDirectPlay = it; app.qualityReport() }
-            SeparatorLine()
-            // Dimmed while Direct Play is forced, since it would not apply.
-            ValueRow(Glyph.Gauge, translated("Höchste Bitrate"),
-                      under = if (directPlay) translated("Nicht nötig bei Direct Play") else null,
-                      value = bitrates.firstOrNull { it.value == e.bitratesLimit.toString() }?.text, dimmedDown = directPlay) {
-                sheet(translated("Höchste Bitrate"), bitrates, e.bitratesLimit.toString()) { e.bitratesLimit = it.toInt(); app.qualityReport() }
+    SettingPage(page.title, back, trimFirstGroup = true) {
+        page.sections.forEach { section ->
+            val rows = section.rows.filter { it.showsOn.phone }
+            if (rows.isEmpty()) return@forEach
+            SettingGroup(section.title) {
+                rows.forEachIndexed { i, row ->
+                    if (i > 0) SeparatorLine()
+                    val glyph = glyphs[row.key] ?: Glyph.Gear
+                    when (val c = row.control) {
+                        is de.paulherter.swiftly.rustcore.SettingsRowControl.Switch ->
+                            ChoiceRow(glyph, row.title, row.under, c.on, locked = !row.enabled) {
+                                send(de.paulherter.swiftly.rustcore.SettingsIntent.SetSwitch(row.key, it))
+                            }
+                        is de.paulherter.swiftly.rustcore.SettingsRowControl.Choice ->
+                            ValueRow(glyph, row.title, row.under, c.shown, dimmedDown = !row.enabled) {
+                                sheet(row.title, c.options.map { Choice(it.value, it.label) }, c.selected) {
+                                    send(de.paulherter.swiftly.rustcore.SettingsIntent.SetChoice(row.key, it))
+                                }
+                            }
+                        is de.paulherter.swiftly.rustcore.SettingsRowControl.Link ->
+                            ValueRow(glyph, row.title, row.under, c.value, chevron = true) {
+                                if (row.key == "utAussehen") open(Destination("untertitelaussehen", row.title, "Untertitelaussehen"))
+                            }
+                        else -> Unit
+                    }
+                }
+                if (section.rows.any { it.key == "skip" }) {
+                    // Android only: the tree has no rows for these.
+                    SeparatorLine()
+                    ValueRow(Glyph.WlanDisruption, translated("Puffer"), value = buffer.firstOrNull { it.value == e.bufferLevel }?.text) {
+                        sheet(translated("Puffer"), buffer, e.bufferLevel) { e.bufferLevel = it }
+                    }
+                    SeparatorLine()
+                    ValueRow(Glyph.Film, translated("Surround-Ton durchreichen"), value = passthrough.firstOrNull { it.value == e.passthrough }?.text) {
+                        sheet(translated("Surround-Ton durchreichen"), passthrough, e.passthrough) { e.passthrough = it }
+                    }
+                    SeparatorLine()
+                    ValueRow(Glyph.Film, translated("Dolby Vision Profil 7"), value = dv7.firstOrNull { it.value == e.dolbyVision7 }?.text) {
+                        sheet(translated("Dolby Vision Profil 7"), dv7, e.dolbyVision7) { e.dolbyVision7 = it }
+                    }
+                    SeparatorLine()
+                    ChoiceRow(Glyph.Speaker, translated("Mehrkanal-Ton (5.1)"),
+                              translated("Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus."),
+                              e.multiChannelAudio) { e.multiChannelAudio = it }
+                }
             }
-        }
-
-        SettingGroup(translated("Sprache")) {
-            ValueRow(Glyph.Speaker, translated("Ton"), value = audioChoice.firstOrNull { it.value == e.audioLanguage }?.text) {
-                sheet(translated("Ton"), audioChoice, e.audioLanguage) { e.audioLanguage = it }
-            }
-            SeparatorLine()
-            ValueRow(Glyph.Subtitle, translated("Untertitel"), value = subtitleSelection.firstOrNull { it.value == e.subtitleLanguage }?.text) {
-                sheet(translated("Untertitel"), subtitleSelection, e.subtitleLanguage) { e.subtitleLanguage = it; if (it.isNotEmpty()) e.subtitleAutomatic = true }
-            }
-            SeparatorLine()
-            ChoiceRow(Glyph.TextBlock, translated("Untertitel automatisch"), translated("Wenn der Ton nicht deine Sprache ist"),
-                      e.subtitleAutomatic) { e.subtitleAutomatic = it }
-            SeparatorLine()
-            ValueRow(Glyph.Palette, translated("Untertitel-Stil"), value = SubtitleFacts.of(e.subtitleLook, app.isTv).entryValue()) {
-                open(Destination("untertitelaussehen", translated("Untertitel-Stil"), "Untertitelaussehen"))
-            }
-        }
-
-        // 1.1: two groups instead of one. "Ablauf" is what happens by itself, "Im Player" what the player does.
-        SettingGroup(translated("Ablauf")) {
-            ChoiceRow(Glyph.Skip, translated("Nächste Folge automatisch"), an = e.nextAutomatic) { e.nextAutomatic = it }
-            SeparatorLine()
-            ChoiceRow(Glyph.Skip, translated("Intro und Abspann"), translated("Werden automatisch übersprungen"), an = e.introOutroAutomatic) { e.introOutroAutomatic = it }
-        }
-
-        SettingGroup(translated("Im Player")) {
-            ValueRow(Glyph.Rewind, translated("Zurückspulen"), value = translated("%lld s", e.backSeconds)) {
-                sheet(translated("Zurückspulen"), secondsSelection(), e.backSeconds.toString()) { e.backSeconds = it.toInt() }
-            }
-            SeparatorLine()
-            ValueRow(Glyph.FastForward, translated("Vorspulen"), value = translated("%lld s", e.forwardSeconds)) {
-                sheet(translated("Vorspulen"), secondsSelection(), e.forwardSeconds.toString()) { e.forwardSeconds = it.toInt() }
-            }
-            SeparatorLine()
-            // Under behavior, not quality: the buffer changes endurance, not the picture.
-            ValueRow(Glyph.WlanDisruption, translated("Puffer"), value = buffer.firstOrNull { it.value == e.bufferLevel }?.text) {
-                sheet(translated("Puffer"), buffer, e.bufferLevel) { e.bufferLevel = it }
-            }
-            SeparatorLine()
-            ValueRow(Glyph.Film, translated("Surround-Ton durchreichen"), value = passthrough.firstOrNull { it.value == e.passthrough }?.text) {
-                sheet(translated("Surround-Ton durchreichen"), passthrough, e.passthrough) { e.passthrough = it }
-            }
-            SeparatorLine()
-            ValueRow(Glyph.Film, translated("Dolby Vision Profil 7"), value = dv7.firstOrNull { it.value == e.dolbyVision7 }?.text) {
-                sheet(translated("Dolby Vision Profil 7"), dv7, e.dolbyVision7) { e.dolbyVision7 = it }
-            }
-            SeparatorLine()
-            // Moved here from Darstellung, as on iOS (`PlaybackSettingsView`).
-            ChoiceRow(Glyph.Rectangles, translated("Querformat sperren"), an = e.landscapeFixed) { e.landscapeFixed = it }
-            SeparatorLine()
-            ChoiceRow(Glyph.WaveSearch, translated("Technische Daten"), translated("Zeigt Format und Bitrate im Player"), an = e.techBadge) { e.techBadge = it }
-            SeparatorLine()
-            ChoiceRow(Glyph.Clock, translated("Endzeit im Player"), translated("Zeigt, wann der Titel endet"), an = e.endTimeInPlayer) { e.endTimeInPlayer = it }
-            // Android only: the 5.1 pass-through has no counterpart on the iPhone.
-            SeparatorLine()
-            ChoiceRow(Glyph.Speaker, translated("Mehrkanal-Ton (5.1)"),
-                      translated("Schickt 5.1 und 7.1 so raus, wie sie in der Datei stehen. Kommt kein Ton, schalt es wieder aus."),
-                      e.multiChannelAudio) { e.multiChannelAudio = it }
         }
     }
 }
+
+/** The core's settings VM and one of its tree pages for this phone; `null` when the core did not start (the page stays empty, no fallback text). */
+private fun coreSettingsPage(app: SwiftlyApplication, id: de.paulherter.swiftly.rustcore.PageId, canConvert: Boolean): Pair<de.paulherter.swiftly.rustcore.SettingsVm, de.paulherter.swiftly.rustcore.SettingsPage>? = runCatching {
+    val prefs = de.paulherter.swiftly.rustcore.host.SharedStringPrefs(app.getSharedPreferences("swiftly", android.content.Context.MODE_PRIVATE))
+    val facts = de.paulherter.swiftly.rustcore.SettingsFacts(
+        platform = de.paulherter.swiftly.rustcore.SettingsPlatform.PHONE, seerr = false, settingsSync = true, downloads = false, server = "",
+        serverName = null, serverVersion = null, canConvert = canConvert, watchersPlugin = false, landscapeLockPossible = true,
+        seerrConnected = false, ownHeaders = 0u, subtitleLookSummary = "", storedDownloads = 0u, storedBytes = 0L,
+        accountNextAuto = null, libraries = emptyList())
+    val vm = app.rk.core().settingsVmNative(de.paulherter.swiftly.rustcore.host.AndroidSettingsStore(prefs), de.paulherter.swiftly.shared.Texts.language, facts)
+    val kind = when (app.kind()) { "plex" -> de.paulherter.swiftly.rustcore.ServerKind.PLEX; "emby" -> de.paulherter.swiftly.rustcore.ServerKind.EMBY; else -> de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN }
+    val input = app.rk.core().settingsTreeInputNow(de.paulherter.swiftly.rustcore.SettingsAppFactsNow(
+        kind = kind, liveTv = false, look = de.paulherter.swiftly.rustcore.LookCardPart.NoLook, accountName = "", isAdministrator = false, hub = null,
+        downloadsRunning = 0u, version = BuildConfig.VERSION_NAME, supporter = false, cloudAvailable = false,
+        addable = de.paulherter.swiftly.rustcore.SettingsAddable(false, false, emptyList(), emptyList(), emptyList()), seerr = null, diskTotalBytes = 0L, severalServers = false),
+        de.paulherter.swiftly.shared.Texts.language)
+    vm to checkNotNull(vm.page(id, input))
+}.getOrNull()
 
 /**
  * Mirrors `PresentationView`: General, Home (reorderable, individually switchable), Genres. One
@@ -354,11 +353,22 @@ fun PresentationPage(app: SwiftlyApplication, open: (Destination) -> Unit, back:
                 }
             }
             SeparatorLine()
+            // Live TV tab: greyed with a short line when the server has none; the tab itself follows the core's tabs.
+            var liveStore by remember { mutableStateOf<LiveStore?>(null) }
+            LaunchedEffect(app.accountId()) { liveStore = withContext(kotlinx.coroutines.Dispatchers.Default) { LiveStore.shared(app) } }
+            val liveHere = liveStore?.available == true
+            ChoiceRow(Glyph.PlayTv, translated("Live TV"), if (liveHere) null else translated("Dieser Server hat kein Live TV."),
+                an = e.liveActive && liveHere, locked = !liveHere) { on -> e.liveActive = on; liveStore?.setEnabled(on) }
+            SeparatorLine()
             // New arrivals and "next episode": wording, picker and labels from the core rows (`StartRowsFromCore`).
-            val core = remember(e.newAccessDisconnected, e.nextUpRewatching, e.nextUpMaxDays) { StartRowsFromCore.of(app) }
+            val core = remember(e.newAccessDisconnected, e.continueAndNextUpOneRow, e.nextUpRewatching, e.nextUpMaxDays) { StartRowsFromCore.of(app) }
             core?.separate?.let { row ->
                 SeparatorLine()
                 ChoiceRow(Glyph.Shared, row.title, row.under, core.on(row)) { e.newAccessDisconnected = it }
+            }
+            core?.oneRow?.let { row ->
+                SeparatorLine()
+                ChoiceRow(Glyph.Rectangles, row.title, row.under, core.on(row)) { e.continueAndNextUpOneRow = it; e.coreSwitchesChanged?.invoke() }
             }
             core?.rewatch?.let { row ->
                 SeparatorLine()
@@ -427,6 +437,17 @@ fun PresentationPage(app: SwiftlyApplication, open: (Destination) -> Unit, back:
             // Device switch the core applies to every list (library, Home, search); same row as `AppearanceView.lists` on iOS.
             ChoiceRow(Glyph.Rectangles, translated("Leere Serien ausblenden"), translated("Serien ohne Folgen bleiben weg"),
                       e.hideEmptySeries) { e.hideEmptySeries = it; e.coreSwitchesChanged?.invoke() }
+            SeparatorLine()
+            ChoiceRow(Glyph.Rectangles, translated("Fehlende Folgen zeigen"),
+                      translated("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut"),
+                      e.showMissingEpisodes) { e.showMissingEpisodes = it; e.coreSwitchesChanged?.invoke() }
+            SeparatorLine()
+            ChoiceRow(Glyph.Rectangles, translated("Folgenbild in Listen"),
+                      translated("Folgen zeigen ihr eigenes Bild statt des Serienposters"),
+                      e.episodeImagesInLists) { e.episodeImagesInLists = it; e.coreSwitchesChanged?.invoke() }
+            SeparatorLine()
+            ChoiceRow(Glyph.Rectangles, translated("Sammlungen im Querformat"), null,
+                      e.landscapeCollections) { e.landscapeCollections = it; e.coreSwitchesChanged?.invoke() }
             // Only where the plugin was found on this server.
             if (e.watchersPlugin == "1") {
                 SeparatorLine()
@@ -455,15 +476,17 @@ fun SettingsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () 
     var checks by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     val run = rememberCoroutineScope()
-    SettingPage(translated("Allgemein"), back, trimFirstGroup = true) {
+    // Title, group titles and the sync footer come from the core's tree page "Server und Abgleich".
+    val syncTick = app.settingsSync.on.value
+    val syncPage = remember(syncTick, result) { coreSettingsPage(app, de.paulherter.swiftly.rustcore.PageId.SERVER_SYNC, true)?.second }
+    val syncSection = syncPage?.sections?.firstOrNull { it.rows.any { r -> r.key == "einstellungenSync" } }
+    SettingPage(syncPage?.title ?: translated("Allgemein"), back, trimFirstGroup = true) {
         // No downloads on TV: there is no storage to fill (tvOS).
         if (!app.isTv) OfflineGroup(app)
-        // 1.1: Seerr moved into the server group, "Server und Dienste" (it is a service next to the server).
-        SettingGroup(translated("Server und Dienste")) {
+        // The design's server card: the name with the version below it, the reload mark checks the connection.
+        SettingGroup(translated("Server")) {
             ValueRow(Glyph.Server, server?.first?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty().ifEmpty { "Jellyfin" },
-                      value = server?.second ?: "?")
-            SeparatorLine()
-            ValueRow(Glyph.Wlan, translated("Verbindung prüfen"), under = result,
+                      under = result ?: server?.second?.takeIf { it.isNotEmpty() }?.let { "Jellyfin $it" },
                       value = if (checks) translated("Moment…") else null, inPlace = true,
                       perform = if (checks) null else { {
                           checks = true
@@ -491,12 +514,14 @@ fun SettingsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () 
                 }
             }
         }
-        // Settings follow the account to every device (`SettingsSyncRun`). On by default.
-        if (app.can("settingsSync")) SettingGroup(translated("Synchronisierung")) {
-            ChoiceRow(Glyph.Rotate, translated("Auf allen Geräten gleich"),
-                      translated("Liegt auf deinem Server"), app.settingsSync.on.value) {
-                app.settingsSync.onSet(it)
+        // Settings follow the account to every device (`SettingsSyncRun`). On by default. The design's switch row has no second
+        // line: the footer under the card says where it lives and when it last agreed (the core's text).
+        if (app.can("settingsSync")) {
+            SettingGroup(syncSection?.title?.ifEmpty { null } ?: translated("Abgleich")) {
+                ChoiceRow(Glyph.Rotate, syncSection?.rows?.firstOrNull { it.key == "einstellungenSync" }?.title ?: translated("Auf allen Geräten gleich"),
+                          null, app.settingsSync.on.value) { app.settingsSync.onSet(it) }
             }
+            syncSection?.footer?.takeIf { it.isNotEmpty() }?.let { Footer(it) }
         }
         // "Support Swiftly" and the app icon, last, as on iPhone.
         de.paulherter.swiftly.support.SupportSettingsGroup(app, open)

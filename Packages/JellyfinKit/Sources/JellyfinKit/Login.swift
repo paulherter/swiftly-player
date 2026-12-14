@@ -159,7 +159,7 @@ public enum QuickConnectDeadline {
     /// cause was the connection, not the code, and the message says so.
     public static func endText(last: QuickConnectState) -> String {
         last == .failed ? translated("Der Server hat nicht geantwortet.")
-                               : translated("Der Code ist abgelaufen. Hol dir einen neuen.")
+                               : translated("Der Code ist abgelaufen.")
     }
 }
 
@@ -167,7 +167,7 @@ public enum QuickConnectDeadline {
 public struct QuickConnectExpired: LocalizedError, Equatable, Sendable {
     public init() {}
     public var errorDescription: String? {
-        translated("Der Code ist abgelaufen. Hol dir einen neuen.")
+        translated("Der Code ist abgelaufen.")
     }
 }
 

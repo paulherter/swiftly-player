@@ -29,6 +29,7 @@ fn main() -> Result<(), String> {
         software_decode: false,
         buffer_level: BufferLevel::Normal,
         frame_rate_match: false,
+        live: None,
     });
     let mut buf = FrameBuffer::default();
     let (mut new, mut ticks, mut first, mut last_pos) = (0_u64, 0_u64, None, 0.0);

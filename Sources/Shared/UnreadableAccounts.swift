@@ -2,6 +2,7 @@ import JellyfinKit
 import SwiftlyCore
 import Observation
 import SwiftUI
+import SwiftlyDesign
 
 /// **Saved accounts that could not be read (u7-1b, UNBUILT: no xcodebuild was run for this file).**
 ///
@@ -23,6 +24,10 @@ final class UnreadableAccounts {
 
     /// Reads the core again (after a sign-in the rows go away on their own).
     func refresh() {
+        // A blind keychain (neighbour snapshots) reads nothing on purpose: that is not "could not be read".
+        #if DEBUG
+        if Keychain.snapshotBlind { kinds = []; notice = nil; return }
+        #endif
         let host = AccountsHost.shared
         let found = host.needsSignInKinds()
         kinds = found.map(Self.jellyfinKind)
@@ -56,45 +61,58 @@ final class UnreadableAccounts {
 
     private static func jellyfinKind(_ kind: SwiftlyCore.ServerKind) -> JellyfinKit.ServerKind {
         switch kind {
-        case .jellyfin: .jellyfin
+        case .jellyfin, .swiftly: .jellyfin
         case .emby: .emby
         case .plex: .plex
         }
     }
 }
 
-/// The notice and the greyed rows, for the profile page (iPhone, iPad, Mac). A tap on a row calls `signIn`.
+extension UnreadableAccounts {
+    /// The brand's logo file of a kind (same names as the sign-in picker).
+    static func brand(_ kind: JellyfinKit.ServerKind) -> String {
+        switch kind {
+        case .jellyfin: "BrandJellyfin"
+        case .emby: "BrandEmby"
+        case .plex: "BrandPlex"
+        }
+    }
+
+    /// The core's kind of a shell kind (public for the flows that draw their own rows).
+    static func core(_ kind: JellyfinKit.ServerKind) -> SwiftlyCore.ServerKind { coreKind(kind) }
+}
+
+/// What a flow does when the user taps an unreadable account: the host (first start) sets it, the welcome page reads it.
+private struct UnreadableSignInKey: EnvironmentKey {
+    static var defaultValue: ((JellyfinKit.ServerKind) -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+    var unreadableSignIn: ((JellyfinKit.ServerKind) -> Void)? {
+        get { self[UnreadableSignInKey.self] }
+        set { self[UnreadableSignInKey.self] = newValue }
+    }
+}
+
+/// The notice and one row per account that needs a new sign-in, as a settings group (profile page, first-start page).
+/// The sentence stands under the group; a tap on a row calls `signIn`.
 struct UnreadableAccountsSection: View {
     let signIn: (JellyfinKit.ServerKind) -> Void
     @State private var state = UnreadableAccounts.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CGFloat(SwiftlyDesignTokens.Touch.spaceMd)) {
+        Group {
             if !state.kinds.isEmpty {
-                if let notice = state.notice {
-                    Text(verbatim: notice)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isStaticText)
-                }
-                ForEach(state.kinds, id: \.self) { kind in
-                    Button { signIn(kind) } label: {
-                        HStack {
-                            Text(verbatim: UnreadableAccounts.name(kind))
-                            Spacer(minLength: 12)
-                            Text(verbatim: state.label)
-                        }
-                        .foregroundStyle(.secondary)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                SettingGroup(title: "Neu anmelden", footer: state.notice) {
+                    ForEach(state.kinds, id: \.self) { kind in
+                        SwiftlyRow(.navigation, mark: Image(UnreadableAccounts.brand(kind)).resizable().scaledToFit(),
+                                   title: Text(verbatim: UnreadableAccounts.name(kind)), under: Text(verbatim: state.label),
+                                   action: { signIn(kind) })
+                            .accessibilityIdentifier("login-unreadable-\(UnreadableAccounts.name(kind).lowercased())")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: "\(UnreadableAccounts.name(kind)), \(state.label)"))
-                    .accessibilityAddTraits(.isButton)
                 }
             }
         }
-        .padding(.horizontal, state.kinds.isEmpty ? 0 : 16)
         .task { state.refresh() }
         .onDisappear { state.markTold() }
     }

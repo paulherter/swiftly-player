@@ -36,6 +36,7 @@ final class TrickplayImages {
         source = plan.mediaSourceID
         detail = nil
         leaves = [:]
+        lastCrop = nil
         railsEpisode = []
         onTheGo = []
         let found = await model.trickplay(for: item.id, source: plan.mediaSourceID)
@@ -64,9 +65,19 @@ final class TrickplayImages {
             demand(tile.sheet, detail: detail, title: title, model: model)
             return nil
         }
-        return sheet.cropping(to: CGRect(x: tile.x, y: tile.y,
-                                         width: tile.width, height: tile.height))
+        // The same tile on the next touch event: reuse the crop instead of cutting a new CGImage.
+        if let last = lastCrop, last.sheet == tile.sheet, last.x == tile.x, last.y == tile.y,
+           last.width == tile.width, last.height == tile.height, last.source === sheet as AnyObject {
+            return last.image
+        }
+        let cut = sheet.cropping(to: CGRect(x: tile.x, y: tile.y,
+                                            width: tile.width, height: tile.height))
+        lastCrop = cut.map { (tile.sheet, tile.x, tile.y, tile.width, tile.height, sheet as AnyObject, $0) }
+        return cut
     }
+
+    @ObservationIgnored private var lastCrop: (sheet: Int, x: Int, y: Int, width: Int, height: Int,
+                                               source: AnyObject, image: CGImage)?
 
     private func demand(_ number: Int, detail: Trickplay, title: String, model: AppModel) {
         guard !onTheGo.contains(number) else { return }
@@ -85,6 +96,7 @@ final class TrickplayImages {
             railsEpisode.append(number)
             if railsEpisode.count > Self.atMost {
                 leaves[railsEpisode.removeFirst()] = nil
+                lastCrop = nil
             }
             state += 1
         }

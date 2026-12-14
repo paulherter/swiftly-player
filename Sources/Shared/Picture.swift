@@ -1,12 +1,13 @@
 import SwiftUI
 
-#if canImport(SwiftlyCore)
+import SwiftlyDesign
+#if canImport(SwiftlyCore) && !SWIFTLY_MUSIC
 import SwiftlyCore
 #endif
 
 // The picture of a tile or a page head, **one view for every Apple platform** (iPhone, iPad, Apple TV, Mac): the
 // memory lookup before the first draw, the tile picture or the BlurHash standing in frame 1, the sharp picture
-// replacing it in place. The platforms differ only in their dimensions (`Theme`), their loading field (`LoadField`) and
+// replacing it in place. The platforms differ only in their dimensions (`Theme`), their loading field (`SwiftlySkeleton`) and
 // their progress bar (`TileProgress`), which each platform's style file provides.
 
 /// **Sharp pictures of one row arrive in index order.** Every slot of the row already holds its BlurHash (or the quiet
@@ -248,7 +249,7 @@ struct Picture<Placeholder: View>: View {
                 // A bar says "this is how far you are". Whoever hasn't started has no position,
                 // and then nothing belongs there.
                 if let progress, progress > 0, barShow {
-                    TileProgress(share: progress)
+                    AppParts.tileProgress(progress)
                 }
             }
             .clipped()
@@ -267,7 +268,7 @@ struct Picture<Placeholder: View>: View {
             // **No placeholder while loading.** The callers' placeholder is the film symbol
             // and means "there is no image for this title". During the fetch that is simply
             // wrong, and you could see it.
-            if let blur { BlurFill(hash: blur) } else { LoadField(corner: 0) }
+            if let blur { BlurFill(hash: blur) } else { SwiftlySkeleton(corner: 0) }
         } else if url == nil, let blur {
             // **No address yet, but the hash is known** (a page opened from a tile before the title named its head
             // picture): the blurred stand-in in the final frame, not the flat "no picture" surface.
@@ -289,14 +290,15 @@ struct Picture<Placeholder: View>: View {
             withTransaction(swap) { stage = .settled }
             return
         }
-        withAnimation(.easeOut(duration: Self.fadeDuration), completionCriteria: .logicallyComplete) {
+        withAnimation(.timingCurve(SwiftlyPending.curveEaseOut.x1, SwiftlyPending.curveEaseOut.y1, SwiftlyPending.curveEaseOut.x2, SwiftlyPending.curveEaseOut.y2, duration: Self.fadeDuration), completionCriteria: .logicallyComplete) {
             stage = .fading
         } completion: {
             if stage == .fading { stage = .settled }
         }
     }
 
-    private static var fadeDuration: Double { 0.2 }
+    /// The token `motion.select` (0.2 s): a picture's dissolve is as long as a small selection.
+    private static var fadeDuration: Double { SwiftlyTokens.Motion.select.response }
 
     /// The surface everything is measured against.
     private var area: some View {
@@ -373,6 +375,57 @@ struct PictureSymbol: View {
     }
 }
 
+/// The face of a tile without a picture: a colour surface with the title on it (up to two lines). The colour comes from
+/// the title, so the same title always has the same one.
+struct PicturePlate: View {
+    let title: String
+
+    private var tone: (top: Color, bottom: Color) {
+        let digit = title.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) % 1_000_003 }
+        return Theme.profileAudio[digit % Theme.profileAudio.count]
+    }
+
+    var body: some View {
+        LinearGradient(colors: [tone.top, tone.bottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                // **A word never breaks in the middle** („Nordwestpassag / e“ on the iPad's Anfragen row). The size steps
+                // down until the longest word fits a line; `minimumScaleFactor` alone shrank the text and still cut the word.
+                ViewThatFits(in: .horizontal) {
+                    ForEach(Self.steps, id: \.self) { size in face(size) }
+                }
+                .padding(SwiftlyTokens.Spacing.sm)
+            }
+    }
+
+    /// The text sizes tried, largest first (17 is `Theme.categoryLarge`).
+    private static let steps: [CGFloat] = [17, 15, 13, 12, 11]
+
+    private var longestWord: String {
+        var longest = "", word = ""
+        for c in title + " " {
+            if c == " " || c == "\n" || c == "-" {
+                if word.count > longest.count { longest = word }
+                word = ""
+            } else { word.append(c) }
+        }
+        return longest.isEmpty ? title : longest
+    }
+
+    /// One size: an invisible line with the longest word gives the step its width (it fits or not); the title itself
+    /// asks for no width of its own, so only that word decides.
+    private func face(_ size: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Text(verbatim: longestWord).font(.app(size: size, weight: .semibold)).fixedSize().frame(height: 0).hidden()
+            Text(verbatim: title)
+                .font(.app(size: size, weight: .semibold))
+                .foregroundStyle(Theme.font)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+        }
+    }
+}
+
 extension Picture where Placeholder == PictureSymbol {
     /// A symbol for the title's kind where no picture arrives (`symbolText` is a symbol name).
     init(url: URL?, width: CGFloat? = nil, height: CGFloat? = nil,
@@ -401,7 +454,7 @@ struct BlurFill: View {
 
     private var image: CGImage? {
         if let known = Self.decoded.object(forKey: hash as NSString) { return known }
-        #if canImport(SwiftlyCore)
+        #if canImport(SwiftlyCore) && !SWIFTLY_MUSIC
         guard let pixels = SwiftlyCore.blurPixels(hash: hash, width: 32, height: 18),
               let provider = CGDataProvider(data: Data(pixels.rgba) as CFData),
               let made = CGImage(
@@ -421,7 +474,7 @@ struct BlurFill: View {
         if let image {
             Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
         } else {
-            LoadField(corner: corner)
+            SwiftlySkeleton(corner: corner)
         }
     }
 }

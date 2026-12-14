@@ -76,6 +76,15 @@ impl LookGift {
 /// Where the small seasonal extras may show.
 pub struct LookEffects;
 
+/// The moving extra a seasonal look brings to Start; the same rules (`bat_block`) gate both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeasonEffect {
+    /// Halloween's rare bat.
+    Bats,
+    /// Winter's snowfall that settles on the cards (Andrey Lysikov's idea, pull request #97).
+    Snow,
+}
+
 /// The page an effect would show on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectPage {
@@ -135,11 +144,12 @@ impl LookEffects {
     /// The flight takes this long, seconds (inclusive range).
     pub const FLIGHT: (f64, f64) = (2.5, 3.5);
 
-    /// The standing details: the web in the corner of the look card.
+    /// The standing details: the web in the corner of the look card (Halloween only).
     pub fn details(page: EffectPage, context: &EffectContext, calendar: Calendar) -> bool {
         if !matches!(page, EffectPage::Home | EffectPage::Profile)
             || !context.switch_on
             || context.playing
+            || Self::kind(&context.look) != Some(SeasonEffect::Bats)
         {
             return false;
         }
@@ -181,6 +191,15 @@ impl LookEffects {
             return Some(BatBlock::Background);
         }
         None
+    }
+
+    /// Which extra a look brings: by its season.
+    pub fn kind(look: &Look) -> Option<SeasonEffect> {
+        match look.availability?.id {
+            "halloween" => Some(SeasonEffect::Bats),
+            "winter" => Some(SeasonEffect::Snow),
+            _ => None,
+        }
     }
 
     /// Whether a bat may fly.

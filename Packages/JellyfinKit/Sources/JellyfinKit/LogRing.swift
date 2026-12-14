@@ -68,6 +68,16 @@ public enum LogRedaction {
         (try! NSRegularExpression(pattern: "(?i)([a-z][a-z0-9+.-]*://)[^/\\s@:]+:[^/\\s@]+@"), "$1…@"),
     ]
 
+    /// Addresses in free text reduced to scheme, host and path: the whole query
+    /// goes (it is where `ApiKey` lives), so a log line shows where, not with what.
+    public static func hostPath(_ raw: String) -> String {
+        let section = NSRange(raw.startIndex..., in: raw)
+        return addressQuery.stringByReplacingMatches(in: raw, range: section, withTemplate: "$1")
+    }
+
+    nonisolated(unsafe) private static let addressQuery =
+        try! NSRegularExpression(pattern: "(?i)((?:https?|wss?)://[^\\s?#\"'),]+)[?#][^\\s\"')]*")
+
     public static func text(_ raw: String) -> String {
         var text = raw
         for (rule, substitute) in muster {

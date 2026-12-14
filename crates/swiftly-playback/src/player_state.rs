@@ -18,14 +18,16 @@
 use std::collections::HashMap;
 
 use swiftly_jellyfin::TrackIndices;
+use swiftly_livetv::LiveLostCause;
 use swiftly_model::MediaStream;
 use swiftly_rules::buffer_level::BufferLevel;
 use swiftly_rules::delay::Delay;
 
 use crate::engine::{
     AudioDelivery, Cue, CueBody, EngineEvent, EngineLoad, EngineState, EngineTrack,
-    ExternalSubtitle, PipCmd, PlaybackEngine, Rect, Route,
+    ExternalSubtitle, LiveLoad, PictureMode, PipCmd, PlaybackEngine, Rect, Route,
 };
+use crate::live_state::{LiveEvent, LivePlayback};
 use crate::track_mapping::SubtitleFile;
 
 /// Seconds without a picture before the start counts as failed (AetherPlayerEngine.swift:191).
@@ -35,6 +37,9 @@ pub const START_WATCHDOG_SECONDS: f64 = 30.0;
 pub const END_FAILURE_WINDOW: f64 = 3.0;
 /// Starts at or below this many seconds count as "from the beginning" (`:126`).
 pub const START_THRESHOLD: f64 = 0.5;
+/// A clock this close to the engine's duration is the end of the file, even when the engine never reports `Ended`
+/// (AVPlayer's end notification does not always come; a tap on the centre button then did nothing).
+pub const END_REACHED_TOLERANCE: f64 = 0.25;
 
 /// The speed while a hold on the picture runs (the "hold for 2x" gesture of every host).
 pub const HOLD_RATE: f32 = 2.0;
@@ -87,6 +92,8 @@ pub enum Command {
     Pause,
     /// `PlaybackEngine::seek`; the host answers with `SeekLanded`.
     Seek(f64),
+    /// `PlaybackEngine::live_edge`: jump to the live edge of a channel.
+    LiveEdge,
     /// `PlaybackEngine::set_rate`.
     SetRate(f32),
     /// `PlaybackEngine::set_volume`.
@@ -102,8 +109,8 @@ pub enum Command {
     /// `PlaybackEngine::select_subtitle(-1)`: the engine may switch a forced or default track on
     /// by itself; the app's own rule decided already (`:426-428`).
     ClearSubtitle,
-    /// `PlaybackEngine::set_fill`.
-    SetFill(bool),
+    /// `PlaybackEngine::set_picture`.
+    SetPicture(PictureMode),
     /// `PlaybackEngine::stop`.
     Stop {
         /// Also reset the display mode.
@@ -133,6 +140,9 @@ pub enum Command {
     ReportTracks(TrackIndices),
     /// A log line (`AppLog`).
     Log(String),
+    /// A live channel stopped delivering or ended: it is lost, never "finished". The host forwards it to the live
+    /// session, which retunes (Live TV core plan 4.4).
+    LiveLost(LiveLostCause),
 }
 
 impl Command {
@@ -143,6 +153,7 @@ impl Command {
             Self::Play => engine.play(),
             Self::Pause => engine.pause(),
             Self::Seek(s) => engine.seek(*s),
+            Self::LiveEdge => engine.live_edge(),
             Self::SetRate(t) => engine.set_rate(*t),
             Self::SetVolume(p) => engine.set_volume(*p),
             Self::SetAudioDelay(ms) => engine.set_audio_delay(*ms),
@@ -156,7 +167,7 @@ impl Command {
             Self::ClearSubtitle => {
                 engine.select_subtitle(-1);
             }
-            Self::SetFill(on) => engine.set_fill(*on),
+            Self::SetPicture(mode) => engine.set_picture(*mode),
             Self::Stop { reset_display } => engine.stop(*reset_display),
             _ => return false,
         }
@@ -171,6 +182,8 @@ pub enum Intent {
     Start(f64),
     /// Seek (`move(to:)`, `:308`).
     Seek(f64),
+    /// Jump to the live edge; a film ignores it.
+    LiveEdge,
     /// Pause.
     Pause,
     /// Resume; after the end it replays from 0.
@@ -184,6 +197,8 @@ pub enum Intent {
     SetVolume(i32),
     /// Fill the frame (`:353`).
     SetFill(bool),
+    /// The picture format: original, zoom or fill.
+    SetPicture(PictureMode),
     /// Switch the audio track by server index (`:372`).
     SwitchAudio(i64),
     /// Select a subtitle by server index, `-1` off (`:433`).
@@ -232,6 +247,8 @@ pub struct PlayerState {
     clock: f64,
     source_time: f64,
     duration: f64,
+    /// A converted stream: its first lengths are short and grow (see `SectionLogic::effective_duration`).
+    growing_duration: bool,
     video_size: (f64, f64),
     ended: bool,
     picture_shown: bool,
@@ -240,7 +257,7 @@ pub struct PlayerState {
     failure_reported: bool,
     tempo: f32,
     hold: HoldBoost,
-    fill_on: bool,
+    picture: PictureMode,
     subtitle_delay: Delay,
     audio_delay: Delay,
     engine_state: EngineState,
@@ -252,10 +269,32 @@ pub struct PlayerState {
     route: Route,
     pip_possible: bool,
     pip_active: bool,
+    /// `Some` while a live channel plays: no duration, no end, no resume.
+    live: Option<LiveLoad>,
+    /// The seekable live window `(start, end)` and the seconds behind live, from the last `Live` event.
+    live_window: Option<LiveWindow>,
+    live_playback: LivePlayback,
+}
+
+/// The live window as the engine last reported it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveWindow {
+    /// Start of the seekable range, seconds.
+    pub start: f64,
+    /// End of the seekable range (the live edge), seconds.
+    pub end: f64,
+    /// Seconds behind the live edge.
+    pub behind: f64,
 }
 
 fn finite_ok(seconds: f64) -> bool {
     seconds.is_finite() && seconds >= 0.0
+}
+
+/// Whether an engine load error says the server no longer has the stream (HTTP 404 or 410).
+fn stale_stream(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    m.contains("404") || m.contains("410") || m.contains("not found") || m.contains("gone")
 }
 
 impl PlayerState {
@@ -277,6 +316,7 @@ impl PlayerState {
             clock: f64::NAN,
             source_time: 0.0,
             duration: 0.0,
+            growing_duration: false,
             video_size: (0.0, 0.0),
             ended: false,
             picture_shown: false,
@@ -285,7 +325,7 @@ impl PlayerState {
             failure_reported: false,
             tempo: 1.0,
             hold: HoldBoost::Off,
-            fill_on: false,
+            picture: PictureMode::Original,
             subtitle_delay: Delay::from_milliseconds(0),
             audio_delay: Delay::from_milliseconds(0),
             engine_state: EngineState::Idle,
@@ -297,7 +337,47 @@ impl PlayerState {
             route: Route::Local,
             pip_possible: false,
             pip_active: false,
+            live: None,
+            live_window: None,
+            live_playback: LivePlayback::Tuning,
         }
+    }
+
+    /// Marks the stream as converted by the server: a short engine length next to a known runtime is not trusted.
+    pub fn set_growing_duration(&mut self, on: bool) {
+        self.growing_duration = on;
+    }
+
+    /// Marks this player as playing a live channel: loads carry the live profile, the duration is never known, the
+    /// end of the stream is a lost channel and a failure is never "near the end".
+    pub fn set_live(&mut self, live: LiveLoad) {
+        self.live = Some(live);
+    }
+
+    /// Whether a live channel plays.
+    pub fn live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Where the live channel stands (`Tuning` for a film, never read there).
+    pub fn live_playback(&self) -> LivePlayback {
+        self.live_playback
+    }
+
+    /// The stream was torn down under a channel: it is a lost channel like any other.
+    pub fn live_torn_down(&mut self) {
+        if self.live() {
+            self.live_step(LiveEvent::Lost);
+        }
+    }
+
+    fn live_step(&mut self, event: LiveEvent) {
+        self.live_playback = self.live_playback.reduce(event);
+    }
+
+    /// The live window from the last `Live` event; `None` for a film or before the first event.
+    pub fn live_window(&self) -> Option<LiveWindow> {
+        self.live_window
     }
 
     // MARK: Readouts
@@ -318,13 +398,29 @@ impl PlayerState {
         }
     }
 
-    /// The engine's duration if known, else the source runtime (`:294-297`).
+    /// The engine's duration if known and plausible, else the source runtime (`:294-297`).
     pub fn duration_seconds(&self) -> f64 {
-        if self.duration.is_finite() && self.duration > 0.0 {
-            self.duration
-        } else {
-            self.request.runtime
+        // A channel has no length: neither the engine's nor the request's runtime counts.
+        if self.live() {
+            return 0.0;
         }
+        // Once the engine reports the end its length is final, however short.
+        if self.ended && self.duration.is_finite() && self.duration > 0.0 {
+            return self.duration;
+        }
+        crate::sections::SectionLogic::effective_duration(
+            self.duration,
+            self.request.runtime,
+            self.growing_duration,
+        )
+    }
+
+    /// The engine loads or seeks right now (its own state, not the screen's): a stall once the picture is there.
+    pub fn engine_waits(&self) -> bool {
+        matches!(
+            self.engine_state,
+            EngineState::Loading | EngineState::Seeking
+        )
     }
 
     /// The last position the clock reported before a seek or a failure (`:301`).
@@ -362,9 +458,9 @@ impl PlayerState {
         self.video_size
     }
 
-    /// The picture fills the frame.
-    pub fn fill_on(&self) -> bool {
-        self.fill_on
+    /// The picture format now.
+    pub fn picture(&self) -> PictureMode {
+        self.picture
     }
 
     /// The playback speed.
@@ -445,10 +541,16 @@ impl PlayerState {
             EngineEvent::State(state) => match state {
                 EngineState::Playing => self.run_changed(true, &mut out),
                 EngineState::Paused => self.run_changed(false, &mut out),
-                EngineState::Ended => {
-                    self.ended = true;
+                EngineState::Ended if self.live() => {
+                    self.live_step(LiveEvent::Ended);
+                    // A channel never finishes: the end of its stream is a lost channel to retune.
                     self.run_changed(false, &mut out);
-                    out.push(Command::Log("[Aether] Ende".to_owned()));
+                    out.push(Command::Log("[Aether] Live Ende".to_owned()));
+                    out.push(Command::LiveLost(LiveLostCause::Ended));
+                }
+                EngineState::Ended => {
+                    self.run_changed(false, &mut out);
+                    self.mark_ended("Ende", &mut out);
                 }
                 EngineState::Error { message, kind } => {
                     let kind = kind.map(|k| format!(" ({k})")).unwrap_or_default();
@@ -465,8 +567,12 @@ impl PlayerState {
                 self.source_time = source_time;
                 if finite_ok(position) && self.seek_target.is_none() && !self.ended {
                     self.last_position = position;
+                    if self.at_end(position) {
+                        self.mark_ended("Ende (Position)", &mut out);
+                    }
                 }
             }
+            // A channel's duration is never read: `duration_seconds` is 0 for it.
             EngineEvent::Duration(d) => self.duration = d,
             EngineEvent::VideoSize { width, height } => self.video_size = (width, height),
             EngineEvent::Tracks {
@@ -497,6 +603,38 @@ impl PlayerState {
                 }
             }
             EngineEvent::PipRestoreUi | EngineEvent::DisplayModeSwitch => {}
+            EngineEvent::Live {
+                start,
+                end,
+                position,
+                behind,
+            } => {
+                // A damaged window (not a number, upside down) is dropped: cue timing and the scrub clamp read it.
+                let sane = [start, end, position, behind].iter().all(|v| v.is_finite())
+                    && end >= start
+                    && behind >= 0.0;
+                if self.live() && sane {
+                    self.live_window = Some(LiveWindow { start, end, behind });
+                    self.live_step(LiveEvent::Window { behind });
+                    // Window-relative time only: a live clock carries no absolute media time.
+                    self.clock = position;
+                    self.source_time = position;
+                    if self.seek_target.is_none() {
+                        self.last_position = position;
+                    }
+                }
+            }
+            EngineEvent::LiveLost if self.live() => {
+                self.live_step(LiveEvent::Lost);
+                out.push(Command::LiveLost(LiveLostCause::EngineError(
+                    "live source lost".to_owned(),
+                )));
+            }
+            EngineEvent::LiveEnded if self.live() => {
+                self.live_step(LiveEvent::Ended);
+                out.push(Command::LiveLost(LiveLostCause::Ended));
+            }
+            EngineEvent::LiveLost | EngineEvent::LiveEnded => {}
             EngineEvent::LoadFinished { attempt } => {
                 if attempt == self.attempt {
                     out.push(Command::Play);
@@ -510,7 +648,11 @@ impl PlayerState {
                 message,
                 kind,
             } => {
-                if attempt == self.attempt {
+                if attempt == self.attempt && self.live() && stale_stream(&message) {
+                    // The server dropped the stream while it was paused: the live session retunes.
+                    self.live_step(LiveEvent::Lost);
+                    out.push(Command::LiveLost(LiveLostCause::StaleId));
+                } else if attempt == self.attempt {
                     let kind = kind.map(|k| format!(" ({k})")).unwrap_or_default();
                     self.failed(&format!("Laden: {message}{kind}"), &mut out);
                 }
@@ -527,6 +669,29 @@ impl PlayerState {
             }
         }
         out
+    }
+
+    /// Whether a clock reading is the end of the file: a film (no channel) whose picture of this attempt is there, the
+    /// engine's own length is the one shown (not a growing conversion's), and the clock is within
+    /// [`END_REACHED_TOLERANCE`] of it. The picture guard drops a late clock of the previous attempt after a restart.
+    fn at_end(&self, position: f64) -> bool {
+        if self.live() || !self.picture_shown {
+            return false;
+        }
+        let d = self.duration;
+        d.is_finite()
+            && d > 0.0
+            && self.duration_seconds() == d
+            && position >= d - END_REACHED_TOLERANCE
+    }
+
+    /// Sets the end once, whichever way it was noticed (the engine's `Ended` or the clock at the duration).
+    fn mark_ended(&mut self, how: &str, out: &mut Vec<Command>) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        out.push(Command::Log(format!("[Aether] {how}")));
     }
 
     fn run_changed(&mut self, go: bool, out: &mut Vec<Command>) {
@@ -577,7 +742,7 @@ impl PlayerState {
         if self.tempo != 1.0 && self.engine_state_is_load_play_rate() {
             out.push(Command::SetRate(self.tempo));
         }
-        out.push(Command::SetFill(self.fill_on));
+        out.push(Command::SetPicture(self.picture));
     }
 
     fn engine_state_is_load_play_rate(&self) -> bool {
@@ -595,7 +760,7 @@ impl PlayerState {
         // audio track right after `load`, the original call never reports back (`:207-211`).
         if self.seek_target.is_some() {
             self.seek_target = None;
-            out.push(Command::SetFill(self.fill_on));
+            out.push(Command::SetPicture(self.picture));
             if self.tempo != 1.0 {
                 out.push(Command::SetRate(self.tempo));
             }
@@ -606,6 +771,18 @@ impl PlayerState {
 
     fn failed(&mut self, reason: &str, out: &mut Vec<Command>) {
         if self.stopped || self.failure_reported {
+            return;
+        }
+        // A channel never "fails to start" like a film: the live session owns the way out (retune ladder, then
+        // the failure card with retry). Without this the session stayed `Playing` over a dead engine, with no
+        // picture, no spinner and no card.
+        if self.live() {
+            self.failure_reported = true;
+            self.live_step(LiveEvent::Lost);
+            out.push(Command::Log(format!("[Aether] Live-Fehler: {reason}")));
+            out.push(Command::LiveLost(LiveLostCause::EngineError(
+                reason.to_owned(),
+            )));
             return;
         }
         // A stream that died within the last seconds is the end of the film, not a failure.
@@ -791,6 +968,11 @@ impl PlayerState {
                     out.push(Command::Seek(target));
                 }
             }
+            Intent::LiveEdge => {
+                if self.live() {
+                    out.push(Command::LiveEdge);
+                }
+            }
             Intent::Pause => {
                 self.end_hold(&mut out);
                 out.push(Command::Pause);
@@ -813,8 +995,17 @@ impl PlayerState {
             }
             Intent::SetVolume(p) => out.push(Command::SetVolume(p.clamp(0, 100) as u8)),
             Intent::SetFill(on) => {
-                self.fill_on = on;
-                out.push(Command::SetFill(on));
+                let mode = if on {
+                    PictureMode::Fill
+                } else {
+                    PictureMode::Original
+                };
+                self.picture = mode;
+                out.push(Command::SetPicture(mode));
+            }
+            Intent::SetPicture(mode) => {
+                self.picture = mode;
+                out.push(Command::SetPicture(mode));
             }
             Intent::SwitchAudio(index) => {
                 if Some(index) != self.audio_index {
@@ -895,13 +1086,15 @@ impl PlayerState {
         self.attempt += 1;
         self.ended = false;
         self.picture_shown = false;
-        self.last_position = start;
+        self.last_position = if self.live() { 0.0 } else { start };
+        self.live_window = None;
+        self.live_step(LiveEvent::Load);
         self.audio_applied = None;
         self.subtitle_applied = None;
         self.handed_over_subtitle = None;
         self.pick_cleared = false;
         self.failure_reported = false;
-        self.seek_target = (start > START_THRESHOLD).then_some(start);
+        self.seek_target = (start > START_THRESHOLD && !self.live()).then_some(start);
         out.push(Command::ArmStartWatchdog {
             attempt: self.attempt,
             seconds: START_WATCHDOG_SECONDS,
@@ -958,13 +1151,15 @@ impl PlayerState {
         out.push(Command::Load(EngineLoad {
             url: self.request.url.clone(),
             headers: self.request.headers.clone(),
-            start: (start > START_THRESHOLD).then_some(start),
+            // A channel never starts at a position: it joins at the live edge.
+            start: (start > START_THRESHOLD && !self.live()).then_some(start),
             audio_server_index: first_audio,
             subtitle_server_index: self.subtitle_index,
             external_subtitles,
             software_decode: self.request.software_decode,
             buffer_level: self.request.buffer_level,
             frame_rate_match: self.request.frame_rate_match,
+            live: self.live,
         }));
     }
 
@@ -1076,7 +1271,7 @@ mod tests {
         // The load returns: play, fill, tracks.
         let cmds = s.apply(EngineEvent::LoadFinished { attempt: 1 });
         assert_eq!(cmds[0], Command::Play);
-        assert!(cmds.contains(&Command::SetFill(false)));
+        assert!(cmds.contains(&Command::SetPicture(PictureMode::Original)));
         assert!(s.start_settled());
         s.apply(clock(61.4));
         assert_eq!(s.position(), 61.4);
@@ -1105,7 +1300,7 @@ mod tests {
         let cmds = s.apply(EngineEvent::FirstFrame);
         assert!(s.start_settled() && s.picture_shown());
         assert!(cmds.contains(&Command::CancelStartWatchdog));
-        assert!(cmds.contains(&Command::SetFill(false)));
+        assert!(cmds.contains(&Command::SetPicture(PictureMode::Original)));
         assert!(cmds.contains(&Command::SetRate(1.5)));
         // A second first-frame event does nothing.
         assert!(s.apply(EngineEvent::FirstFrame).is_empty());
@@ -1313,6 +1508,63 @@ mod tests {
         }));
         // A late event of the first attempt is ignored.
         assert!(s.apply(EngineEvent::LoadFinished { attempt: 1 }).is_empty());
+    }
+
+    /// The clock at the duration ends the file without the engine's `Ended` (AVPlayer's end notification can be
+    /// missing): a resume then reloads from 0, every time. A late clock of the old attempt never ends the new one.
+    #[test]
+    fn clock_at_duration_ends_without_engine_event() {
+        let mut s = state();
+        s.intent(Intent::Start(0.0));
+        s.apply(EngineEvent::FirstFrame);
+        s.apply(EngineEvent::Duration(12.0));
+        s.apply(EngineEvent::State(EngineState::Playing));
+        s.apply(clock(11.5));
+        assert!(matches!(
+            s.intent(Intent::Resume).as_slice(),
+            [Command::Play]
+        ));
+        let cmds = s.apply(clock(11.9));
+        assert!(cmds.contains(&Command::Log("[Aether] Ende (Position)".to_owned())));
+        s.apply(EngineEvent::State(EngineState::Paused));
+        assert_eq!(s.position(), 12.0);
+        for attempt in 2..12 {
+            let cmds = s.intent(Intent::Resume);
+            assert!(
+                cmds.iter().any(|c| matches!(c, Command::Load(_))),
+                "tap {attempt} did not restart"
+            );
+            // The old item's last clock arrives after the reload, before the new picture: it does not end the new one.
+            assert!(s.apply(clock(12.0)).is_empty());
+            s.apply(EngineEvent::FirstFrame);
+            let cmds = s.apply(clock(12.0));
+            assert!(cmds.contains(&Command::Log("[Aether] Ende (Position)".to_owned())));
+            assert_eq!(s.position(), 12.0);
+        }
+        // The engine's own end after the clock's sets nothing twice.
+        let cmds = s.apply(EngineEvent::State(EngineState::Ended));
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, Command::Log(l) if l.contains("Ende")))
+        );
+    }
+
+    /// A growing conversion's short engine length is not the end of the film.
+    #[test]
+    fn clock_at_growing_length_is_not_the_end() {
+        let mut req = request(vec![]);
+        req.runtime = 3600.0;
+        let mut s = PlayerState::new(req, None, -1);
+        s.set_growing_duration(true);
+        s.intent(Intent::Start(0.0));
+        s.apply(EngineEvent::FirstFrame);
+        s.apply(EngineEvent::Duration(60.0));
+        s.apply(clock(60.0));
+        assert!(matches!(
+            s.intent(Intent::Resume).as_slice(),
+            [Command::Play]
+        ));
     }
 
     /// A file on the device without description takes its tracks from the engine.
@@ -1565,5 +1817,173 @@ mod tests {
         assert_eq!(rates(&s.intent(Intent::SetTempo(1.5))), vec![1.5]);
         assert_eq!((s.hold(), s.tempo()), (HoldBoost::Off, 1.5));
         assert!(s.intent(Intent::Hold(false)).is_empty());
+    }
+
+    // ---- Live (Live TV core plan 5.3, places 1, 2, 11, 25) ----
+
+    fn live_state() -> PlayerState {
+        use crate::engine::{LiveKind, ZapProfile};
+        let mut req = request(vec![]);
+        req.runtime = 7200.0; // an EPG length someone filled in
+        let mut s = PlayerState::new(req, None, -1);
+        s.set_live(LiveLoad {
+            kind: LiveKind::Hls,
+            dvr_seconds: 1800,
+            zap: ZapProfile::Fast,
+        });
+        s
+    }
+
+    fn live_event(start: f64, end: f64, position: f64) -> EngineEvent {
+        EngineEvent::Live {
+            start,
+            end,
+            position,
+            behind: end - position,
+        }
+    }
+
+    #[test]
+    fn live_never_reports_duration() {
+        let mut s = live_state();
+        assert_eq!(s.duration_seconds(), 0.0, "no runtime fallback");
+        s.apply(EngineEvent::Duration(3600.0));
+        assert_eq!(s.duration_seconds(), 0.0, "an engine duration is ignored");
+        let mut vod = state();
+        vod.apply(EngineEvent::Duration(3600.0));
+        assert_eq!(vod.duration_seconds(), 3600.0, "a film keeps its length");
+    }
+
+    #[test]
+    fn live_load_joins_at_the_edge_with_the_live_profile() {
+        let mut s = live_state();
+        let out = s.intent(Intent::Start(1234.0));
+        let load = out
+            .iter()
+            .find_map(|c| match c {
+                Command::Load(l) => Some(l.clone()),
+                _ => None,
+            })
+            .expect("a load");
+        assert_eq!(load.start, None, "no start position for a channel");
+        assert!(load.live.is_some_and(|l| l.dvr_seconds == 1800));
+        assert!(s.start_settled(), "no start seek to wait for");
+        let vod = state().intent(Intent::Start(1234.0));
+        assert!(
+            vod.iter().any(
+                |c| matches!(c, Command::Load(l) if l.live.is_none() && l.start == Some(1234.0))
+            )
+        );
+    }
+
+    #[test]
+    fn live_ended_is_lost_not_finished() {
+        let mut s = live_state();
+        s.intent(Intent::Start(0.0));
+        s.apply(EngineEvent::State(EngineState::Playing));
+        let out = s.apply(EngineEvent::State(EngineState::Ended));
+        assert!(out.contains(&Command::LiveLost(LiveLostCause::Ended)));
+        s.apply(live_event(0.0, 100.0, 90.0));
+        assert_eq!(
+            s.position(),
+            90.0,
+            "the position does not jump to a duration"
+        );
+        // A later seek or resume does not replay from 0 as after a film's end.
+        let out = s.intent(Intent::Seek(10.0));
+        assert!(!out.iter().any(|c| matches!(c, Command::Load(_))));
+        // The film still ends as before.
+        let mut vod = state();
+        vod.apply(EngineEvent::Duration(100.0));
+        let out = vod.apply(EngineEvent::State(EngineState::Ended));
+        assert!(!out.iter().any(|c| matches!(c, Command::LiveLost(_))));
+        assert_eq!(vod.position(), 100.0);
+    }
+
+    #[test]
+    fn live_engine_words_become_lost_causes() {
+        let mut s = live_state();
+        assert!(matches!(
+            s.apply(EngineEvent::LiveLost).as_slice(),
+            [Command::LiveLost(LiveLostCause::EngineError(_))]
+        ));
+        assert_eq!(
+            s.apply(EngineEvent::LiveEnded),
+            vec![Command::LiveLost(LiveLostCause::Ended)]
+        );
+        // A film ignores them.
+        assert!(state().apply(EngineEvent::LiveLost).is_empty());
+    }
+
+    #[test]
+    fn live_failure_is_never_the_end_of_a_film() {
+        let mut s = live_state();
+        s.intent(Intent::Start(0.0));
+        s.apply(live_event(0.0, 100.0, 99.0));
+        let out = s.apply(EngineEvent::State(EngineState::Error {
+            message: "boom".into(),
+            kind: None,
+        }));
+        // A channel that fails is a lost channel: the live session retunes it or shows its failure card.
+        assert!(out.iter().any(|c| matches!(c, Command::LiveLost(_))));
+        assert!(!out.iter().any(|c| matches!(c, Command::Failed(_))));
+    }
+
+    /// A channel whose load fails (a limited tuner answers a playlist error), whose engine errors, or that shows
+    /// no picture in time is a lost channel for the live session, never a film's start error.
+    #[test]
+    fn a_failing_live_load_is_a_lost_channel_not_a_film_error() {
+        let lost = |out: &[Command]| out.iter().any(|c| matches!(c, Command::LiveLost(_)));
+        let film_error = |out: &[Command]| out.iter().any(|c| matches!(c, Command::Failed(_)));
+        for event in [
+            EngineEvent::LoadFailed {
+                attempt: 1,
+                message: "HTTP 500".into(),
+                kind: None,
+            },
+            EngineEvent::State(EngineState::Error {
+                message: "boom".into(),
+                kind: None,
+            }),
+            EngineEvent::StartWatchdog { attempt: 1 },
+        ] {
+            let mut s = live_state();
+            s.intent(Intent::Start(0.0));
+            let out = s.apply(event.clone());
+            assert!(lost(&out), "{event:?} must be a lost channel: {out:?}");
+            assert!(!film_error(&out), "{event:?} must not be a film error");
+            // Reported once per load.
+            assert!(!lost(&s.apply(event)));
+        }
+    }
+
+    #[test]
+    fn live_window_follows_the_engine_and_drops_damaged_ones() {
+        let mut s = live_state();
+        s.apply(live_event(10.0, 130.0, 100.0));
+        let w = s.live_window().expect("window");
+        assert_eq!((w.start, w.end, w.behind), (10.0, 130.0, 30.0));
+        s.apply(live_event(f64::NAN, 130.0, 100.0));
+        s.apply(live_event(50.0, 40.0, 45.0));
+        s.apply(live_event(0.0, f64::INFINITY, 1.0));
+        assert_eq!(s.live_window(), Some(w), "damaged windows change nothing");
+        assert!(state().live_window().is_none());
+    }
+
+    #[test]
+    fn live_cue_time_is_window_relative_and_finite() {
+        let mut s = live_state();
+        s.apply(live_event(0.0, 120.0, 100.0));
+        s.apply(EngineEvent::Cues(vec![Cue {
+            id: 1,
+            start: 99.0,
+            end: 101.0,
+            body: CueBody::Text("hi".into()),
+        }]));
+        s.subtitle_index = 0;
+        assert_eq!(s.active_cues().text.as_deref(), Some("hi"));
+        // The cue chain rule never sees a damaged span: every span the live state hands out is finite and positive.
+        let w = s.live_window().expect("window");
+        assert!(w.end >= w.start && w.start.is_finite() && w.end.is_finite());
     }
 }

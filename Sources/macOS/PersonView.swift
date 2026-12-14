@@ -1,6 +1,8 @@
 import JellyfinKit
 import SwiftlyCore
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// **One person: who they are and what exists for them.**
 ///
@@ -60,10 +62,10 @@ struct PersonView: View {
             VStack(alignment: .leading, spacing: 0) {
                 hero.zIndex(1)
 
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xl) {
                     // Role and biography stand together and close, as on the iPhone. The large spacing
                     // applies between blocks, not within them.
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                         roleRow
                         biography
                     }
@@ -71,11 +73,11 @@ struct PersonView: View {
                     // below, the same while loading, for a person without titles, and for a silent
                     // server. Three situations, one picture.
                     if !loaded {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                             RailTitle(text: "Auf deinem Server")
                             HStack(alignment: .top, spacing: Theme.tileSpacing) {
                                 ForEach(0 ..< 4, id: \.self) { _ in
-                                    LoadField()
+                                    SwiftlySkeleton()
                                         .frame(width: Theme.tileWidth,
                                                height: Theme.tileWidth * 1.5)
                                 }
@@ -98,9 +100,9 @@ struct PersonView: View {
                     }
                 }
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.top, 26)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -153,20 +155,20 @@ struct PersonView: View {
         .overlay(alignment: .bottomLeading) {
             block
                 .padding(.leading, Theme.edgeSpacing)
-                .padding(.bottom, 22)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl)
         }
     }
 
     /// Portrait, name, two info lines, role: **fixed heights**, so nothing pushes upward
     /// when the server answers.
     private var block: some View {
-        HStack(alignment: .bottom, spacing: 16) {
+        HStack(alignment: .bottom, spacing: SwiftlyTokens.Spacing.lg) {
             // Round because it is a picture, like the cast heads.
             ProfileCharacter(name: person.name,
                           image: seerr?.portrait ?? model.personImage(person, maxHeight: 300),
                           size: blockHeight)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: person.name)
                     // Page title: 28 bold, letter-spacing for that step.
                     .font(Theme.titleLarge)
@@ -176,7 +178,7 @@ struct PersonView: View {
                     .minimumScaleFactor(0.62)
 
                 // The two lines have their place from the start and only fade in.
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: birthRow ?? " ")
                     Text(verbatim: place ?? " ")
                 }
@@ -209,7 +211,7 @@ struct PersonView: View {
     @ViewBuilder
     private var biography: some View {
         if let text = page?.biography {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: text)
                     .font(Theme.body)
                     .lineSpacing(3)
@@ -232,12 +234,12 @@ struct PersonView: View {
     @ViewBuilder
     private var requestRail: some View {
         if !requestable.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 RailTitle(text: "Kann angefragt werden")
                 PagingRail(margin: 0) {
                     ForEach(requestable) { hit in
                         Button { navigator.openIt(.seerrTitle(hit), in: section) } label: {
-                            SeerrTile(hit: hit, width: Theme.tileWidth)
+                            SwiftlyTile(hit: hit, width: Theme.tileWidth)
                         }
                         .buttonStyle(Theme.PressButton())
                     }

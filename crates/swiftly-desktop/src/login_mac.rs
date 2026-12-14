@@ -235,13 +235,15 @@ impl Mac {
             pin: String::new(),
             pin_state: PinState::Idle,
             plex_left: 300,
+            // l10n:demo-begin (made-up servers of the `--demo` login, never shown by the real app)
             servers: vec![
                 ("Wohnzimmer".into(), "Dein Server · im WLAN".into()),
                 (
-                    "Kino".into(),
+                    "Kino".into(), // l10n:keep made-up demo server name, data and not a screen text
                     "Von Oma freigegeben · über das Internet".into(),
                 ),
             ],
+            // l10n:demo-end
             plex_account: String::new(),
             plex_problem: PlexProblem::Other,
             server_busy: None,
@@ -270,7 +272,7 @@ fn st(size: f32, weight: u16) -> swiftly_design::TextStyle {
     }
 }
 
-fn t(
+pub(crate) fn t(
     cx: &Cx,
     s: &str,
     size: f32,
@@ -295,7 +297,7 @@ fn tt(
     tabular_text(cx, s, st(size, weight), c, Some(lines), align)
 }
 
-fn left(n: Node) -> Node {
+pub(crate) fn left(n: Node) -> Node {
     wide(n, Alignment::LEADING)
 }
 
@@ -315,6 +317,24 @@ pub fn input_row(
     secret: bool,
     focused: bool,
     edit: Option<&swiftly_text::Display>,
+) -> Node {
+    input_row_with(cx, icons, f, key, symbol, placeholder, value, secret, focused, edit, None)
+}
+
+/// `input_row` with a node at the trailing edge inside the field (the eye of the password field).
+#[allow(clippy::too_many_arguments)]
+pub fn input_row_with(
+    cx: &Cx,
+    icons: &Icons,
+    f: &Fm,
+    key: &str,
+    symbol: &str,
+    placeholder: &str,
+    value: &str,
+    secret: bool,
+    focused: bool,
+    edit: Option<&swiftly_text::Display>,
+    trailing: Option<Node>,
 ) -> Node {
     let w = if focused { 2.0 } else { 1.0 };
     let mut row = vec![
@@ -381,7 +401,12 @@ pub fn input_row(
             Node::rect(color(color::SURFACE_FOCUS), 12.0),
             Alignment::CENTER,
         );
-    forms::tappable(n, f, key, 12.0)
+    let field = forms::tappable(n, f, key, 12.0);
+    match trailing {
+        // Over the field, not inside its tap target: the eye takes its own taps.
+        Some(extra) => field.overlay(extra.padding(ins(0.0, 0.0, 0.0, 5.0)), Alignment::TRAILING),
+        None => field,
+    }
 }
 
 /// The server row's symbol: the Mac's `server.rack` (a stack of server units), nearest in the Lucide set.
@@ -400,22 +425,17 @@ pub fn address_look(add: bool) -> (&'static str, &'static str) {
 }
 
 /// `PrimaryButton`: 48 high, white, the label (17 semibold) in the ground colour and an arrow; `enabled == false` dims it to 0.4.
-pub fn primary(cx: &Cx, icons: &Icons, f: &Fm, key: &str, label: &str, enabled: bool) -> Node {
-    // `PrimaryButton(symbol: "arrow.right")`: the arrow stands before the label, both in the 17 semibold of `categoryLarge`.
-    let parts = vec![
-        icons
-            .node("arrow-right", 17.0, true, color(color::SURFACE_BASE))
-            .a11y_hidden(),
-        t(
-            cx,
-            label,
-            17.0,
-            600,
-            color::SURFACE_BASE,
-            1,
-            swiftly_text::Align::Center,
-        ),
-    ];
+pub fn primary(cx: &Cx, _icons: &Icons, f: &Fm, key: &str, label: &str, enabled: bool) -> Node {
+    // The design's `bp`: the label alone, 15 semibold in the ground colour, on the white plate.
+    let parts = vec![t(
+        cx,
+        label,
+        15.0,
+        600,
+        color::SURFACE_BASE,
+        1,
+        swiftly_text::Align::Center,
+    )];
     let n = wide(
         Node::hstack(Align::Center, Some(9.0), parts).frame(None, Some(48.0), Alignment::CENTER),
         Alignment::CENTER,
@@ -456,6 +476,17 @@ pub fn outline(cx: &Cx, icons: &Icons, f: &Fm, key: &str, label: &str, symbol: &
     forms::tappable(n, f, key, 10.0)
 }
 
+/// The design's secondary button (`bs`): the control surface, primary-coloured symbol (17) and label (15 medium).
+pub fn secondary(cx: &Cx, icons: &Icons, f: &Fm, key: &str, label: &str, symbol: &str) -> Node {
+    let parts = vec![
+        icons.node(symbol, 17.0, true, color(color::TEXT_PRIMARY)),
+        t(cx, label, 15.0, 500, color::TEXT_PRIMARY, 1, swiftly_text::Align::Center),
+    ];
+    let inner = Node::hstack(Align::Center, Some(8.0), parts).frame(None, Some(48.0), Alignment::CENTER);
+    let n = wide(inner, Alignment::CENTER).background(Node::rect(color(color::SURFACE_CONTROL), 10.0), Alignment::CENTER);
+    forms::tappable(n, f, key, 10.0)
+}
+
 fn kind_mark(icons: &Icons, kind: Kind, size: f32, grey: bool) -> Node {
     let c = if grey {
         color(color::TEXT_TERTIARY)
@@ -479,12 +510,12 @@ fn dot7() -> Node {
 }
 
 /// `Theme.warning` 12: the error line of the Jellyfin pages (the Emby and Plex pages use `warn_error`).
-fn warn(cx: &Cx, s: &str) -> Node {
+pub(crate) fn warn(cx: &Cx, s: &str) -> Node {
     warn_in(cx, s, color::STATE_WARNING)
 }
 
 /// `Theme.error` 12: the error line of the Emby and Plex pages.
-fn warn_error(cx: &Cx, s: &str) -> Node {
+pub(crate) fn warn_error(cx: &Cx, s: &str) -> Node {
     warn_in(cx, s, color::STATE_ERROR)
 }
 
@@ -678,7 +709,7 @@ fn kind_page(cx: &Cx, icons: &Icons, env: &Env, f: &Fm, p: &Parts) -> Node {
 }
 
 /// `MacAdvanced`: the "Erweitert" line and, when open, the header rows.
-fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
+pub(crate) fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
     let m = &p.mac;
     let head = forms::tappable(
         Node::hstack(
@@ -704,22 +735,26 @@ fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
     );
     let mut b = vec![left(head)];
     if m.advanced {
-        b.push(left(t(cx, swiftly_l10n::tr("F\u{00FC}r einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."), 13.0, 400, color::TEXT_TERTIARY, 4, swiftly_text::Align::Start)));
+        // The sign-in's intro comes from the core (`headers_intro`); the older pages keep their own sentence.
+        let intro = p
+            .flow
+            .as_ref()
+            .and_then(|v| v.state.headers_intro.clone())
+            .unwrap_or_else(|| swiftly_l10n::tr("F\u{00FC}r einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse.").to_owned());
+        b.push(left(t(cx, &intro, 13.0, 400, color::TEXT_TERTIARY, 4, swiftly_text::Align::Start)));
         for (i, (name, value)) in m.headers.iter().enumerate() {
+            // The design's row: name and value share the width, a cross (x, 16) at the end removes the row.
             let remove = forms::tappable(
-                t(
-                    cx,
-                    "\u{2212}",
-                    18.0,
-                    400,
-                    color::TEXT_TERTIARY,
-                    1,
-                    swiftly_text::Align::Center,
-                )
-                .frame(Some(28.0), Some(28.0), Alignment::CENTER),
+                icons
+                    .node("x", 16.0, true, color(color::TEXT_PRIMARY))
+                    .frame(Some(30.0), Some(28.0), Alignment::CENTER)
+                    .a11y_label(
+                        swiftly_ui::a11y::Role::Button,
+                        swiftly_l10n::tr("Header entfernen"),
+                    ),
                 f,
                 &format!("adv:del:{i}"),
-                14.0,
+                8.0,
             );
             let row = Node::hstack(
                 Align::Center,
@@ -730,54 +765,39 @@ fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
                         icons,
                         f,
                         &format!("field:hn{i}"),
-                        "key",
-                        swiftly_l10n::tr("Header-Name"),
+                        "tag",
+                        swiftly_l10n::tr("Name"),
                         name,
                         false,
                         p.field == Field::HName(i),
                         p.edit.as_ref(),
-                    )
-                    .frame(Some(168.0), None, Alignment::CENTER),
+                    ),
                     input_row(
                         cx,
                         icons,
                         f,
                         &format!("field:hv{i}"),
-                        "lock",
+                        "key",
                         swiftly_l10n::tr("Wert"),
                         value,
                         true,
                         p.field == Field::HValue(i),
                         p.edit.as_ref(),
-                    )
-                    .frame(Some(168.0), None, Alignment::CENTER),
+                    ),
                     remove,
                 ],
             );
-            b.push(row);
+            b.push(wide(row, Alignment::LEADING));
         }
-        b.push(left(forms::tappable(
-            Node::hstack(
-                Align::Center,
-                Some(6.0),
-                vec![
-                    icons.node("plus", 12.0, true, color(color::TEXT_SECONDARY)),
-                    t(
-                        cx,
-                        swiftly_l10n::tr("Header hinzuf\u{00FC}gen"),
-                        12.0,
-                        400,
-                        color::TEXT_SECONDARY,
-                        1,
-                        swiftly_text::Align::Start,
-                    ),
-                ],
-            )
-            .frame(None, Some(24.0), Alignment::LEADING),
+        // "Header hinzuf\u{00FC}gen" is a full-width secondary row (the design's `bs`), not a text link.
+        b.push(secondary(
+            cx,
+            icons,
             f,
             "adv:add",
-            6.0,
-        )));
+            swiftly_l10n::tr("Header hinzuf\u{00FC}gen"),
+            "plus",
+        ));
     }
     Node::vstack(Align::Start, Some(10.0), b)
 }
@@ -1713,6 +1733,28 @@ fn copyable(cx: &Cx, n: Node, f: &Fm, copied: bool) -> Node {
     forms::tappable(n, f, "copy", 12.0)
         .tooltip(swiftly_l10n::tr("Zum Kopieren klicken"))
         .overlay(chip, Alignment::BOTTOM)
+}
+
+/// The design's toast: a pill (check, 13 medium) 28 above the bottom edge; it fades in and goes by itself.
+pub(crate) fn toast(cx: &Cx, icons: &Icons, text: &str, shown: bool) -> Node {
+    let pill = Node::hstack(
+        Align::Center,
+        Some(8.0),
+        vec![
+            icons.node("check", 15.0, true, color(color::TEXT_PRIMARY)),
+            tt(cx, text, 13.0, 500, color::TEXT_PRIMARY, 1, swiftly_text::Align::Center),
+        ],
+    )
+    .padding(ins(10.0, 16.0, 10.0, 16.0))
+    .background(Node::rect(color(color::SURFACE_CONTROL), 18.0), Alignment::CENTER);
+    pill.padding(ins(0.0, 0.0, 28.0, 0.0)).opacity(
+        if shown { 1.0 } else { 0.0 },
+        Motion::of(if shown {
+            swiftly_motion::catalogue::Id::CopiedIn
+        } else {
+            swiftly_motion::catalogue::Id::CopiedOut
+        }),
+    )
 }
 
 /// `CodeBoxes`: one 46 x 60 box per character (30 semibold), the box the next digit goes into with the stronger edge.

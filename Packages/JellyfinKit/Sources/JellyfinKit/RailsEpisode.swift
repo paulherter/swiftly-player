@@ -21,6 +21,18 @@ public enum ListRules {
         return items.filter { watched.insert($0.id).inserted }
     }
 
+    /// Each title exactly once, also when the same movie or series lives in two libraries under two ids
+    /// (genre rows: "Toy Story 5" twice under Abenteuer). Twin of the core's `without_double_titles`.
+    public static func withoutDoubleTitles(_ items: [Item]) -> [Item] {
+        var ids = Set<String>()
+        var titles = Set<String>()
+        return items.filter { i in
+            guard ids.insert(i.id).inserted else { return false }
+            guard i.type == "Movie" || i.type == "Series" else { return true }
+            return titles.insert(titleKey(i)).inserted
+        }
+    }
+
     /// **One title, one row, even if it lives in two libraries.**
     ///
     /// For "Recently Added". A series appears once with its newest episode, a movie on its
@@ -35,9 +47,9 @@ public enum ListRules {
     /// So merge by what makes up the title:
     /// - **Movie:** TMDb, else IMDb ID, else name and year.
     /// - **Episode:** the series name. An episode does not carry its series' provider IDs,
-    ///   only its name and ID, and the ID is exactly what differs between libraries. Two
-    ///   different series with the same name would merge; in a row of recent additions that
-    ///   is the smaller error.
+    /// only its name and ID, and the ID is exactly what differs between libraries. Two
+    /// different series with the same name would merge; in a row of recent additions that
+    /// is the smaller error.
     /// - **Everything else:** the ID.
     public static func jeTitleInTimes(_ items: [Item], showItem: Int) -> [Item] {
         var watched = Set<String>()
@@ -95,10 +107,25 @@ public enum ListRules {
         }
     }
 
-    /// The same rule for appending: what is already there is not added again.
+    /// The same rule for appending: what is already there is not added again. "Already there" is the same id or, for a
+    /// movie or a series, the same work: a page merges the copies of one film in two libraries (`jeItemInTimes`), but
+    /// the other copy can sort onto a later page with its own id (Toy Story 5 twice in a genre). Only a provider id makes
+    /// two entries one work, a name alone does not. Episodes by id only:
+    /// their work key is the series. Twin of the core's `ListRules::append`.
     public static func append(_ newOne: [Item], an bestehende: [Item]) -> [Item] {
+        // Only a work with a provider id: two entries that merely share a name (home videos without a year) stay apart.
+        func work(_ i: Item) -> String? {
+            guard i.type == "Movie" || i.type == "Series" else { return nil }
+            let key = titleKey(i)
+            return ["tmdb:", "imdb:", "tvdb:"].contains { key.contains($0) } ? key : nil
+        }
         var watched = Set(bestehende.map(\.id))
-        return bestehende + newOne.filter { watched.insert($0.id).inserted }
+        var works = Set(bestehende.compactMap(work))
+        return bestehende + newOne.filter { i in
+            guard watched.insert(i.id).inserted else { return false }
+            guard let w = work(i) else { return true }
+            return works.insert(w).inserted
+        }
     }
 
     // MARK: Loading more

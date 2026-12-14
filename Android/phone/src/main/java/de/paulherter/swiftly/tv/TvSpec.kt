@@ -43,8 +43,11 @@ object TvSpec {
     val toggleKnob = 20.dp
     val toggleInset = 2.5.dp
     val hairline = 1.dp
+    val focusRim = 1.dp
+    val tileCaptionDrop = 8.dp
     val formWidth = 380.dp
     val messageWidth = 450.dp
+    val wideWidth = 640.dp
     val noticeSymbol = 44.dp
     val noticeGap = 10.dp
     val serverFieldTop = 14.dp
@@ -140,13 +143,19 @@ object TvSpec {
     const val focusMagnifierSmall = 1.1f
     const val focusMagnifier = 1.06f
     const val focusMagnifierWide = 1.03f
+    const val focusMagnifierTile = 1.1f
+    const val tileTiltDegrees = 4.5f
     const val pressScale = 0.97f
     const val valueDimmedAlpha = 0.5f
 
     const val focusAreaOpacity = 0.12f
+    const val focusRimTopOpacity = 0.55f
+    const val focusRimBottomOpacity = 0.12f
+    const val tileSheenOpacity = 0.22f
     const val hiddenFieldOpacity = 0.02f
     const val sectionSelectedOpacity = 0.15f
     const val sectionSelectedFocusedOpacity = 0.26f
+    const val settingsColumnRestingOpacity = 0.5f
     const val pickerDimIdleOpacity = 0.35f
     const val pickerDimWaitingOpacity = 0.6f
     const val toggleTrackOffOpacity = 0.16f

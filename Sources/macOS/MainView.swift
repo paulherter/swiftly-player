@@ -1,9 +1,13 @@
 import JellyfinKit
+import enum SwiftlyCore.PageId
 import SwiftUI
+import SwiftlyDesign
 
 /// Which section the sidebar shows. The same four as the bottom bar on iPhone.
 enum Region: String, Hashable, CaseIterable {
-    case start, movies = "filme", seriesList = "serien", watchlist = "merkliste", downloads, search = "suche"
+    case start, movies = "filme", seriesList = "serien", live = "livetv", watchlist = "merkliste", downloads, search = "suche"
+    /// "Anfragen" (iPad element-18): a sidebar row while Seerr is connected.
+    case requests = "anfragen"
 
     /// What the sidebar contains. without the switch there is no downloads row.
     ///
@@ -13,6 +17,11 @@ enum Region: String, Hashable, CaseIterable {
     /// iPhone it is a tab for the same reason, not a destination in the header.
     /// **At the top, what the server has.** Four rows.
     static let topGroup: [Region] = [.start, .movies, .seriesList, .search]
+
+    /// The top rows; Live TV follows Series only while the server has it (the core's availability answer).
+    static func topGroup(live: Bool) -> [Region] {
+        live ? [.start, .movies, .seriesList, .live, .search] : topGroup
+    }
 
     /// **Below that, what is mine.**
     ///
@@ -32,9 +41,11 @@ enum Region: String, Hashable, CaseIterable {
         case .start:     "house"
         case .movies:     "film"
         case .seriesList:    "tv"
+        case .live:      "tv-play"
         case .search:     "magnifyingglass"
         case .downloads: "arrow.down.circle"
         case .watchlist: "bookmark.fill"
+        case .requests:  "tray.and.arrow.down"
         }
     }
 
@@ -48,7 +59,8 @@ enum Region: String, Hashable, CaseIterable {
         case .seriesList: base = "icon.tab-series"
         case .downloads:  base = "icon.tab-downloads"
         case .search:     base = "icon.tab-search"
-        case .watchlist:  return nil
+        case .live:       base = "icon.tab-live"
+        case .watchlist, .requests:  return nil
         }
         return selected ? base + ".fill" : base
     }
@@ -58,9 +70,11 @@ enum Region: String, Hashable, CaseIterable {
         case .start:     "Start"
         case .movies:     "Filme"
         case .seriesList:    "Serien"
+        case .live:      "Live TV"
         case .search:     "Suche"
         case .downloads: "Downloads"
         case .watchlist: "Merkliste"
+        case .requests:  "Anfragen"
         }
     }
 }
@@ -74,6 +88,13 @@ struct MainView: View {
     let model: AppModel
 
     @State private var section: Region = .start
+    /// The Search section's term, shared by the top row's live field and the results page.
+    @State private var searchBox = MacSearchBox.shared
+    static let sidebarHiddenKey = "macSidebarHidden"
+    /// Folded away from the View menu (⌃⌘S); the page takes the whole window.
+    @AppStorage(MainView.sidebarHiddenKey) private var sidebarHidden = false
+    /// Where the traffic lights end when no sidebar lies under them: the top row starts after them.
+    private static let windowButtonsWidth: CGFloat = 78
     @State private var controls: PlayControls
     @State private var navigator = Navigator()
 
@@ -83,6 +104,8 @@ struct MainView: View {
     /// state lived inside, it was gone too: the home page stood black for a second and the
     /// shelves showed their loading bar again although everything had long been fetched.
     @State private var home = HomeModel()
+    /// The Live TV screen's model; it lives here for the same reason as `home`.
+    @State private var liveTv = LiveTvHost()
     /// Is something playing on another device? See ``TakeoverModel``.
     @State private var takeover = TakeoverModel()
     /// With more than one device, ask instead of guessing.
@@ -119,12 +142,15 @@ struct MainView: View {
     // longer type-checked in time (Release, after the merge of the takeover and PiP work).
     private var layout: some View {
         HStack(spacing: 0) {
+            Group { if !sidebarHidden {
             Sidebar(model: model, section: $section,
                          continueWatching: takeover.offerings,
                          adopt: { badgePressed() },
                          toProfile: { toProfile() },
                          inAccount: navigator.inAccount(section),
-                         sectionSelect: { sectionSelect($0) })
+                         liveAvailable: liveTv.available,
+                         sectionSelect: { sectionSelect($0) },
+                         openTitle: { navigator.openIt(.title($0), in: section) })
             // **The title bar safe area is ignored on the left just as on the right.** Previously
             // only the content area ignored it, so the bar sat about thirty points lower than the
             // window, taking its fill and edge with it. On top of that it reserves `sidebarTop` at
@@ -136,6 +162,10 @@ struct MainView: View {
             //
             // **Every section counts on the Mac**, not only Start: Settings and the profile open over the section the person
             // is in, and a sheet over "Einstellungen" is wrong wherever that page sits.
+            .transition(.move(edge: .leading))
+            } }
+            // A zero-wide holder, there with or without the sidebar.
+            Color.clear.frame(width: 0)
             .onChange(of: Region.allCases.reduce(0) { $0 + navigator.pages($1).count }, initial: true) { _, depth in
                 GiftFlow.shared.startDepth(depth)
             }
@@ -151,22 +181,39 @@ struct MainView: View {
                 // and faded with each page. One pair here, above all pages and outside their
                 // transitions, is one control in one place. Not in the player.
                 if controls.wish == nil {
-                    NavArrows(canBack: navigator.canBack(section),
-                              canForward: navigator.canForward(section),
-                              back: { goBack() }, forward: { goForward() })
-                        .padding(.leading, 20)
-                        .frame(height: Theme.toolbarHeight)
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
+                        // A sign-in flow brings its own arrow, a step back inside the flow (iPad: one arrow there).
+                        if !signInOnTop {
+                            NavArrows(canBack: navigator.canBack(section),
+                                      canForward: navigator.canForward(section),
+                                      back: { goBack() }, forward: { goForward() })
+                        }
+                        // **The iPad's top row on every root page** (`PadTopSearch`): the search field and the profile
+                        // picture. Search puts its own live field in the same place.
+                        if navigator.pages(section).isEmpty {
+                            PadTopSearch(model: model, live: section == .search ? $searchBox.term : nil,
+                                      focusTick: searchBox.focusTick, submit: { searchBox.submits += 1 },
+                                      platform: .mac, openSearch: { sectionSelect(.search) }, openProfile: { toProfile() })
+                                // A fresh bar for Search, so its live field takes the focus on arrival.
+                                .id(section == .search)
+                                // Goes with the page that is pushed over the root (in the push's own animation), not at once.
+                                .transition(.opacity)
+                                .padding(.trailing, Theme.edgeSpacing)
+                        }
+                    }
+                    .padding(.leading, SwiftlyTokens.Spacing.page + (sidebarHidden ? Self.windowButtonsWidth : 0))
+                    .frame(height: Theme.toolbarHeight)
                 }
             }
             // "Leave movie night / rejoin" after the player closes: bottom center of the content,
             // where hints usually go. Above it, what went wrong with the group.
             .overlay(alignment: .bottom) {
-                VStack(spacing: 10) {
+                VStack(spacing: SwiftlyTokens.Spacing.sm) {
                     // In the player it shows itself.
                     if controls.wish == nil {
                         SharedError()
                         // What a tile menu failed to do.
-                        TileMessageStrip()
+                        MessageStripHost()
                     }
                     if let alt = gemeinsam.lastLeave {
                         ReturnPathStrip(name: alt) { gemeinsam.againJoin() }
@@ -217,6 +264,8 @@ struct MainView: View {
             .ignoresSafeArea(.container, edges: .top)
         }
         .background(Theme.reason)
+        // The live player covers the whole window while a Live TV session is open (page, Home shelf or a channel).
+        .overlay { if let live = liveTv.screen, live.isOpen { MacLivePlayer(model: live) } }
         .environment(controls)
         // **The socket without which the Mac is not a session.**
         //
@@ -225,6 +274,7 @@ struct MainView: View {
         // controlled remotely nor take over playback, and the buttons stayed grey in the
         // dashboard. It went unnoticed because the app itself worked fine.
         .task { await model.remoteControlStart() }
+        .task(id: model.session?.accountKey) { await liveTv.refresh(session: model.session, prefs: CorePlaybackBackend.prefs(model)) }
         // **What downloads do not know about the server**. A downloaded title
         // otherwise never learns that it has since been watched or no longer exists there, and
         // without that the low-space fallback stayed empty and the hint unshown although both
@@ -251,6 +301,10 @@ struct MainView: View {
         .task {
             LiveRun.showRegion = { name in section = Region.allCases.first { String(describing: $0) == name } ?? .start }
             LiveRun.showDetail = { item in navigator.openIt(.title(item), in: section) }
+            #if DEBUG
+            LiveRun.movieShelf = movieShelf
+            #endif
+            LiveRun.showServerAdd = { route in navigator.openIt(.serverAdd(route), in: section) }
             LiveRun.start(model, open: { controls.wish = $0 }, close: { controls.close() })
         }
         #endif
@@ -345,13 +399,13 @@ struct MainView: View {
         // ``AccountSwitchStage``.
         .onChange(of: AccountSwitchTransition.shared.back) { _, _ in navigator.clearEverything() }
         // The flying profile picture: above page and sidebar, below the player.
-        .overlay { AccountSwitchImage() }
+        .overlay { AccountSwapImage() }
         // The player takes the whole window, sidebar included.
         .overlay {
             if let wish = controls.wish {
                 PlayerScreen(model: model, wish: wish) { controls.close() }
                     // The overlay lies outside `.environment(controls)` above; without that the
-                    // episode level crashed, since `EpisodesRow` reads the controller from the
+                    // episode level crashed, since `EpisodesPane` reads the controller from the
                     // environment.
                     .environment(controls)
                     .environment(navigator)
@@ -436,6 +490,14 @@ struct MainView: View {
     /// What the root currently is. If it changes, the root is rebuilt.
     private var rootId: String { section.rawValue }
 
+    /// The top page of the shown section is a sign-in flow ("Konto hinzufügen", a new server).
+    private var signInOnTop: Bool {
+        switch navigator.pages(section).last {
+        case .serverAdd, .accountAdd, .quickConnect: true
+        default: false
+        }
+    }
+
     private var content: some View {
         GeometryReader { space in
             let width = space.size.width
@@ -479,7 +541,7 @@ struct MainView: View {
             // slide with shadow edge where nothing should move. Here it sits on the pieces being
             // swapped; there is nothing inside to move, since the old one keeps its state and the
             // new one is drawn fresh.
-            .animation(.default, value: rootId)
+            .animation(Theme.reveal, value: rootId)
         }
         .onChange(of: navigator.pages(section).count, initial: true) { alt, new in
             guard new != depth else { return }
@@ -675,14 +737,16 @@ struct MainView: View {
     @ViewBuilder
     private func sectionContent(_ s: Region) -> some View {
         switch s {
-        case .start:  HomeView(model: model, state: home, shown: section == .start)
+        case .start:  HomeView(model: model, state: home, shown: section == .start, live: liveTv.screen)
         case .movies:  LibraryView(model: model, art: "movies", title: "Filme",
                                      shelf: movieShelf, choice: $movieSelection)
         case .seriesList: LibraryView(model: model, art: "tvshows", title: "Serien",
                                      shelf: seriesShelf, choice: $seriesSelection)
         case .search:  SearchView(model: model)
+        case .live: MacLiveTvView(host: liveTv)
         case .downloads: DownloadsView(model: model)
         case .watchlist: WatchlistView(model: model)
+        case .requests: MacRequestsPlace(model: model)
         }
     }
 
@@ -691,7 +755,7 @@ struct MainView: View {
         switch target {
         // A collection from search or watchlist: no section, so everything in it, as on
         // iPhone.
-        case let .title(item) where item.type == "BoxSet":
+        case let .title(item) where item.opensCollection:
             CollectionDetailPage(model: model, collection: item, art: nil) { close(target) }
         case let .title(item) where item.type == "Playlist":
             PlaylistPage(model: model, playlist: item, art: nil) { close(target) }
@@ -715,7 +779,17 @@ struct MainView: View {
         // No longer reachable: the watchlist is a section. The case stays so a restored old
         // stack does not break; it simply closes.
         case .watchlist:        Color.clear.onAppear { close(target) }
-        case .settings:    SettingsView(model: model) { close(target) }
+        case .settingsPage(let id):
+            switch id {
+            case .tiles: PresentationView(model: model, tiles: true) { close(target) }
+            case .downloads: SettingsView(model: model, part: .downloads) { close(target) }
+            case .advanced: SettingsView(model: model, part: .advanced) { close(target) }
+            case .home: PresentationView(model: model) { close(target) }
+            case .playback: PlaybackSettingsView(model: model) { close(target) }
+            case .subtitleLook: SubtitleLookView(model: model) { close(target) }
+            default: SettingsView(model: model, part: .serverSync) { close(target) }
+            }
+        case .settings:    SettingsView(model: model, part: .serverSync) { close(target) }
                                     .accessibilityElement(children: .contain).accessibilityIdentifier("screen-settings")
         case .playback:       PlaybackSettingsView(model: model) { close(target) }
         case .subtitleLook:   SubtitleLookView(model: model) { close(target) }
@@ -816,6 +890,8 @@ struct MainView: View {
         switch script {
         case "filme": section = .movies
         case "serien": section = .seriesList
+        case "livetv": section = .live
+        case "downloads": section = .downloads
         case "suche": section = .search
         case "merkliste": section = .watchlist
         case "profil": toProfile()
@@ -851,6 +927,7 @@ struct MainView: View {
     /// clicking. Used by the running-app proofs; nothing of it ships in Release.
     private func openForProof() async {
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-SwiftlyProofSteps") { await proofSteps(arguments); return }
         let hub = arguments.firstIndex(of: "-SwiftlyOpenManagement")
         // `-SwiftlyOpenSettings settings|playback|presentation|subtitles`: the same flag as on the other Apple targets
         // (`-SwiftlyOpenPresentation` stays as the short form of `presentation`).
@@ -940,6 +1017,13 @@ struct MainView: View {
             switch settingsPage {
             case "settings": navigator.openIt(.settings, in: section)
             case "playback": navigator.openIt(.playback, in: section)
+            case let name where name.hasPrefix("tree-"):
+                // The core's tree pages (`-SwiftlyOpenSettings tree-home`): the profile first, then the page on top of it.
+                toProfile()
+                try? await Task.sleep(for: .seconds(1))
+                let pages: [String: PageId] = ["home": .home, "playback": .playback, "subtitleLook": .subtitleLook, "serverSync": .serverSync,
+                                               "advanced": .advanced, "tiles": .tiles, "seerr": .seerr, "homeAddRow": .homeAddRow]
+                if let id = pages[String(name.dropFirst(5))] { navigator.openIt(.settingsPage(id), in: section) }
             case "subtitles":
                 navigator.openIt(.playback, in: section)
                 try? await Task.sleep(for: .seconds(1))
@@ -961,6 +1045,32 @@ struct MainView: View {
         guard let entry = flow.entry else { return }
         let route = ManagementHubRoute(entry)
         navigator.openIt(.management(route), in: section)
+    }
+
+    /// `-SwiftlyProofSteps "go:tiles;snap:a;back;go:home;scroll:400;snap:b;ask;snap:c;key:escape"` (with `-SwiftlyLiveSnapshot <dir>`): once the
+    /// session is up, walks the settings pages from the profile, one step every 1.5 s. `go:<PageId>` pushes that page, `back` pops it,
+    /// `scroll:<pt>` scrolls the page's scroll view to that offset, `ask` opens the Startseite reset question (its sheet is part of the
+    /// next `snap:`), `snap:<name>` writes the window. The script lives here, in the one view that always exists; an earlier one
+    /// inside `MacSettingsTree` never ran because no screen shows that view.
+    private func proofSteps(_ arguments: [String]) async {
+        guard let i = arguments.firstIndex(of: "-SwiftlyProofSteps"), arguments.indices.contains(i + 1) else { return }
+        for _ in 0..<240 where model.session == nil { try? await Task.sleep(for: .milliseconds(250)) }
+        try? await Task.sleep(for: .seconds(8))
+        // The shots are compared with 1280 x 800 pt design windows: the content gets two columns there.
+        if let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) { w.setContentSize(NSSize(width: 1280, height: 800)); w.center() }
+        toProfile()
+        let pages: [String: PagesTarget] = ["home": .settingsPage(.home), "playback": .settingsPage(.playback), "subtitleLook": .settingsPage(.subtitleLook),
+                                            "serverSync": .settingsPage(.serverSync), "advanced": .settingsPage(.advanced), "tiles": .settingsPage(.tiles),
+                                            "downloads": .settingsPage(.downloads), "seerr": .settingsPage(.seerr)]
+        for step in arguments[i + 1].split(separator: ";").map(String.init) {
+            try? await Task.sleep(for: .milliseconds(1500))
+            if step.hasPrefix("snap:") { LiveRun.snapshot(String(step.dropFirst(5))) }
+            else if step.hasPrefix("go:") { if let t = pages[String(step.dropFirst(3))] { navigator.openIt(t, in: section) } }
+            else if step == "back" { navigator.back(in: section); try? await Task.sleep(for: .milliseconds(1000)) }
+            else if step == "ask" { NotificationCenter.default.post(name: .proofResetAsk, object: nil) }
+            else if step.hasPrefix("scroll:"), let y = Double(step.dropFirst(7)) { LiveRun.scrollFirst(to: y) }
+        }
+        LiveRun.event(["kind": "proof-steps", "done": true])
     }
 
     /// `-SwiftlyProofShot <png path>`: the window draws itself into that file a few seconds after the page opened
@@ -992,6 +1102,11 @@ struct MainView: View {
             } else {
                 FileHandle.standardError.write(Data("[proof] no scroll view found\n".utf8))
             }
+        }
+        // `-SwiftlyProofScroll <points>`: scrolls the topmost page down by that much before the picture (header proofs).
+        if let k = arguments.firstIndex(of: "-SwiftlyProofScroll"), arguments.indices.contains(k + 1), let y = Double(arguments[k + 1]) {
+            LiveRun.scrollFirst(to: y)
+            try? await Task.sleep(for: .milliseconds(900))
         }
         // `-SwiftlyProofShotSeries <count> [-SwiftlyProofShotEvery <ms>]`: instead of one picture, `<count>` pictures
         // `<path>-NN-<ms since this call>.png` (the player's load end falls somewhere in between), then exit.
@@ -1025,6 +1140,16 @@ struct MainView: View {
               let store = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
         content.cacheDisplay(in: content.bounds, to: store)
         var png = store.representation(using: .png, properties: [:])
+        // `-SwiftlyProofShotLive`: the window as the window server composes it (blur layers, menus as child windows); `cacheDisplay`
+        // draws neither a background blur nor a visual effect.
+        if arguments.contains("-SwiftlyProofShotLive"), let window = content.window, let live = LiveRun.snapshotWithChildren(window) {
+            try? live.write(to: URL(fileURLWithPath: arguments[i + 1]))
+            // A window sheet is a window of its own: its picture goes next to the page's as `<path>-sheet.png`.
+            if let sheet = window.attachedSheet, let png = LiveRun.snapshotWithChildren(sheet) {
+                try? png.write(to: URL(fileURLWithPath: (arguments[i + 1] as NSString).deletingPathExtension + "-sheet.png"))
+            }
+            exit(0)
+        }
         // A window sheet is a window of its own: draw it on top, where it hangs (top centre of its parent).
         if let window = content.window, let sheet = window.attachedSheet, let sheetView = sheet.contentView,
            let sheetStore = sheetView.bitmapImageRepForCachingDisplay(in: sheetView.bounds) {
@@ -1067,6 +1192,7 @@ struct MainView: View {
         // sidebar; then a shortcut must not open it either.
         case .downloads: if model.downloadsAn { sectionSelect(.downloads) }
         case .search:  sectionSelect(.search)
+        case .live: if liveTv.available { sectionSelect(.live) }
         case .back:
             back()
         case .settings:
@@ -1090,7 +1216,7 @@ extension MainView {
     /// device picker; a group alone, straight to "Beitreten"; otherwise the picker with
     /// both.
     fileprivate func badgePressed() {
-        let groups = gemeinsam.group == nil && gemeinsam.mayJoin ? gemeinsam.offerings : []
+        let groups = gemeinsam.badgeGroups
         if groups.isEmpty {
             if takeover.multiplePresent { selectionOpen = true }
             else if let a = takeover.offering { hereContinueWatching(a) }
@@ -1140,9 +1266,13 @@ struct Sidebar: View {
     /// selection, but the account at the bottom, the same rule as on iPad. Previously
     /// "Start" stayed highlighted while the profile was visible.
     var inAccount = false
+    /// The server has Live TV: the row after Series.
+    var liveAvailable = false
     /// Not the binding itself: a click on the already open section must close the account
     /// branch, and the binding's value does not change in that case.
     let sectionSelect: (Region) -> Void
+    /// A bookmark under the rows: its detail page on the shown section's stack.
+    var openTitle: (Item) -> Void = { _ in }
 
     @State private var gemeinsam = SharedModel.shared
     /// Where the offer row sits, globally; the picker grows from there.
@@ -1150,53 +1280,35 @@ struct Sidebar: View {
 
     /// Groups that can be joined; not if already in one.
     private var groups: [SharedGroup] {
-        gemeinsam.group == nil && gemeinsam.mayJoin ? gemeinsam.offerings : []
+        gemeinsam.badgeGroups
+    }
+
+    @Environment(\.keyboardMarkShown) private var focusMarkShown
+
+    /// The package's one tab for a section: the filled icon twin when selected, the outline at rest.
+    private func tab(_ fall: Region, shortcut: String? = nil) -> SwiftlyTabItem<Region> {
+        let active = section == fall && !inAccount
+        return SwiftlyTabItem(id: fall, title: Text(fall.label),
+                              glyph: fall.tabAsset(selected: active).map { Image($0) } ?? Image(icon: fall.symbol, size: 18),
+                              shortcut: shortcut, identifier: "sidebar-\(fall)")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Space for the window controls, which sit above the sidebar. No logo: the first row (Start)
-            // follows directly under them.
-            Color.clear.frame(height: Theme.sidebarTop)
-
-            VStack(spacing: 2) {
-                ForEach(Region.topGroup, id: \.self) { fall in
-                    SidebarRow(symbol: fall.symbol, filled: fall.tabAsset(selected: section == fall && !inAccount),
-                                       label: fall.label,
-                                       active: section == fall && !inAccount,
-                                       shortcut: shortcut(fall),
-                                       identifier: "sidebar-\(fall)") {
-                        sectionSelect(fall)
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-
-            let mine = Region.mineGroup(downloads: model.downloadsAn, watchlist: model.watchlistShown)
-            if !mine.isEmpty {
-                SidebarCategory(text: "Meins")
-                    .padding(.horizontal, 20)
-                    .padding(.top, 22)
-                    .padding(.bottom, 6)
-
-                VStack(spacing: 2) {
-                    ForEach(mine, id: \.self) { fall in
-                        SidebarRow(symbol: fall.symbol, filled: fall.tabAsset(selected: section == fall && !inAccount),
-                                           label: fall.label,
-                                           active: section == fall && !inAccount,
-                                           identifier: "sidebar-\(fall)") {
-                            sectionSelect(fall)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-            }
-
-            // **No "Bibliotheken" section anymore.** The other libraries were here and opened as
-            // their own root. They are now in the title menu of Movies and Shows as on
-            // iPhone, together with "Alle" and "Sammlungen".
-
-            Spacer(minLength: 0)
+        // **The iPad's sidebar**: Start, Filme, Serien, Live TV where the
+        // server has it, Anfragen while Seerr is connected; under them the bookmarks. Search and the profile stand in the
+        // top row of the page (`PadTopSearch`); Downloads is a row on the profile page. The space for the window controls
+        // stays at the top.
+        let rows: [Region] = [.start, .movies, .seriesList] + (liveAvailable ? [.live] : [])
+            + (model.seerr.connected ? [.requests] : [])
+        SwiftlyTabBar(.sidebar, sections: [SwiftlyTabSection(id: 0, items: rows.map { tab($0, shortcut: shortcut($0)) })],
+                      selected: inAccount ? nil : section, look: .app, typeface: .app,
+                      topInset: Theme.sidebarTop, width: Theme.sidebarWidth,
+                      focusShown: focusMarkShown,
+                      below: model.watchlistShown
+                          ? AnyView(SidebarBookmarks(model: model, openList: { sectionSelect(.watchlist) },
+                                                     openTitle: { item, _ in openTitle(item) }))
+                          : nil,
+                      select: { sectionSelect($0) }) {
 
             // **Above the divider, not below.** The Mac has no profile picture at the top right;
             // the sidebar ends with the account. The offer belongs next to it, where the eye goes
@@ -1226,18 +1338,7 @@ struct Sidebar: View {
                 // `Angebotszeile` provides the spoken label itself (title and what is playing).
             }
 
-            // **No hairline above the account** (design): the row stands on the sidebar alone.
-
-            // Not a `NavigationLink`: the sidebar lies **beside** the stack, not inside it, so it
-            // pushes the destination onto the visible section's stack itself.
-            Button { toProfile() } label: { ProfileRow(model: model, active: inAccount) }
-                .buttonStyle(Theme.PressRow())
-                .accessibilityIdentifier("sidebar-profile")
-                .padding(10)
         }
-        .frame(width: Theme.sidebarWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.groupsArea)
         .animation(Theme.leap, value: continueWatching.map(\.id))
         .animation(Theme.leap, value: groups.map(\.id))
         .task { if model.views.isEmpty { await model.loadViews() } }
@@ -1250,6 +1351,7 @@ struct Sidebar: View {
         case .movies: "⌘2"
         case .seriesList: "⌘3"
         case .search: "⌘F"
+        case .live: "⌘L"
         default: nil
         }
     }
@@ -1257,6 +1359,7 @@ struct Sidebar: View {
 
 /// Who is signed in, and where. At the bottom of the sidebar; on iPhone the same sits
 /// at the top right as the profile icon.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct ProfileRow: View {
     let model: AppModel
     /// The profile or something from it is open: this row then carries the selection, in
@@ -1265,30 +1368,30 @@ struct ProfileRow: View {
     @State private var hovers = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             symbolText
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: model.session?.userName ?? "—")
-                    .font(.app(size: 13, weight: .semibold))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
                     .foregroundStyle(active ? Theme.accent : Theme.font)
                     .lineLimit(1)
                 Text(verbatim: model.serverName ?? "")
-                    .font(.app(size: 11))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             // Says where the row leads: profile and settings.
             Image(icon: "gearshape", size: 16)
-                .font(.app(size: 16))
+                .font(.swiftly(SwiftlyTokens.TypeScale.labelRow))
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, SwiftlyTokens.Spacing.sm)
         .frame(height: 48)
         .background(active ? Theme.accent.opacity(0.12)
                           : hovers ? Theme.hoverArea : .clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
         .accessibilityAddTraits(active ? .isSelected : [])
         .onHover { hovers = $0 }
         .animation(Theme.timeFloat, value: hovers)

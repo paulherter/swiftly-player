@@ -3,6 +3,7 @@ import AVFoundation
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 /// The player, modeled on the iPhone version.
 ///
@@ -35,7 +36,6 @@ struct PlayerScreen: View {
     @State private var position: Double
     /// When the player opened; `TimeAssumption` uses it to tell load-time flicker from real motion.
     @State private var sinceStart = Date()
-    @State private var restoring = false
     @State private var duration: Double = 0
     @State private var running = true
     @State private var firstImagePresent = false
@@ -47,13 +47,15 @@ struct PlayerScreen: View {
     /// When the first image appeared; a thumb still resting from the click that opened the title must not start scrubbing.
     @State private var imageSince: Date?
     @State private var controlsVisible = true
+    /// A Menu press is being answered: the rest layer is focusable so focus has a place to go (``settleThen``).
+    @State private var settling = false
     /// The picture is currently being cast to another device.
     @State private var handoverRuns = false
     @State private var fadeOutMark = 0
     /// One of the three layers: audio and subtitles, episodes, settings.
     /// The season list: a second box under the Folgen box's pill (its own session, as on iPhone and Mac).
     @State private var seasonMenu = PlayerMenuSession()
-    /// **The menus of the buttons** (Optionen, Ton & Untertitel, the season box): the core builds every level, `TVPlayerMenuLayer` draws it.
+    /// **The menus of the buttons** (Optionen, Ton & Untertitel, the season box): the core builds every level, `TVPlayerMenuHost` draws it.
     @State private var menu = PlayerMenuSession()
     /// The bar button that opened the open menu: focus returns to it on close (`closeMenu`).
     @State private var focusReturn = PlayerMenuFocusReturn()
@@ -235,7 +237,7 @@ struct PlayerScreen: View {
     private var offeringPresent: Bool {
         // While scrubbing it gives way to the preview above the bar.
         guard offering.visible, firstImagePresent, !layerOpen, !switches, seekTarget == nil else { return false }
-        return layer.display.visible || (controlsPresent && offering == .nextEpisode)
+        return layer.display.visible || (controlsPresent && offering == .nextEpisode && !PlayerNextButton.hidden)
     }
 
     /// Whether the focus rest is active: no controls, no sheet, no overlay. If the overlay is up, focus belongs to it; otherwise it drifts by swiping onto the invisible surface and a click pauses instead of skipping.
@@ -254,8 +256,10 @@ struct PlayerScreen: View {
             // This layer is always present and holds focus when nobody else does. It is focusable only then; otherwise it takes focus from the bar when the bar is needed.
             Color.clear
                 // **And focusable while it has focus.** If it became unfocusable in the same step in which the controls appeared, and SwiftUI dropped the move to the bar, focus sat on a surface that no longer received commands: up, left, right did nothing. This way the next press arrives here again and fetches the controls.
-                .focusable(idlePresent || focus == .idle)
+                .focusable(idlePresent || focus == .idle || settling)
                 .focused($focus, equals: .idle)
+                // Menu on the resting layer itself: with the controls hidden this is where focus sits.
+                .onExitCommand { guard BackWatch.claim() else { return }; BackWatch.answered(); back() }
                 // **Up leads upward.** After opening, focus is still here, not on the bar; a press up landed on the bar first, and only the second reached the buttons.
                 .onMoveCommand { bearing in
                     area?.corePresent()
@@ -302,8 +306,7 @@ struct PlayerScreen: View {
                          tracks: trackRequest(item, startPlan)) { new in
                 area = new
                 // What was chosen under "Picture" in the sheet also applies to the next episode; same key as the gesture on iPhone.
-                new.fillFrame(UserDefaults.standard.bool(forKey: "bildfuellend"))
-                new.onRestoration = { restoring = $0 }
+                new.pictureFormat(PictureModeStore.load())
                 // **The button follows VLC's report, not the press.**
                 //
                 // Measured: from the click until VLC reports "paused" takes 17-25 ms, until the film time actually stands 26-36 ms. Setting the button in the press flips it **before** the picture, which looks like an unresponsive player. A 500 ms tick would be too late.
@@ -337,8 +340,8 @@ struct PlayerScreen: View {
             //
             // Before, a bare `Loader()` floated above the running picture. VLC applies the resume position only after the first frame, and in that time the start of the film was visible; the loading screen did not cover it because it covered nothing. The iPhone version has always put black underneath.
             //
-            // The mode switch belongs here and **not** on `firstImagePresent`: that value means "VLC delivers frames" and is read by the shared tick logic, among other things to align `running` with VLC. Repurposing it as a display switch would also stop the aligner on a hanging switch, which may have caused the twisted pause state.
-            if !firstImagePresent || FrameTick.flipsOver, cardsSwitch == nil {
+            // The loading screen waits for the first picture, which the engine releases only after its play gate (the display-mode switch) is done; the app has no switch wait of its own.
+            if !firstImagePresent, cardsSwitch == nil {
                 ZStack {
                     Color.black
                     if !startFailed { Loader.far }
@@ -403,8 +406,8 @@ struct PlayerScreen: View {
                     .allowsHitTesting(pillPresent)
                     .accessibilityHidden(!pillPresent)
                     // Same fade as the controls (`.animation` on `controlsPresent`).
-                    .animation(Theme.motion(.easeInOut(duration: 0.2)), value: pillPresent)
-                    .transition(.opacity.animation(Theme.motion(.easeInOut(duration: 0.2))))
+                    .animation(Theme.motion(SwiftlyMotion.quick), value: pillPresent)
+                    .transition(.opacity.animation(Theme.motion(SwiftlyMotion.quick)))
             }
 
             // **The three layers.** Fullscreen over the picture; the controls beneath yield (`controlsPresent`), the auto-hider rests, and Back closes the layer, not the player.
@@ -416,9 +419,9 @@ struct PlayerScreen: View {
                 .zIndex(6)
 
             // **The menus of the buttons**: over the title row, in the capsule's place (the season box hangs under the pill).
-            TVPlayerMenuLayer(session: menu, host: menuHost, closeAfterPick: closeMenu)
+            TVPlayerMenuHost(session: menu, host: menuHost, closeAfterPick: closeMenu)
                 .zIndex(8)
-            TVPlayerMenuLayer(session: seasonMenu, host: menuHost)
+            TVPlayerMenuHost(session: seasonMenu, host: menuHost)
                 .zIndex(9)
 
             // **What happens in the group, briefly at the top**, so nobody wonders why the film stopped. Under the title row, centered, where nothing needs focus.
@@ -432,24 +435,24 @@ struct PlayerScreen: View {
                     .zIndex(7)
             }
         }
-        .animation(Theme.reveal, value: gemeinsam.event)
+        .animation(Theme.motion(SwiftlyMotion.standard), value: gemeinsam.event)
         // What went wrong in "Watch together" shows here too; the page beneath is covered.
         .overlay(alignment: .top) {
             if sharedAn, let error = gemeinsam.error {
-                HintStrip(text: error) { gemeinsam.error = nil }
+                SwiftlyToast(text: error) { gemeinsam.error = nil }
                     .padding(.top, Theme.edgeTop)
                     .transition(.opacity)
             }
         }
-        .animation(Theme.reveal, value: gemeinsam.error)
+        .animation(Theme.motion(SwiftlyMotion.standard), value: gemeinsam.error)
         .overlay(alignment: .bottom) {
             if let hint {
                 Text(verbatim: hint)
                     // `.callout` is Apple's size, not part of our scale. Body text, so `Theme.body`.
                     .font(Theme.body)
                     .foregroundStyle(Theme.font)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 14)
+                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.titleGap)
+                    .padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     .background(.black.opacity(0.6), in: Capsule())
                     .padding(.bottom, Theme.edgeTop)
                     .allowsHitTesting(false)
@@ -458,18 +461,18 @@ struct PlayerScreen: View {
                     .transition(.opacity)
             }
         }
-        .animation(Theme.reveal, value: hint)
+        .animation(Theme.motion(SwiftlyMotion.standard), value: hint)
         // The small label at the top while the hold runs: information only, no focus, no input.
         .overlay(alignment: .top) {
-            if holdShows { HoldPill().padding(.top, Theme.edgeTop).allowsHitTesting(false).accessibilityHidden(true).transition(.opacity) }
+            if holdShows { AppParts.holdBadge().padding(.top, Theme.edgeTop).allowsHitTesting(false).accessibilityHidden(true).transition(.opacity) }
         }
-        .animation(Theme.reveal, value: holdShows)
+        .animation(Theme.motion(SwiftlyMotion.standard), value: holdShows)
         // **Spoken, not just shown.** Messages such as "Intro skipped" and "No subtitles" appeared and vanished without VoiceOver noticing: the message is not focusable, so nobody navigates to it.
         .onChange(of: hint) { _, new in
             guard let new else { return }
             AccessibilityNotification.Announcement(new).post()
         }
-        .animation(Theme.reveal, value: techBadge)
+        .animation(Theme.motion(SwiftlyMotion.standard), value: techBadge)
         .task(id: techBadge) {
             guard techBadge else { return }
             while !Task.isCancelled {
@@ -491,7 +494,19 @@ struct PlayerScreen: View {
         // **And re-applied on appearance.** The assignment falls into the pass in which the controls first become focusable, and SwiftUI sometimes drops it. Measured: focus stayed on the rest layer, which became unfocusable in the same step, and sat there stuck: up, left and right found no target and nothing responded. As with the overlay (`cardPresent`), it is set again until it sticks.
         .onChange(of: controlsPresent) { _, present in
             guard !layerOpen else { return }
-            guard present else { focus = cardPresent ? .offering : .idle; return }
+            guard present else {
+                focus = cardPresent ? .offering : .idle
+                // The controls left the focus system in this very pass and SwiftUI may drop the move: try again until focus
+                // really rests on the layer. Without a focus the Menu press goes to the Apple TV home, not to `back()`.
+                focusCatchUp {
+                    for wait in [60, 200, 500, 1000] {
+                        try? await Task.sleep(for: .milliseconds(wait))
+                        guard !Task.isCancelled, !controlsPresent, !layerOpen else { return }
+                        if focus == nil { focus = cardPresent ? .offering : .idle }
+                    }
+                }
+                return
+            }
             let target = targetShow
             targetShow = .bar
             focus = target
@@ -602,13 +617,29 @@ struct PlayerScreen: View {
         }
         .onChange(of: focus) { _, now in LiveRun.note(["kind": "focus", "target": "\(String(describing: now))"]) }
         #endif
-        .onExitCommand { BackWatch.answered(); back() }
+        .onExitCommand { guard BackWatch.claim() else { return }; BackWatch.answered(); back() }
+        // **Focus must never be absent while the player is up.** With no focused view a Menu press reaches nobody and the system
+        // leaves the app (measured: controls hidden, or the next-episode card just closed). Every half second: if the system has
+        // no focused item while nothing else holds it, rebuild the rest layer's focus from scratch.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard idlePresent, !layerOpen,
+                      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                        .flatMap(\.windows).first(where: \.isKeyWindow),
+                      UIFocusSystem.focusSystem(for: window)?.focusedItem == nil else { continue }
+                focus = nil
+                try? await Task.sleep(for: .milliseconds(60))
+                if idlePresent { focus = .idle }
+                AppLog.writeOut("[Fokus] Ruheschicht neu gesetzt (System hatte keinen)")
+            }
+        }
         // **After a sheet the controls must come back.**
         //
         // A sheet takes focus. If it closes and nobody takes focus back, it sits nowhere, and then no motion command arrives to wake the controls. The bar was gone and stayed gone.
         .animation(Theme.controlsFade, value: controlsPresent)
-        .animation(Theme.motion(.easeInOut(duration: 0.22)), value: running)
-        .animation(Theme.motion(.easeInOut(duration: 0.22)), value: stalls)
+        .animation(Theme.motion(SwiftlyMotion.leap), value: running)
+        .animation(Theme.motion(SwiftlyMotion.leap), value: stalls)
         // **Leaving the app must stop the sound.**
         //
         // `onDisappear` does not fire: the view does not disappear when tvOS backgrounds the app, it stays and VLC keeps playing, so the sound continued on the Apple TV home screen.
@@ -640,8 +671,6 @@ struct PlayerScreen: View {
                 bridgeCatchUp()
                 gemeinsam.plugIn(bridge)
             }
-            // **Before the first frame, not after.** The server already knows the frame rate, so the TV can switch while the stream is being set up rather than afterwards. Whatever the server does not say, the tick fills in later from VLC's tracks.
-            FrameTick.adapt(loud: plan.source.flatMap(FileDetails.videoTrack))
             clickRing.observe(begins: holdBegins, ends: holdEnds,
                               middleBegins: holdMiddleBegins, middleEnds: holdMiddleEnds)
         }
@@ -652,8 +681,6 @@ struct PlayerScreen: View {
             BackWatch.disarm()
             sampleTask?.cancel()
             focusPostPull?.cancel()
-            // The output goes back to the UI, which is drawn for 60 Hz.
-            FrameTick.resolve()
             seekTask?.cancel()
             model.remoteCommand = nil
             // Closing means leaving.
@@ -790,7 +817,8 @@ struct PlayerScreen: View {
                        // Both bounds, not just the start: where the intro starts does not say where it ends.
                        sectionLimits: sections.flatMap { [$0.from, $0.until] },
                        chapter: chapter,
-                       buffered: PlayerShoot.withoutImage ? PlayerShoot.buffered : nil)
+                       buffered: PlayerShoot.withoutImage ? PlayerShoot.buffered : nil,
+                       focused: focus == .bar)
                 .focused($focus, equals: .bar)
                 // **One focus decision while a menu closes:** the timeline is not offered to the focus engine while the opener
                 // button is the target (`targetShow`) or is still being set (`focusReturning`); the engine would take it in the
@@ -816,7 +844,7 @@ struct PlayerScreen: View {
 
     /// Space on the left for the title with the meta line below, the icons on the right. `stateTitle` shows the title itself. While scrubbing, the icons give way to the preview.
     private var header: some View {
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
             VStack(alignment: .leading, spacing: PlayerMetric.titleSpacing) {
                 Text(verbatim: titleLine)
                     .font(PlayerMetric.title)
@@ -825,10 +853,10 @@ struct PlayerScreen: View {
                     .frame(height: PlayerMetric.titleLine)
                     .hidden()
                     .accessibilityHidden(true)
-                HStack(spacing: 16) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                     // **In a group, the group shows here**, where season and episode otherwise stand. It is state, so accent color.
                     if groupShow, let group = gemeinsam.group {
-                        TVGroupsRow(name: group.name, withWhom: gemeinsam.withWhom)
+                        TVGroupsEntry(name: group.name, withWhom: gemeinsam.withWhom)
                     } else if let metaText { Text(verbatim: metaText) }
                     if !plan.isLossless {
                         Label(plan.method.rawValue, icon: "exclamationmark.triangle.fill")
@@ -885,7 +913,7 @@ struct PlayerScreen: View {
     private var stateTitle: some View {
         let present = controlsPresent || layerOpen
         let copy = menu.isOpen && menu.kind != .folgen
-        return HStack(alignment: .top, spacing: 24) {
+        return HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
             VStack(alignment: .leading, spacing: PlayerMetric.titleSpacing) {
                 Text(verbatim: titleLine)
                     .font(PlayerMetric.title)
@@ -912,7 +940,7 @@ struct PlayerScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(false)
         .opacity(present ? 1 : 0)
-        .animation(Theme.motion(.easeInOut(duration: 0.2)), value: present)
+        .animation(Theme.motion(SwiftlyMotion.select), value: present)
     }
 
     // MARK: - Menus
@@ -984,6 +1012,10 @@ struct PlayerScreen: View {
         host.fill = { on in
             UserDefaults.standard.set(on, forKey: "bildfuellend")
             area?.fillFrame(on)
+        }
+        host.picture = { mode in
+            PictureModeStore.save(mode)
+            area?.pictureFormat(mode)
         }
         host.afterPlayerAction = { pollCoreSwitch() }
         return host
@@ -1071,14 +1103,14 @@ struct PlayerScreen: View {
     private var offeringPill: some View {
         Button(action: offeringRun) {
             // **White pill with the skip icon**, for both offers, as in the design and on iPhone. The label is built as a `String` in the package; `verbatim` prevents a second lookup.
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                 Image(icon: "forward.end.fill", size: 28)
                 Text(verbatim: offering.label)
             }
         }
         // With automatic skipping the underline is the countdown to the skip.
         .buttonStyle(PillsStyle(underline: PlayerShoot.withoutImage ? PlayerShoot.countdown : layer.skipShare))
-        .animation(.linear(duration: 0.5), value: layer.skipShare)
+        .animation(SwiftlyMotion.standard, value: layer.skipShare)
         .accessibilityLabel(Text(verbatim: offering.label))
     }
 
@@ -1155,13 +1187,8 @@ struct PlayerScreen: View {
 
     // MARK: - Commands
 
-    /// **Release the output before the view goes away.**
-    ///
-    /// The TV needs a few seconds for the mode switch, during which it is black. If the release sat in `onDisappear`, the black fell onto the already returned UI: you were back in the overview and then the picture vanished. Here it falls into the transition, where the screen is dark anyway.
-    ///
-    /// `resolve` can be called repeatedly; the safeguard in `onDisappear` remains for paths that do not pass here.
+    /// **Leaving the player.** The engine gives the output back to the UI mode when `onDisappear` stops it (`stop(resetDisplay: true)`); the app writes no display criteria itself any more.
     private func leave() {
-        FrameTick.resolve()
         close()
     }
 
@@ -1181,9 +1208,9 @@ struct PlayerScreen: View {
 
     /// "Das startet nicht" with a way out; focus lands on "Erneut versuchen".
     private var startFailedVeil: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
             Image(icon: "exclamationmark.triangle")
-                .font(.app(size: 88))
+                .font(.app(size: 88))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.fontVeryQuiet)
             Text("Das startet nicht")
                 .font(Theme.rail)
@@ -1192,17 +1219,17 @@ struct PlayerScreen: View {
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
                 .multilineTextAlignment(.center)
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Button("Erneut versuchen") { startNewTry() }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .focused($focus, equals: .startRetry)
                 Button("Schließen") { leave() }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .focused($focus, equals: .startClose)
             }
-            .padding(.top, 12)
+            .padding(.top, SwiftlyTokens.TV.Spacing.xs)
         }
-        .padding(.horizontal, 120)
+        .padding(.horizontal, 120)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
         .transition(.opacity)
     }
 
@@ -1224,6 +1251,25 @@ struct PlayerScreen: View {
         showItem()
     }
 
+    /// **Focus first, then change the picture.** A Menu press that is answered by taking its own focus target away (controls
+    /// vanish, offer card closes) has no target left when the button is released, and tvOS then sends the release to the system:
+    /// the app jumps to the Apple TV home (measured, 15.24). So the rest layer takes focus now and the change follows a beat later.
+    private func settleThen(_ change: @escaping @MainActor () -> Void) {
+        // The rest layer becomes focusable first and only a beat later is focus moved there: assigning to a view that is
+        // not yet focusable is dropped and takes the current focus with it (measured: focus nil 44 ms after the press).
+        settling = true
+        focusCatchUp {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { settling = false; return }
+            focus = .idle
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { settling = false; return }
+            change()
+            try? await Task.sleep(for: .milliseconds(400))
+            settling = false
+        }
+    }
+
     /// Menu / Back. Called by `onExitCommand`, and by `BackWatch` when that stays silent.
     private func back() {
         area?.corePresent()
@@ -1243,20 +1289,22 @@ struct PlayerScreen: View {
         // **Menu cancels scrubbing and takes the bar with it**, not playback. Someone who overshot wants to return to their place, not leave the film; one press has to clear the picture, or Back seems to do nothing until the bar times out.
         else if seekTarget != nil || probing {
             markDiscard()
-            controlsVisible = false
+            settleThen { controlsVisible = false }
             AppLog.writeOut("[Zurück] Marke verworfen, Steuerung aus")
         }
         // **If the controls are showing, they go first**; only the second press leaves the film. Whoever just woke them wants to keep watching.
         else if controlsPresent {
-            controlsVisible = false
+            settleThen { controlsVisible = false }
             AppLog.writeOut("[Zurück] Steuerung aus")
         }
         // Back closes only the overlay; the film keeps playing.
-        else if cardPresent {
-            if layer.close() { area?.coreDismissOffer() }
+        // Only the big countdown card answers first; a mere pill (skip intro, next episode) does not hold Menu back.
+        else if episodesCardPresent {
+            settleThen { if layer.close() { area?.coreDismissOffer() } }
             AppLog.writeOut("[Angebot] Zurück schließt")
         }
-        else { leave() }
+        // Leave a beat later, too: closing at once hands the same Menu press on to the page below, which then also goes back.
+        else { settleThen { leave() } }
     }
 
     private func showItem() {
@@ -1404,9 +1452,9 @@ struct PlayerScreen: View {
         //
         // `hasVideoOut` says whether an output module is attached, not whether frames arrive. Used as a second sign, a module that reports nothing for other reasons would have left the spinner up permanently, and a spinner that is always there says nothing. The stalled clock is unambiguous: with no data, time does not advance.
         let timeStands = stillSince.map { Date().timeIntervalSince($0) > 0.9 } ?? false
-        let new = timeStands || restoring
+        let new = timeStands
         if new != stalls {
-            withAnimation(Theme.motion(.easeInOut(duration: 0.22))) { stalls = new }
+            withAnimation(Theme.motion(SwiftlyMotion.leap)) { stalls = new }
         }
     }
 
@@ -1800,7 +1848,7 @@ struct PlayerScreen: View {
                                                                      hasNextEpisode: next != nil,
                                                                      remainingWindow: EpisodeCard.remainingWindow)),
                           // Count only while it could be seen, not under the loading screen.
-                          running: OfferingLayer.clocksRun(playing: running && firstImagePresent && !FrameTick.flipsOver, menuOpen: menu.isOpen),
+                          running: OfferingLayer.clocksRun(playing: running && firstImagePresent, menuOpen: menu.isOpen),
                           elapsed: elapsed,
                           countdown: fed?.countdown ?? SectionLogic.countdown(position: position, duration: duration,
                                                                sections: sections,
@@ -1808,7 +1856,7 @@ struct PlayerScreen: View {
                           atEnd: EpisodeEnd.atEnd(position: position, duration: duration) && seekTarget == nil)
         // If the skip button fades out by itself (`buttonDuration`), it should go as softly as it came. The tick runs without animation, so animate the visibility change explicitly here.
         if new.display.visible != layer.display.visible {
-            withAnimation(Theme.motion(.smooth(duration: 0.34))) { layer = new }
+            withAnimation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasized))) { layer = new }
         } else {
             layer = new
         }
@@ -1825,7 +1873,7 @@ struct PlayerScreen: View {
             #endif
         }
         fillClock.set(share: countdownShare,
-                             running: OfferingLayer.clocksRun(playing: running && firstImagePresent && !FrameTick.flipsOver, menuOpen: menu.isOpen),
+                             running: OfferingLayer.clocksRun(playing: running && firstImagePresent, menuOpen: menu.isOpen),
                              length: layer.countdownLength)
     }
 
@@ -1971,7 +2019,7 @@ struct PlayerScreen: View {
     @ViewBuilder
     private var cardsLayer: some View {
         if let episode = cardsEpisode ?? next, !inGroup {
-            TVEpisodesCard(
+            TVEpisodesPane(
                 episode: episode,
                 imageAddress: model.imageURL(for: episode, maxHeight: 1080)
                     ?? model.landscapeImageURL(for: episode, width: 1920),
@@ -2126,7 +2174,7 @@ struct PlayerScreen: View {
         bridge.area = area
         bridge.titleID = item.id
         bridge.isReady = (area?.startReady ?? false) && firstImagePresent
-            && !FrameTick.flipsOver && !switches
+            && !switches
         bridge.jumpShow = { target in jumped(on: target) }
         bridge.switchTitle = { episode, _, since in changeInto(episode, since: since) }
         gemeinsam.playerTick()
@@ -2168,7 +2216,7 @@ struct PlayerScreen: View {
                     state.position = position
                     state.leap = leap
                     state.firstImagePresent = firstImagePresent
-                    PlaybackTick.timeAdopt(&state, reported: restoring ? area.goodPoint : area.positionSeconds,
+                    PlaybackTick.timeAdopt(&state, reported: area.positionSeconds,
                                                    atPush: false, sinceStart: sinceStart)
                     position = state.position
                     leap = state.leap
@@ -2229,9 +2277,9 @@ struct PlayerScreen: View {
                                showsImage: area.showsImage,
                                seeksToStart: area.seeksToStart,
                                running: area.isPlaying,
-                               // **Read the track list only while it is needed.** `PlaybackTick` asks `hasAudioTracks` alone until the tracks are set; afterwards the value is unused. It was read anyway, twice a second for the whole film. `player.audioTracks` rebuilds the list each time, under the lock of the running player: exactly the constant grip that the comment on `FrameTick.stillPostMeasure` warns about. The `||` short-circuits it once it carries nothing.
+                               // **Read the track list only while it is needed.** `PlaybackTick` asks `hasAudioTracks` alone until the tracks are set; afterwards the value is unused. It was read anyway, twice a second for the whole film. `player.audioTracks` rebuilds the list each time, under the lock of the running player: a constant grip on a medium that is playing. The `||` short-circuits it once it carries nothing.
                                hasAudioTracks: tracksSet || !area.audioTracks.isEmpty),
-                restoring: restoring,
+                restoring: false,
                 // On a TV there is no finger on a slider.
                 atPush: false,
                 sinceStart: sinceStart)
@@ -2252,7 +2300,7 @@ struct PlayerScreen: View {
                     switchStart = nil
                     AppLog.writeOut("[Wechsel] erstes Bild nach \(Int(Date().timeIntervalSince(beginning) * 1000)) ms")
                 }
-                withAnimation(Theme.motion(.easeOut(duration: 0.3))) { firstImagePresent = true } completion: {
+                withAnimation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasizedLand))) { firstImagePresent = true } completion: {
                     StartMeasurement.shared.mark("Ladeschirm ausgeblendet")
                 }
                 // From a handover: the card now zooms over the picture.
@@ -2382,11 +2430,14 @@ struct TimeBar: View {
     var chapter: [Chapter] = []
     /// Buffered up to this second, drawn as a lighter stretch behind the played part. `nil`: not known (VLC reports no amount); only the shoot path sets it.
     var buffered: Double? = nil
+    /// The timeline holds remote focus: the bar grows and brightens like the scrubber of Apple TV+, so the focus is visible.
+    var focused = false
 
     private var seeks: Bool { mark != nil }
+    /// Scrubbing or focused: the raised bar.
+    private var lifted: Bool { seeks || focused }
 
-    /// Gap like the notch here: four points, at three meters double the iPhone's. The smallest piece in the same ratio.
-    private static let gap: CGFloat = 4
+    /// The smallest piece in points; the gap is the notch (four points, at three meters double the iPhone's).
     private static let minWidth: CGFloat = 16
 
     private func pieces(width: CGFloat) -> [ChapterBar.Piece] {
@@ -2407,93 +2458,33 @@ struct TimeBar: View {
         return min(max(seconds / duration, 0), 1)
     }
 
-    /// Ten points (design: h10, radius 5), fourteen while scrubbing; with chapters only the piece containing the target (``ChapterMask``).
-    private let barHeight: CGFloat = 10
-    private let barHeightRaised: CGFloat = 14
-    private let grip: CGFloat = 36
-    /// How wide the box above the handle really is: with a chapter name but without a preview image it depends on the name.
-    @State private var boxWidth: CGFloat = 0
-
     var body: some View {
-        HStack(spacing: 24) {
+        // Only the drawing is the shared player part (`.tv` device, `.remote` scrubber); the remote's input stays here.
+        SwiftlyPlayerTimeRow(
+            device: .tv, elapsed: PlayTime.text(position), held: seeks, share: share(shown),
+            previewImage: seeks ? preview(shown) : nil,
+            chapterName: ChapterBar.chapter(at: shown, in: chapter)?.name ?? "",
+            previewTime: PlayTime.text(shown),
             // **Paused shows here**, at the start of the bar, not in the middle of the picture where it lay over the technical badge. Only the pause icon: whoever plays needs no sign for it.
-            HStack(spacing: 16) {
-                if !running {
-                    Image(icon: "pause.fill")
-                        .foregroundStyle(Theme.font)
-                        .transition(.opacity)
-                        .accessibilityHidden(true)
-                }
-                Text(PlayTime.text(position))
-            }
-            .animation(Theme.motion(.easeInOut(duration: 0.18)), value: running)
-
-            GeometryReader { frameRect in
-                let width = frameRect.size.width
-                let state = share(position)
-                let target = share(shown)
-                let pieces = pieces(width: width)
-
-                ZStack(alignment: .leading) {
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(PlayerMetric.barReason)
-
-                        // Buffered stretch, between the track and the played part.
-                        if let buffered {
-                            Rectangle().fill(PlayerMetric.barBuffered)
-                                .frame(width: width * share(buffered))
-                        }
-
-                        // Up to the real position: that has been seen. In the bar's thickness, not the mask's; otherwise its end would be a flat arc instead of a round one when paused.
-                        Capsule().fill(Theme.font)
-                            .frame(width: width * min(state, target),
-                                   height: seeks ? barHeightRaised : barHeight)
-
-                        // **The stretch between position and target.** Without it the bar says only where you want to go while scrubbing, not how far that is from here.
-                        if seeks {
-                            Capsule().fill(Color.white.opacity(0.55))
-                                .frame(width: width * abs(target - state), height: barHeightRaised)
-                                .offset(x: width * min(state, target))
-                        }
-
-                        // **Notches at section boundaries.** Four points wide (at three meters double the iPhone notch), in `reason` because they must be visible on both the light track and the white bar.
-                        ForEach(notches(), id: \.self) { spot in
-                            Rectangle().fill(Theme.reason)
-                                .frame(width: 4)
-                                .offset(x: width * spot - 2)
-                        }
-                    }
-                    .frame(height: barHeightRaised)
-                    .mask(alignment: .leading) {
-                        ChapterMask(pieces: pieces, width: width, gap: Self.gap,
-                                     thickness: barHeight,
-                                     elevated: seeks ? ChapterBar.piece(at: target, in: pieces) : nil,
-                                     thicknessRaised: barHeightRaised,
-                                     motion: Theme.motion(.easeInOut(duration: 0.18)))
-                    }
-
-                    Circle()
-                        .fill(Theme.accent)
-                        .frame(width: grip, height: grip)
-                        .scaleEffect(seeks ? 1 : 0.4)
-                        .opacity(seeks ? 1 : 0)
-                        .offset(x: width * target - grip / 2)
-                }
-                .frame(maxHeight: .infinity)
-                .overlay(alignment: .topLeading) {
-                    if seeks { previewBox(width: width, share: target) }
-                }
-            }
-            .frame(height: PlayerMetric.bar)
-
-            remainingTime
-        }
-        .font(.app(size: PlayerMetric.time).monospacedDigit())
+            leading: running ? nil : AnyView(Image(icon: "pause.fill").accessibilityHidden(true)
+                .transition(.opacity)),
+            remaining: { remainingTime },
+            scrubber: {
+                SwiftlyPlayerScrubber(
+                    position: .constant(position), duration: duration,
+                    notches: notches().map { CGFloat($0) }, hitTop: 0,
+                    label: Text("Abspielstelle"), spokenValue: "",
+                    pieces: { width in pieces(width: width).map { SwiftlyPlayerPiece(from: $0.from, until: $0.until) } },
+                    snap: { _, _ in nil }, onActive: { _ in },
+                    interaction: .remote, device: .tv,
+                    remote: SwiftlyRemoteState(marker: mark, buffered: buffered, focused: focused))
+            })
+        .appParts()
+        .frame(height: PlayerMetric.bar)
         .foregroundStyle(Theme.fontQuiet)
         .focusable()
         // The middle button lands on the focused view.
         .onTapGesture { click() }
-        .animation(Theme.motion(.easeInOut(duration: 0.18)), value: seeks)
         .onMoveCommand { bearing in
             switch bearing {
             case .left:  jump(-back)
@@ -2511,64 +2502,19 @@ struct TimeBar: View {
         let rest = max(duration - position, 0)
         return Group {
             if asEnd {
-                Text("Endet um \(Date().addingTimeInterval(rest).formatted(date: .omitted, time: .shortened))")
+                Text("Endet um \(AppClock.text(Date().addingTimeInterval(rest)))")
             } else {
                 Text(verbatim: "−" + PlayTime.text(rest))
             }
         }
         .lineLimit(1)
     }
-
-    /// **Above the handle: preview image, below it the time.** At the edge the box stays fully on the bar; without trickplay only the time, no empty box.
-    ///
-    /// **With chapters its name precedes the time**, on one line and at most as wide as the preview image, as on iPhone.
-    private func previewBox(width: CGFloat, share: Double) -> some View {
-        let image = preview(shown)
-        let imageWidthValue: CGFloat = 400
-        let imageHeightValue = imageWidthValue * 9 / 16
-        let timeHeight: CGFloat = 40
-        let name = ChapterBar.chapter(at: shown, in: chapter)?.name ?? ""
-        let half = image != nil ? imageWidthValue / 2 : max(name.isEmpty ? 70 : boxWidth / 2, 70)
-        let x = min(max(width * share, half), max(width - half, half))
-        let height = (image == nil ? 0 : imageHeightValue + 12) + timeHeight
-        return VStack(spacing: 12) {
-            if let image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: imageWidthValue, height: imageHeightValue)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                        .strokeBorder(.white.opacity(0.35), lineWidth: 2))
-            }
-            HStack(spacing: 12) {
-                if !name.isEmpty {
-                    Text(verbatim: name)
-                        .font(.app(size: PlayerMetric.previewTime))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Text(PlayTime.text(shown))
-                    .font(.app(size: PlayerMetric.previewTime, weight: .semibold).monospacedDigit())
-                    .layoutPriority(1)
-            }
-            .foregroundStyle(Theme.font)
-            .frame(height: timeHeight)
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boxWidth = $0 }
-        .frame(maxWidth: imageWidthValue)
-        .fixedSize(horizontal: false, vertical: true)
-        // Bottom edge just above the bar's row.
-        .position(x: x, y: -height / 2 - 8)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
 }
 
 /// **The skip pill:** dark surface with white text at rest, white capsule with dark text when focused, like the icon buttons.
 ///
 /// Design: h72, 36 pt inset, capsule, 28 / 600, magnified x1.06 from its right edge, a 6 pt underline at the bottom showing the countdown.
-struct PillsStyle: ButtonStyle {
+struct PillsStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     /// Share of the underline (countdown), `nil` without.
     var underline: Double? = nil
 
@@ -2583,10 +2529,10 @@ struct PillsStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.app(size: 28, weight: .semibold))
+                .font(.app(size: 28, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                 // **Focus = the surface turns white**, as with the icon buttons (`IconButtonStyle`).
                 .foregroundStyle(focus ? Theme.reason : Theme.font)
-                .padding(.horizontal, 36)
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.groupTop)
                 .frame(height: 72)
                 .background {
                     ZStack(alignment: .bottomLeading) {
@@ -2594,7 +2540,7 @@ struct PillsStyle: ButtonStyle {
                         if let underline {
                             GeometryReader { g in
                                 Rectangle()
-                                    .fill(Color(red: 16 / 255, green: 16 / 255, blue: 16 / 255).opacity(0.35))
+                                    .fill(Color(red: 16 / 255, green: 16 / 255, blue: 16 / 255).opacity(0.35))  // lint-components: allow tv colour without token pending (Design)
                                     .frame(width: g.size.width * underline, height: 6)
                                     .frame(maxHeight: .infinity, alignment: .bottom)
                             }
@@ -2879,9 +2825,9 @@ final class ClickRing {
 struct ShootBackdrop: View {
     var body: some View {
         ZStack {
-            Color(red: 0x14 / 255, green: 0x1a / 255, blue: 0x10 / 255)
-            RadialGradient(colors: [Color(red: 0x4a / 255, green: 0x5a / 255, blue: 0x3a / 255),
-                                    Color(red: 0x14 / 255, green: 0x1a / 255, blue: 0x10 / 255)],
+            Color(red: 0x14 / 255, green: 0x1a / 255, blue: 0x10 / 255)  // lint-components: allow tv colour without token pending (Design)
+            RadialGradient(colors: [Color(red: 0x4a / 255, green: 0x5a / 255, blue: 0x3a / 255),  // lint-components: allow tv colour without token pending (Design)
+                                    Color(red: 0x14 / 255, green: 0x1a / 255, blue: 0x10 / 255)],  // lint-components: allow tv colour without token pending (Design)
                            center: .center, startRadius: 0, endRadius: 900)
                 .frame(width: 1800, height: 1800)
                 // A circle squeezed to the ellipse 1200 x 700.

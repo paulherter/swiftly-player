@@ -28,7 +28,7 @@ final class EpisodePreparation {
     private let sentry = NWPathMonitor()
 
     init() {
-        sentry.pathUpdateHandler = { [weak self] path in
+        sentry.pathUpdateHandler = { @Sendable [weak self] path in
             let favorable = path.status == .satisfied && !path.isExpensive && !path.isConstrained
             Task { @MainActor in self?.networkFavorable = favorable }
         }

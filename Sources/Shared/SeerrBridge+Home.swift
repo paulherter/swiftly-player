@@ -34,6 +34,10 @@ final class SeerrConnectionLists {
 @MainActor
 @Observable
 final class SeerrHomeFlow {
+    #if DEBUG
+    /// Set by `Tests/GatesIOS` (the "start-anfrage" cell): the Start page draws this block as if Seerr had answered.
+    nonisolated(unsafe) static var gate: SwiftlyCore.SeerrHomeInfo?
+    #endif
     @ObservationIgnored private var lists: SeerrConnectionLists?
 
     /// The core's last answer (`.pending` or `.shown`); `nil`: nothing to draw yet or at all.
@@ -60,6 +64,9 @@ final class SeerrHomeFlow {
     /// What the Home draws now: the answer, or before any answer the reserve of the stored shape (computed from the
     /// device's memory, so the very first frame has the final size). `nil`: draw nothing.
     func block(_ model: AppModel) -> SwiftlyCore.SeerrHomeInfo? {
+        #if DEBUG
+        if let gate = Self.gate { return gate }
+        #endif
         if let info { return info }
         guard !settled, model.seerr.connected else { return nil }
         return SwiftlyCore.seerrHomePending(memory: Self.remembered(model))

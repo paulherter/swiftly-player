@@ -1,15 +1,16 @@
 //! The home loader (Swift `HomePageLoader.swift`): the fetches that make up the home page, with
 //! their fallback levels. One rule for all platforms.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
 use futures_util::future::{join_all, join5};
 use swiftly_model::Item;
 use swiftly_net::ErrorKind;
 
+use crate::anime;
 use crate::list_rules::ListRules;
-use crate::start_libraries::{StartLibraries, StartLibrary};
+use crate::start_libraries::{StartLibraries, StartLibrary, normalized_id};
 
 /// The fetches that make up the home page (`HomePageSource`, :8-27). A trait so the loader runs
 /// without a server. `None` means "the fetch failed", never "empty".
@@ -36,6 +37,10 @@ pub trait HomePageSource: Send + Sync {
     fn title(&self, genre: &str, limit: i64) -> impl Future<Output = Option<Vec<Item>>> + Send;
     /// The account's libraries, or `None` if the fetch failed.
     fn libraries(&self) -> impl Future<Output = Option<Vec<Item>>> + Send;
+    /// Current items for a batch of ids, or `None` if the fetch failed.
+    fn items_by_ids(&self, _ids: &[String]) -> impl Future<Output = Option<Vec<Item>>> + Send {
+        async { None }
+    }
     /// New additions across all libraries, only of this kind (`Movie`, `Episode`).
     fn new_arrivals(
         &self,
@@ -135,8 +140,11 @@ pub struct Home {
     pub recent: Option<Vec<Item>>,
     /// New movies (split).
     pub new_movies: Option<Vec<Item>>,
-    /// New series (split).
+    /// New series (split), without the anime.
     pub new_series: Option<Vec<Item>>,
+    /// New anime (split): the new series that carry the genre "Anime" or come from a library
+    /// whose name contains "Anime" ([`crate::anime`]). `None` when there are no new series.
+    pub new_anime: Option<Vec<Item>>,
     /// Genre rows.
     pub genre_rails: Vec<GenreRail>,
     /// Nothing arrived: no continue watching, no next up, no new items.
@@ -231,7 +239,7 @@ impl HomeLoader {
                 let title = title.filter(|t| !t.is_empty())?;
                 Some(GenreRail {
                     name: name.clone(),
-                    items: ListRules::without_double(&title),
+                    items: ListRules::without_double_titles(&title),
                 })
             })
             .collect()
@@ -252,13 +260,59 @@ impl HomeLoader {
         }
     }
 
+    /// Resolves the current selections with one batched request. Missing items drop out; an empty
+    /// server name never replaces a known runtime name. Ids, kinds and order stay unchanged.
+    pub async fn resolve_libraries(
+        source: &impl HomePageSource,
+        choice: &[StartLibrary],
+    ) -> Option<Vec<StartLibrary>> {
+        let choice = StartLibraries::clean(choice);
+        if choice.is_empty() {
+            return Some(Vec::new());
+        }
+        let ids: Vec<String> = choice.iter().map(|library| library.id.clone()).collect();
+        let fetched = source.items_by_ids(&ids).await?;
+        let by_id: HashMap<String, Item> = fetched
+            .into_iter()
+            .map(|item| (normalized_id(&item.id), item))
+            .collect();
+        Some(
+            choice
+                .iter()
+                .filter_map(|library| {
+                    let item = by_id.get(&normalized_id(&library.id))?;
+                    let name = if item.name.is_empty() {
+                        library.name.clone()
+                    } else {
+                        item.name.clone()
+                    };
+                    (!name.is_empty())
+                        .then(|| StartLibrary::new(&library.id, &name, library.collection))
+                })
+                .collect(),
+        )
+    }
+
     /// The chosen libraries as rows, all at once, in the chosen order; a failed or empty one
     /// drops out silently (:165-182).
     pub async fn library_rails(
         source: &impl HomePageSource,
         choice: &[StartLibrary],
     ) -> Vec<LibraryRail> {
-        let choice = StartLibraries::clean(choice);
+        let mut resolved = choice.to_vec();
+        Self::library_rails_resolved(source, &mut resolved).await
+    }
+
+    /// [`HomeLoader::library_rails`] that also updates the caller's runtime selection with the
+    /// resolved names. A failed lookup keeps the previous runtime names as a fallback.
+    pub async fn library_rails_resolved(
+        source: &impl HomePageSource,
+        choice: &mut Vec<StartLibrary>,
+    ) -> Vec<LibraryRail> {
+        let cleaned = StartLibraries::clean(choice);
+        *choice = Self::resolve_libraries(source, &cleaned)
+            .await
+            .unwrap_or(cleaned);
         let fetched = join_all(
             choice
                 .iter()
@@ -269,6 +323,9 @@ impl HomeLoader {
             .iter()
             .zip(fetched)
             .filter_map(|(w, title)| {
+                if w.name.is_empty() {
+                    return None;
+                }
                 let title = title.filter(|t| !t.is_empty())?;
                 Some(LibraryRail {
                     id: w.id.clone(),
@@ -277,6 +334,47 @@ impl HomeLoader {
                 })
             })
             .collect()
+    }
+
+    /// Splits the new-series list into series and anime ([`crate::anime`]). Only asks the server
+    /// for the library list when the row is split and has titles; a library named "Anime" is
+    /// asked for its own newest series so a title outside the first page still shows.
+    async fn split_anime(
+        source: &impl HomePageSource,
+        wish: &LoadRequest,
+        list: Option<Vec<Item>>,
+    ) -> (Option<Vec<Item>>, Option<Vec<Item>>) {
+        let Some(items) = list.filter(|_| wish.disconnected) else {
+            return (None, None);
+        };
+        let tv: Vec<Item> = source
+            .libraries()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| {
+                l.collection_type.as_deref() == Some("tvshows")
+                    && anime::is_anime_library_name(&l.name)
+            })
+            .collect();
+        if let Some(chosen) = wish.series_library.as_deref() {
+            // One library chosen: its name decides for the whole row.
+            let all = tv.iter().any(|l| l.id == chosen);
+            let (series, anime) = anime::split_new_series(items, &HashSet::new(), all);
+            return (Some(series), Some(anime));
+        }
+        let mut extra: Vec<Item> = Vec::new();
+        let mut from_library: HashSet<String> = HashSet::new();
+        for fetched in join_all(tv.iter().map(|l| source.new_series(Some(&l.id), SHOW))).await {
+            for i in fetched.unwrap_or_default() {
+                from_library.insert(i.id.clone());
+                extra.push(i);
+            }
+        }
+        let (series, mut anime) = anime::split_new_series(items, &from_library, false);
+        let have: HashSet<String> = anime.iter().map(|i| i.id.clone()).collect();
+        anime.extend(extra.into_iter().filter(|i| !have.contains(&i.id)));
+        (Some(series), Some(anime))
     }
 
     /// A split new-additions row: the library first, never silently empty (:207-246).
@@ -507,6 +605,7 @@ impl HomeLoader {
         } else {
             shared.is_some()
         };
+        let (series_list, anime_list) = Self::split_anime(source, wish, series_list).await;
         let dedupe = |l: &Option<Vec<Item>>| l.as_ref().map(|l| ListRules::without_double(l));
         Home {
             continue_watching: dedupe(&begun),
@@ -514,6 +613,7 @@ impl HomeLoader {
             recent: dedupe(&shared),
             new_movies: dedupe(&movies),
             new_series: dedupe(&series_list),
+            new_anime: dedupe(&anime_list),
             genre_rails: rails,
             disrupted: begun.is_none() && next_filtered.is_none() && !new_present,
             failure,
@@ -539,6 +639,8 @@ pub(crate) mod testing {
         pub typed: HashMap<String, Vec<Item>>,
         pub series_list: HashMap<String, Vec<Item>>,
         pub latest: HashMap<String, Vec<Item>>,
+        pub by_ids: Option<Vec<Item>>,
+        pub id_requests: Mutex<Vec<Vec<String>>>,
         pub log: Mutex<Vec<String>>,
     }
 
@@ -575,6 +677,12 @@ pub(crate) mod testing {
         }
         async fn libraries(&self) -> Option<Vec<Item>> {
             self.review.clone()
+        }
+        async fn items_by_ids(&self, ids: &[String]) -> Option<Vec<Item>> {
+            if let Ok(mut requests) = self.id_requests.lock() {
+                requests.push(ids.to_vec());
+            }
+            self.by_ids.clone()
         }
         async fn new_arrivals(&self, genre: &str, _f: i64, _s: i64) -> Option<Vec<Item>> {
             self.typed.get(genre).cloned().or_else(|| {
@@ -918,6 +1026,48 @@ mod tests {
         assert_eq!(ids(&s.new_series), Some(vec!["v1"]));
     }
     #[test]
+    fn selected_movie_library_allows_only_movies_in_server_order() {
+        let mixed = vec![
+            film("f1"),
+            Item::new("collection", "Sammlung", Some("BoxSet")),
+            episode("e1"),
+            Item::new("series", "Serie", Some("Series")),
+            Item::new("season", "Staffel", Some("Season")),
+            Item::new("video", "Video", Some("Video")),
+            t("unknown"),
+            film("f2"),
+        ];
+        let q = Source {
+            new: map(&[("filme", mixed)]),
+            ..Source::base()
+        };
+        let home = run(&q, &LoadRequest::new(true).film_library(Some("filme")));
+        assert_eq!(ids(&home.new_movies), Some(vec!["f1", "f2"]));
+    }
+
+    #[test]
+    fn mixed_movie_fallback_also_excludes_collections() {
+        let q = Source {
+            new: map(&[
+                ("filme", vec![]),
+                (
+                    "",
+                    vec![
+                        Item::new("collection", "Sammlung", Some("BoxSet")),
+                        film("f1"),
+                        Item::new("video", "Video", Some("Video")),
+                        film("f2"),
+                    ],
+                ),
+            ]),
+            typed: map(&[("Movie", vec![])]),
+            ..Source::base()
+        };
+        let home = run(&q, &LoadRequest::new(true).film_library(Some("filme")));
+        assert_eq!(ids(&home.new_movies), Some(vec!["f1", "f2"]));
+    }
+
+    #[test]
     fn series_query_carries_the_row() {
         let movies: Vec<Item> = (1..=24).map(|i| film(&format!("f{i}"))).collect();
         let mut all = movies;
@@ -1071,5 +1221,138 @@ mod tests {
             r[0].items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["1", "2"]
         );
+    }
+
+    #[test]
+    fn library_rails_resolve_current_names_in_one_batch() {
+        let q = Source {
+            latest: map(&[("a-b", vec![t("1")]), ("c1", vec![t("2")])]),
+            by_ids: Some(vec![
+                Item::new("C1", "Neue Sammlung", Some("BoxSet")),
+                Item::new("A-B", "Neue Filme", Some("CollectionFolder")),
+            ]),
+            ..Source::base()
+        };
+        let mut choice = vec![
+            StartLibrary::new("c1", "Alte Sammlung", true),
+            StartLibrary::new("a-b", "Alte Filme", false),
+        ];
+        let rails = block_on(HomeLoader::library_rails_resolved(&q, &mut choice));
+        assert_eq!(
+            rails
+                .iter()
+                .map(|rail| (rail.id.as_str(), rail.name.as_str()))
+                .collect::<Vec<_>>(),
+            [("c1", "Neue Sammlung"), ("a-b", "Neue Filme")]
+        );
+        assert_eq!(choice[0].item().name, "Neue Sammlung");
+        assert!(choice[0].collection);
+        assert!(!choice[1].collection);
+        assert_eq!(
+            q.id_requests.lock().map(|requests| requests.clone()).ok(),
+            Some(vec![vec!["c1".to_string(), "a-b".to_string()]])
+        );
+    }
+
+    #[test]
+    fn failed_name_lookup_uses_only_a_known_runtime_name() {
+        let q = Source {
+            latest: map(&[("known", vec![t("1")]), ("cold", vec![t("2")])]),
+            by_ids: None,
+            ..Source::base()
+        };
+        let choice = [
+            StartLibrary::new("known", "Schon aufgelöst", false),
+            StartLibrary::new("cold", "", true),
+        ];
+        let rails = block_on(HomeLoader::library_rails(&q, &choice));
+        assert_eq!(rails.len(), 1);
+        assert_eq!(rails[0].name, "Schon aufgelöst");
+    }
+
+    #[test]
+    fn missing_item_drops_out_without_moving_the_other_rows() {
+        let q = Source {
+            latest: map(&[("a", vec![t("1")]), ("b", vec![t("2")])]),
+            by_ids: Some(vec![Item::new("b", "B aktuell", None)]),
+            ..Source::base()
+        };
+        let choice = [
+            StartLibrary::new("a", "A alt", false),
+            StartLibrary::new("b", "B alt", false),
+        ];
+        let rails = block_on(HomeLoader::library_rails(&q, &choice));
+        assert_eq!(rails.len(), 1);
+        assert_eq!(
+            (rails[0].id.as_str(), rails[0].name.as_str()),
+            ("b", "B aktuell")
+        );
+    }
+
+    #[test]
+    fn an_empty_server_name_does_not_replace_a_known_name() {
+        let q = Source {
+            latest: map(&[("a", vec![t("1")])]),
+            by_ids: Some(vec![Item::new("a", "", None)]),
+            ..Source::base()
+        };
+        let choice = [StartLibrary::new("a", "Bekannt", false)];
+        let rails = block_on(HomeLoader::library_rails(&q, &choice));
+        assert_eq!(rails[0].name, "Bekannt");
+    }
+
+    fn show(id: &str, genres: &[&str]) -> Item {
+        Item {
+            genres: (!genres.is_empty()).then(|| genres.iter().map(|g| (*g).to_owned()).collect()),
+            ..Item::new(id, id, Some("Series"))
+        }
+    }
+
+    #[test]
+    fn new_series_split_off_the_anime_by_genre() {
+        let mut q = Source::base();
+        q.series_list = map(&[(
+            "",
+            vec![show("s1", &["Drama"]), show("a1", &["anime"]), show("s2", &[])],
+        )]);
+        let h = run(&q, &LoadRequest::new(true));
+        assert_eq!(ids(&h.new_series), Some(vec!["s1", "s2"]));
+        assert_eq!(ids(&h.new_anime), Some(vec!["a1"]));
+    }
+
+    #[test]
+    fn a_library_named_anime_fills_the_anime_row_with_its_own_newest() {
+        let mut q = Source::base();
+        q.review = Some(vec![
+            lib("l1", "Serien", Some("tvshows")),
+            lib("l2", "Anime Sammlung", Some("tvshows")),
+        ]);
+        q.series_list = map(&[
+            ("", vec![show("s1", &["Drama"]), show("x1", &[])]),
+            ("l2", vec![show("x1", &[]), show("x2", &[])]),
+        ]);
+        let h = run(&q, &LoadRequest::new(true));
+        assert_eq!(ids(&h.new_series), Some(vec!["s1"]));
+        assert_eq!(ids(&h.new_anime), Some(vec!["x1", "x2"]));
+    }
+
+    #[test]
+    fn a_chosen_anime_library_makes_the_whole_row_anime() {
+        let mut q = Source::base();
+        q.review = Some(vec![lib("l2", "ANIME", Some("tvshows"))]);
+        q.series_list = map(&[("l2", vec![show("x1", &[])])]);
+        let h = run(&q, &LoadRequest::new(true).series_library(Some("l2")));
+        assert_eq!(ids(&h.new_series), Some(vec![]));
+        assert_eq!(ids(&h.new_anime), Some(vec!["x1"]));
+    }
+
+    #[test]
+    fn without_anime_the_anime_row_is_empty_and_not_split_it_is_absent() {
+        let mut q = Source::base();
+        q.series_list = map(&[("", vec![show("s1", &["Drama"])])]);
+        let h = run(&q, &LoadRequest::new(true));
+        assert_eq!(ids(&h.new_series), Some(vec!["s1"]));
+        assert_eq!(ids(&h.new_anime), Some(vec![]));
+        assert!(run(&q, &LoadRequest::new(false)).new_anime.is_none());
     }
 }

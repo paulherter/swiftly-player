@@ -21,7 +21,7 @@
 //! 307 and 308 keep method and body. When the target is another origin (scheme, host or
 //! port), every header except `Accept`, `Content-Type` and `User-Agent` is dropped, so the
 //! token and the user's own gateway headers (`Authorization`, `CF-Access-*`) never leave the
-//! server they were meant for.
+//! server they were meant for. A PATCH is never followed: the 3xx answer is the result (as on iOS and Android).
 
 use std::error::Error as StdError;
 use std::io;
@@ -30,7 +30,7 @@ use std::time::Duration;
 use url::Url;
 
 use crate::{
-    CertificateReason, ErrorKind, HttpRequest, HttpResponse, HttpTransport, Method,
+    CertificateReason, ErrorKind, HttpRequest, HttpResponse, HttpStream, HttpTransport, Method,
     TransportReason, certificate_reason, peer_is_not_tls, url_error,
 };
 
@@ -101,6 +101,10 @@ pub struct ReqwestTransport {
     client: reqwest::Client,
     /// A client that skips certificate checks, used only for the hosts in `lenient_hosts`.
     lenient: Option<reqwest::Client>,
+    /// The same two clients without the idle-read limit, for a request that sets its own timeout
+    /// (a long poll is silent for longer than `request_timeout`; reqwest has no per-request read timeout).
+    own_timeout: reqwest::Client,
+    own_timeout_lenient: Option<reqwest::Client>,
     lenient_hosts: Vec<String>,
     max_response_bytes: usize,
 }
@@ -130,15 +134,17 @@ impl ReqwestTransport {
         let other = |e: reqwest::Error| {
             ErrorKind::Transport(TransportReason::Other(e.without_url().to_string()))
         };
-        let base = |insecure: bool| -> Result<reqwest::Client, ErrorKind> {
+        let base = |insecure: bool, read_limit: bool| -> Result<reqwest::Client, ErrorKind> {
             let mut builder = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .cookie_store(config.cookies)
                 .pool_idle_timeout(config.pool_idle_timeout)
                 .tcp_nodelay(true)
                 .connect_timeout(config.connect_timeout.min(config.request_timeout))
-                .read_timeout(config.request_timeout)
                 .timeout(config.resource_timeout);
+            if read_limit {
+                builder = builder.read_timeout(config.request_timeout);
+            }
             for bytes in &tls.extra_roots {
                 let cert = reqwest::Certificate::from_pem(bytes)
                     .or_else(|_| reqwest::Certificate::from_der(bytes))
@@ -161,21 +167,33 @@ impl ReqwestTransport {
         let lenient = if lenient_hosts.is_empty() {
             None
         } else {
-            Some(base(true)?)
+            Some(base(true, true)?)
+        };
+        let own_timeout_lenient = if lenient_hosts.is_empty() {
+            None
+        } else {
+            Some(base(true, false)?)
         };
         Ok(Self {
-            client: base(tls.accept_invalid_certs)?,
+            client: base(tls.accept_invalid_certs, true)?,
             lenient,
+            own_timeout: base(tls.accept_invalid_certs, false)?,
+            own_timeout_lenient,
             lenient_hosts,
             max_response_bytes: config.max_response_bytes,
         })
     }
 
     /// The client for this address: the lenient one only for a host the user accepted.
-    fn client_for(&self, url: &Url) -> &reqwest::Client {
-        match (&self.lenient, url.host_str()) {
+    fn client_for(&self, url: &Url, own_timeout: bool) -> &reqwest::Client {
+        let (lenient, strict) = if own_timeout {
+            (&self.own_timeout_lenient, &self.own_timeout)
+        } else {
+            (&self.lenient, &self.client)
+        };
+        match (lenient, url.host_str()) {
             (Some(c), Some(h)) if self.lenient_hosts.iter().any(|a| a.eq_ignore_ascii_case(h)) => c,
-            _ => &self.client,
+            _ => strict,
         }
     }
 }
@@ -192,15 +210,25 @@ fn to_reqwest(method: Method) -> reqwest::Method {
         Method::Post => reqwest::Method::POST,
         Method::Put => reqwest::Method::PUT,
         Method::Delete => reqwest::Method::DELETE,
+        Method::Patch => reqwest::Method::PATCH,
     }
 }
 
-impl HttpTransport for ReqwestTransport {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+/// An answer whose body is not read yet.
+struct Opened {
+    status: u16,
+    headers: Vec<(String, String)>,
+    response: reqwest::Response,
+    url: Url,
+}
+
+impl ReqwestTransport {
+    /// Sends the request and follows redirects; the body of the final answer is left unread.
+    async fn open(&self, request: HttpRequest) -> Result<Opened, ErrorKind> {
         let mut current = request;
         for _ in 0..=MAX_REDIRECTS {
             let mut builder = self
-                .client_for(&current.url)
+                .client_for(&current.url, current.timeout.is_some())
                 .request(to_reqwest(current.method), current.url.clone());
             for (name, value) in &current.headers {
                 builder = builder.header(name, value);
@@ -225,7 +253,11 @@ impl HttpTransport for ReqwestTransport {
                 .and_then(|l| current.url.join(l).ok());
             // A sign-in session never turns its POST into a GET: the 3xx answer is the result.
             let changes_method = matches!(status, 301..=303) && current.method != Method::Get;
-            if current.keep_method && changes_method {
+            // A PATCH is never followed (iOS and Android hand the 3xx back too): the answer is the result.
+            let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
+            if (current.keep_method && changes_method)
+                || (current.method == Method::Patch && is_redirect)
+            {
                 // fall through to the answer below
             } else if let (true, Some(next)) =
                 (matches!(status, 301 | 302 | 303 | 307 | 308), location)
@@ -237,17 +269,54 @@ impl HttpTransport for ReqwestTransport {
                 current = redirect(current, next, status);
                 continue;
             }
-            let final_url = response.url().clone();
-            let body = read_capped(response, self.max_response_bytes).await?;
-            return Ok(HttpResponse {
+            let url = response.url().clone();
+            return Ok(Opened {
                 status,
                 headers,
-                body,
-                url: Some(final_url),
+                response,
+                url,
             });
         }
         Err(ErrorKind::Network {
             code: url_error::TOO_MANY_REDIRECTS,
+        })
+    }
+}
+
+/// A streamed answer lives longer than a call: the whole-call limit of the client does not apply to it
+/// (the silence limit of the client still does).
+const STREAM_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+impl HttpTransport for ReqwestTransport {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let opened = self.open(request).await?;
+        let body = read_capped(opened.response, self.max_response_bytes).await?;
+        Ok(HttpResponse {
+            status: opened.status,
+            headers: opened.headers,
+            body,
+            url: Some(opened.url),
+        })
+    }
+
+    async fn send_stream(&self, mut request: HttpRequest) -> Result<HttpStream, ErrorKind> {
+        use futures_util::StreamExt;
+        request.timeout.get_or_insert(STREAM_TIMEOUT);
+        let opened = self.open(request).await?;
+        let body = futures_util::stream::unfold(Some(opened.response), |state| async move {
+            let mut response = state?;
+            match response.chunk().await {
+                Ok(Some(chunk)) => Some((Ok(chunk.to_vec()), Some(response))),
+                Ok(None) => None,
+                Err(e) => Some((Err(map_error(e)), None)),
+            }
+        })
+        .boxed();
+        Ok(HttpStream {
+            status: opened.status,
+            headers: opened.headers,
+            url: Some(opened.url),
+            body,
         })
     }
 }

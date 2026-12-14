@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 /// Connect Seerr. The core's sign-in screen decides what shows (`SeerrSetupFlow`): the admin types the address once per
 /// server, every other profile only signs in, with the way the server needs (Jellyfin account, Seerr e-mail, Plex).
@@ -66,7 +67,7 @@ struct SeerrSettingsView: View {
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.top, 10)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
 
             if seerr.connected { connectedPart } else { formSheet }
 
@@ -91,22 +92,21 @@ struct SeerrSettingsView: View {
     @ViewBuilder
     private var connectedPart: some View {
         SettingGroup(title: "Verbunden") {
-            ValueRow(symbol: "link", title: Text(verbatim: seerr.address ?? ""),
+            SwiftlyRow(.value, symbol: "link", title: Text(verbatim: seerr.address ?? ""),
                       value: sessionText)
-            SheetLine()
             // **Not "Sign out" but "Disconnect".** On Seerr's side everything stays as it
             // is; only this one access here is affected.
-            ValueRow(symbol: "xmark.circle", title: Text("Verbindung trennen"),
+            SwiftlyRow(.navigation, symbol: "xmark.circle", title: Text("Verbindung trennen"),
                       action: { seerr.disconnect(); address = ""; password = "" })
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
 
         SettingGroup(title: "Home") {
-            ChoiceRow(symbol: "bell.badge", title: Text("Ankunft-Hinweise anzeigen"),
+            SwiftlyRow(.toggle, symbol: "bell.badge", title: Text("Ankunft-Hinweise anzeigen"),
                       under: Text("Auf Home steht, wenn ein angefragter Titel da ist."),
-                      an: $arrivalHint)
+                      isOn: $arrivalHint)
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     // MARK: Formular
@@ -121,18 +121,18 @@ struct SeerrSettingsView: View {
                     .growing(15).foregroundStyle(Theme.fontQuiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 26)
+                    .padding(.top, SwiftlyTokens.Spacing.xl)
             case .askAddress, .knownAddress:
                 signInForm(flow)
             }
         } else {
-            HStack(spacing: 10) {
-                ProgressView()
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                SwiftlySpinner()
                 Text(verbatim: flow?.info.busy ?? "")
                     .growing(15).foregroundStyle(Theme.fontQuiet)
             }
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
         }
     }
 
@@ -140,11 +140,11 @@ struct SeerrSettingsView: View {
         let rows = flow.methods
         let chosen = rows.first { $0.method == method } ?? rows.first
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 // The address: asked once per server of the admin only. Everyone else sees it as a line.
                 if flow.info.entry == .askAddress {
-                    InputField(text: $address, symbol: "link",
-                                placeholder: "seerr.example.de", keyboard: .address)
+                    SwiftlyField.app(text: $address, symbol: "link",
+                                     placeholder: "seerr.example.de", address: true)
                     AdvancedSection(rows: $headers)
                 } else if let known = flow.info.address {
                     HStack {
@@ -161,13 +161,12 @@ struct SeerrSettingsView: View {
                 if rows.count > 1 {
                     SettingGroup(title: "Anmelden") {
                         ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                            if index > 0 { SheetLine() }
                             Button {
                                 method = row.method
                                 // The Jellyfin name is the media server's; an e-mail is typed.
                                 user = row.method == .jellyfin ? (model.session?.userName ?? "") : ""
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                                     Image(icon: "checkmark", size: 17)
                                         .opacity(row.method == chosen?.method ? 1 : 0)
                                         .frame(width: 20)
@@ -176,21 +175,23 @@ struct SeerrSettingsView: View {
                                     Spacer(minLength: 0)
                                 }
                                 // A row is a full-size touch target (44 pt), not the height of its text.
-                                .padding(.horizontal, 16)
+                                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(Theme.PressRow())
                             .accessibilityAddTraits(row.method == chosen?.method ? .isSelected : [])
                         }
                     }
                 }
                 if let chosen {
                     if let label = chosen.userLabel {
-                        InputField(text: $user, symbol: "person", placeholder: LocalizedStringKey(label))
+                        SwiftlyField.app(text: $user, symbol: "person", placeholder: LocalizedStringKey(label),
+                                         kind: .username)
                     }
                     if chosen.needsPassword {
-                        InputField(text: $password, symbol: "lock", placeholder: "Passwort", secret: true)
+                        SwiftlyField.app(text: $password, symbol: "lock", placeholder: "Passwort", secret: true,
+                                         kind: .password)
                     }
                 }
             }
@@ -203,16 +204,16 @@ struct SeerrSettingsView: View {
                     .foregroundStyle(Theme.error)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 14)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
             }
 
             // No disabled button: while nothing is entered there is nothing to do, and a
             // gray button claims the opposite.
             if let chosen, ready(chosen, flow) {
                 Button("Anmelden") { Task { await signIn(chosen, flow) } }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(.primary())
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 20)
+                    .padding(.top, SwiftlyTokens.Spacing.page)
             }
 
             Text("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr.")
@@ -220,16 +221,16 @@ struct SeerrSettingsView: View {
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     /// Everything the chosen way needs is typed (the address only where the core asks for it).
     private func ready(_ row: SwiftlyCore.SetupMethodRow, _ flow: SeerrSetupFlow) -> Bool {
         if flow.info.entry == .askAddress, address.isEmpty { return false }
         if row.userLabel != nil, user.isEmpty { return false }
-        if row.needsPassword, password.isEmpty { return false }
+        if row.passwordRequired, password.isEmpty { return false }
         return true
     }
 

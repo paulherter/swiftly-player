@@ -3,13 +3,27 @@ import Foundation
 import ImageIO
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
+#if SWIFTLY_MUSIC
+import func SwiftlyMusicCore.moodColor
+import func SwiftlyMusicCore.moodMesh
+import func SwiftlyMusicCore.moodNoiseTile
+import func SwiftlyMusicCore.pictureTones
+import func SwiftlyMusicCore.pictureTonesFromBlurhash
+import func SwiftlyMusicCore.toneAt
+import func SwiftlyMusicCore.toneGrid
+import struct SwiftlyMusicCore.ToneGridPoint
+#else
 import func SwiftlyCore.moodColor
 import func SwiftlyCore.moodMesh
+import func SwiftlyCore.moodMeshClassic
 import func SwiftlyCore.moodNoiseTile
 import func SwiftlyCore.pictureTones
+import func SwiftlyCore.pictureTonesFromBlurhash
 import func SwiftlyCore.toneAt
 import func SwiftlyCore.toneGrid
 import struct SwiftlyCore.ToneGridPoint
+#endif
 
 /// **The hue of an image: only the tone, not the color.**
 ///
@@ -55,6 +69,13 @@ final class ImageTone {
     /// `nil` means "never computed", an empty array "computed, found nothing". These
     /// differ: a grayscale image must not be searched again on every open.
     func remembered(for url: URL) -> [Double]? { known[url] }
+
+    /// **The hues of a picture from its BlurHash**: no download, no waiting, known in the page's first frame (Q8: the detail
+    /// page's colour came only after the picture's own tones had been fetched and computed). Empty when there is no hash.
+    nonisolated static func tones(blurHash: String?) -> [Double] {
+        guard let blurHash, !blurHash.isEmpty else { return [] }
+        return pictureTonesFromBlurhash(hash: blurHash)
+    }
 
     // `vorrechnen` existed while only the detail pages were tinted and the home
     // page merely precomputed the hue. Now the home page tints itself, so
@@ -154,15 +175,31 @@ extension ImageTone {
     /// Tiled at 96 x 96. Nothing is visible except that the bands are gone.
     static let noise: Image = {
         // The tile itself (96 x 96, xorshift, black or white at random coverage) is the core's.
-        let border = 96
-        var points = [UInt8](moodNoiseTile())
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        let area = CGContext(data: &points, width: border, height: border,
-                                bitsPerComponent: 8, bytesPerRow: border * 4,
-                                space: space,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        return Image(decorative: area.makeImage()!, scale: 1)
+        if let tile = noiseImage(from: [UInt8](moodNoiseTile())) { return Image(decorative: tile, scale: 1) }
+        // A transparent 1 pt tile for the failure case: no dither, no crash.
+        return Image(size: CGSize(width: 1, height: 1)) { _ in }
     }()
+
+    static let noiseSide = 96
+
+    /// The noise tile as a picture, or nil when the bytes are too few or the context cannot be made. The pointer to the
+    /// bytes is used only inside `withUnsafeBytes` (a pointer from `&array` is valid for the call it is passed to only).
+    static func noiseImage(from bytes: [UInt8]) -> CGImage? {
+        let border = noiseSide
+        guard bytes.count >= border * border * 4,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var points = bytes
+        return points.withUnsafeMutableBytes { raw -> CGImage? in
+            // makeImage copies the bytes, so the pointer is not kept past this closure.
+            guard let base = raw.baseAddress,
+                  let area = CGContext(data: base, width: border, height: border,
+                                       bitsPerComponent: 8, bytesPerRow: border * 4,
+                                       space: space,
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            return area.makeImage()
+        }
+    }
 
     /// **One round fade instead of two.**
     ///
@@ -226,7 +263,15 @@ extension ImageTone {
     private static func color(_ point: ToneGridPoint) -> Color {
         guard let hue = point.hue, let saturation = point.saturation, let brightness = point.brightness
         else { return Theme.reason }
+        // lint-components: allow data colour: a tone point of the core, not a UI colour
         return Color(hue: hue / 360, saturation: saturation, brightness: brightness)
+    }
+
+    /// The tone of the top glow of a page without a look of its own: the picture's strongest hue at a glow's brightness (the page tints are dark and would not show as a light).
+    static func glowTone(_ tones: [Double]) -> Color {
+        guard let hue = tones.first else { return Theme.reason }
+        // lint-components: allow data colour: a hue of the picture, not a UI colour
+        return Color(hue: hue / 360, saturation: SwiftlyTokens.Backdrop.glowContentSaturation, brightness: 1)
     }
 
     /// Same color as ``farbe(_:at:)``, but `decay` (1 ... 0) leads it back to
@@ -245,9 +290,16 @@ extension ImageTone {
     /// along a smootherstep curve exactly to `reason`, with control rows dense over
     /// the fade, blended in a perceptually uniform color space.
     static func network(_ tones: [Double], height: Double, colorHeight: Double, since: Double,
-                     runOut: Double) -> MeshGradient {
-        let mesh = moodMesh(tones: tones, height: height, colorHeight: colorHeight, since: since,
-                            runOut: runOut)
+                     runOut: Double, classic: Bool = false) -> MeshGradient {
+        // `classic`: the title page's colour as it stood in version 1.1.1 (the core's `mood_mesh_classic`).
+        #if SWIFTLY_MUSIC
+        // Music has no classic title page; its core does not carry `mood_mesh_classic`.
+        let mesh = moodMesh(tones: tones, height: height, colorHeight: colorHeight, since: since, runOut: runOut)
+        #else
+        let mesh = classic
+            ? moodMeshClassic(tones: tones, height: height, colorHeight: colorHeight, since: since, runOut: runOut)
+            : moodMesh(tones: tones, height: height, colorHeight: colorHeight, since: since, runOut: runOut)
+        #endif
         return MeshGradient(width: Int(mesh.columns), height: Int(mesh.rows),
                             points: mesh.points.map { [$0.x, $0.y] },
                             colors: mesh.points.map { Color(.sRGB, red: $0.red, green: $0.green, blue: $0.blue) },

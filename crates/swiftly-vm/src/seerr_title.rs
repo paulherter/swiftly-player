@@ -367,6 +367,16 @@ pub fn tile_of(t: &Translator, card: &TitleCard, today: &str) -> SeerrTileCard {
     }
 }
 
+/// Keeps the first tile of every (`art`, `tmdb`) pair: Seerr can list one title twice across its pages,
+/// and a host list keyed by the title would crash on the repeat.
+pub fn dedupe_tiles(tiles: Vec<SeerrTileCard>) -> Vec<SeerrTileCard> {
+    let mut seen = std::collections::HashSet::new();
+    tiles
+        .into_iter()
+        .filter(|t| seen.insert((t.art.clone(), t.tmdb)))
+        .collect()
+}
+
 // ---------------------------------------------------------------- the page
 
 /// A cast member of the page.
@@ -1123,13 +1133,16 @@ impl SeerrTitleVm {
                 image: tmdb_image(p.image_path.as_deref(), TmdbSize::Profile),
             })
             .collect();
-        info.similar = c
-            .related
-            .iter()
-            .map(|card| tile_of(t, card, &self.today))
-            .filter(|tile| !tile.on_server)
-            .take(20)
-            .collect();
+        info.similar = dedupe_tiles(
+            c.related
+                .iter()
+                .map(|card| tile_of(t, card, &self.today))
+                .filter(|tile| !tile.on_server)
+                .collect(),
+        )
+        .into_iter()
+        .take(20)
+        .collect();
         info.sheet = sheet_info(t, c, &self.library, &self.today, &self.art);
         info
     }
@@ -1516,6 +1529,24 @@ mod tests {
 
     fn de() -> Translator {
         Translator::new(Locale::parse("de"))
+    }
+
+    #[test]
+    fn a_title_listed_twice_by_seerr_stays_once() {
+        let tile = |art: &str, tmdb: i64| SeerrTileCard {
+            art: art.to_owned(),
+            tmdb,
+            title: format!("{art}{tmdb}"),
+            year: None,
+            poster: None,
+            badge: None,
+            media_id: None,
+            on_server: false,
+            announcement: String::new(),
+        };
+        let kept = dedupe_tiles(vec![tile("tv", 1), tile("movie", 1), tile("tv", 1), tile("tv", 2)]);
+        let keys: Vec<_> = kept.iter().map(|t| (t.art.as_str(), t.tmdb)).collect();
+        assert_eq!(keys, vec![("tv", 1), ("movie", 1), ("tv", 2)]);
     }
 
     #[test]

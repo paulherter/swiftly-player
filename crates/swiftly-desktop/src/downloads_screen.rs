@@ -1028,7 +1028,7 @@ fn series_body(cx: &Cx, env: &Env, f: &Fm, p: &Parts, ctx: &Ctx, id: &str) -> Ve
             out.push(browse::wide(
                 text(
                     cx,
-                    &format!("Staffel {n}"),
+                    &swiftly_l10n::t_args("Staffel %lld", &[swiftly_l10n::Arg::Int(i64::from(n))]),
                     t,
                     color::TEXT_PRIMARY,
                     Some(1),

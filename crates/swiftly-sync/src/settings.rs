@@ -161,7 +161,7 @@ impl SettingsSync {
     pub const SEERR_CHANGED_KEY: &'static str = "swiftly.seerrChanged";
 
     /// The synced keys (same list and order as Swift).
-    pub const ENTRIES: [Entry; 25] = [
+    pub const ENTRIES: [Entry; 51] = [
         e!("tonSprache", Text, false),
         e!("utSprache", Text, false),
         e!("utAuto", Bool, false),
@@ -183,10 +183,37 @@ impl SettingsSync {
         e!("startGenres", List, false),
         e!("startBibliotheken", Json, true),
         e!("seerrServer", Json, true),
+        e!("droppedneedleServer", Json, true),
+        // Music (new in Rust): per user, independent of the device.
+        e!("playback.loudness_levelling", Bool, false),
+        e!("playback.lyrics", Bool, false),
+        e!("playback.lyrics_online", Bool, false),
+        e!("playback.scrobble", Bool, false),
+        e!("appearance.cover_tint", Bool, false),
         e!("endzeitImPlayer", Bool, false),
         e!("naechsteWiederschauen", Bool, false),
         e!("naechsteMaxTage", Int, false),
+        e!("naechsteKnopfAus", Bool, false),
         e!("bibliothekenAus", List, true),
+        e!("liveVersteckt", List, true),
+        e!("liveFavoritenZuerst", Bool, false),
+        e!("liveStart", Text, false),
+        e!("liveAktiv", Bool, false),
+        e!("startLive", Bool, false),
+        e!("technikschild", Bool, false),
+        e!("leereSerienAusblenden", Bool, false),
+        e!("gesehenVonAn", Bool, false),
+        e!("utJeTitel", Json, false),
+        e!("tonJeTitel", Json, false),
+        e!("loeschenSperren", Bool, false),
+        e!("liveSortierung", Text, true),
+        e!("fehlendeFolgenAn", Bool, false),
+        e!("weiterschauenEineReihe", Bool, false),
+        e!("folgenbildInListen", Bool, false),
+        e!("seitenleisteBibliotheken", List, true),
+        e!("sammlungenQuer", Bool, false),
+        e!("startReihenfolge", List, true),
+        e!("seerrArrivalDismissed", List, false),
     ];
 
     /// The entry for a device key, ignoring the `|server` suffix.
@@ -272,7 +299,7 @@ impl SettingsSync {
     /// [`Self::decide`] for a run that knows the device's sync history: `remote_seen` is the server's change time
     /// this device last saw or wrote, for any account (`None` = it never met a server copy).
     ///
-    /// The one case it adds: nothing on the server, no change stamp, and the device never met a server copy. Then
+    /// Two cases it adds. A server copy and a device that never met one: the copy is taken. Then: nothing on the server, no change stamp, and the device never met a server copy. Then
     /// the stored values are the user's own from before the first sync (a default is never stored, so a fresh
     /// install has none to send) and they are written. A device that did meet a copy lost its stamp through an
     /// account switch: its values belong to the account that left and stay out of the new one.
@@ -285,6 +312,11 @@ impl SettingsSync {
         let empty = !remote.present();
         if empty && local_changed.is_none() && remote_seen.is_none() {
             return Decision::Push;
+        }
+        // A device that never met a server copy holds nothing of the profile's: whatever it wrote before its first pull
+        // (a default, an empty list, a migrated order) is not a newer change, the profile's value wins.
+        if !empty && remote_seen.is_none() {
+            return Decision::Apply;
         }
         Self::decide(remote, local_changed, other_account)
     }
@@ -333,10 +365,15 @@ impl SettingsSync {
         }
     }
 
-    /// The fields for the Seerr connection (`None` = disconnected, empty text).
+    /// The fields for the Seerr connection (`None` = disconnected, empty text). Only the address and the headers
+    /// travel: the session cookie never leaves the device (each device signs in to Seerr once).
     pub fn seerr_fields(access: Option<&SeerrAccess>, changed: f64) -> BTreeMap<String, String> {
         let text = access
-            .and_then(|a| serde_json::to_string(a).ok())
+            .map(|a| SeerrAccess {
+                cookie: String::new(),
+                ..a.clone()
+            })
+            .and_then(|a| serde_json::to_string(&a).ok())
             .unwrap_or_default();
         BTreeMap::from([
             (Self::SEERR_KEY.to_string(), text),
@@ -398,6 +435,32 @@ impl DisplayPreferencesCopy {
         }
         object.insert("CustomPrefs".into(), Json::Object(prefs));
         serde_json::to_vec(&Json::Object(object)).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod seerr_blob_tests {
+    use super::*;
+
+    #[test]
+    fn the_seerr_field_carries_address_and_headers_never_the_cookie() {
+        let access = SeerrAccess::new("https://seerr.test", "connect.sid=secret-cookie", &[]);
+        let fields = SettingsSync::seerr_fields(Some(&access), 5.0);
+        let text = fields.get(SettingsSync::SEERR_KEY).unwrap();
+        assert!(
+            !text.contains("secret-cookie") && !text.contains("connect.sid"),
+            "{text}"
+        );
+        assert!(text.contains("seerr.test"), "{text}");
+        // Reading it back gives the address (and headers) with an empty cookie.
+        let prefs = fields.clone();
+        match SettingsSync::seerr_step(&prefs, None, false) {
+            SeerrStep::Adopt(Some(a), _) => {
+                assert_eq!(a.address, "https://seerr.test");
+                assert!(a.cookie.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 

@@ -137,6 +137,8 @@ pub fn playing_in(phase: swiftly_vm::Phase) -> Option<bool> {
     match phase {
         Phase::Playing => Some(true),
         Phase::Paused | Phase::Ended => Some(false),
+        // A stalled stream still means to play; the system shows it as playing until it resumes.
+        Phase::Waiting(_) => Some(true),
         // Before the first picture there is nothing to control; after a failure the card goes.
         Phase::Loading | Phase::Failed => None,
     }

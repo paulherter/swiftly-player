@@ -1,6 +1,8 @@
 import JellyfinKit
 import enum SwiftlyCore.Trouble
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// **All titles of one genre**, reached from the chips on the home screen.
 ///
@@ -35,13 +37,13 @@ struct GenreView: View {
 
                 // Shape first, then content, as in the library.
                 if items.isEmpty, loads {
-                    GridPlaceholder(columns: 6, rails: 2).padding(.top, 20)
+                    GridPlaceholder(columns: 6, rails: 2).padding(.top, SwiftlyTokens.Spacing.page)
                 }
 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                     ForEach(items, id: \.id) { entryRecord in
                         Button { navigator.openIt(.title(entryRecord), in: section) } label: {
-                            PosterCell(title: entryRecord.name,
+                            SwiftlyTile(poster: entryRecord.name,
                                          secondLine: entryRecord.productionYear.map { "\($0)" },
                                          image: model.imageURL(for: entryRecord, portrait: true),
                                          progress: entryRecord.userData?.playedPercentage.map { $0 / 100 },
@@ -60,23 +62,23 @@ struct GenreView: View {
                         .tileMenu(entryRecord, model: model)
                     }
                 }
-                .padding(.top, 20)
+                .padding(.top, SwiftlyTokens.Spacing.page)
 
                 if !loads, disrupted, items.isEmpty {
-                    EmptyState.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
-                        .padding(.top, 80)
+                    SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
+                        .padding(.top, SwiftlyTokens.Size.desktopHeaderGap)
                 } else if !loads, items.isEmpty {
                     // **No button, on purpose.** An empty state only gets one when there is something
                     // to do; here the way out is the back button.
-                    EmptyState(symbol: "tag", headerLine: "Nichts in diesem Genre",
+                    SwiftlyStatusPage(symbol: "tag", title: "Nichts in diesem Genre",
                                 text: "In diesem Genre gibt es auf deinem Server gerade keine Filme und Serien.")
-                        .padding(.top, 80)
+                        .padding(.top, SwiftlyTokens.Size.desktopHeaderGap)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -88,7 +90,8 @@ struct GenreView: View {
         let result = await model.title(genre: name, limit: 200)
         disrupted = result == nil
         trouble = disrupted ? model.lastTrouble : .unreachable
-        items = result ?? []
+        // A server that lists a title twice must not reach the grid twice (`ForEach` ids).
+        items = ListRules.withoutDouble(result ?? [])
         loads = false
     }
 }

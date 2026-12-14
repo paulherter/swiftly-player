@@ -25,6 +25,8 @@ pub enum NetMethod {
     Put,
     /// DELETE
     Delete,
+    /// PATCH
+    Patch,
 }
 
 /// A header field (order is kept by the list).
@@ -114,19 +116,21 @@ pub struct ForeignTransport(pub(crate) Arc<dyn HttpClient>);
 
 impl HttpTransport for ForeignTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+        let headers: Vec<NetHeader> = request
+            .headers
+            .into_iter()
+            .map(|(name, value)| NetHeader { name, value })
+            .collect();
         let net = NetRequest {
             method: match request.method {
                 Method::Get => NetMethod::Get,
                 Method::Post => NetMethod::Post,
+                Method::Patch => NetMethod::Patch,
                 Method::Put => NetMethod::Put,
                 Method::Delete => NetMethod::Delete,
             },
             url: request.url.to_string(),
-            headers: request
-                .headers
-                .into_iter()
-                .map(|(name, value)| NetHeader { name, value })
-                .collect(),
+            headers,
             body: request.body,
             timeout_ms: request
                 .timeout
@@ -213,5 +217,43 @@ impl HttpTransport for CoreTransport {
         } else {
             Either::Right(self.0.send(request))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Recorder(Mutex<Vec<NetRequest>>);
+
+    #[async_trait::async_trait]
+    impl HttpClient for Recorder {
+        async fn send(&self, request: NetRequest) -> Result<NetResponse, HttpFailure> {
+            self.0.lock().unwrap().push(request);
+            Ok(NetResponse {
+                status: 204,
+                headers: vec![],
+                body: vec![],
+                url: None,
+            })
+        }
+    }
+
+    #[test]
+    fn a_patch_request_reaches_the_host_as_patch() {
+        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let transport = ForeignTransport(rec.clone());
+        let mut req = HttpRequest::new(Method::Patch, Url::parse("https://x.test/a").unwrap());
+        req.body = Some(b"{}".to_vec());
+        let answer = futures_executor::block_on(transport.send(req)).unwrap();
+        assert_eq!(answer.status, 204);
+        let seen = rec.0.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(matches!(seen[0].method, NetMethod::Patch));
+        assert!(seen[0]
+            .headers
+            .iter()
+            .all(|h| !h.name.eq_ignore_ascii_case("X-HTTP-Method-Override")));
     }
 }

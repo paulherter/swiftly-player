@@ -306,7 +306,7 @@ fn chapters_of(value: &serde_json::Value) -> Vec<Chapter> {
 impl<T: HttpTransport + 'static> Server<T> {
     async fn sections_of(&self, item_id: &str) -> Vec<Segment> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 if c.current_session()
                     .is_some_and(|s| s.kind == ServerKind::Emby)
                 {
@@ -328,7 +328,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         scope: &str,
         item_id: &str,
     ) -> Option<std::sync::Arc<serde_json::Value>> {
-        let Self::Jelly(c) = self else {
+        let (Self::Jelly(c) | Self::Engine(c, _)) = self else {
             return None;
         };
         let s = c.current_session()?;
@@ -361,14 +361,14 @@ impl<T: HttpTransport + 'static> Server<T> {
         source: Option<&str>,
     ) -> Option<Trickplay> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 if c.current_session()?.kind == ServerKind::Emby {
                     return None;
                 }
                 let v = self.title_extras(scope, item_id).await?;
                 serde_json::from_value::<TrickplayResponse>((*v).clone())
                     .ok()?
-                    .of_target(source, DEFAULT_TARGET)
+                    .of_item(Some(item_id), source, DEFAULT_TARGET)
             }
             Self::Plex(c) => MediaServer::trickplay(&**c, item_id, source, DEFAULT_TARGET).await,
         }
@@ -376,7 +376,7 @@ impl<T: HttpTransport + 'static> Server<T> {
 
     async fn chapters_for(&self, scope: &str, item_id: &str, source: Option<&str>) -> Vec<Chapter> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 let title = self.title_extras(scope, item_id).await;
                 // Each version of a movie that the server lists next to others is a title of its own, and its source
                 // id is that title's id (a director's cut has other chapters). A source id of a title with one
@@ -404,7 +404,7 @@ impl<T: HttpTransport + 'static> Server<T> {
     /// Address and token to build file addresses from.
     fn address(&self) -> (String, Option<String>, &'static str) {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 let s = c.current_session();
                 let kind = s.as_ref().map_or(ServerKind::Jellyfin, |s| s.kind);
                 (
@@ -424,7 +424,7 @@ impl<T: HttpTransport + 'static> Server<T> {
     /// The account behind this server object, for the page's short-term memory ([`crate::prefetch`]); Jellyfin only.
     pub(crate) fn who(&self, scope: &str) -> Option<String> {
         match self {
-            Self::Jelly(c) => Some(format!(
+            Self::Jelly(c) | Self::Engine(c, _) => Some(format!(
                 "{scope}|{}|{}",
                 c.base_url(),
                 c.current_session().map(|s| s.user_id).unwrap_or_default()
@@ -472,7 +472,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         source_id: Option<&str>,
     ) -> Result<Option<PlaybackPlan>, ErrorKind> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 fetch_plan_for(
                     &**c,
                     item_id,
@@ -504,7 +504,7 @@ impl<T: HttpTransport + 'static> Server<T> {
         subtitle: i64,
     ) -> Option<PlaybackPlan> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 crate::detail::replan_for_subtitle(
                     &**c,
                     item_id,
@@ -554,7 +554,7 @@ impl<T: HttpTransport + 'static> Server<T> {
                         return Ok(None);
                     };
                     match self {
-                        Self::Jelly(c) => c.episode_post(&item.id, series).await,
+                        Self::Jelly(c) | Self::Engine(c, _) => c.episode_post(&item.id, series).await,
                         Self::Plex(c) => MediaServer::episode_post(&**c, &item.id, series).await,
                     }
                 })
@@ -926,6 +926,38 @@ pub async fn play_plan_only<T: HttpTransport + 'static>(
     Ok(Some(again.unwrap_or(plan)))
 }
 
+/// The plan of a title again for one chosen audio track: the stream is asked for with `AudioStreamIndex`, so the server
+/// delivers that track even when the device cannot decode it from the original (and a transcode keeps working). `None`
+/// keeps the plan as it is (Plex, or the server failed).
+pub async fn play_replan_audio<T: HttpTransport + 'static>(
+    transport: std::sync::Arc<T>,
+    host: &crate::host::Host,
+    account: &crate::account::AccountRef,
+    item_id: &str,
+    flavour: Flavour,
+    max_bitrate: i64,
+    plan: &PlaybackPlan,
+    streams: &[MediaStream],
+    audio: i64,
+    subtitle: i64,
+) -> Option<PlaybackPlan> {
+    match server_of(&transport, host, account).ok()? {
+        Server::Jelly(c) | Server::Engine(c, _) => {
+            crate::detail::replan_for_audio(
+                &*c,
+                item_id,
+                &DeviceProfile::for_flavour(flavour, max_bitrate),
+                plan,
+                streams,
+                audio,
+                subtitle,
+            )
+            .await
+        }
+        Server::Plex(_) => None,
+    }
+}
+
 /// The episode after `item` by the old rule (`AppModel.episodePost`), for a title that opened from disk: the server's answer
 /// arrives after the start (`Kern.playbackLookUp`).
 ///
@@ -956,5 +988,67 @@ mod version_tests {
         assert!(lists_version(&two, "b"), "ids compare without case");
         assert!(!lists_version(&two, "c"), "not listed");
         assert!(!lists_version(&json!({}), "a"), "no sources named");
+    }
+
+    #[test]
+    fn version_listing_needs_a_string_id_and_a_list() {
+        assert!(!lists_version(&json!({"MediaSources": []}), "a"));
+        assert!(!lists_version(&json!({"MediaSources": "x"}), "a"));
+        let odd = json!({"MediaSources": [{"Id": 5}, {"Name": "n"}, {"Id": "A"}]});
+        assert!(lists_version(&odd, "a"), "entries without a text id are skipped");
+        assert!(!lists_version(&odd, ""), "an empty id matches nothing");
+    }
+}
+
+#[cfg(test)]
+mod extras_tests {
+    use super::{chapters_of, segments_of};
+    use serde_json::json;
+
+    #[test]
+    fn segments_of_error_answers_and_empty_lists_is_empty() {
+        assert!(segments_of(&json!({})).is_empty());
+        assert!(segments_of(&json!({"Items": []})).is_empty());
+        assert!(segments_of(&json!({"Items": "no"})).is_empty());
+        assert!(segments_of(&json!(null)).is_empty());
+        assert!(segments_of(&json!({"Items": null})).is_empty());
+    }
+
+    #[test]
+    fn segments_of_keeps_good_items_and_drops_broken_ones() {
+        let v = json!({"Items": [
+            {"Type": "Intro", "StartTicks": 100_000_000_i64, "EndTicks": 600_000_000_i64},
+            {"Type": "Surprise", "StartTicks": 0, "EndTicks": 10_000_000_i64},
+            "junk",
+            {"Type": "Outro", "StartTicks": "x", "EndTicks": 1}
+        ]});
+        let list = segments_of(&v);
+        assert!(!list.is_empty(), "the good item survives");
+        assert!(list.len() <= 2, "the string item never decodes");
+        assert!((list[0].from - 10.0).abs() < 1e-9 && (list[0].until - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chapters_of_without_a_list_or_one_chapter_gives_none() {
+        assert!(chapters_of(&json!({})).is_empty());
+        assert!(chapters_of(&json!({"Chapters": []})).is_empty());
+        assert!(chapters_of(&json!({"Chapters": "x"})).is_empty());
+        let one = json!({"Chapters": [{"Name": "A", "StartPositionTicks": 0}]});
+        assert!(chapters_of(&one).is_empty(), "one chapter divides nothing");
+    }
+
+    #[test]
+    fn chapters_of_drops_positionless_ones_and_sorts_the_rest() {
+        let v = json!({"Chapters": [
+            {"Name": "Late", "StartPositionTicks": 9_000_000_000_i64},
+            {"Name": "Nowhere"},
+            {"Name": "Start", "StartPositionTicks": 0},
+            {"Name": "Mid", "StartPositionTicks": 3_000_000_000_i64},
+            {"Name": "Twin", "StartPositionTicks": 3_000_000_000_i64}
+        ]});
+        let list = chapters_of(&v);
+        let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Start", "Mid", "Late"], "sorted, first twin wins");
+        assert!((list[2].from - 900.0).abs() < 1e-9);
     }
 }

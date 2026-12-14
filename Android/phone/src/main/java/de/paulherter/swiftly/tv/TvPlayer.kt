@@ -485,7 +485,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // While seeking, the pill makes way for the preview above the bar.
     val offeringPresent = mediaWork.offeringArt != CoreWords.Angebot.NOBODY && mediaWork.offerText.isNotEmpty() && mediaWork.imageFree && !layerOpen
         && !mediaWork.switches && seekTarget == null
-        && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsTarget && mediaWork.offeringArt == CoreWords.Angebot.NEXT))
+        && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsTarget && mediaWork.offeringArt == CoreWords.Angebot.NEXT && !app.settings.hideNextButton))
 
     // If the pill disappears under focus (pressed, section over, seeking), focus moves to the surface,
     // otherwise it would be left on nothing.
@@ -766,7 +766,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             if (menuSession.isOpen && k != null) {
                 lastKind[0] = k
                 if (k == de.paulherter.swiftly.MenuKind.Folgen) { layersOutput[0] = false; seasonChosen = null }
-                menuSession.audioSelected = mediaWork.player.audioTrack; menuSession.subtitleSelected = mediaWork.player.spuTrack
+                menuSession.tracksArrived = { mediaWork.player.tracksArrived }
+                menuSession.audioSelected = mediaWork.audioSelectedId(); menuSession.subtitleSelected = mediaWork.player.spuTrack
             } else if (!menuSession.isOpen) {
                 // **Closing a menu returns focus to the capsule button that opened it**, never to the timeline.
                 val target = when (lastKind[0]) {
@@ -1103,7 +1104,7 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     val preloaded = remember(seriesIdentifier) { app.seriesCache[seriesIdentifier] }
     var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.seasons.orEmpty()) }
     var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.seasons, it.selected) }) }
-    var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { app.episodesCache[it] }.orEmpty()) }
+    var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { de.paulherter.swiftly.playerStrip(app.episodesCache[it]) }.orEmpty()) }
     val run = rememberCoroutineScope()
     val reveal = remember { Animatable(1f) }
     val strip = rememberLazyListState(episodes.indexOfFirst { it.id == runningId }.coerceAtLeast(0))
@@ -1122,8 +1123,8 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     suspend fun episodesRefresh() {
         val g = selected ?: return
         try {
-            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, g).await() })
-            if (selected == g) { episodes = f; app.episodesCache[g] = f }
+            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
+            if (selected == g) episodes = f
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -1135,10 +1136,10 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
             seasons = s.seasons
             if (selected == null || seasons.none { it.id == selected }) selected = matching(seasons, s.selected)
             val g = selected ?: return@LaunchedEffect
-            if (episodes.isEmpty()) app.episodesCache[g]?.let { episodes = it }
-            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, g).await() })
+            if (episodes.isEmpty()) de.paulherter.swiftly.playerStrip(app.episodesCache[g])?.let { episodes = it }
+            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
             // If another season has been chosen in the meantime, its episodes are used.
-            if (selected == g) { episodes = f; app.episodesCache[g] = f }
+            if (selected == g) episodes = f
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -1163,18 +1164,18 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
         selected = s.id
         run.launch {
             reveal.snapTo(0f)
-            val remembered = app.episodesCache[s.id]
+            val remembered = de.paulherter.swiftly.playerStrip(app.episodesCache[s.id])
             if (remembered != null) episodes = remembered
             try {
-                val f = if (remembered != null) remembered else episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, s.id).await() })
-                if (selected == s.id) { episodes = f; app.episodesCache[s.id] = f }
+                val f = if (remembered != null) remembered else episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, s.id).await() })
+                if (selected == s.id) episodes = f
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             strip.scrollToItem(episodes.indexOfFirst { it.id == runningId }.coerceAtLeast(0))
             reveal.animateTo(1f, tween(250, easing = EaseOut))
             // Fresh from the server in case the cache was old.
             if (remembered != null) try {
-                val f = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, s.id).await() })
-                if (selected == s.id) { episodes = f; app.episodesCache[s.id] = f }
+                val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, s.id).await() })
+                if (selected == s.id) episodes = f
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         }
     }

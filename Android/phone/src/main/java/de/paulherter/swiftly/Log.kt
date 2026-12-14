@@ -41,9 +41,10 @@ object AppLog {
  * `VLCLogLevel.warning` on Apple.
  */
 object LogFile {
-    fun distribute(context: Context) {
+    /** The file text: header with version, system and time, then the lines of the last hour. */
+    fun text(): String {
         val rows = mutableListOf(
-            "Swiftly ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            "Swiftly ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_NUMBER})",
             "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}",
             "Stand ${Instant.now()}",
             "",
@@ -52,10 +53,14 @@ object LogFile {
         rows += if (excerpt.isBlank())
             listOf("(no lines in the last hour — reproduce the problem first, then share without closing the app)")
         else excerpt.lines()
+        return rows.joinToString("\n")
+    }
+
+    fun distribute(context: Context) {
         val folder = File(context.cacheDir, "protokoll").apply { mkdirs() }
         val file = File(folder, "Swiftly-Protokoll.txt")
         try {
-            file.writeText(rows.joinToString("\n"))
+            file.writeText(text())
         } catch (e: Exception) {
             AppLog.writeOut("[Protokoll] Datei ließ sich nicht schreiben: ${e.message}")
             return

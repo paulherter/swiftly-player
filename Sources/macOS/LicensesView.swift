@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 // **Profile > Open-Source Licenses (Mac).**
 //
@@ -26,7 +27,7 @@ private struct LicensePage<ContentBody: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -58,17 +59,16 @@ struct LicensesView: View {
                 .lineSpacing(3)
                 .foregroundStyle(Theme.fontQuiet)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 4)
+                .padding(.bottom, SwiftlyTokens.Spacing.xs)
             if let inventory {
                 SettingGroup(title: "Wiedergabe") {
                     ForEach(inventory.components(group: "player")) { b in
                         row(b)
-                        SheetLine().padding(.leading, Theme.separatorInsetCard)
+                        SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
                     }
-                    ValuesRow(symbol: "doc.text",
+                    SwiftlyRow(.navigation, symbol: "doc.text",
                                title: Text("Quelltext und schriftliches Angebot"),
-                               under: Text("Woher die Player-Bausteine kommen und wie du sie ersetzt"),
-                               arrow: true) { navigator.openIt(.licenseOffering, in: section) }
+                               under: Text("Woher die Player-Bausteine kommen und wie du sie ersetzt")) { navigator.openIt(.licenseOffering, in: section) }
                 }
                 Text("Frühere Versionen enthielten VLCKit und libVLC (LGPL 2.1 oder später). Das schriftliche Angebot für ihren Quelltext gilt weiter, siehe „Quelltext und schriftliches Angebot“.")
                     .font(Theme.body)
@@ -87,7 +87,7 @@ struct LicensesView: View {
         if !list.isEmpty {
             SettingGroup(title: title) {
                 ForEach(Array(list.enumerated()), id: \.element.id) { spot, b in
-                    if spot > 0 { SheetLine().padding(.leading, Theme.separatorInsetCard) }
+                    if spot > 0 { SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard) }
                     row(b)
                 }
             }
@@ -95,8 +95,8 @@ struct LicensesView: View {
     }
 
     private func row(_ b: LicenseComponent) -> some View {
-        ValuesRow(symbol: "doc.text", title: Text(verbatim: b.name),
-                   under: Text(verbatim: b.subline), arrow: true) {
+        SwiftlyRow(.navigation, symbol: "doc.text", title: Text(verbatim: b.name),
+                   under: Text(verbatim: b.subline)) {
             navigator.openIt(.license(b.id), in: section)
         }
     }
@@ -112,8 +112,8 @@ struct LicenseView: View {
 
     var body: some View {
         LicensePage(title: LocalizedStringKey(component.name), back: back) {
-            RowsGroup {
-                VStack(alignment: .leading, spacing: 14) {
+            SettingGroup {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                     detail("Fassung", component.version)
                     detail("Lizenz", component.spdx)
                     detail("Urheber", component.author)
@@ -131,10 +131,10 @@ struct LicenseView: View {
                 }
                 .textSelection(.enabled)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.vertical, 14)
+                .padding(.vertical, SwiftlyTokens.Spacing.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.top, 8)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
             ForEach(component.texts, id: \.self) { file in
                 SettingGroup(title: "Lizenztext") { fullText(file) }
             }
@@ -142,9 +142,9 @@ struct LicenseView: View {
     }
 
     private func detail(_ name: LocalizedStringKey, _ value: String, leadsRoute: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(name).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
-            HStack(spacing: 6) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: value)
                     .font(Theme.body)
                     .foregroundStyle(Theme.font)
@@ -163,7 +163,7 @@ struct LicenseView: View {
 
     @ViewBuilder
     private func fullText(_ file: String) -> some View {
-        LazyVStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             if let text = LicenseState.text(file) {
                 ForEach(Array(LicenseState.paragraphs(from: text).enumerated()), id: \.offset) { _, paragraph in
                     Text(verbatim: paragraph)
@@ -179,7 +179,7 @@ struct LicenseView: View {
         }
         .textSelection(.enabled)
         .padding(.horizontal, Theme.edgeSpacing)
-        .padding(.vertical, 14)
+        .padding(.vertical, SwiftlyTokens.Spacing.md)
     }
 }
 
@@ -195,7 +195,7 @@ struct LicenseOfferingView: View {
             if let offering {
                 ForEach(offering.sections, id: \.title) { segment in
                     SettingGroup(title: LocalizedStringKey(segment.title)) {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                             ForEach(segment.paragraphs, id: \.self) { paragraph in
                                 Text(LicenseState.linked(paragraph))
                                     .font(Theme.small)
@@ -206,7 +206,7 @@ struct LicenseOfferingView: View {
                         }
                         .textSelection(.enabled)
                         .padding(.horizontal, Theme.edgeSpacing)
-                        .padding(.vertical, 14)
+                        .padding(.vertical, SwiftlyTokens.Spacing.md)
                     }
                 }
             } else {

@@ -16,13 +16,33 @@ struct SearchKeysTests {
 
     @Test("Alle Zeichen stehen einmal drauf, in der Reihenfolge der Skizze")
     func allCharacters() {
-        let rows = SearchKeys.rows(speech: true)
+        let rows = SearchKeys.rows(speech: true, language: "de")
         #expect(rows.count == 8)
         let chars = rows.flatMap { $0 }.filter { $0.kind == .letter }.map(\.character).joined()
         #expect(chars == "ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜß1234567890-")
         #expect(rows[5].map(\.character).joined() == "123456")
         #expect(rows[6].last?.kind == .space)
         #expect(rows[6].count == 6)
+    }
+
+    @Test("Ohne Sprache gilt Englisch")
+    func defaultIsEnglish() {
+        #expect(SearchKeys.rows(speech: true) == SearchKeys.rows(speech: true, language: "en"))
+    }
+
+    @Test("Die Buchstaben folgen der App-Sprache")
+    func languageSets() {
+        func chars(_ language: String) -> String {
+            SearchKeys.rows(speech: true, language: language).flatMap { $0 }
+                .filter { $0.kind == .letter }.map(\.character).joined()
+        }
+        #expect(chars("en") == "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890-")
+        #expect(chars("fr") == chars("en"))
+        #expect(chars("de") == "ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜß1234567890-")
+        #expect(chars("ru") == "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ1234567890-")
+        for language in ["en", "de", "ru"] {
+            #expect(SearchKeys.rows(speech: false, language: language).flatMap { $0 }.filter { $0.kind == .space }.count == 1)
+        }
     }
 
     @Test("Ohne Spracheingabe löscht die Taste über alle sechs Spalten")

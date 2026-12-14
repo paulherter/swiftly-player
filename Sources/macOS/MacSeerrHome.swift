@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
 
@@ -32,7 +33,7 @@ struct MacSeerrHomeSection: View {
                 Rail(name: info.railTitle) {
                     ForEach(info.rail) { card in
                         Button { navigator.openIt(.seerrTitle(card.route), in: section) } label: {
-                            SeerrTile(card: card, width: Theme.tileWidth)
+                            SwiftlyTile(card: card, width: Theme.tileWidth)
                         }
                         .buttonStyle(Theme.PressButton())
                     }

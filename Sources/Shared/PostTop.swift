@@ -25,6 +25,12 @@ private struct PostTopModifier: ViewModifier {
                 guard active else { return }
                 withAnimation(Theme.toggle) { spot.scrollTo(edge: .top) }
             }
+            #if DEBUG
+            // Proof hook: `-SwiftlyLiveScroll <points>` (Live TV) posts this; the one scroll position of the area moves there.
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("SwiftlyLiveScrollList"))) { note in
+                if let y = note.object as? Double { spot.scrollTo(y: y) }
+            }
+            #endif
     }
 }
 

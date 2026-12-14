@@ -98,11 +98,13 @@ class Support(private val app: SwiftlyApplication) {
         val o = JSONObject(KernRules.supportDecide(record(STATUS), record(USAGE), record(HISTORY),
             app.play.value != null, (SystemClock.elapsedRealtime() - launchedAt) / 1000.0, app.isTv,
             System.currentTimeMillis()))
-        SupportDecision(o.getBoolean("showsHeart") && available, o.getBoolean("showsCard") && available,
-            o.getBoolean("showsSheet") && available, o.getInt("watchedHours"))
-    }.getOrDefault(SupportDecision(false, false, false, 0))
+        SupportDecision(o.getBoolean("showsHeart") && available, o.getBoolean("showsCard") && available, o.getInt("watchedHours"))
+    }.getOrDefault(SupportDecision(false, false, 0))
 
-    /** "Not now" on the card (30 days), "Don't show again", or the sheet appeared. */
+    /** The rare notice at the top of Home is showing (set once the package says it is due; closed with its cross). */
+    val noticeOpen = androidx.compose.runtime.mutableStateOf(false)
+
+    /** `shown`: the notice appeared, so the next one comes 60 days later at the earliest. */
     fun answer(kind: String) {
         runCatching { store(HISTORY, KernRules.supportHistoryAfter(record(HISTORY), kind, System.currentTimeMillis())) }
             .onFailure { log("answer: $it") }
@@ -153,7 +155,7 @@ class Support(private val app: SwiftlyApplication) {
     }
 }
 
-data class SupportDecision(val showsHeart: Boolean, val showsCard: Boolean, val showsSheet: Boolean, val watchedHours: Int)
+data class SupportDecision(val showsHeart: Boolean, val showsCard: Boolean, val watchedHours: Int)
 
 /** `titleKey` is the German catalog key (`SupportCopy.tipCoffee` …). */
 data class SupportTipInfo(val productId: String, val titleKey: String, val emoji: String)

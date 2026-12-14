@@ -1,126 +1,124 @@
 import SwiftUI
+import SwiftlyDesign
 import struct SwiftlyCore.PlayerChapters
 
-// The iPhone player's top bar (design option C, design/pille-und-filme.html): the title with a quiet line under it, and on the
-// right ONE glass capsule (Folgen, subtitles, settings, hand over) and the X alone as a circle.
-
-// MARK: - Press style
-
-/// The three states a bar part wears besides "normal": pressed (instant), open (a menu hangs from it) and off.
-/// Press answers at once and lets go over 0.12 s; with reduced motion nothing scales.
-private struct BarPress<S: Shape>: ButtonStyle {
-    let shape: S
-    let pressedScale: CGFloat
-    let pressedFill: Color
-    var open = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
-        configuration.label
-            .background(shape.fill(pressed ? pressedFill : (open ? Theme.ringProgress : .clear)))
-            .scaleEffect(pressed && !Theme.motionReduced ? pressedScale : 1)
-            .animation(pressed ? nil : .easeOut(duration: 0.12), value: pressed)
-            .animation(.easeOut(duration: 0.12), value: open)
-    }
-}
+// The iPhone player's frame A (v2 Design-Chat): the title top left, hand over and the X as two glass circles top right, and
+// above the timeline a row of glass buttons (Folgen, Untertitel & Ton, Einstellungen) with a fixed slot at its right end.
 
 // MARK: - Glyph buttons
 
-/// One symbol of the bar: a half of the capsule (44 x 40) or a circle (40 x 40). The symbol sits in a 19 pt frame
-/// on Lucide's 24 grid, scaled optically per glyph; the stroke stays.
-struct BarGlyphButton: View {
-    enum Form { case half, circle }
+/// The app's icons for the package's player controls.
+var playerIcon: SwiftlyPlayerIcon { { Image(icon: $0, size: $1) } }
 
-    let symbol: String
-    let label: LocalizedStringKey
-    let form: Form
-    let mass: PlayerMetric
-    var open = false
-    let action: () -> Void
-
-    @Environment(\.isEnabled) private var enabled
-
-    /// Optical size per symbol (design table "Optische Größe").
-    private var optical: CGFloat {
-        switch symbol {
-        case "slider.horizontal.3": 1.04
-        case "display": 0.92
-        case "xmark": 1.16
-        default: 1.0
-        }
-    }
-
-    var body: some View {
-        let size = CGSize(width: form == .half ? 44 : 40, height: 40)
-        Button(action: action) {
-            Image(icon: symbol, size: 19)
-                .font(.app(size: 19, weight: Theme.overlayWeight))
-                .foregroundStyle(Theme.font)
-                .scaleEffect(optical)
-                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                .frame(width: 19, height: 19)
-                .frame(width: size.width, height: size.height)
-                .contentShape(Rectangle().inset(by: -2))
-        }
-        .buttonStyle(BarPress(shape: RoundedRectangle(cornerRadius: 20, style: .continuous),
-                              pressedScale: 0.92, pressedFill: Theme.selected, open: open))
-        .opacity(enabled ? 1 : 0.35)
-        .accessibilityLabel(Text(label))
-    }
-}
-
-/// **The X of the player, once.** Glass circle (40 x 40) with the bar's X glyph. The bar, the layers' header and the
-/// start veil all use this, so the X never changes look or place between loading, playing and an open layer.
-struct PlayerCloseButton: View {
+/// **The X of the player, once.** The bar, the layers' header and the start veil all use this, so the X never changes
+/// look or place between loading, playing and an open layer.
+struct PlayerCloseEntry: View {
     let mass: PlayerMetric
     var label: LocalizedStringKey = "Player schließen"
     let action: () -> Void
 
     var body: some View {
-        BarGlyphButton(symbol: "xmark", label: label, form: .circle, mass: mass, action: action)
-            .playerGlass(Circle())
+        SwiftlyPlayerCloseButton(label: Text(label), icon: playerIcon, action: action).appParts()
     }
 }
 
-// MARK: - Right side
+// MARK: - Top right
 
-/// **One capsule + the X** (design option C, pille-und-filme): Folgen (series, or a film with chapters), subtitles,
-/// settings and hand over share one capsule; close stands alone as a circle. Without hand over (no TV, or in a group) or
-/// without Folgen the capsule is simply shorter.
-struct BarRail<Handover: View>: View {
-    let mass: PlayerMetric
+/// **Hand over and close, each one glass circle** (design A, v2 Design-Chat): top right, no capsule. Without hand over (no TV,
+/// or in a group) only the X stays.
+struct BarTop<Handover: View>: View {
+    let close: () -> Void
+    @ViewBuilder let handover: Handover
+
+    #if targetEnvironment(macCatalyst)
+    @State private var fullOn = MacFullScreen.isOn
+    #endif
+
+    var body: some View {
+        HStack(spacing: SwiftlyPending.playerControlGap) {
+            handover
+            #if targetEnvironment(macCatalyst)
+            // The Mac window has a full screen and nothing else reached it.
+            BarCircleEntry(symbol: fullOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                           label: fullOn ? "Vollbild beenden" : "Vollbild") {
+                MacFullScreen.toggle()
+                // The window takes a moment to change; read the state again afterwards (Funde-2 row 11).
+                Task { try? await Task.sleep(for: .seconds(1)); fullOn = MacFullScreen.isOn }
+            }
+            #endif
+            // The one X of player and menus (`SwiftlyCloseButton`): the menu's X sits on this spot with this look.
+            SwiftlyCloseButton(label: Text("Player schließen"), icon: playerIcon, action: close)
+        }
+        .appParts()
+    }
+}
+
+/// One glass circle of the top right (hand over).
+struct BarCircleEntry: View {
+    let symbol: String
+    let label: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        SwiftlyPlayerCircle(symbol: symbol, label: Text(label), icon: playerIcon, action: action).appParts()
+    }
+}
+
+// MARK: - The row of glass buttons above the timeline
+
+/// **The row of glass buttons** (design A): Folgen (or Sender), Untertitel & Ton, Einstellungen, and at the right end the fixed
+/// slot for the offers of the next step (skip intro, next episode). Each button opens the one sheet from below.
+struct BarRow<Slot: View>: View {
     let showFolgen: Bool
-    let folgenOpen: Bool
-    let tracksOpen: Bool
-    let settingsOpen: Bool
+    /// The first button: the episode list, or the channel list in live mode.
+    var listSymbol = "rectangle.stack.fill"
+    /// The core's word for what plays (`playerListLabel`): "Sender", "Folgen" or "Kapitel".
+    var listLabel: String
     let folgen: () -> Void
     let tracks: () -> Void
     let settings: () -> Void
-    let close: () -> Void
     @Binding var anchors: PlayerMenuAnchors
-    @ViewBuilder let handover: Handover
+    @ViewBuilder let slot: Slot
 
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 0) {
-                if showFolgen {
-                    BarGlyphButton(symbol: "rectangle.stack", label: "Folgen", form: .half,
-                                   mass: mass, open: folgenOpen, action: folgen)
-                        .folgenAnchor(into: $anchors)
-                }
-                BarGlyphButton(symbol: "captions", label: "Audio & Untertitel", form: .half,
-                               mass: mass, open: tracksOpen, action: tracks)
-                    .menuAnchor(.tracks, into: $anchors)
-                BarGlyphButton(symbol: "slider.horizontal.3", label: "Einstellungen", form: .half,
-                               mass: mass, open: settingsOpen, action: settings)
-                    .menuAnchor(.settings, into: $anchors)
-                handover
+        HStack(spacing: SwiftlyPending.playerControlGap) {
+            if showFolgen {
+                SwiftlyPlayerPill(symbol: listSymbol, title: Text(verbatim: listLabel), icon: playerIcon, action: folgen)
+                    .folgenAnchor(into: $anchors)
             }
-            .playerGlass(Capsule())
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { anchors.capsule = $0 }
-            PlayerCloseButton(mass: mass, action: close)
+            SwiftlyPlayerPill(symbol: "captions.bubble.fill", title: Text("Untertitel & Ton"), icon: playerIcon, action: tracks)
+                .menuAnchor(.tracks, into: $anchors)
+            SwiftlyPlayerPill(symbol: "slider.horizontal.3", title: Text("Einstellungen"), icon: playerIcon, action: settings)
+                .menuAnchor(.settings, into: $anchors)
+            // The empty, fixed slot at the right end: whatever comes (skip intro, recap, next episode) takes this place.
+            Spacer(minLength: 0)
+            slot
         }
-        // Centered on the title line: the glass is 40 high, the title 24, and starts 8 above it.
-        .frame(height: 40)
+        // Exactly the pills' height (32 on the iPhone): a taller frame put air between the pills and the bottom margin.
+        .frame(height: SwiftlyPlayerPill.height)
+        .appParts()
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// The Mac window's own full screen (green traffic light, ⌃⌘F): UIKit has no call for it, so the key AppKit window is asked.
+@MainActor enum MacFullScreen {
+    /// Whether the window is in full screen now (`NSWindowStyleMaskFullScreen`, bit 14).
+    static var isOn: Bool {
+        guard let type = NSClassFromString("NSApplication") as? NSObject.Type,
+              let app = type.value(forKey: "sharedApplication") as? NSObject,
+              let window = (app.value(forKey: "keyWindow") as? NSObject) ?? (app.value(forKey: "windows") as? [NSObject])?.first,
+              let mask = window.value(forKey: "styleMask") as? UInt
+        else { return false }
+        return mask & (1 << 14) != 0
+    }
+
+    static func toggle() {
+        guard let type = NSClassFromString("NSApplication") as? NSObject.Type,
+              let app = type.value(forKey: "sharedApplication") as? NSObject,
+              let window = (app.value(forKey: "keyWindow") as? NSObject) ?? (app.value(forKey: "windows") as? [NSObject])?.first
+        else { return }
+        window.perform(NSSelectorFromString("toggleFullScreen:"), with: nil)
+    }
+}
+#endif

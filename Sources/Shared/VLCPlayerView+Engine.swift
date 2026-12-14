@@ -48,7 +48,7 @@ extension VLCPlayerView {
                 avEngine = try CorePlaybackBackend(
                     host: self, request: request, url: url, item: context.item, plan: context.plan,
                     app: context.model, startAt: start, audioIndex: effectiveAudio, subtitleIndex: subtitleIndex,
-                    trackTitle: wish?.title, fill: fillWish, volume: requestVolume, tempo: tempoWish,
+                    trackTitle: wish?.title, picture: pictureWish, volume: requestVolume, tempo: tempoWish,
                     subtitleDelay: subtitleDelay, audioDelay: audioDelay)
                 if coreQualityWish {
                     coreQualityWish = false
@@ -75,7 +75,7 @@ extension VLCPlayerView {
             avEngine = engine
             engine.subtitleDelay = subtitleDelay
             engine.audioDelay = audioDelay
-            engine.fill(fillWish)
+            engine.picture(pictureWish)
             if let volume = requestVolume { engine.volume(Int(volume)) }
             if tempoWish != 1 { engine.tempo = tempoWish }
             engine.load(start: start)

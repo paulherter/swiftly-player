@@ -66,6 +66,8 @@ enum class Region(val title: String, val symbol: Glyph) {
     Movies("Filme", Glyph.TabMovies),
     Series("Serien", Glyph.TabSeries),
     Downloads("Downloads", Glyph.TabDownloads),
+    /** Only where the server has Live TV (the core says: `LiveStore.available`); before Search, as on iPhone. */
+    LiveTv("Live TV", Glyph.PlayTv),
     Search("Suche", Glyph.TabSearch),
 }
 
@@ -265,6 +267,12 @@ fun MainScreen(app: SwiftlyApplication) {
 
     // Disabled while standing in the section: back to Start.
     val downloadsAn = app.settings.downloadsAn
+    // Live TV: the tab exists only when the core finds Live TV on the server.
+    var liveStore by remember { mutableStateOf<LiveStore?>(null) }
+    LaunchedEffect(app.accountId()) { liveStore = withContext(kotlinx.coroutines.Dispatchers.Default) { LiveStore.shared(app) } }
+    val liveOn = liveStore?.tabs?.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV) == true
+    // Not before the core has told the tabs: an empty list at start is "unknown", not "no Live TV" (the debug open `-e page live` stayed on Home).
+    LaunchedEffect(liveOn) { if (!liveOn && section == Region.LiveTv && liveStore?.tabs?.isNotEmpty() == true) select(Region.Start) }
     LaunchedEffect(downloadsAn) { if (!downloadsAn && section == Region.Downloads) select(Region.Start) }
 
     var tileMenu by remember { mutableStateOf<TileMenuRequest?>(null) }
@@ -284,7 +292,7 @@ fun MainScreen(app: SwiftlyApplication) {
                         }
                         .background(Theme.reason)) {
                         stateHolder.SaveableStateProvider("${section.name}/$depth/${target?.id.orEmpty()}") {
-                            if (target == null) InitialPage(app, section, open, select, libraryJump)
+                            if (target == null) InitialPage(app, section, open, select, libraryJump, liveOn)
                             else Subpage(app, target, open, back)
                         }
                         // The page below darkens while the top one covers it.
@@ -317,7 +325,8 @@ fun MainScreen(app: SwiftlyApplication) {
 
 @Composable
 private fun InitialPage(app: SwiftlyApplication, section: Region, open: (Destination) -> Unit, select: (Region) -> Unit,
-                        libraryJump: (String, String) -> Unit) {
+                        libraryJump: (String, String) -> Unit, liveOn: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             when (section) {
@@ -328,10 +337,11 @@ private fun InitialPage(app: SwiftlyApplication, section: Region, open: (Destina
                 Region.Series -> LibraryPage(app, "tvshows", translated("Serien"),
                                                   offeredFilters(listOf("alle", "angefangen", "merkliste"), app.settings.watchlist), open)
                 Region.Downloads -> DownloadsPage(app, open)
+                Region.LiveTv -> LiveTvPage(app) { context.startActivity(android.content.Intent(context, LivePlayerActivity::class.java)) }
                 Region.Search -> SuchPage(app, open)
             }
         }
-        Bar(section, app.settings.downloadsAn,
+        Bar(section, app.settings.downloadsAn, liveOn,
                app.downloads.entries.value.count { it.state == "laedt" || it.state == "wartet" }, select)
     }
 }
@@ -339,7 +349,7 @@ private fun InitialPage(app: SwiftlyApplication, section: Region, open: (Destina
 /** The routing rule from `targetPlace`: series to series page, episode to its season, person to person page, otherwise title page. */
 @Composable
 private fun Subpage(app: SwiftlyApplication, target: Destination, open: (Destination) -> Unit, back: () -> Unit) {
-    when (target.type) {
+    when (KernRules.pageType(target.type)) {
         "Series", "Episode" -> SeriesPage(app, target, open, back)
         "Person" -> PersonPage(app, target, open, back)
         "Profil" -> ProfilePage(app, open, back)
@@ -381,12 +391,12 @@ private fun Subpage(app: SwiftlyApplication, target: Destination, open: (Destina
  * on top, 8 space above the icons, 3 between icon and label, icons 24 (outline idle, filled selected), label 10 medium.
  */
 @Composable
-private fun Bar(active: Region, downloads: Boolean, runningCount: Int, select: (Region) -> Unit) {
+private fun Bar(active: Region, downloads: Boolean, liveOn: Boolean, runningCount: Int, select: (Region) -> Unit) {
     Column(Modifier.fillMaxWidth().background(Theme.reason).navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
         Row(Modifier.fillMaxWidth().height(Theme.stripHeight).padding(top = 8.dp)) {
             // Downloads only when the feature is on; left of Search, which stays at the far right.
-            Region.entries.filter { it != Region.Downloads || downloads }.forEach { b ->
+            Region.entries.filter { (it != Region.Downloads || downloads) && (it != Region.LiveTv || liveOn) }.forEach { b ->
                 val an = b == active
                 // The selected section carries the accent: the one justified exception to "selected means
                 // white". At rest `schriftSehrLeise`.

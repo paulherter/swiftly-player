@@ -9,7 +9,9 @@ use url::Url;
 pub const MASK: &str = "[redacted]";
 
 /// Query names whose value is a secret (compared case-insensitively, so `ApiKey`, `api_key`,
-/// `X-Plex-Token`, `X-Emby-Token` and `password` are all covered).
+/// `X-Plex-Token`, `X-Emby-Token` and `password` are all covered). `t`, `s` and `p` are the Subsonic
+/// token, salt and (hex-encoded) password; in free text ([`scrub`]) they only count in a `name=value`
+/// or `name: value` pair, so over-masking is limited to such a pair.
 const SECRET_QUERY: &[&str] = &[
     "apikey",
     "api_key",
@@ -28,6 +30,9 @@ const SECRET_QUERY: &[&str] = &[
     "key",
     "sig",
     "signature",
+    "t",
+    "s",
+    "p",
 ];
 
 /// Header names whose value is a secret.
@@ -90,8 +95,31 @@ pub fn url_text(text: &str) -> String {
 }
 
 /// A header value as it may be printed.
+///
+/// Only a short list of plain protocol headers is shown. Every other header is masked: the user's
+/// own headers (Cloudflare Access, Authelia, any name) carry secrets and cannot be told apart by name.
 pub fn header_value<'a>(name: &str, value: &'a str) -> &'a str {
-    if is_secret_header(name) { MASK } else { value }
+    const PLAIN: &[&str] = &[
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "content-type",
+        "content-length",
+        "user-agent",
+        "host",
+        "connection",
+        "range",
+        "cache-control",
+        "etag",
+        "date",
+        "server",
+        "location",
+    ];
+    if !is_secret_header(name) && PLAIN.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+        value
+    } else {
+        MASK
+    }
 }
 
 /// A string that is a secret: `Debug` and `Display` print [`MASK`], the value is wiped from memory on drop.
@@ -239,12 +267,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn own_header_values_never_reach_debug_output() {
+        let mut r = crate::HttpRequest::new(
+            crate::Method::Get,
+            Url::parse("https://h.test/x").expect("url"),
+        );
+        r.set_header("X-Authelia-Thing", "GEHEIM-1");
+        r.set_header("CF-Access-Client-Secret", "GEHEIM-2");
+        r.set_header("Accept", "application/json");
+        let shown = format!("{r:?}");
+        assert!(!shown.contains("GEHEIM"), "{shown}");
+        assert!(shown.contains("X-Authelia-Thing"), "{shown}");
+        assert!(shown.contains("application/json"), "{shown}");
+    }
+
+    #[test]
     fn masks_query_userinfo_and_keeps_the_rest() {
         let u = Url::parse("https://user:pw@h.test:8096/Items/1/Images/Primary?maxWidth=300&ApiKey=SECRET1&x-plex-token=SECRET2#frag").expect("url");
         let shown = url(&u);
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(!shown.contains("user"), "{shown}");
         assert!(shown.contains("maxWidth=300"), "{shown}");
+    }
+
+    #[test]
+    fn subsonic_token_salt_and_password_are_masked() {
+        let u = Url::parse(
+            "https://n.test/rest/stream.view?u=bob&t=TOKEN1&s=SALT1&p=enc:PASS1&v=1.16.1&id=7&c=App",
+        )
+        .expect("url");
+        let shown = url(&u);
+        for secret in ["TOKEN1", "SALT1", "PASS1"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        for kept in ["u=bob", "v=1.16.1", "id=7", "c=App"] {
+            assert!(shown.contains(kept), "{kept} in {shown}");
+        }
+        assert!(is_secret_query("T") && is_secret_query("s") && is_secret_query("P"));
+        assert!(!is_secret_query("u") && !is_secret_query("id"));
+        let text = scrub("GET /rest/ping.view?u=bob&t=TOKEN2&s=SALT2&p=enc:PASS2&v=1 failed");
+        for secret in ["TOKEN2", "SALT2", "PASS2"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert!(text.contains("u=bob") && text.contains("v=1"), "{text}");
+        // A plain word `s` or `t` is not a pair and stays.
+        assert_eq!(scrub("it's the t shirt"), "it's the t shirt");
     }
 
     #[test]

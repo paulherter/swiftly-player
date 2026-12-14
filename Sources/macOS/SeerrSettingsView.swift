@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 import SwiftlyCore
 
 /// Connect Seerr: address, name, password. Mac version.
@@ -33,7 +34,7 @@ struct SeerrSettingsView: View {
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 10)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
 
                 if seerr.connected { connected } else { formSheet }
             }
@@ -43,7 +44,7 @@ struct SeerrSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -71,16 +72,16 @@ struct SeerrSettingsView: View {
 
     private var connected: some View {
         SettingGroup(title: "Verbunden") {
-            ValuesRow(symbol: "link",
+            SwiftlyRow(.value, symbol: "link",
                        title: Text(verbatim: seerr.address ?? ""),
                        value: sessionText)
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
             // **"Disconnect", not "Sign out".** Nothing changes at Seerr itself; only this
             // one access is removed here.
-            ValuesRow(symbol: "xmark.circle", title: Text("Verbindung trennen"),
+            SwiftlyRow(.action, symbol: "xmark.circle", title: Text("Verbindung trennen"),
                        action: { seerr.disconnect(); address = ""; password = "" })
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     @ViewBuilder
@@ -91,16 +92,16 @@ struct SeerrSettingsView: View {
                 Text(verbatim: flow.info.notSetUp ?? "")
                     .font(Theme.body).foregroundStyle(Theme.fontQuiet)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 26)
+                    .padding(.top, SwiftlyTokens.Spacing.xl)
             case .askAddress, .knownAddress:
                 signInForm(flow)
             }
         } else {
-            HStack(spacing: 10) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 ProgressView().controlSize(.small)
                 Text(verbatim: flow?.info.busy ?? "").font(Theme.body).foregroundStyle(Theme.fontQuiet)
             }
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
         }
     }
 
@@ -108,7 +109,7 @@ struct SeerrSettingsView: View {
         let rows = flow.methods
         let chosen = rows.first { $0.method == method } ?? rows.first
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 // The address: asked once per server of the administrator only. Everyone else sees it as a line.
                 if flow.info.entry == .askAddress {
                     InputRow(text: $address, symbol: "link", placeholder: "seerr.example.de")
@@ -129,13 +130,12 @@ struct SeerrSettingsView: View {
                 if rows.count > 1 {
                     SettingGroup(title: "Anmelden") {
                         ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                            if index > 0 { SheetLine().padding(.leading, Theme.separatorInsetCard) }
-                            ValuesRow(symbol: "person.crop.circle", title: Text(verbatim: row.title),
+                                                        SwiftlyRow(.listEntry, symbol: "person.crop.circle", title: Text(verbatim: row.title), selected: row.method == chosen?.method,
                                       action: {
                                 method = row.method
                                 // The Jellyfin name is the media server's; an e-mail is typed.
                                 user = row.method == .jellyfin ? (model.session?.userName ?? "") : ""
-                            }, checkmark: row.method == chosen?.method)
+                            })
                         }
                     }
                 }
@@ -157,32 +157,32 @@ struct SeerrSettingsView: View {
                     // The sign-in failed, it is not waiting: `error`, as on every server sign-in.
                     .foregroundStyle(Theme.error)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 14)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
             }
 
             // No disabled button: while nothing is entered there is nothing to do, and a
             // greyed button suggests otherwise.
             if let chosen, ready(chosen, flow) {
-                PrimaryButton(label: flow.working ? "Verbinde…" : "Anmelden", symbol: "link") {
+                SwiftlyButton(flow.working ? "Verbinde…" : "Anmelden", symbol: "link") {
                     guard !flow.working else { return }
                     Task { await signIn(chosen, flow) }
                 }
-                .padding(.top, 20)
+                .padding(.top, SwiftlyTokens.Spacing.page)
             }
 
             Text("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr.")
                 .font(Theme.secondLine)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private func ready(_ row: SwiftlyCore.SetupMethodRow, _ flow: SeerrSetupFlow) -> Bool {
         if flow.info.entry == .askAddress, address.isEmpty { return false }
         if row.userLabel != nil, user.isEmpty { return false }
-        if row.needsPassword, password.isEmpty { return false }
+        if row.passwordRequired, password.isEmpty { return false }
         return true
     }
 

@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import enum SwiftlyCore.HomeRowOrder
+import SwiftlyDesign
 
 /// **Profile -> Appearance.** How things look and what is on the home page, on one
 /// page, next to "Playback".
@@ -11,9 +12,14 @@ import enum SwiftlyCore.HomeRowOrder
 /// like our cards.
 struct PresentationView: View {
     let model: AppModel
+    /// R5 splits the old Darstellung page: Startseite (rows, genres) and Kacheln und Listen (next up, library, looks).
+    enum Page { case start, tiles }
+    var page: Page = .start
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    /// "Winter jetzt" (test builds): mirrors `LookClock.winterOverride`, so the row redraws.
+    @State private var winterNow = LookClock.winterOverride
     @State private var genreSelection = false
     @State private var librarySelection = false
     @State private var libraryToggles = false
@@ -36,15 +42,26 @@ struct PresentationView: View {
             // only page that did not.
             Group {
                 if wide {
-                    HStack(alignment: .top, spacing: 0) {
-                        list { rails; nextUp; general; looks }
-                        list { genres }
+                    if page == .start {
+                        // Two columns only where each one has room for its rows: in the iPad's profile split this page
+                        // stands in a column of about 580 pt, and there "Weiterschauen" broke as "Weiterschaue / n" next to
+                        // its switch. Narrower than 640 pt it is the phone's single list.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 0) { list { rails }; list { genres } }
+                                .frame(minWidth: 640)
+                            list { rails; genres }
+                        }
+                    } else {
+                        cards { tiles }
                     }
+                } else if page == .start {
+                    list { rails; genres }
                 } else {
-                    list { rails; nextUp; genres; general; looks }
+                    cards { tiles }
                 }
             }
-            .fadingUnderSubpageHeader(title: String(localized: "Darstellung")) { back() }
+            .fadingUnderSubpageHeader(title: page == .start ? String(localized: "Startseite")
+                                                             : String(localized: "Aussehen")) { back() }
             daysSheet
         }
         .tint(Theme.accent)
@@ -71,22 +88,36 @@ struct PresentationView: View {
             #endif
     }
 
+    /// The page without drag handles: our own cards, the same building block as "Wiedergabe" (`SettingGroup`), so the
+    /// corners, margins and headings are the same on every platform (Mac showed Apple's list here).
+    private func cards<ContentBody: View>(@ViewBuilder _ content: () -> ContentBody) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .environment(\.kitCards, true)
+                .padding(.top, -Theme.firstGroupTrim)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
+        }
+        .scrollIndicators(.hidden)
+    }
+
     // MARK: General
+
+    @ViewBuilder private var tiles: some View { general; nextUp; looks }
 
     @ViewBuilder
     private var general: some View {
-        KitSection {
+        KitSection(title: "Filme und Serien") {
             // Rows, wording and the "Gesehen von" rule (only once the server has shown the plugin)
             // come from the Rust core; icons and layout stay here.
             if let rows = feed.section("Filme und Serien")?.rows {
                 ForEach(rows, id: \.key) { row in
                     if row.key == "bibliotheken" {
-                        ValueRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
-                                 value: feed.shown(row.key), action: { libraryToggles = true }, chevron: true)
+                        SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                                 value: feed.shown(row.key), action: { libraryToggles = true })
                             .row()
                     } else {
-                        ChoiceRow(symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
-                                  under: row.underText, an: feed.binding(row.key))
+                        SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                                  under: row.underText, isOn: feed.binding(row.key))
                             .row()
                     }
                 }
@@ -105,22 +136,37 @@ struct PresentationView: View {
     private var looks: some View {
         let store = LookStore.shared
         let saved = store.saved
-        KitSection {
+        KitSection(title: "Looks") {
             currentLookRow(saved.look)
             if let season = saved.look.availability, season.isActive(at: LookClock.now) {
-                ChoiceRow(symbol: "sparkles", title: Text("Fledermäuse und Spinnennetz"),
+                SwiftlyRow(.toggle, symbol: "sparkles", title: LookEffects.switchTitle(saved.look),
                           under: Text("Bis \(LooksPanel.end(of: season)) dabei. Farbe und Icon bleiben."),
-                          an: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
+                          isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                     .row()
             }
             if saved.look.iconName != nil {
-                ChoiceRow(symbol: "app", title: Text("App-Icon"),
-                          an: Binding(get: { saved.usesLookIcon != false },
+                SwiftlyRow(.toggle, symbol: "app", title: Text("App-Icon"),
+                          isOn: Binding(get: { saved.usesLookIcon != false },
                                       set: { on in
                                           var next = store.saved
                                           next.usesLookIcon = on ? nil : false
                                           _ = store.choose(next)
                                           let icon = store.palette.iconName
+                                          Task { await LookIcon.apply(icon) }
+                                      }))
+                    .row()
+            }
+            // Test builds on the owner's device only (`LookClock.testBuild`): Winter before its window.
+            if LookClock.testBuild {
+                SwiftlyRow(.toggle, symbol: "calendar", title: Text(verbatim: "Winter jetzt"),
+                          under: Text(verbatim: "Nur in Testversionen. Die Looks tun so, als wäre der 24. Dezember."),
+                          isOn: Binding(get: { winterNow },
+                                      set: { on in
+                                          winterNow = on
+                                          LookClock.winterOverride = on
+                                          // Back from the test day: the season is over, the look before it returns.
+                                          if !on { LookStore.shared.endSeasonIfOver() }
+                                          let icon = LookStore.shared.palette.iconName
                                           Task { await LookIcon.apply(icon) }
                                       }))
                     .row()
@@ -135,12 +181,12 @@ struct PresentationView: View {
     private func currentLookRow(_ look: Look) -> some View {
         Button {
             #if os(iOS)
-            UISelectionFeedbackGenerator().selectionChanged()
+            SwiftlyHaptics.select()
             #endif
             GiftFlow.shared.openLooksOnHome()
         } label: {
-            HStack(spacing: 14) {
-                LookTile(look: look, size: 32)
+            HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
+                SwiftlyLookCard(look: look, size: 32)
                 Text(look.name)
                     .growing(Theme.rowTitleSize, .medium)
                     .foregroundStyle(Theme.font)
@@ -178,7 +224,7 @@ struct PresentationView: View {
             // (system List), the order is the core's (`HomeRowOrder`).
             ForEach(model.rowOrder.filter(rowShown), id: \.self) { id in
                 if let library = HomeRowOrder.library(of: id) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                         Image(icon: "rectangle.stack", size: Theme.rowSymbolSize)
                             .font(.app(size: Theme.rowSymbolSize))
                             .frame(width: Theme.rowIconWidth)
@@ -191,16 +237,21 @@ struct PresentationView: View {
                     .row(handle: true)
                     .deleteDisabled(false)
                 } else if id == HomeRowOrder.seerrArrival {
-                    ChoiceRow(symbol: "arrow.down.circle", title: Text("Anfrage ist da"), an: $arrivalOn)
+                    SwiftlyRow(.toggle, symbol: "arrow.down.circle", title: Text("Anfrage ist da"), isOn: $arrivalOn)
+                        .row(handle: true)
+                        .deleteDisabled(true)
+                } else if id == HomeRowOrder.live {
+                    // Only arranged here; whether Live TV exists at all is switched on the page "Funktionen".
+                    SwiftlyRow(.toggle, symbol: "tv", title: Text("Läuft gerade"), isOn: feed.binding("startLive"))
                         .row(handle: true)
                         .deleteDisabled(true)
                 } else if id == HomeRowOrder.seerrRequests {
-                    ChoiceRow(symbol: "tray.and.arrow.down", title: Text("Meine Anfragen"), an: $requestsOn)
+                    SwiftlyRow(.toggle, symbol: "tray.and.arrow.down", title: Text("Meine Anfragen"), isOn: $requestsOn)
                         .row(handle: true)
                         .deleteDisabled(true)
                 } else if let rail = StartRail(rawValue: id) {
-                    ChoiceRow(symbol: rail.symbol, title: Text(rail.name),
-                              an: Binding(get: { !model.startOut.contains(rail) },
+                    SwiftlyRow(.toggle, symbol: rail.symbol, title: Text(rail.name),
+                              isOn: Binding(get: { !model.startOut.contains(rail) },
                                           set: { an in
                                               if an { model.startOut.remove(rail) }
                                               else { model.startOut.insert(rail) }
@@ -217,16 +268,20 @@ struct PresentationView: View {
             }
 
             if let row = feed.row("neuGetrennt") {
-                ChoiceRow(symbol: "square.split.2x1", title: row.titleText, an: feed.binding("neuGetrennt"))
+                SwiftlyRow(.toggle, symbol: "square.split.2x1", title: row.titleText, isOn: feed.binding("neuGetrennt"))
+                    .row(handleSpace: true)
+            }
+            if let row = feed.row("weiterschauenEineReihe") {
+                SwiftlyRow(.toggle, symbol: "rectangle.stack", title: row.titleText, under: row.underText, isOn: feed.binding("weiterschauenEineReihe"))
                     .row(handleSpace: true)
             }
             // "Bibliothek hinzufügen" belongs to the rows it adds to.
             Button { librarySelection = true } label: {
-                HStack(spacing: 14) {
+                HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     Image(icon: "plus", size: Theme.rowSymbolSize)
                         .font(.app(size: Theme.rowSymbolSize))
                         .frame(width: Theme.rowIconWidth)
-                    Text("Bibliothek hinzufügen")
+                    Text("Reihe hinzufügen")
                         .growing(Theme.rowTitleSize, .medium)
                 }
                     .foregroundStyle(Theme.accent)
@@ -237,7 +292,7 @@ struct PresentationView: View {
             .row(handleSpace: true)
             .deleteDisabled(true)
         } header: {
-            Category(text: "Startseite")
+            Category(text: "Reihen")
         }
     }
 
@@ -246,14 +301,14 @@ struct PresentationView: View {
     /// Jellyfin's "Next Up" options, synced; asked of the server with the next home load. Words and
     /// values come from the core; the picker is the standard sheet.
     private var nextUp: some View {
-        KitSection {
+        KitSection(title: "Nächste Folge") {
             if let row = feed.row("naechsteWiederschauen") {
-                ChoiceRow(symbol: SettingsRowsFeed.symbol("naechsteWiederschauen"), title: row.titleText,
-                          an: feed.binding("naechsteWiederschauen"))
+                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("naechsteWiederschauen"), title: row.titleText,
+                          isOn: feed.binding("naechsteWiederschauen"))
                     .row()
             }
             if let row = feed.row("naechsteMaxTage") {
-                ValueRow(symbol: SettingsRowsFeed.symbol("naechsteMaxTage"), title: row.titleText,
+                SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol("naechsteMaxTage"), title: row.titleText,
                          value: feed.shown("naechsteMaxTage"), action: { openDays() })
                     .row()
             }
@@ -271,7 +326,7 @@ struct PresentationView: View {
     }
 
     private var daysSheet: some View {
-        SelectionSheet(opened: $daysOpen,
+        SwiftlySheet(opened: $daysOpen,
                        title: LocalizedStringKey(feed.row("naechsteMaxTage")?.title ?? ""),
                        entries: daysShown ? feed.options("naechsteMaxTage").map { option in
                            SelectionEntry(id: "naechsteMaxTage" + option.value, text: option.label,
@@ -317,7 +372,7 @@ struct PresentationView: View {
 
             // A button, not a link: in edit mode a link in a list leads nowhere.
             Button { genreSelection = true } label: {
-                HStack(spacing: 14) {
+                HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     Image(icon: "plus", size: Theme.rowSymbolSize)
                         .font(.app(size: Theme.rowSymbolSize))
                         .frame(width: Theme.rowIconWidth)
@@ -340,7 +395,7 @@ struct PresentationView: View {
     /// Like the rows above: symbol, title, checkmark, no smaller.
     private func form(_ title: LocalizedStringKey, symbol: String, an: Bool, select: @escaping () -> Void) -> some View {
         Button(action: select) {
-            RowsLayout(symbol: symbol, title: Text(title), under: nil, dimmedDown: false) {
+            SwiftlyRow(.value, symbol: symbol, title: Text(title)) {
                 if an {
                     Image(icon: "checkmark", size: Theme.chevronSize)
                         .font(.app(size: Theme.chevronSize, weight: .semibold))
@@ -370,31 +425,46 @@ struct PresentationView: View {
 /// There is a reason for a copy at all: `Gruppentitel` brings its page margin, and
 /// in a list the list sets it. The size still belongs in one place, so this reads
 /// it from there instead of writing it again.
+private struct KitCardsKey: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues {
+    /// True on a page of our cards (no Apple list around the sections).
+    var kitCards: Bool { get { self[KitCardsKey.self] } set { self[KitCardsKey.self] = newValue } }
+}
+
 private struct KitSection<Body0: View, Head: View, Foot: View>: View {
+    @Environment(\.kitCards) private var cards
+    var title: LocalizedStringKey?
     @ViewBuilder var content: () -> Body0
     @ViewBuilder var header: () -> Head
     @ViewBuilder var footer: () -> Foot
     var body: some View {
+        if cards, let title {
+            SettingGroup(title: title) { content() }
+        } else {
+            listSection
+        }
+    }
+    private var listSection: some View {
         Section {
             content()
         } header: {
             header()
                 .textCase(nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 12)
+                .padding(.bottom, SwiftlyTokens.Spacing.md)
                 .listRowInsets(EdgeInsets())
         } footer: {
             footer()
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
                 .listRowInsets(EdgeInsets())
         }
     }
 }
 
 private extension KitSection where Foot == EmptyView {
-    init(@ViewBuilder content: @escaping () -> Body0, @ViewBuilder header: @escaping () -> Head) {
-        self.init(content: content, header: header, footer: { EmptyView() })
+    init(title: LocalizedStringKey? = nil, @ViewBuilder content: @escaping () -> Body0, @ViewBuilder header: @escaping () -> Head) {
+        self.init(title: title, content: content, header: header, footer: { EmptyView() })
     }
 }
 
@@ -402,9 +472,10 @@ private struct Category: View {
     let text: LocalizedStringKey
     var body: some View {
         Text(text)
-            .growing(22, .bold)
-            .tracking(Theme.lockSection)
-            .foregroundStyle(Theme.font)
+            // The same quiet small heading as every other settings page (`SwiftlySettingGroup`): Prüfer X2 found "Filme und Serien"
+            // large and white next to "Bild und Ton" small and grey.
+            .swiftlyText(SwiftlyTokens.TypeScale.labelTile)
+            .foregroundStyle(AppRow.look.value)
     }
 }
 
@@ -461,26 +532,25 @@ struct GenreSelectionView: View {
                                 .growing(15)
                                 .foregroundStyle(Theme.fontQuiet)
                                 .padding(.horizontal, Theme.margin(wide: wide))
-                                .padding(.top, 8)
+                                .padding(.top, SwiftlyTokens.Spacing.sm)
                         } else if !free.isEmpty {
                             SettingGroup(title: "Auf deinem Server") {
                                 ForEach(Array(free.enumerated()), id: \.element) { spot, name in
                                     if spot > 0 {
-                                        SheetLine()
                                     }
                                     Button {
                                         model.startGenres.append(name)
                                         back()
                                     } label: {
-                                        ValueRow(symbol: "tag", title: Text(verbatim: name))
+                                        SwiftlyRow(.value, symbol: "tag", title: Text(verbatim: name))
                                     }
-                                    .buttonStyle(Theme.PressButton())
+                                    .buttonStyle(Theme.PressRow())
                                 }
                             }
                         }
                     }
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
-                    .padding(.bottom, 40)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 }
                 .scrollIndicators(.hidden)
             }
@@ -523,27 +593,26 @@ struct LibrarySelectionView: View {
                                 .growing(15)
                                 .foregroundStyle(Theme.fontQuiet)
                                 .padding(.horizontal, Theme.margin(wide: wide))
-                                .padding(.top, 8)
+                                .padding(.top, SwiftlyTokens.Spacing.sm)
                         } else if !pick.isEmpty {
                             SettingGroup(title: "Auf deinem Server") {
                                 ForEach(Array(pick.enumerated()), id: \.element.id) { spot, item in
                                     if spot > 0 {
-                                        SheetLine()
                                     }
                                     Button {
                                         model.startLibraries.append(StartLibrary(item))
                                         back()
                                     } label: {
-                                        ValueRow(symbol: item.type == "BoxSet" ? "square.stack" : "rectangle.stack",
+                                        SwiftlyRow(.value, symbol: item.type == "BoxSet" ? "square.stack" : "rectangle.stack",
                                                   title: Text(verbatim: item.name))
                                     }
-                                    .buttonStyle(Theme.PressButton())
+                                    .buttonStyle(Theme.PressRow())
                                 }
                             }
                         }
                     }
                     .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
-                    .padding(.bottom, 40)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 }
                 .scrollIndicators(.hidden)
             }
@@ -594,7 +663,7 @@ struct LibraryTogglesView: View {
             case .ready(let groups):
                 list(groups)
             case .loading:
-                note { ProgressView(); Text("Bibliotheken werden geladen") }
+                note { SwiftlySpinner(); Text("Bibliotheken werden geladen") }
             case .failed:
                 note {
                     Text("Die Bibliotheken konnten nicht geladen werden.").multilineTextAlignment(.center)
@@ -626,8 +695,8 @@ struct LibraryTogglesView: View {
             ForEach(groups, id: \.kind) { group in
                 KitSection {
                     ForEach(group.rows, id: \.id) { row in
-                        ChoiceRow(symbol: Self.symbol(group.kind), title: Text(verbatim: row.name),
-                                  an: Binding(get: { row.on },
+                        SwiftlyRow(.toggle, symbol: Self.symbol(group.kind), title: Text(verbatim: row.name),
+                                  isOn: Binding(get: { row.on },
                                               set: { feed.setLibrary(row.id, $0) }))
                             .disabled(!row.enabled)
                             .row()

@@ -468,9 +468,13 @@ const TV_KEY_GAP: f32 = 8.0;
 const TV_FIELD: f32 = 72.0;
 /// `TVSpec.searchColumns`.
 const TV_COLUMNS: usize = 5;
+/// Keys per row of the keyboard (`SearchKeys.columns`).
+const TV_ROW_KEYS: usize = swiftly_rules::search_keys::COLUMNS;
 
-/// The letter keys in `SearchKeys` order: A-Z, umlauts, digits, hyphen.
-const TV_LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜß1234567890-";
+/// The letter keys of the app language (core: `swiftly_rules::search_keys::keys_for`).
+fn tv_letters() -> Vec<char> {
+    swiftly_rules::search_keys::keys_for(swiftly_l10n::current_locale().language())
+}
 
 /// What typing a letter key adds (`SearchKeys.typed`): a capital at the start of a word, lower case otherwise.
 pub fn key_typed(character: &str, term: &str) -> String {
@@ -644,26 +648,8 @@ fn tv_field(cx: &Cx, ctx: &Ctx, term: &str) -> Node {
 
 fn tv_keyboard(cx: &Cx, ctx: &Ctx, term: &str) -> Node {
     let keys_w = TV_KEYBOARD - 2.0 * TV_INSET;
-    let letters: Vec<String> = TV_LETTERS.chars().map(String::from).collect();
     let space_muted = !space_fits(term);
-    let mut rows: Vec<Node> = Vec::new();
-    for r in 0..5 {
-        let cells = letters[r * 6..r * 6 + 6]
-            .iter()
-            .map(|c| tv_letter_key(cx, c))
-            .collect();
-        rows.push(space_between(cells, keys_w));
-    }
-    let last_digits = letters[30..36]
-        .iter()
-        .map(|c| tv_letter_key(cx, c))
-        .collect();
-    rows.push(space_between(last_digits, keys_w));
-    let mut seventh: Vec<Node> = letters[36..41]
-        .iter()
-        .map(|c| tv_letter_key(cx, c))
-        .collect();
-    seventh.push(tv_icon_key(
+    let space = tv_icon_key(
         ctx,
         "space",
         30.0,
@@ -672,8 +658,24 @@ fn tv_keyboard(cx: &Cx, ctx: &Ctx, term: &str) -> Node {
         TV_KEY,
         TV_KEY,
         space_muted,
-    ));
-    rows.push(space_between(seventh, keys_w));
+    );
+    let letter_rows = swiftly_rules::search_keys::letter_rows(swiftly_l10n::current_locale().language());
+    let mut rows: Vec<Node> = Vec::new();
+    let mut space = Some(space);
+    for (i, row) in letter_rows.iter().enumerate() {
+        let mut cells: Vec<Node> = row
+            .iter()
+            .map(|c| tv_letter_key(cx, &c.to_string()))
+            .collect();
+        if i + 1 == letter_rows.len() && row.len() < TV_ROW_KEYS {
+            cells.extend(space.take());
+        }
+        rows.push(space_between(cells, keys_w));
+    }
+    // A full last letter row: the space key stands alone in the next row.
+    if let Some(space) = space {
+        rows.push(space_between(vec![space], keys_w));
+    }
     // Delete and microphone: 36 symbols, 72 high, three columns wide each.
     let span3 = 3.0 * TV_KEY + 2.0 * TV_KEY_GAP;
     let bottom = Node::hstack(
@@ -711,14 +713,11 @@ fn tv_keyboard(cx: &Cx, ctx: &Ctx, term: &str) -> Node {
     )
 }
 
-/// Keys "space-between" in `w`: the first and last touch the edges.
+/// Keys of one grid row in `w`: the gap is the one of a full row (first and last key of a full row
+/// touch the edges), a shorter row keeps it and starts at the left.
 fn space_between(cells: Vec<Node>, w: f32) -> Node {
-    let n = cells.len();
-    let gap = if n > 1 {
-        (w - n as f32 * TV_KEY) / (n - 1) as f32
-    } else {
-        0.0
-    };
+    let full = TV_ROW_KEYS as f32;
+    let gap = (w - full * TV_KEY) / (full - 1.0);
     Node::hstack(Align::Center, Some(gap), cells).frame(Some(w), Some(TV_KEY), Alignment::LEADING)
 }
 
@@ -1040,7 +1039,7 @@ impl SearchScreen {
                 settings: false,
                 card: crate::desk::Card::Demo,
                 offer: None,
-                mine: (true, true),
+                mine: (true, true, 0),
                 glow: (crate::look_glow::Glow::default(), 0),
             },
             pictures: 0,
@@ -1360,7 +1359,7 @@ impl SearchScreen {
                         self.tab = i;
                     }
                 }
-                for ch in TV_LETTERS.chars() {
+                for ch in tv_letters() {
                     if is(&format!("key:{ch}")) {
                         let typed = key_typed(&ch.to_string(), self.field.editor.text());
                         self.field.editor.set_text(&typed);

@@ -74,7 +74,7 @@ pub fn profile_entry(
 ) -> Option<ProfileEntry> {
     let t = Translator::new(locale.clone());
     let seerr = seerr.filter(|s| s.state == HubState::Ready);
-    let server = server_kind == ServerKind::Jellyfin && is_administrator;
+    let server = server_kind.is_jellyfin_wire() && is_administrator;
     let (manage_requests, manage_issues) = seerr.map_or((false, false), |s| {
         (s.can_manage_requests, s.can_manage_issues)
     });

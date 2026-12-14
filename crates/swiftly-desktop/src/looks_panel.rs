@@ -37,9 +37,9 @@ pub enum LookTap {
 
 /// The glow strengths in the order of the control.
 const GLOWS: [(LookGlow, &str); 3] = [
-    (LookGlow::Off, "Aus"),
-    (LookGlow::Soft, "Sanft"),
-    (LookGlow::Bright, "Hell"),
+    (LookGlow::None, "Aus"),
+    (LookGlow::Off, "Dynamisch"),
+    (LookGlow::Soft, "Farbe"),
 ];
 
 /// Everything the view draws.
@@ -846,11 +846,11 @@ mod tests {
     fn the_glow_choice_of_the_original_is_stored_and_can_be_taken_back() {
         let (mut p, _dir) = panel("glow");
         p.open();
-        p.tap("look-glow:2");
-        assert_eq!(p.glow().strength, 320);
-        let fresh = LookStore::load(Shared(Arc::clone(&p.settings)));
-        assert_eq!(fresh.selection().palette().glow, LookGlow::Bright);
+        // Aus · Dynamisch · Farbe; the original's choice "Aus" (none) is free and stored.
         p.tap("look-glow:0");
+        let fresh = LookStore::load(Shared(Arc::clone(&p.settings)));
+        assert_eq!(fresh.selection().palette().glow, LookGlow::None);
+        p.tap("look-glow:1");
         assert!(!p.glow().visible());
     }
 
@@ -880,7 +880,7 @@ mod tests {
         }
         let nodes = p.a11y_nodes();
         let labels: Vec<&str> = nodes.iter().map(|n| n.label.as_str()).collect();
-        for want in ["Aus", "Sanft", "Hell", "Verwenden", "Schlie\u{00DF}en"] {
+        for want in ["Aus", "Dynamisch", "Farbe", "Verwenden", "Schlie\u{00DF}en"] {
             assert!(labels.contains(&want), "{want} in {labels:?}");
         }
     }

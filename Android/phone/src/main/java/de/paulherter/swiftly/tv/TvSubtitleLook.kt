@@ -53,6 +53,7 @@ import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.subtitleBoxOpacityName
 import de.paulherter.swiftly.subtitleColourName
 import de.paulherter.swiftly.subtitleOutlineName
 import de.paulherter.swiftly.subtitlePositionName
@@ -73,13 +74,13 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
     val e = app.settings
     val look = e.subtitleLook
     val facts = SubtitleFacts.of(look, true)
-    /** The row that is open ("size", "colour", "outline", "position"), at most one. */
+    /** The row that is open ("size", "colour", "outline", "boxOpacity", "position"), at most one. */
     var opened by remember { mutableStateOf<String?>(null) }
     /** The look under the focused step; the picture shows it instead of the saved one. */
     var trial by remember { mutableStateOf<String?>(null) }
     var trialOwner by remember { mutableStateOf<String?>(null) }
     var undo by remember { mutableStateOf<String?>(null) }
-    val headers = remember { listOf("size", "colour", "outline", "position").associateWith { FocusRequester() } }
+    val headers = remember { listOf("size", "colour", "outline", "boxOpacity", "position").associateWith { FocusRequester() } }
     val resetRow = remember { FocusRequester() }
     val undoRow = remember { FocusRequester() }
     val sizeRow = headers.getValue("size")
@@ -176,6 +177,14 @@ fun TvSubtitleLook(app: SwiftlyApplication, back: () -> Unit) {
                 Hairline()
                 TvToggleRow(translated("Dunkler Hintergrund"), facts.background) { set("background", (!facts.background).toString()) }
                 Hairline()
+                if (facts.background) {
+                    UnfoldingRow("boxOpacity", translated("Deckkraft"), subtitleBoxOpacityName(facts.boxOpacity), opened, { opened = it }, headers.getValue("boxOpacity"),
+                                 SubtitleSteps.boxOpacities.map { Step(it, subtitleBoxOpacityName(it), null, it == facts.boxOpacity) },
+                                 Modifier, look, "boxOpacity", set = ::set,
+                                 trialSet = { owner, value -> trialOwner = owner; trial = value },
+                                 trialLost = { owner -> if (trialOwner == owner) { trialOwner = null; trial = null } })
+                    Hairline()
+                }
                 UnfoldingRow("position", translated("Position"), subtitlePositionName(facts.position), opened, { opened = it }, headers.getValue("position"),
                              SubtitleSteps.positions.map { Step(it, subtitlePositionName(it), null, it == facts.position) },
                              Modifier, look, "position", set = ::set,

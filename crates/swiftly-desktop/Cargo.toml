@@ -1,7 +1,7 @@
 [package]
 name = "swiftly-desktop"
 description = "Windows, Linux and Mac window shell of the shared Swiftly Rust UI, with the gate G1 demo"
-version = "1.1.1" # = MARKETING_VERSION in project.yml (tests/version_source.rs checks it)
+version = "1.2.0" # = MARKETING_VERSION in project.yml (tests/version_source.rs checks it)
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,6 +23,7 @@ supporter-key = ["swiftly-support/supporter-key"]
 # running app. Off by default.
 test-support-key = ["supporter-key"]
 # Real video under the player screen through libmpv (loaded at run time).
+test-hooks = ["swiftly-uniffi/test-hooks", "swiftly-net/test-hooks"]
 mpv = ["dep:swiftly-player-surface", "swiftly-player-surface/mpv"]
 
 [dependencies]
@@ -39,6 +40,9 @@ png = "0.18"
 swiftly-text = { path = "../swiftly-text" }
 # The home screen is driven by the real HomeVm over a scripted (mock) server.
 swiftly-vm = { path = "../swiftly-vm" }
+swiftly-uniffi = { path = "../swiftly-uniffi" }
+swiftly-livetv = { path = "../swiftly-livetv" }
+swiftly-cache = { path = "../swiftly-cache" }
 swiftly-net = { path = "../swiftly-net" }
 swiftly-accounts = { path = "../swiftly-accounts" }
 swiftly-seerr = { path = "../swiftly-seerr" }
@@ -119,9 +123,11 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 ash = { version = "0.38", default-features = false }
 souvlaki = { version = "0.9", default-features = false }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_Security_Cryptography", "Win32_System_Power", "Win32_System_Threading"] }
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+# Keeps the screen on while a title plays: the XDG inhibit portal, else org.freedesktop.ScreenSaver (the zbus souvlaki uses); MIT.
+zbus = "5"
 # The window icon through xdg-toplevel-icon-v1 (winit 0.30 has no icon on Wayland); the same versions winit uses; MIT.
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }

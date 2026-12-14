@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - Rule
 
@@ -11,7 +12,7 @@ import SwiftUI
 enum ProfilePickerRule {
     /// The one setting. The picker's switch and the row in Profile › Konto read the
     /// same key; unset means on.
-    static let key = "askProfileAtLaunch"
+    static let key = AskAtLaunchSetting.key
 
     #if DEBUG
     /// `-SwiftlyProfilauswahl`: open at launch even when switched off. Not compiled
@@ -49,43 +50,12 @@ enum ProfilePickerHandoff {
     }
 }
 
-// MARK: - Server names
-
-/// `Session` has no server name. Whatever `/System/Info/Public` returned is cached per
-/// server address, so the picker can name a profile's server without asking the network.
-enum ServerNameCache {
-    private static let key = "serverNamenCache"
-
-    private static func id(_ url: URL) -> String { url.absoluteString.lowercased() }
-
-    static func store(_ name: String, for url: URL) {
-        let host = url.host() ?? url.absoluteString
-        // The host is what `AppModel` shows until the real name arrives: not worth keeping.
-        guard !name.isEmpty, name != host else { return }
-        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
-        guard all[id(url)] != name else { return }
-        all[id(url)] = name
-        UserDefaults.standard.set(all, forKey: key)
-    }
-
-    static func name(for url: URL) -> String? {
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[id(url)]
-    }
-}
-
-extension AppModel {
-    /// The cached server name, else the host.
-    func profileServerName(for session: Session) -> String {
-        ServerNameCache.name(for: session.serverURL)
-            ?? session.serverURL.host() ?? session.serverURL.absoluteString
-    }
-}
-
 // MARK: - Picker
 
 /// **"Wer schaut?"** at cold start. Sits above the blurred home page of the last
 /// profile (`RootView`); a press starts the ordinary account switch.
 struct ProfilePicker: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: AppModel
     /// The chosen account is no longer there.
     let vanished: () -> Void
@@ -118,12 +88,12 @@ struct ProfilePicker: View {
 
     /// Title, then the avatars left to right, then the switch row.
     private func entrance(_ index: Int) -> some ViewModifier {
-        Entrance(shown: shown, index: index)
+        Entrance(shown: shown, index: min(index, 5))
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            VStack(alignment: .center, spacing: 64) {
+            VStack(alignment: .center, spacing: SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.sm) {
                 Text("Wer schaut?")
                     .font(Theme.titleLarge)
                     .tracking(Theme.lockTitle)
@@ -203,7 +173,7 @@ struct ProfilePicker: View {
         let focused = focus == .profile(key)
         let enabled = !waits
         let address = model.userImageURL(for: account)
-        return VStack(spacing: 36) {
+        return VStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
             Button {
                 choose(account)
             } label: {
@@ -218,11 +188,12 @@ struct ProfilePicker: View {
             .accessibilityLabel(Text("\(account.userName), \(model.profileServerName(for: account))"))
             .accessibilityHint(Text("Mit diesem Profil weiter"))
 
-            VStack(spacing: 6) {
+            VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text(account.userName)
-                    .font(.app(size: 30, weight: focused ? .semibold : .medium))
+                    .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(!enabled ? Theme.fontVeryQuiet : (focused ? Theme.font : Theme.fontQuiet))
                     .lineLimit(1)
+                    .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
                     .truncationMode(.tail)
                     .frame(width: size + 40, height: 40)
                 // Space is always reserved, only the opacity changes, so nothing jumps.
@@ -233,10 +204,10 @@ struct ProfilePicker: View {
                     .truncationMode(.middle)
                     .frame(width: size + 40, height: 30)
                     .opacity(focused && enabled ? 1 : 0)
-                    .offset(y: focused && enabled ? 0 : TVSpec.pickerServerOffset)
-                    .animation(focused ? Theme.reveal : Theme.focusAnimation, value: focused)
+                    .offset(y: focused && enabled || reduceMotion ? 0 : TVSpec.pickerServerOffset)
             }
-            .animation(Theme.focusAnimation, value: focused)
+            // One interruptible spring for the whole block: select on focus, quick on leave.
+            .animation(SwiftlyMotion.resolve(focused ? SwiftlyMotion.select : SwiftlyMotion.quick, reduceMotion: reduceMotion), value: focused)
             .accessibilityHidden(true)
         }
         .frame(width: size)
@@ -246,31 +217,26 @@ struct ProfilePicker: View {
     // MARK: Switch row
 
     private var askLine: some View {
-        HStack(spacing: 32) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
             Button {
                 asks.toggle()
             } label: {
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Text("Immer fragen")
-                    ToggleSwitch(an: asks)
+                    SwiftlySwitchGlyph(isOn: asks, onFill: Theme.accent, size: .tv)
                 }
+                .frame(minHeight: SwiftlyTokens.TV.Size.primaryHeight - 2 * SwiftlyTokens.TV.Spacing.xs)
             }
-            .buttonStyle(RowsStyle(quiet: true, compact: true))
+            .buttonStyle(.tvRow(quiet: true, compact: true))
             .focused($focus, equals: .askSwitch)
             .disabled(waits)
             .accessibilityRepresentation {
                 Toggle(isOn: .constant(asks)) { Text("Immer fragen") }
             }
 
-            Text("Dann gehts direkt ins letzte Profil. Wieder an unter Profil › Konto.")
-                .font(Theme.small)
-                .foregroundStyle(Theme.fontQuiet)
-                .lineLimit(1)
-                .opacity(asks ? 0 : 1)
-                .offset(y: asks ? 4 : 0)
-                .animation(asks ? Theme.focusAnimation : Theme.reveal, value: asks)
-                .accessibilityHidden(asks)
         }
+        // The section spans the page's width, so a press down from any account circle finds the switch.
+        .frame(maxWidth: .infinity)
         .focusSection()
         .modifier(entrance(model.accounts.count + 1))
     }
@@ -325,10 +291,10 @@ private struct Entrance: ViewModifier {
 // MARK: - Settings row
 
 /// The way back from "off": the same setting as the picker's switch, in Profile › Konto.
-struct AskAtLaunchRow: View {
+struct AskAtLaunchEntry: View {
     @AppStorage(ProfilePickerRule.key) private var asks = true
 
     var body: some View {
-        ToggleRow(title: "Beim Start fragen, wer schaut", an: asks) { asks.toggle() }
+        SwiftlyRow(.toggle, symbol: "person.2", title: "Beim Start fragen, wer schaut", isOn: Binding(get: { asks }, set: { _ in ({ asks.toggle() })() }))
     }
 }

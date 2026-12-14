@@ -1,5 +1,6 @@
 import AVKit
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - AirPlay and the screen lock
 
@@ -75,23 +76,23 @@ struct ScreenLockOverlay: View {
         ZStack {
             Color.clear.contentShape(Rectangle())
             if hint {
-                HStack(spacing: 8) {
-                    Image(icon: "lock.fill", size: 14).font(.app(size: 14, weight: .semibold))
-                    Text("Zum Entsperren gedrückt halten").font(.app(size: 14, weight: .semibold))
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                    Image(icon: "lock.fill", size: 14).font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelActionSmall))
+                    Text("Zum Entsperren gedrückt halten").font(.swiftlyFixed(SwiftlyTokens.TypeScale.labelActionSmall))
                 }
                 .foregroundStyle(Theme.font)
-                .padding(.horizontal, 16).frame(height: 40)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg).frame(height: SwiftlyTokens.Size.playerGlass)
                 .background(Theme.raised, in: Capsule())
                 .transition(.opacity)
             }
         }
         .onTapGesture {
-            withAnimation(.easeOut(duration: 0.15)) { hint = true }
+            withAnimation(Theme.toggle) { hint = true }
             hideTask?.cancel()
             hideTask = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.2)) { hint = false }
+                withAnimation(Motion.select) { hint = false }
             }
         }
         .onLongPressGesture(minimumDuration: 0.6) { unlock() }

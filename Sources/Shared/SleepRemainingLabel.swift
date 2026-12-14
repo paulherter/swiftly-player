@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 import func SwiftlyCore.playerSleepRemainingText
 
 /// "noch 14 Min." under the sleep timer choices.
@@ -15,7 +16,7 @@ struct SleepRemainingLabel: View {
                 let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
                 if let text = playerSleepRemainingText(deadlineMs: deadlineMs, nowMs: nowMs) {
                     Text(text)
-                        .font(.footnote.monospacedDigit())
+                        .font(.appScaled(size: SwiftlyTokens.TypeScale.captionDefault.size, relativeTo: .footnote).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText())
                         .accessibilityLabel(text)

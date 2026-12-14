@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **"Meine Meldungen"**: the problems the account reported (everyone's for an issue manager), as its own page.
 /// "Verwaltung" shows the same list in its "Probleme" tab.
@@ -15,7 +16,7 @@ struct AdminIssuesView: View {
     var body: some View {
         if embedded {
             AdminIssuesContent(model: model, flow: flow)
-                .padding(.bottom, 40)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                 .opacity(flow.settled ? 1 : 0)
                 .animation(Theme.reveal, value: flow.settled)
                 .task { await flow.load(model) }
@@ -29,13 +30,13 @@ struct AdminIssuesView: View {
             Theme.reason.ignoresSafeArea()
             ScrollView {
                 AdminIssuesContent(model: model, flow: flow)
-                    .padding(.bottom, 40)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                     .opacity(flow.settled ? 1 : 0)
                     .animation(Theme.reveal, value: flow.settled)
             }
             .scrollIndicators(.hidden)
             .fadingUnderSubpageHeader(title: String(localized: "Meine Meldungen")) { back() }
-            .refreshable { await flow.load(model) }
+            .swiftlyRefreshable { await flow.load(model) }
         }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
@@ -60,9 +61,9 @@ struct AdminIssuesContent: View {
         VStack(alignment: .leading, spacing: 0) {
             if let info = flow.issues {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         ForEach(info.pills, id: \.pill) { pill in
-                            SelectionChip(text: "\(pill.title) \(pill.count)", an: pill.selected) {
+                            AppParts.chip("\(pill.title) \(pill.count)", selected: pill.selected) {
                                 Theme.jerk(.lightweight)
                                 withAnimation(Theme.reveal) { flow.selectIssuePill(pill.pill) }
                             }
@@ -70,9 +71,9 @@ struct AdminIssuesContent: View {
                     }
                     .padding(.horizontal, Theme.margin(wide: wide))
                 }
-                .padding(.vertical, 14)
+                .padding(.vertical, SwiftlyTokens.Spacing.md)
                 if info.rows.isEmpty {
-                    EmptyState(symbol: "checkmark.circle", headerLine: "Keine Meldungen",
+                    SwiftlyStatusPage(symbol: "checkmark.circle", title: "Keine Meldungen",
                                text: "Was beim Schauen nicht stimmt, steht hier.")
                         .frame(minHeight: 320)
                 }
@@ -80,14 +81,14 @@ struct AdminIssuesContent: View {
                     NavigationLink {
                         IssueDetailView(model: model, flow: flow, id: row.id)
                     } label: {
-                        IssueRow(row: row)
+                        IssueEntry(row: row)
                     }
                     .buttonStyle(Theme.PressRow())
                     .accessibilityIdentifier("issue-\(row.id)")
                 }
                 .animation(Theme.reveal, value: info.rows.map(\.id))
             } else if flow.settled {
-                EmptyState(symbol: "tray", headerLine: "Keine Meldungen",
+                SwiftlyStatusPage(symbol: "tray", title: "Keine Meldungen",
                            text: "Was beim Schauen nicht stimmt, steht hier.")
                     .frame(minHeight: 420)
             }
@@ -108,32 +109,25 @@ struct AdminIssuesContent: View {
 }
 
 /// One problem: poster, title, "Bild · Staffel 2 · Folge 3 · bei 23:14", its state and the first words.
-private struct IssueRow: View {
+private struct IssueEntry: View {
     let row: SwiftlyCore.SeerrIssueRow
 
     @Environment(\.wide) private var wide
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        SwiftlyPosterRow(title: row.title, size: .compact, poster: {
             Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
-                .frame(width: 48, height: 72)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.title).growing(15, .semibold).foregroundStyle(Theme.font).lineLimit(2)
-                Text(verbatim: [row.kindWord, row.place, row.timeText].compactMap { $0 }.joined(separator: " · "))
-                    .growing(13, .medium)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(2)
-                Text(verbatim: status)
-                    .growing(12)
-                    .foregroundStyle(row.isOpen ? Theme.warning : Theme.fontVeryQuiet)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        }, lines: {
+            Text(verbatim: [row.kindWord, row.place, row.timeText].compactMap { $0 }.joined(separator: " · "))
+                .growing(13, .medium)
+                .foregroundStyle(Theme.fontQuiet)
+                .lineLimit(2)
+            Text(verbatim: status)
+                .growing(12)
+                .foregroundStyle(row.isOpen ? Theme.warning : Theme.fontVeryQuiet)
+                .lineLimit(1)
+        })
         .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
@@ -184,8 +178,8 @@ struct IssueDetailView: View {
 
     @ViewBuilder private var content: some View {
         if let detail {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.lg) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                     Text(verbatim: detail.row.title).growing(20, .bold).lineLimit(3)
                     Text(verbatim: [detail.row.kindWord, detail.row.place, detail.row.timeText]
                         .compactMap { $0 }.joined(separator: " · "))
@@ -198,7 +192,7 @@ struct IssueDetailView: View {
                 .padding(.horizontal, Theme.margin(wide: wide))
                 .accessibilityElement(children: .combine)
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                     ForEach(detail.messages) { message in
                         Bubble(message: message)
                     }
@@ -212,24 +206,24 @@ struct IssueDetailView: View {
                 if detail.canReply { replyField }
                 verbs(detail)
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if settled {
-            EmptyState(symbol: "wifi.slash", headerLine: "Seerr antwortet gerade nicht",
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
                        text: "Diese Meldung lässt sich gerade nicht lesen.")
                 .frame(minHeight: 420)
         }
     }
 
     private var replyField: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: SwiftlyTokens.Spacing.sm) {
             TextField("Antwort schreiben …", text: $reply, axis: .vertical)
-                .font(.app(size: 15))
+                .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
                 .lineLimit(1...4)
                 .focused($typing)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                .padding(.horizontal, SwiftlyTokens.Spacing.md)
+                .padding(.vertical, SwiftlyTokens.Spacing.md)
                 .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
                 .accessibilityIdentifier("issue-reply-field")
             Button {
@@ -243,7 +237,6 @@ struct IssueDetailView: View {
                 }
             } label: {
                 Image(icon: "arrow.up.circle.fill", size: 30)
-                    .font(.app(size: 30))
                     .foregroundStyle(reply.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.fontVeryQuiet : Theme.accent)
                     .frame(width: 44, height: 44)
             }
@@ -255,13 +248,13 @@ struct IssueDetailView: View {
     }
 
     @ViewBuilder private func verbs(_ detail: SwiftlyCore.SeerrIssueDetail) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
             if detail.canResolve {
                 Button {
                     Theme.jerk(.medium)
                     Task { await flow.resolve() }
                 } label: { Text("Erledigt") }
-                    .buttonStyle(PrimaryButtonStyle(stretches: true))
+                    .buttonStyle(.primary(stretches: true))
                     .accessibilityIdentifier("issue-resolve")
             }
             if detail.canReopen {
@@ -269,7 +262,7 @@ struct IssueDetailView: View {
                     Theme.jerk(.medium)
                     Task { await flow.reopen() }
                 } label: { Text("Wieder öffnen") }
-                    .buttonStyle(SecondaryButtonStyle())
+                    .buttonStyle(.secondary())
             }
         }
         .padding(.horizontal, Theme.margin(wide: wide))
@@ -281,19 +274,19 @@ private struct Bubble: View {
     let message: SwiftlyCore.SeerrIssueMessage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
             Text(verbatim: [message.author, message.whenText].compactMap { $0 }.joined(separator: " · "))
-                .font(.app(size: 12, weight: .semibold))
+                .font(.app(size: SwiftlyTokens.TypeScale.captionSmall.size, weight: .semibold))
                 .foregroundStyle(message.byAdmin ? Theme.accent : Theme.fontQuiet)
             Text(verbatim: message.text)
-                .font(.app(size: 15))
+                .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
                 .foregroundStyle(Theme.font)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, SwiftlyTokens.Spacing.md)
+        .padding(.vertical, SwiftlyTokens.Spacing.sm)
+        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

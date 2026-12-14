@@ -22,6 +22,8 @@ final class LibraryModel {
     /// Why it is disrupted, for the page's own wording; `.unreachable` unless the core named another reason.
     private(set) var trouble = Trouble.unreachable
     private var loadsPost = false
+    /// The count beside the chips: only once the list is known (not while it loads, not when the server did not answer).
+    var countShown: Int? { loads || disrupted || total == 0 ? nil : total }
     #if canImport(SwiftlyCore)
     /// The core's grid for the list shown, when `AppModel.coreServes` feeds this page (see `loadRust`).
     @ObservationIgnored private var rustShelf: (key: String, shelf: RustShelf)?
@@ -78,8 +80,22 @@ final class LibraryModel {
     ///
     /// A place with a name starts on the core's default order ("Recently added", ``Sorting/pageDefault``) until the
     /// viewer picks another; a list without a name (a collection) starts by name, as the core does.
-    var sorting: Sorting = .name { didSet { secure() } }
-    var filter: LibraryFilter = .all { didSet { secure() } }
+    ///
+    /// **The core owns it** (sort, direction and filter, remembered per place under `sortierung.<name>`, `richtung.<name>`,
+    /// `filter.<name>`): the page shows the core's values from the moment its list exists (`adoptRemembered`) and only
+    /// hands over what the viewer picks. Before, the page kept a second copy in `UserDefaults` that could disagree.
+    var sorting: Sorting = .name { didSet { if !adopting { sortingChosen = true; if oldValue != sorting { descending = nil } } } }
+    /// The direction the viewer turned the list to; `nil` keeps the core's (a new sort starts in its own direction,
+    /// the core stores a turned one per library). A change reloads (it is part of ``identifier``).
+    var descending: Bool?
+    /// The direction the list is shown in, as the core reported it with the last page.
+    private(set) var descendingShown = false
+    var filter: LibraryFilter = .all { didSet { if !adopting { filterChosen = true } } }
+    /// The viewer (or a jump) picked these on this page; until then the core's remembered values are shown.
+    @ObservationIgnored private var sortingChosen = false
+    @ObservationIgnored private var filterChosen = false
+    /// True while the page takes the core's values over (`init`, `adoptRemembered`): no pick, nothing to hand over.
+    @ObservationIgnored private var adopting = true
     /// Years and language the core narrows to (`"2010-2019|deu"`), remembered by the core. A change reloads
     /// (it is part of ``identifier``). Always `"|"` where the core does not feed the list.
     private(set) var narrowing = "|"
@@ -105,37 +121,40 @@ final class LibraryModel {
     /// Name under which both are stored; `nil` means not at all.
     private let rememberName: String?
 
+    /// The class is `@Observable`, so `didSet` runs in `init` too: `adopting` keeps these defaults from counting as picks.
     init(rememberName: String? = nil) {
         self.rememberName = rememberName
-        guard let rememberName else { return }
-        sorting = .pageDefault
-        let store = UserDefaults.standard
-        if let raw = store.string(forKey: "sortierung.\(rememberName)"),
-           let value = Sorting(rawValue: raw) { sorting = value }
+        if rememberName != nil { sorting = .pageDefault }
+        adopting = false
         #if DEBUG
-        // `-SwiftlyLiveSort name|neueste|bewertung|erscheinung`: pins the order of every list for this run (never stored), so a
-        // proof run can open a long name-sorted list without UI input (the alphabet strip, the scroll indicator).
-        if let pinned = LiveRun.pinnedSort { sorting = pinned }
+        // `-SwiftlyLiveSort name|neueste|bewertung|erscheinung`: pins the order of every list for this run, so a proof run
+        // can open a long name-sorted list without UI input (the alphabet strip, the scroll indicator).
+        if rememberName != nil, let pinned = LiveRun.pinnedSort { sorting = pinned }
         #endif
-        if let raw = store.string(forKey: "filter.\(rememberName)"),
-           let value = LibraryFilter(rawValue: raw) { filter = value }
     }
 
-    private func secure() {
-        guard let rememberName else { return }
-        Self.remember(sorting, for: rememberName)
-        UserDefaults.standard.set(filter.rawValue, forKey: "filter.\(rememberName)")
+    /// The core's remembered order, direction and filter of this place, shown as they are (no pick, no reload of its
+    /// own): called when the core's list for this page exists. What the viewer already picked here stays.
+    fileprivate func adoptRemembered(sorting core: Sorting, filter coreFilter: LibraryFilter, descending down: Bool) {
+        adopting = true
+        defer { adopting = false }
+        if !sortingChosen { sorting = core }
+        if !filterChosen { filter = coreFilter }
+        descendingShown = down
     }
 
-    /// Stores the order of a place without a page in memory (``AppModel/openLibrary(_:)``).
-    /// The key is the one ``init(rememberName:)`` reads.
+    /// Hands the order of a place without a page in memory to the core (``AppModel/openLibrary(_:)``): its list for that
+    /// place starts in this order. The core keeps it, the page keeps no copy.
     static func remember(_ sorting: Sorting, for rememberName: String) {
-        UserDefaults.standard.set(sorting.rawValue, forKey: "sortierung.\(rememberName)")
+        #if canImport(SwiftlyCore)
+        RustHomeFeed.core.rememberLibrarySorting(rememberName: rememberName, sorting: sorting.rust)
+        #endif
     }
 
     /// If either changes, reload.
     var identifier: String {
-        narrowing == "|" ? "\(sorting.rawValue)|\(filter.rawValue)" : "\(sorting.rawValue)|\(filter.rawValue)|\(narrowing)"
+        let base = narrowing == "|" ? "\(sorting.rawValue)|\(filter.rawValue)" : "\(sorting.rawValue)|\(filter.rawValue)|\(narrowing)"
+        return descending.map { base + ($0 ? "|ab" : "|auf") } ?? base
     }
 
     /// What the filter pill shows: the core's text (status, year span, language) while it feeds the list.
@@ -171,14 +190,19 @@ final class LibraryModel {
         offeredLast = offered
         sheetWatch?.cancel()
         guard rustActive, let shelf = rustShelf?.shelf else { return }
+        // **The version is noted before the core is asked.** A server next door answers before this task takes its
+        // first step; noted inside the task, the answer was already "seen" and the two groups stayed on "…" for good.
+        let before = shelf.version
         shelf.openSheet()
-        coreSheet = shelf.sheet(offered: offered)
+        coreSheet = shelf.filterSheet(offered: offered)
         sheetWatch = Task { [weak self] in
+            var seen = before
             while !Task.isCancelled {
-                let seen = shelf.version
                 await shelf.changed(after: seen)
                 guard !Task.isCancelled, let self else { return }
-                self.coreSheet = shelf.sheet(offered: self.offeredLast)
+                // Version first, rows second: what is read is at least as new as what counts as seen.
+                seen = shelf.version
+                self.coreSheet = shelf.filterSheet(offered: self.offeredLast)
             }
         }
         #endif
@@ -196,16 +220,32 @@ final class LibraryModel {
             // The core takes the status at once (the pill follows); `filter` is the page's own store and trigger.
             rustShelf?.shelf.pick(pick)
             filter = LibraryFilter(rust: value)
-            if let shelf = rustShelf?.shelf { coreSheet = shelf.sheet(offered: offeredLast) }
+            if let shelf = rustShelf?.shelf { coreSheet = shelf.filterSheet(offered: offeredLast) }
         case .years, .language:
             guard let shelf = rustShelf?.shelf else { return }
             shelf.pick(pick)
-            coreSheet = shelf.sheet(offered: offeredLast)
+            coreSheet = shelf.filterSheet(offered: offeredLast)
             narrowing = shelf.narrowingKey
         }
         #else
         if let match = LibraryFilter.allCases.first(where: { "s.\($0.rawValue)" == row.id }) { filter = match }
         #endif
+    }
+
+    /// Anything narrows the list: a status filter, a year span or a language.
+    var isNarrowed: Bool { filter != .all || narrowing != "|" }
+
+    /// Back to the whole list: status, years and language (the empty state's "Filter zurücksetzen").
+    func resetNarrowing() {
+        #if canImport(SwiftlyCore)
+        if let shelf = rustShelf?.shelf {
+            shelf.pick(.years(years: nil))
+            shelf.pick(.language(language: nil))
+            narrowing = shelf.narrowingKey
+            coreSheet = shelf.filterSheet(offered: offeredLast)
+        }
+        #endif
+        filter = .all
     }
 
     // MARK: Letter strip
@@ -277,6 +317,9 @@ final class LibraryModel {
         return items.indices.contains(start) ? items[start].id : nil
     }
 
+    /// A hand on the list ends a running letter jump: it neither keeps loading pages nor scrolls back afterwards.
+    func cancelJump() { jumpAsked += 1 }
+
     /// **The title to scroll to for a letter**, loading until it is there. The core's `jump_target` gives the
     /// letter's position in the whole list and sizes the next load more to reach it in one request, so this only
     /// asks again after each answer (no page-size arithmetic of its own, the same call on every platform).
@@ -287,7 +330,10 @@ final class LibraryModel {
         jumpAsked += 1
         let asked = jumpAsked
         for _ in 0..<20 {
-            if let id = target(of: letter, in: alphabet!) {
+            // Someone took over by hand (`cancelJump`) or asked another letter: stop loading pages nobody waits for.
+            guard asked == jumpAsked else { return nil }
+            guard let alphabet else { return nil }
+            if let id = target(of: letter, in: alphabet) {
                 return asked == jumpAsked ? id : nil
             }
             guard stillMorePresent else { break }
@@ -533,15 +579,18 @@ extension LibraryModel {
             shelf = fresh
             rustShelf = (key, fresh)
             narrowing = fresh.narrowingKey
+            let kept = fresh.remembered
+            adoptRemembered(sorting: kept.sorting, filter: kept.filter, descending: kept.descending)
         }
-        let page = await shelf.load(sorting: sorting, filter: filter)
+        let page = await shelf.load(sorting: sorting, filter: filter, descending: descending)
         guard myOwn == run, !Task.isCancelled else { return }
+        descendingShown = page.descending
         if page.signedOut {
             rustShelf = nil
             disrupted = items.isEmpty
             return
         }
-        adoptRust(page, model)
+        adoptRust(page, model, held: true)
         // The strip stored with the cached page comes in the same update as the tiles; `loadAlphabet` refreshes it.
         if model.alphabetShown, alphabetFor != "\(source.key)|\(identifier)|\(model.accountSwitch)",
            let known = shelf.alphabetNow(), known.sorting == sorting { alphabet = known }
@@ -556,12 +605,24 @@ extension LibraryModel {
             await shelf.follow { page in
                 guard let self, let model, !self.loads, !self.loadsPost, self.loadedFor == loaded,
                       !page.signedOut, !page.offline else { return }
-                self.adoptRust(page, model)
+                self.adoptRust(page, model, held: true)
             }
         })
     }
 
-    fileprivate func adoptRust(_ page: RustShelf.Page, _ model: AppModel) {
+    /// `held`: a swap of tiles already on screen waits for a free moment (`StartApplyGate`, as Start's rows do), so no
+    /// tile moves under a finger or inside the player's closing slide. Appending a next page does not shift tiles and
+    /// never waits.
+    fileprivate func adoptRust(_ page: RustShelf.Page, _ model: AppModel, held: Bool = false) {
+        guard held, !items.isEmpty else { applyRust(page, model); return }
+        let mine = run
+        StartApplyGate.shared.run(key: "grid-\(ObjectIdentifier(self).hashValue)") { [weak self] in
+            guard let self, self.run == mine else { return }
+            self.applyRust(page, model)
+        }
+    }
+
+    private func applyRust(_ page: RustShelf.Page, _ model: AppModel) {
         model.rustLooks.merge(page.looks) { _, new in new }
         coreLooks = page.looks
         items = ListRules.withoutDouble(page.items)

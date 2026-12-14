@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **"Meine Anfragen"**: what the account asked Seerr for, with a filter row, the state of each title in the core's
 /// words, a progress bar where it is on its way, and "Zurückziehen" for an own request that still waits.
@@ -36,13 +37,16 @@ struct RequestsView: View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
             ScrollView {
-                content
-                    .opacity(flow.settled ? 1 : 0)
-                    .animation(Theme.reveal, value: flow.settled)
+                if flow.settled {
+                    content.transition(.opacity)
+                } else {
+                    SwiftlyStatusPage(.loading, title: Text("Wird geladen")).frame(minHeight: 420)
+                }
             }
             .scrollIndicators(.hidden)
+            .animation(Theme.reveal, value: flow.settled)
             .fadingUnderSubpageHeader(title: String(localized: "Meine Anfragen")) { back() }
-            .refreshable { await flow.load(model) }
+            .swiftlyRefreshable { await flow.load(model) }
         }
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
@@ -58,17 +62,17 @@ struct RequestsView: View {
                 if let quota = info.quotaSummary {
                     QuotaLine(text: quota)
                         .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.bottom, 6)
+                        .padding(.bottom, SwiftlyTokens.Spacing.xs)
                 }
                 ForEach(info.rows) { row in
-                    RequestRow(row: row,
+                    RequestEntry(row: row,
                                detail: RequestDetailView(model: model, flow: detailFlow, id: row.id,
                                                          changed: { Task { await flow.load(model) } }),
                                withdraw: { Task { await withdraw(row.id) } })
                         .transition(.opacity)
                 }
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             // The row that was withdrawn closes up with the page's change motion.
             .animation(Theme.reveal, value: info.rows.map(\.id))
             .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
@@ -80,9 +84,10 @@ struct RequestsView: View {
 
     private func pills(_ info: SwiftlyCore.SeerrRequestsInfo) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(info.pills, id: \.pill) { pill in
-                    SelectionChip(text: "\(pill.title) \(pill.count)", an: pill.selected) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                // A chip with nothing behind it stays out (Funde-2 row 8), unless it is the chosen one.
+                ForEach(info.pills.filter { $0.count > 0 || $0.selected }, id: \.pill) { pill in
+                    AppParts.chip("\(pill.title) \(pill.count)", selected: pill.selected) {
                         Theme.jerk(.lightweight)
                         withAnimation(Theme.reveal) { flow.select(pill.pill) }
                     }
@@ -90,17 +95,17 @@ struct RequestsView: View {
             }
             .padding(.horizontal, Theme.margin(wide: wide))
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, SwiftlyTokens.Spacing.md)
     }
 
     /// Empty list, no Seerr, or Seerr does not answer: one calm block, no list.
     @ViewBuilder private func nothing(_ info: SwiftlyCore.SeerrRequestsInfo?) -> some View {
         if let error = info?.error, info?.load == .offline || info?.load == .failed {
-            EmptyState(symbol: "wifi.slash", headerLine: "Seerr antwortet gerade nicht", text: LocalizedStringKey(error),
-                       quietButton: ("Erneut versuchen", { Task { await flow.load(model) } }))
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht", text: LocalizedStringKey(error),
+                       quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
                 .frame(minHeight: 420)
         } else {
-            EmptyState(symbol: "tray", headerLine: "Noch nichts angefragt",
+            SwiftlyStatusPage(symbol: "tray", title: "Noch nichts angefragt",
                        text: "Was du bei Seerr anfragst, steht hier mit seinem Stand.")
                 .frame(minHeight: 420)
         }
@@ -114,7 +119,7 @@ struct RequestsView: View {
 
 /// One request: poster, title, "Film" / "Serie · Staffel 2", the state in the core's words with its symbol, a
 /// capsule bar while it is being fetched, and the withdraw pill on an own waiting request.
-private struct RequestRow: View {
+private struct RequestEntry: View {
     let row: SwiftlyCore.SeerrRequestRow
     let detail: RequestDetailView
     let withdraw: () -> Void
@@ -122,50 +127,41 @@ private struct RequestRow: View {
     @Environment(\.wide) private var wide
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
             // The poster and the words open the request's detail card; "Zurückziehen" is a sibling of the link.
             NavigationLink { detail } label: { summary }
                 .buttonStyle(Theme.PressRow())
             if row.canWithdraw {
-                ValuePill(symbol: "arrow.uturn.backward", text: String(localized: "Zurückziehen"), perform: withdraw)
-                    .padding(.leading, 64 + 12)
+                AppParts.chip(String(localized: "Zurückziehen"), symbol: "arrow.uturn.backward", action: withdraw)
+                    .padding(.leading, SwiftlyPartsTheme.posterLineIndent)
             }
         }
         .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.vertical, 10)
+        .padding(.vertical, SwiftlyTokens.Spacing.sm)
     }
 
     private var summary: some View {
-        HStack(alignment: .top, spacing: 12) {
+        SwiftlyPosterRow(title: row.title, poster: {
             Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
-                .frame(width: 64, height: 96)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.title)
-                    .growing(15, .semibold)
-                    .foregroundStyle(Theme.font)
+        }, lines: {
+            Text(verbatim: meta)
+                .growing(12)
+                .foregroundStyle(Theme.fontVeryQuiet)
+                .lineLimit(1)
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                Image(icon: row.badge.symbol, size: 11)
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelIndex.size, weight: .semibold))
+                    .accessibilityHidden(true)
+                Text(verbatim: row.badge.line)
+                    .growing(13, .medium)
                     .lineLimit(2)
-                Text(verbatim: meta)
-                    .growing(12)
-                    .foregroundStyle(Theme.fontVeryQuiet)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Image(icon: row.badge.symbol, size: 11)
-                        .font(.app(size: 11, weight: .semibold))
-                        .accessibilityHidden(true)
-                    Text(verbatim: row.badge.line)
-                        .growing(13, .medium)
-                        .lineLimit(2)
-                }
-                .foregroundStyle(row.badge.kind.tint)
-                .padding(.top, 2)
-                if let progress = row.badge.progress {
-                    ProgressBar(share: Double(progress), round: true)
-                        .padding(.top, 5)
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+            .foregroundStyle(row.badge.kind.tint)
+            if let progress = row.badge.progress {
+                AppParts.bar(Double(progress), round: true)
+                    .padding(.top, SwiftlyTokens.Spacing.xs)
+            }
+        })
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

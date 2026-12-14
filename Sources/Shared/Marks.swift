@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// The marks as vector paths, unchanged from the SVG templates.
 ///
@@ -22,8 +23,8 @@ enum Mark {
     /// **The same tone as `Theme.accent`.** Before, this had its own value and
     /// the app had two turquoises: the mark #2FDBC0, the interface #5CD1C2.
     /// Whoever changes the accent changes the mark with it.
-    static let markAccent = Color(red: 0.314, green: 0.835, blue: 0.855)   // #50D5DA
-    static let markArea = Color(red: 0.090, green: 0.094, blue: 0.106)  // #17181B
+    static let markAccent = SwiftlyTokens.Colors.accentSelection.color
+    static let markArea = SwiftlyTokens.Colors.surfaceMark.color
 
     /// The play shape in the app mark.
     static let emblemForm = "M440.1,280l285,163.2c38,21.7,51.2,70,29.6,108-7,12.3-17.2,22.5-29.6,29.6l-285,163.2c-37.9,21.8-86.3,8.6-108.1-29.3-6.9-12-10.5-25.6-10.5-39.4v-326.6c0-43.7,35.5-79.2,79.2-79.2,13.8,0,27.4,3.6,39.4,10.5Z"

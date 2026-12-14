@@ -146,6 +146,21 @@ pub fn clock_text(epoch: f64, utc_offset_seconds: i64, twenty_four_hour: bool) -
     }
 }
 
+/// Whether the writing of the app's language counts the day in 12 hours ("10:41 PM"): English does, the
+/// other languages of the app write 24 hours. The one rule behind every clock time shown, on every
+/// platform; the device's own setting does not decide, the language the user chose in the app does.
+pub fn twelve_hour_language(language: &str) -> bool {
+    language
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|l| l.eq_ignore_ascii_case("en"))
+}
+
+/// [`clock_text`] in the hour style of the app's language (`language`: "de", "en", "pt-BR").
+pub fn clock_text_in_language(epoch: f64, utc_offset_seconds: i64, language: &str) -> String {
+    clock_text(epoch, utc_offset_seconds, !twelve_hour_language(language))
+}
+
 /// What the host reads from the engine for the stream check, once a second.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StreamReading {
@@ -301,6 +316,19 @@ mod tests {
         assert_eq!(clock_text(epoch, 2 * 3600 + 19 * 60, false), "12:00 AM");
         assert_eq!(clock_text(epoch, -21 * 3600, false), "12:41 AM");
         assert_eq!(clock_text(epoch - 9.0 * 3600.0, 0, false), "12:41 PM");
+    }
+
+    #[test]
+    fn the_app_language_picks_the_hour_style() {
+        // 2026-01-01 21:41:00 UTC.
+        let epoch = 1_767_303_660.0;
+        assert_eq!(clock_text_in_language(epoch, 3600, "de"), "22:41");
+        assert_eq!(clock_text_in_language(epoch, 3600, "en"), "10:41 PM");
+        assert_eq!(clock_text_in_language(epoch, 3600, "en-GB"), "10:41 PM");
+        assert_eq!(clock_text_in_language(epoch, 3600, "fr"), "22:41");
+        assert_eq!(clock_text_in_language(epoch, 3600, ""), "22:41");
+        assert!(twelve_hour_language("EN_us"));
+        assert!(!twelve_hour_language("ja"));
     }
 
     #[test]

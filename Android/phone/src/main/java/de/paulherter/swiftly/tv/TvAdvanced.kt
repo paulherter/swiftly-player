@@ -41,22 +41,23 @@ import de.paulherter.swiftly.headerRowOut
  * default so nothing changes for anyone else. The value is masked.
  */
 @Composable
-fun TvAdvanced(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = false, modifier: Modifier = Modifier) {
+fun TvAdvanced(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = false, modifier: Modifier = Modifier, intro: String? = null) {
     var opened by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (rows.isNotEmpty()) opened = true }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (!expanded) {
             TvButton(translated("Erweitert"), if (opened) Glyph.AngleDown else Glyph.AngleRight,
-                    symbolToText = true) { opened = !opened }
+                    symbolToText = true, quiet = true) { opened = !opened }
         }
         if (opened || expanded) {
-            Text(translated("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
+            Text(intro?.takeIf { it.isNotEmpty() } ?: translated("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
                  style = TvTheme.small, color = Theme.fontVeryQuiet)
             rows.forEach { row ->
                 androidx.compose.runtime.key(row.id) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             TvField(row.name, { row.name = it }, translated("Header-Name"), Modifier.weight(1f))
+                            // autofill-ok: header value, not an account password
                             TvField(row.value, { row.value = it }, translated("Wert"), Modifier.weight(1f), secret = true)
                             TvButton(null, Glyph.Minus, description = translated("Entfernen")) { rows.removeAll { it.id == row.id } }
                         }

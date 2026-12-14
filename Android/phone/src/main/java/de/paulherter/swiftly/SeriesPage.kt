@@ -43,6 +43,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -86,7 +90,11 @@ data class Episode(val id: String, val title: String, val subline: String?, val 
                  val name: String = "", val number: Int? = null,
                  val runtimeMin: Int? = null, val remainingTime: String? = null,
                  /** The player top bar facts of this episode (the core's `kopf`). */
-                 val head: String? = null)
+                 val head: String? = null,
+                 /** The server lists the episode without a file ("Fehlende Folgen zeigen"): dimmed, never played. */
+                 val missing: Boolean = false,
+                 /** The description (two lines in the row) and the community rating, both worded by the core. */
+                 val overview: String? = null, val rating: String? = null)
 
 /** Reply from `Kern.series`; button text, season preselection and cast are already fixed there. */
 data class Series(
@@ -156,7 +164,8 @@ internal fun episodesRead(json: String): List<Episode> = JSONArray(json).let { a
         a.getJSONObject(i).let { f ->
             Episode(f.getString("id"), f.getString("titel"), f.fieldText("unterzeile"), f.fieldText("bild"), f.fieldNumber("fortschritt"), f.optBoolean("gesehen"), f.fieldNumber("ab"),
                   f.optString("name"), if (f.isNull("nummer")) null else f.getInt("nummer"),
-                  if (f.isNull("laufzeitMin")) null else f.getInt("laufzeitMin"), f.fieldText("restzeit"), f.optJSONObject("kopf")?.toString())
+                  if (f.isNull("laufzeitMin")) null else f.getInt("laufzeitMin"), f.fieldText("restzeit"), f.optJSONObject("kopf")?.toString(),
+                  f.optBoolean("fehlt"), f.fieldText("beschreibung"), f.fieldText("bewertung"))
         }
     }
 }
@@ -496,6 +505,10 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                         Column(Modifier.alpha(episodesVisibility)) { episodes.forEachIndexed { i, f ->
                             // Swipe toggles watched; `SwipeRow` with tick or back arrow.
                             key(f.id) {
+                                if (f.missing) {
+                                    // No swipe, no menu, no tap: the server has no file for it.
+                                    EpisodesRow(f) { }
+                                } else
                                 SwipeRow(if (f.watched) Glyph.Undo else Glyph.Checkmark,
                                            translated(if (f.watched) "Ungesehen" else "Gesehen"), perform = { episodeToggle(f) }) {
                                     // **Long press: the tile menu**, as on every other episode (`TileMenu`): play,
@@ -674,7 +687,12 @@ internal fun SeasonHeader(seasons: List<Season>, selected: String?, opened: Bool
  */
 @Composable
 internal fun EpisodesRow(f: Episode, end: (@Composable () -> Unit)? = null, lengthy: (() -> Unit)? = null, ongoing: Boolean = false, perform: () -> Unit) {
-    EpisodesRowsLayout(if (lengthy != null) Modifier.pressRowLong(lengthy, perform) else Modifier.pressRow(perform), f.title, f.subline, if (f.watched) Theme.fontQuiet else Theme.font, end = end) {
+    val recede by animateFloatAsState(if (f.missing) 0.55f else 1f, tween(200), label = "fehlt")
+    val rowModifier = (if (lengthy != null) Modifier.pressRowLong(lengthy, perform) else Modifier.pressRow(perform)).let {
+        if (f.missing) Modifier.alpha(recede).semantics(mergeDescendants = true) { stateDescription = translated("Nicht auf dem Server"); disabled() } else it.alpha(recede)
+    }
+    EpisodesRowsLayout(rowModifier, f.title, f.subline, if (f.watched) Theme.fontQuiet else Theme.font, end = end,
+        rating = f.rating, overview = f.overview) {
         // **Watched only gets darker, not transparent** (`Gesehenhaken`, `colorMultiply`): with opacity
         // the background shone through, and on a page in image colour every watched still took on its tint.
         // The running episode in the player: a larger picture, no surface (`EpisodesRow.ongoing`).
@@ -692,7 +710,8 @@ internal fun EpisodesRow(f: Episode, end: (@Composable () -> Unit)? = null, leng
 /** Mirrors iOS `EpisodesRowsLayout`, the layout of an episode row; on iOS the season view's placeholder shares it. */
 @Composable
 private fun EpisodesRowsLayout(modifier: Modifier, title: String, subline: String?, titleColor: Color,
-                               end: (@Composable () -> Unit)? = null, image: @Composable () -> Unit) {
+                               end: (@Composable () -> Unit)? = null, rating: String? = null, overview: String? = null,
+                               image: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().then(modifier).padding(horizontal = Theme.edgeSpacing, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         image()
@@ -700,7 +719,18 @@ private fun EpisodesRowsLayout(modifier: Modifier, title: String, subline: Strin
             // Row with image: title 15 semibold, subline 12.
             // Two lines like `.lineLimit(2)` on iOS; the image beside it is taller than two lines, so rows keep their height.
             Text(title, style = Theme.listTitle, color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            subline?.let { Text(it, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1) }
+            // The rating follows the time on the same caption line.
+            // Two lines with an ellipsis: at a large font scale one line clipped the rating mid-glyph. TalkBack reads
+            // "Bewertung 8,1" instead of the star symbol.
+            listOfNotNull(subline, rating?.let { "★ $it" }).takeIf { it.isNotEmpty() }
+                ?.let { line ->
+                    val spoken = listOfNotNull(subline, rating?.let { translated("Bewertung %@", it) }).joinToString(", ")
+                    Text(line.joinToString("  "), style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 2,
+                         overflow = TextOverflow.Ellipsis,
+                         // As text, not contentDescription: in the merged row a description would hide the title.
+                         modifier = Modifier.clearAndSetSemantics { text = androidx.compose.ui.text.AnnotatedString(spoken) })
+                }
+            overview?.let { Text(it, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
         end?.let { Box(Modifier.align(Alignment.CenterVertically)) { it() } }
     }

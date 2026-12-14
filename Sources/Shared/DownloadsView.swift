@@ -1,3 +1,6 @@
+#if os(iOS) && canImport(SwiftlyDesign)
+import SwiftlyDesign
+#endif
 import JellyfinKit
 import SwiftUI
 
@@ -62,6 +65,7 @@ struct DownloadRing: View {
                 arc(share: shareNow ?? entries?.share ?? 0, color: Theme.accent)
                 // The square is a pause, not a cancel - a cross would mean discard, and
                 // nothing is discarded here.
+                // lint-components: allow the stop square's 1.5 pt corner; no radius token is that small
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(Theme.accent)
                     .frame(width: mass * 0.32, height: mass * 0.32)
@@ -107,7 +111,7 @@ struct DownloadRing: View {
                 .trim(from: 0, to: max(0.02, share))
                 .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .padding(1)
+                
                 // **The arc grows, it does not jump.**
                 //
                 // Without its own curve every report sets the arc hard to the new value. On a
@@ -153,79 +157,13 @@ func ringTap(_ entries: DownloadItem?, _ management: DownloadManager,
     }
 }
 
-/// The fifth field of the action row.
-///
-/// Called **`DownloadField`** and not `Ladefeld`: the latter has meant the
-/// placeholder in the shape of content since the design pass, and two components
-/// with the same name in one app are the start of someone picking the wrong one.
-///
-/// **Its own component instead of an `Aktionsknopf` with an overlay.** At first
-/// the ring was an `.overlay` over the button with its own background beneath so
-/// the glyph vanished - and that background was a rectangle over a surface with
-/// 10 pt corners. The four corners would have been painted over square, and only
-/// on this one field of the row. A field that can show two things shows them in
-/// the same tree instead of laying one over the other.
-///
-/// Metrics and surface are literally those of ``Aktionsknopf`` - it sits in the
-/// same row, and you must not see it.
-struct DownloadField: View {
-    @Environment(\.onImageTint) private var onImage
-    let entries: DownloadItem?
-    var stretches = true
-    var caption: LocalizedStringKey? = nil
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            VStack(spacing: 2) {
-            Group {
-                if let p = entries, p.state != .done {
-                    DownloadRing(entries: p, mass: 22) {}
-                        .allowsHitTesting(false)
-                } else {
-                    // The same distinction as at the ring: filled means loaded, and it stays an
-                    // arrow. The check mark beside it in the same row means "seen".
-                    // 19 medium is in no scale; 17 semibold is the level below and the one that exists.
-                    Image(icon: entries == nil ? "arrow.down" : "arrow.down.circle.fill", size: Theme.actionSymbol)
-                        .font(.app(size: Theme.actionSymbol))
-                        .foregroundStyle(entries == nil ? Theme.font : Theme.accent)
-                }
-            }
-            .frame(maxWidth: stretches ? .infinity : nil)
-            // **48 and 48, like the neighbour.**
-            //
-            // It was 56 wide and 44 high, with a border, while `Aktionsknopf` right next to
-            // it is 48 square without one. Three differences in a row in which all fields
-            // should do the same. The note here even named the coupling - "until it catches
-            // up you see the difference" - but the neighbour caught up long ago and this
-            // field stayed.
-            .frame(width: stretches ? nil : (caption != nil ? 62 : 48), height: caption != nil ? 36 : 48)
-            .background(stretches || caption != nil ? Color.clear : Theme.buttonArea(onImage: onImage),
-                        in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            .contentShape(Rectangle())
-            if let caption {
-                Text(caption)
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            }
-            .frame(maxWidth: stretches ? .infinity : nil)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(Text("Laden"))
-        .accessibilityAddTraits(entries == nil ? .isButton : [.isButton, .isSelected])
-    }
-}
-
 // MARK: - One row
 
 /// **Rows, not tiles.**
 ///
 /// A download must show four things at once: what, how far, how big and what
 /// you can press. A 104 x 156 poster fits one of them.
+// lint-components: allow download row with ring, selection and progress; SwiftlyRow has no ring accessory
 struct DownloadRow: View {
     let model: AppModel
     let entries: DownloadItem
@@ -285,13 +223,53 @@ struct DownloadRow: View {
         now.bytes > 0 ? Double(loaded) / Double(now.bytes) : now.share
     }
 
+    @ViewBuilder
     private func row(loaded: Int64) -> some View {
-        HStack(spacing: 12) {
+        #if os(iOS) && canImport(SwiftlyDesign)
+        packageRow(loaded: loaded)
+        #else
+        legacyRow(loaded: loaded)
+        #endif
+    }
+
+    #if os(iOS) && canImport(SwiftlyDesign)
+    /// The row drawn by the design package: thumbnail, ring and arrow are the app's, the layout is the package's.
+    private func packageRow(loaded: Int64) -> some View {
+        let running = entries.state == .loads || entries.state == .halted
+        return SwiftlyDownloadRow(
+            title: group?.title ?? entries.title, line: subline(loaded),
+            tone: entries.state == .loads ? .loading : (entries.state == .error ? .failed : .quiet),
+            share: running ? share(loaded) : nil,
+            mark: edit ? Image(icon: selected ? "checkmark.circle.fill" : "circle", size: 20) : nil, marked: selected,
+            thumb: {
+                NetworkImage(url: imageAddressValue, symbolText: landscape ? "tv" : "film")
+                    .frame(width: landscape ? Theme.episodeWidth : 64, height: landscape ? Theme.episodeHeight : 96)
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.thumb, style: .continuous))
+                    .watchedCheckmark(group == nil && entries.watched)
+            },
+            trailing: {
+                if group != nil {
+                    Image(icon: "chevron.right", size: Theme.chevronSize).foregroundStyle(Theme.font)
+                } else if !edit {
+                    DownloadRing(entries: now, shareNow: share(loaded)) { ringTap(entries, management) {} }
+                }
+            })
+        .environment(\.swiftlyTypeface, .app)
+        .animation(Theme.sheetMotion, value: edit)
+        .modifier(SelectionTap(an: edit || start != nil) {
+            if edit { selected.toggle() } else { start?() }
+        })
+    }
+    #endif
+
+    #if !(os(iOS) && canImport(SwiftlyDesign))
+    private func legacyRow(loaded: Int64) -> some View {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             if edit {
                 // 21 was a one-off between the levels; 20 semibold is the row heading and
                 // thus the next real one.
                 Image(icon: selected ? "checkmark.circle.fill" : "circle", size: 20)
-                    .font(.app(size: 20, weight: .semibold))
+                    .partFont(SwiftlyTokens.TypeScale.headingRail)
                     .foregroundStyle(selected ? Theme.accent : Theme.fontVeryQuiet)
                     // **The circle comes in from the left and pushes the row ahead of it.** With
                     // `.opacity` it stood at full width at once, and the row only moved by what
@@ -310,7 +288,7 @@ struct DownloadRow: View {
                 // entry. Only on the individual row; a series row stands for many episodes.
                 .watchedCheckmark(group == nil && entries.watched)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 // A row carries semibold, not medium - medium belongs to the title under a
                 // poster. The token keeps both together so they do not drift apart again.
                 Text(verbatim: group?.title ?? entries.title)
@@ -326,8 +304,8 @@ struct DownloadRow: View {
                     .foregroundStyle(underColor)
                     .lineLimit(1)
                 if let share = share(loaded), entries.state == .loads || entries.state == .halted {
-                    ProgressBar(share: share, round: true)
-                        .padding(.top, 5)
+                    AppParts.bar(share, round: true)
+                        .padding(.top, SwiftlyTokens.Spacing.xs)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -343,7 +321,7 @@ struct DownloadRow: View {
                 }
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, SwiftlyTokens.Spacing.sm)
         .contentShape(Rectangle())
         .animation(Theme.sheetMotion, value: edit)
         // **The gesture may only exist in selection mode.**
@@ -359,6 +337,7 @@ struct DownloadRow: View {
             if edit { selected.toggle() } else { start?() }
         })
     }
+    #endif
 
     /// **Disk first, then the server.** Offline there is only the disk, and that is
     /// exactly when this page is needed.
@@ -454,20 +433,10 @@ private struct SelectionTap: ViewModifier {
         // **No grey surface.** `PressRow` put grey behind the row; here you only tap
         // to select or play. The content dims briefly - that suffices as the answer.
         Button { if an { perform() } } label: { content }
-            .buttonStyle(Dim(an: an))
+            .buttonStyle(SwiftlyWashPressStyle(an ? .dim : .still))
             .accessibilityRemoveTraits(an ? [] : .isButton)
     }
 
-}
-
-private struct Dim: ButtonStyle {
-    var an = true
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(an && configuration.isPressed ? 0.6 : 1)
-            .animation(Theme.pressCurve(configuration.isPressed),
-                       value: configuration.isPressed)
-    }
 }
 
 /// A shell so the estimator survives redraws without each estimate triggering
@@ -480,11 +449,14 @@ private final class EstimatorHolder {
 
 struct DownloadsView: View {
     let model: AppModel
+    /// Pushed from Profile or Settings: the subpage header (our back arrow, title on top) instead of the
+    /// tab header. As a tab (Live TV off) it keeps the tab look.
+    var subpage = false
 
+    @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
     @Environment(\.sectionActive) private var sectionActive
     @Environment(\.tabStillTimes) private var anotherTime
-    @State private var offset: CGFloat = 0
     @State private var edit = false
     @State private var selected: Set<String> = []
     @State private var deleteSheet = false
@@ -503,97 +475,32 @@ struct DownloadsView: View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
 
-            ScrollView {
-                // **Lazy, like every other list.** Every row carries an image from disk; with a
-                // large offline library opening the page built them all at once instead of
-                // when becoming visible.
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !ongoing.isEmpty {
-                        // **The margin is subtracted back, not added.**
-                        //
-                        // `Gruppentitel` brings `edgeSpacing` itself, and the `VStack` below puts
-                        // `rand(wide:)` around it once more: the heading sat visibly 18 pt further in
-                        // than its own list. `Einstellungsgruppe` already does it this way, character
-                        // for character.
-                        GroupsTitle(text: management.noNetwork ? "Wartet auf Netz" : "Lädt gerade")
-                            .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
-                            .padding(.top, 4)
-                        // **What is running can be removed too.**
-                        //
-                        // These rows got `selected: .constant(false)` and no `edit` - so they
-                        // could not be ticked at all. Someone who started a download by accident had
-                        // to wait until it finished to get rid of it. `remove` cancels the task
-                        // anyway; only the path there was missing.
-                        ForEach(ongoing) { p in
-                            DownloadRow(model: model, entries: p,
-                                          edit: edit,
-                                          selected: binding(for: [p.id]))
-                            // No separator line: the row carries an image, and that separates already.
-                            // See the brand rules, "The row with image".
-                        }
-                    }
-
-                    DownloadOrphanRows(management: management)
-
-                    if !finished.isEmpty {
-                        // **No heading above the downloaded items.** It used to say "On device" - on
-                        // the downloads page everything is on the device, so the sentence said nothing.
-                        // The spacing to "Loading now" above stays.
-                        Color.clear.frame(height: ongoing.isEmpty ? 4 : 26)
-                        ForEach(finished) { g in
-                            rowFor(g)
-
-                        }
-                    }
+            // **One list, two frames**: a tab (Live TV off) is a ``TabPage`` with the storage bar under the title,
+            // from the profile a ``Subpage`` with edit on the right.
+            if subpage {
+                Subpage(title: String(localized: "Downloads"), back: { back() }) { editButton } content: {
+                    list.contentMargins(.bottom, edit ? 84 : 24, for: .scrollContent)
                 }
-                .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.bottom, 24)
-                // **Full width, like every other page.**
-                //
-                // A limit of 900 pt stood here, reasoning that a row of image, title and ring
-                // has nothing to say in the middle. True in itself - but separators and rings
-                // then ended about three hundred points before the edge while title and bar in
-                // the header above ran to the right. Two edges on one page, and the page looked
-                // cut off.
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TabPage(Text("Downloads"), model: model, bottom: edit ? 84 : nil) {
+                    editButton
+                } below: { _ in
+                    if !management.entries.isEmpty { cacheBar.padding(.top, SwiftlyTokens.Spacing.md) }
+                } content: { list }
             }
-            .scrollIndicators(.hidden)
-            .toTop(anotherTime: anotherTime, active: sectionActive)
-            .contentMargins(.bottom, edit ? 84 : 24, for: .scrollContent)
-            .onScrollGeometryChange(for: CGFloat.self) {
-                $0.contentOffset.y + $0.contentInsets.top
-            } action: { _, new in
-                let clamped = min(max(new, 0), 30)
-                if clamped != offset { offset = clamped }
-            }
-            .animation(Theme.reveal, value: management.entries.count)
-            // **Only the scroll area draws in on the switch.**
-            // The look's glow, the same on every main page; goes up with the content.
-            .lookGlow()
-            .areaContent()
-            // **And the header after it, not before.**
-            //
-            // Modifiers wrap from inside out: what comes before `areaContent` is inside
-            // it and moves along. The header came before, so it pushed in when the
-            // downloads page opened. On Movies and Series it has been behind since the
-            // change, which is why it is fixed there.
-            //
-            // It sits as a safe-area inset instead of an overlay; the reasoning is in
-            // `MainView`.
-            .safeAreaInset(edge: .top, spacing: 0) { header }
 
 
             if management.entries.isEmpty {
                 // **No "What can I download" button.** Netflix has one because not everything
                 // is downloadable there. Here everything is - the button only led back to the
                 // library. The sentence says **where** to start instead.
-                EmptyState(symbol: "arrow.down.circle",
-                            headerLine: "Noch nichts geladen",
+                SwiftlyStatusPage(symbol: "arrow.down.circle",
+                            title: "Noch nichts geladen",
                             text: "Lad was runter, bevor der Zug ins Funkloch fährt.")
                     // **Account for the nav bar**, as on the library page: the block sits in the
                     // middle of the whole window, and narrow the lower 54 points of it lie under
                     // the bar.
-                    .padding(.bottom, wide ? 0 : Theme.stripHeight)
+                    .padding(.bottom, wide || subpage ? 0 : Theme.stripHeight)
                     // The when to the how from `Leerzustand`.
                     .animation(Theme.reveal, value: management.entries.isEmpty)
                     // Draws in with the area change, like the scroll area below - without its own
@@ -611,12 +518,12 @@ struct DownloadsView: View {
                          plan: wish.plan, startAt: wish.startAt)
         }
         #endif
-        .sectionBar()
+        .sectionBar(hidden: subpage)
         // **After the bar, not before.** Overlays lie in the order they are attached;
         // attached before, the area bar cut the sheet's lower edge off. The same order
         // is used in the other root views.
         .overlay(alignment: .topTrailing) {
-            ActionSheet(opened: $deleteSheet, title: deleteTitle, actions: [
+            SwiftlySheet(opened: $deleteSheet, title: deleteTitle, actions: [
                 TitleAction(symbol: "trash", text: "Entfernen", cautionary: true) {
                     management.remove(Array(selected))
                     selected = []
@@ -624,6 +531,66 @@ struct DownloadsView: View {
                 }
             ])
         }
+    }
+
+    /// The page's list; the frame around it is a tab page or a subpage (see `body`).
+    private var list: some View {
+        ScrollView {
+            // **Lazy, like every other list.** Every row carries an image from disk; with a
+            // large offline library opening the page built them all at once instead of
+            // when becoming visible.
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if !ongoing.isEmpty {
+                    // **The margin is subtracted back, not added.**
+                    //
+                    // `Gruppentitel` brings `edgeSpacing` itself, and the `VStack` below puts
+                    // `rand(wide:)` around it once more: the heading sat visibly 18 pt further in
+                    // than its own list. `Einstellungsgruppe` already does it this way, character
+                    // for character.
+                    GroupsTitle(text: management.noNetwork ? "Wartet auf Netz" : "Lädt gerade")
+                        .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
+                        .padding(.top, SwiftlyTokens.Spacing.xs)
+                    // **What is running can be removed too.**
+                    //
+                    // These rows got `selected: .constant(false)` and no `edit` - so they
+                    // could not be ticked at all. Someone who started a download by accident had
+                    // to wait until it finished to get rid of it. `remove` cancels the task
+                    // anyway; only the path there was missing.
+                    ForEach(ongoing) { p in
+                        DownloadRow(model: model, entries: p,
+                                      edit: edit,
+                                      selected: binding(for: [p.id]))
+                        // No separator line: the row carries an image, and that separates already.
+                        // See the brand rules, "The row with image".
+                    }
+                }
+
+                DownloadOrphanBlock(management: management)
+
+                if !finished.isEmpty {
+                    // **No heading above the downloaded items.** It used to say "On device" - on
+                    // the downloads page everything is on the device, so the sentence said nothing.
+                    // The spacing to "Loading now" above stays.
+                    Color.clear.frame(height: ongoing.isEmpty ? 4 : 26)
+                    ForEach(finished) { g in
+                        rowFor(g)
+
+                    }
+                }
+            }
+            .padding(.horizontal, Theme.margin(wide: wide))
+            .padding(.bottom, SwiftlyTokens.Spacing.xl)
+            // **Full width, like every other page.**
+            //
+            // A limit of 900 pt stood here, reasoning that a row of image, title and ring
+            // has nothing to say in the middle. True in itself - but separators and rings
+            // then ended about three hundred points before the edge while title and bar in
+            // the header above ran to the right. Two edges on one page, and the page looked
+            // cut off.
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollIndicators(.hidden)
+        .animation(Theme.reveal, value: management.entries.count)
     }
 
     @ViewBuilder
@@ -673,46 +640,10 @@ struct DownloadsView: View {
 
     // MARK: Header
 
-    private var header: some View {
-        BlurHeader(offset: offset) {
-            VStack(alignment: .leading, spacing: 12) {
-                // Centered, not top - see MainView: without the line under the title `.top`
-                // is off.
-                HStack(alignment: .center, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Downloads").font(Theme.titleLarge).tracking(Theme.lockTitle)
-                        // **No line under the title.**
-                        //
-                        // It used to show usage - title count, size, free space. The same information
-                        // is at the storage bar further down, and a page title with a sub-line looks
-                        // different from every other root page. Offline, the empty state or the status
-                        // line on the row itself says so.
-                    }
-                    Spacer(minLength: 0)
-                    // **Edit exists wide and narrow.**
-                    //
-                    // Narrow it sits in the glyph group at the top right - where the home page has
-                    // the "continue watching here" offer, left of the Watchlist/Profile pair. Wide,
-                    // that group does not exist, it lives in the sidebar; then it stands alone.
-                    // Showing it only narrow would mean nothing can be removed on iPad.
-                    if wide {
-                        editButton
-                    } else {
-                        HeaderTargets(name: model.session?.userName ?? "?",
-                                  image: model.userImageURL()) { editButton }
-                    }
-                }
-                .foregroundStyle(Theme.font)
-
-                if !management.entries.isEmpty { cacheBar }
-            }
-        }
-    }
-
     @ViewBuilder
     private var editButton: some View {
         if !management.entries.isEmpty {
-            EditButton(edit: $edit, selected: $selected)
+            DownloadsEditToggle(edit: $edit, selected: $selected)
         }
     }
 
@@ -754,7 +685,9 @@ struct DownloadsView: View {
 
 /// Pencil and cross at the top right - the same button on the download list
 /// and on the page of a downloaded series.
-struct EditButton: View {
+/// Pencil and cross at the top right - the same toggle on the download list and on the page of a downloaded series.
+/// A header glyph with the package press, like the search and bookmark glyphs of the tab header.
+struct DownloadsEditToggle: View {
     @Binding var edit: Bool
     @Binding var selected: Set<String>
 
@@ -766,18 +699,14 @@ struct EditButton: View {
                 if !edit { selected = [] }
             }
         } label: {
-            // Filled and the same size as the bookmark and heart in the header.
+            // Filled and the same size as the bookmark in the header.
             Image(icon: edit ? "xmark" : "pencil.fill", size: Theme.actionSymbol)
                 .font(.app(size: Theme.actionSymbol))
                 .foregroundStyle(edit ? Theme.accent : Theme.font)
-                // The visible glyph width at 22 pt (pencil 22, cross 14) through the header
-                // rule, never an own 44 frame: that left empty frame around the glyph and an
-                // uneven gap to the heart.
+                // The visible glyph width at 22 pt (pencil 22, cross 14) through the header rule, never an own 44 frame.
                 .headerSlot(width: edit ? 14 : 22)
         }
         .buttonStyle(Theme.PressButton())
-        // In edit mode the button shows a cross and ends it - then it should be called
-        // that.
         .accessibilityLabel(edit ? Text("Fertig") : Text("Bearbeiten"))
     }
 }
@@ -791,7 +720,7 @@ struct DeleteBar: View {
 
     var body: some View {
         Button(action: perform) { Text(verbatim: title) }
-            .buttonStyle(PrimaryButtonStyle(stretches: true))
+            .buttonStyle(.primary(stretches: true))
             .disabled(!active)
             .padding(.horizontal, Theme.margin(wide: wide))
             .padding(.bottom, wide ? 8 : Theme.stripHeight + 8)
@@ -900,23 +829,23 @@ struct DownloadSeriesView: View {
 
                     primaryButton
                         .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, 14)
-                        .padding(.bottom, 22)
+                        .padding(.top, SwiftlyTokens.Spacing.md)
+                        .padding(.bottom, SwiftlyTokens.Spacing.xl)
 
                     ForEach(seasons, id: \.number) { season in
                         if let n = season.number {
                             GroupsTitle(text: "Staffel \(n)")
                                 .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
-                                .padding(.top, 6)
+                                .padding(.top, SwiftlyTokens.Spacing.xs)
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(season.episodes) { p in episodeRow(p) }
                         }
-                        .padding(.bottom, 16)
+                        .padding(.bottom, SwiftlyTokens.Spacing.lg)
                     }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 32)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
             }
             .scrollIndicators(.hidden)
             .coordinateSpace(.named("blatt"))
@@ -925,9 +854,10 @@ struct DownloadSeriesView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pagesWidth = $0 }
             .ignoresSafeArea(edges: .top)
+            .heroEdgeFree()
 
             DetailHeaderReader(title: route.title, distance: distance, back: { close() }) {
-                EditButton(edit: $edit, selected: $selected)
+                DownloadsEditToggle(edit: $edit, selected: $selected)
             }
         }
         .task(id: pagesWidth > 0) { await headerImageCatchUp() }
@@ -938,7 +868,7 @@ struct DownloadSeriesView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            ActionSheet(opened: $deleteSheet,
+            SwiftlySheet(opened: $deleteSheet,
                            title: DeleteBar.title(selected, in: model.downloads),
                            actions: [
                 TitleAction(symbol: "trash", text: "Entfernen", cautionary: true) {
@@ -979,7 +909,7 @@ struct DownloadSeriesView: View {
                           start: p.state == .done ? { playItem(p) } : nil)
                 .padding(.horizontal, Theme.margin(wide: wide))
         }
-        .contextMenu {
+        .swiftlyContextMenu {
             Button(role: .destructive) { Theme.jerk(.medium); remove([p.id]) } label: {
                 Label("Download entfernen", icon: "trash")
             }
@@ -1021,7 +951,7 @@ struct DownloadSeriesView: View {
 
     /// Name and details at the bottom of the image - like on the series page.
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
             Text(verbatim: route.title)
                 .font(Theme.title)
                 .tracking(Theme.lockTitle)
@@ -1033,7 +963,7 @@ struct DownloadSeriesView: View {
                 .lineLimit(1)
         }
         .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.bottom, 16)
+        .padding(.bottom, SwiftlyTokens.Spacing.lg)
     }
 
     /// **The next unwatched episode**, otherwise from the start - the rule is in
@@ -1042,13 +972,13 @@ struct DownloadSeriesView: View {
         Button {
             if let next { playItem(next) }
         } label: {
-            HStack(spacing: 8) {
-                Image(icon: "play.fill", size: 15).font(.app(size: 15))
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                Image(icon: "play.fill", size: 15).font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
                     .accessibilityHidden(true)
                 Text(verbatim: Item.seriesButton(episode: next?.asItem, loads: false))
             }
         }
-        .buttonStyle(PrimaryButtonStyle(stretches: true))
+        .buttonStyle(.primary(stretches: true))
         .disabled(next == nil)
     }
 }

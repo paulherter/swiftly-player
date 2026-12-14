@@ -112,6 +112,12 @@ pub(crate) struct State {
     pub(crate) chapters: Vec<Chapter>,
     pub(crate) chosen: Chosen,
     pub(crate) ordered: Option<(String, TrackIndices)>,
+    /// An audio track the next plan must ask the server for (`AudioStreamIndex`): the player cannot switch to it by itself.
+    pub(crate) reload_audio: Option<i64>,
+    /// The sound formats the device decodes (core codec keys, see [`audio_codec_key`]); `None`: not reported, nothing is asked for.
+    pub(crate) audio_decoders: Option<Vec<String>>,
+    /// What the host's start choice rests on: the language setting, the language of the device and the remembered tracks.
+    pub(crate) audio_start: AudioStart,
     pub(crate) live: crate::legacy_playback_run::Live,
     pub(crate) without_next: bool,
     /// The last tech-badge measurement (`Kern._counter`); `tech_fixed` clears it.
@@ -200,6 +206,67 @@ fn stream_of<'a>(streams: &'a [MediaStream], kind: &str, index: i64) -> Option<&
         .find(|s| s.type_.as_deref() == Some(kind) && s.index == Some(index))
 }
 
+/// The inputs of the start's audio choice that live in the host (settings, device, memory per title).
+#[derive(Default, Clone)]
+pub(crate) struct AudioStart {
+    pub(crate) wish: String,
+    pub(crate) device: String,
+    pub(crate) memory: String,
+}
+
+/// A sound format as the decoder list names it: lower case, the aliases of one format joined.
+pub(crate) fn audio_codec_key(codec: &str) -> String {
+    let c = codec.to_lowercase();
+    match c.as_str() {
+        "aac_latm" => "aac".to_owned(),
+        "dca" => "dts".to_owned(),
+        _ if c.starts_with("pcm_") => "pcm".to_owned(),
+        _ => c,
+    }
+}
+
+/// The track the viewer wants at the start (remembered pick, language, order, server default; the player's tracks do not
+/// narrow it) when the device cannot decode it, else `None`. The first stream is then asked for with that track
+/// (`AudioStreamIndex`) instead of the player quietly taking another one. Without a decoder list nothing is asked for.
+pub(crate) fn audio_start_reload(
+    streams: &[MediaStream],
+    remembered: Option<&TrackImprint>,
+    wishes: &LanguageWishes<'_>,
+    server_default: Option<i64>,
+    ordered: Option<i64>,
+    decoders: Option<&[String]>,
+) -> Option<i64> {
+    let decoders = decoders?;
+    let want = track_rule::audio_pick(streams, remembered, wishes, server_default, ordered, &|_| true)?.index?;
+    let stream = stream_of(streams, "Audio", want)?;
+    let key = audio_codec_key(stream.codec.as_deref()?);
+    (!decoders.iter().any(|d| *d == key)).then_some(want)
+}
+
+/// One row of the server's audio list.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct ServerAudio {
+    index: i64,
+    text: String,
+    current: bool,
+}
+
+/// The server's audio tracks of a version, named like the track menu names them (language, codec, channels, "original").
+/// The one that plays is `current`; with none known, the server's default is not guessed here.
+fn server_audio(streams: &[MediaStream], current: Option<i64>, original: Option<&str>, words: &LabelWords) -> Vec<ServerAudio> {
+    streams
+        .iter()
+        .filter(|f| f.type_.as_deref() == Some("Audio"))
+        .filter_map(|f| {
+            let index = f.index?;
+            let own = track_label::audio(f.language.as_deref(), codec_name_value(f.codec.as_deref()).as_deref(), f.channels, words);
+            let name = own.unwrap_or_else(|| f.title.clone().unwrap_or_default());
+            let text = original_audio::label(&name, f.language.as_deref(), Some(f), original, &words.original_suffix());
+            Some(ServerAudio { index, text, current: current == Some(index) })
+        })
+        .collect()
+}
+
 impl<T: HttpTransport + 'static> LegacyPlayback<T> {
     pub fn new(
         transport: &Arc<T>,
@@ -210,7 +277,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         let source = build_source(transport, host, account)?;
         let addresses = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
         let client = match source {
-            Source::Jellyfin(client) => Some(client),
+            Source::Jellyfin(client) | Source::Engine(client, _) => Some(client),
             _ => None,
         };
         Ok(Self {
@@ -235,12 +302,21 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 chapters: Vec::new(),
                 chosen: Chosen::default(),
                 ordered: None,
+                reload_audio: None,
+                audio_decoders: None,
+                audio_start: AudioStart::default(),
                 live: crate::legacy_playback_run::Live::new(),
                 without_next: false,
                 counter: None,
             }),
             run: Arc::new(crate::legacy_playback_run::Run::new(desk)),
         })
+    }
+
+    /// Moves the core's own clock on by `ms` without waiting (for tests that must pass the five-second ramp after opening).
+    #[doc(hidden)]
+    pub fn advance_clock(&self, ms: u64) {
+        self.run.advance(ms);
     }
 
     pub(crate) fn locked<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
@@ -318,6 +394,18 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         self.locked(|s| s.video_decoders = decoders);
     }
 
+    /// The sound formats the device decodes (core codec names such as `aac`, `eac3`, `truehd`), asked once. A title whose wanted
+    /// audio track is none of them is planned with that track from the start (`AudioStreamIndex`).
+    pub fn set_audio_decoders(&self, codecs: &[String]) {
+        self.locked(|s| s.audio_decoders = Some(codecs.iter().map(|c| audio_codec_key(c)).collect()));
+    }
+
+    /// What the start's audio choice rests on, set before each open: the language setting, the language of the device and the
+    /// remembered tracks per title (JSON).
+    pub fn set_audio_start(&self, wish: &str, device: &str, memory: &str) {
+        self.locked(|s| s.audio_start = AudioStart { wish: wish.to_owned(), device: device.to_owned(), memory: memory.to_owned() });
+    }
+
     /// A group plays without a next episode (`_withoutNext`).
     pub fn set_without_next(&self, on: bool) {
         self.locked(|s| s.without_next = on);
@@ -393,7 +481,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             ask_versions: false,
             downloaded: None,
             ordered,
-            account_key: None,
+            account_key: Some(self.account.storage_key()),
             settings: StartSettings {
                 audio_language: String::new(),
                 subtitle_language: String::new(),
@@ -424,6 +512,50 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         };
         if self.locked(|s| s.without_next) {
             ready.next = None;
+        }
+        // The viewer picked an audio track the player cannot switch to itself, or the track he wants from the start is one the
+        // device cannot decode: the server delivers that very track, so the first stream carries it.
+        let start_audio = self.locked(|s| {
+            let picked = s.reload_audio.take();
+            let ordered_audio = s.ordered.as_ref().filter(|(item, _)| item == id).and_then(|(_, t)| t.audio);
+            picked.or_else(|| {
+                let streams = ready.plan.source.as_ref().and_then(|m| m.media_streams.clone()).unwrap_or_default();
+                let all = memory(&s.audio_start.memory);
+                let title = self.title_key(&ready);
+                let device = Some(s.audio_start.device.as_str()).filter(|d| !d.is_empty());
+                audio_start_reload(
+                    &streams,
+                    track_rule::read_audio(&all, &title).as_ref(),
+                    &LanguageWishes {
+                        setting: &s.audio_start.wish,
+                        device,
+                        original: OriginalStep::On(ready.item.original_language.as_deref()),
+                    },
+                    ready.plan.source.as_ref().and_then(|m| m.default_audio_stream_index),
+                    ordered_audio,
+                    s.audio_decoders.as_deref(),
+                )
+            })
+        });
+        if let Some(audio) = start_audio
+            && let Some(again) = crate::player_start::play_replan_audio(
+                Arc::clone(&self.transport),
+                &self.host,
+                &self.account,
+                id,
+                Flavour::Media3,
+                bitrate_limit_of(always, megabit),
+                &ready.plan,
+                &ready.streams,
+                audio,
+                ready.subtitle,
+            )
+            .await
+        {
+            if again.source.is_some() {
+                ready.source = again.source.clone();
+            }
+            ready.plan = again;
         }
         let display = play_display(
             &ready.item,
@@ -489,7 +621,11 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             p.video_codec.as_deref(),
         );
         let ready = ReadyStart {
-            track_title: track_rule::title_key(item.series_id.as_deref(), &item.id, None),
+            track_title: track_rule::title_key(
+                item.series_id.as_deref(),
+                &item.id,
+                Some(&self.account.storage_key()),
+            ),
             plan,
             item,
             start_at: 0.0,
@@ -704,8 +840,14 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
         });
     }
 
-    fn title_key(ready: &ReadyStart) -> String {
-        track_rule::title_key(ready.item.series_id.as_deref(), &ready.item.id, None)
+    /// The key the remembered tracks of this title are filed under: the one shared rule
+    /// (`account|series`), the same on every platform.
+    fn title_key(&self, ready: &ReadyStart) -> String {
+        track_rule::title_key(
+            ready.item.series_id.as_deref(),
+            &ready.item.id,
+            Some(&self.account.storage_key()),
+        )
     }
 
     /// `Kern.tracksSelect`: `{"ton"?,"untertitel"}`, the VLC ids; `ton` is left out to keep the file's track.
@@ -731,7 +873,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let ap: Vec<PlayerTrack> = audio_tracks.iter().map(TrackInput::track).collect();
             let sp: Vec<PlayerTrack> = sub_tracks.iter().map(TrackInput::track).collect();
             let z = TrackMapping::compose(&ap, &sp, &streams, &s.files);
-            let title = Self::title_key(ready);
+            let title = self.title_key(ready);
             let audio_all = memory(audio_memory);
             let remembered_audio = track_rule::read_audio(&audio_all, &title);
             let ordered = s.ordered.as_ref().filter(|(item, _)| *item == ready.item.id).map(|(_, t)| *t);
@@ -749,10 +891,20 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 &|_| true,
             );
             let mut audio_index = pick.and_then(|p| p.index);
+            // A stream asked for with one audio track carries only that track: it is the viewer's pick, whatever its name.
+            let asked = ordered
+                .and_then(|o| o.audio)
+                .filter(|i| ready.plan.url.contains(&format!("AudioStreamIndex={i}")))
+                .filter(|_| audio_tracks.len() == 1);
+            if let Some(i) = asked {
+                audio_index = Some(i);
+            }
             // Whether the language of the device chose the audio (a forced track of another language then stays off).
             let mut audio_by_device = pick.is_some_and(|p| p.by == track_rule::AudioBy::Device);
             let mut audio_id: Option<i64> = None;
-            if let Some(position) = audio_index.and_then(|i| z.audio_position(i)) {
+            if asked.is_some() {
+                audio_id = Some(audio_tracks[0].id);
+            } else if let Some(position) = audio_index.and_then(|i| z.audio_position(i)) {
                 audio_id = Some(audio_tracks[position].id);
             } else {
                 // The tracks could not be matched to the server's: the name of the player's track stands in
@@ -868,7 +1020,60 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 .unwrap_or_else(|| TrackImprint::from_track(&ap[position]));
             s.chosen.audio = index;
             let mut all = memory(memory_json);
-            track_rule::write_choice(&mut all, &Self::title_key(ready), &Choice::Track(imprint));
+            track_rule::write_choice(&mut all, &self.title_key(ready), &Choice::Track(imprint));
+            serde_json::to_string(&all).unwrap_or_default()
+        })
+    }
+
+    /// `Kern.audioServerList`: the audio tracks the server knows for the open title, `[{"index","text","current"}]`
+    /// (Jellyfin stream index, readable name, whether it plays now). Empty when the title has no server streams (a copy
+    /// on the device): the host then lists what its player reports.
+    pub fn audio_server_list(&self) -> String {
+        self.locked(|s| {
+            let Some(ready) = s.ready.as_ref() else { return "[]".to_owned() };
+            if ready.plan.source.as_ref().and_then(|m| m.media_streams.as_ref()).is_none() {
+                return "[]".to_owned();
+            }
+            let streams = Self::source_streams(s);
+            let current = s.chosen.audio.or(ready.audio);
+            let original = ready.item.original_language.as_deref();
+            let rows = server_audio(&streams, current, original, &self.words);
+            serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_owned())
+        })
+    }
+
+    /// `Kern.audioPlayerTrack`: the player's own track (its id from `audio`) that is the server's track `index`, or -1
+    /// when the player has none for it (it cannot decode it, or the stream carries only another track).
+    pub fn audio_player_track(&self, audio: &str, index: i64) -> i64 {
+        let audio_tracks = tracks(audio);
+        self.locked(|s| {
+            let streams = Self::source_streams(s);
+            let ap: Vec<PlayerTrack> = audio_tracks.iter().map(TrackInput::track).collect();
+            let z = TrackMapping::compose(&ap, &[], &streams, &[]);
+            z.audio_position(index).map_or(-1, |p| audio_tracks[p].id)
+        })
+    }
+
+    /// `Kern.audioReloadOrder`: the viewer picked the server's track `index` and the player cannot switch to it. The
+    /// next plan asks the server for that track (`AudioStreamIndex`); the host reloads the title at the position (the
+    /// quality path). Returns the new memory like `audio_from_hand` (the choice holds for the whole series).
+    pub fn audio_reload_order(&self, index: i64, memory_json: &str) -> String {
+        self.locked(|s| {
+            let Some(ready) = s.ready.as_ref() else {
+                return memory_json.to_owned();
+            };
+            let streams = Self::source_streams(s);
+            let Some(feed) = stream_of(&streams, "Audio", index) else {
+                return memory_json.to_owned();
+            };
+            let imprint = TrackImprint::from_feed(feed, &streams, None);
+            let item = ready.item.id.clone();
+            let title = self.title_key(ready);
+            s.chosen.audio = Some(index);
+            s.reload_audio = Some(index);
+            s.ordered = Some((item, TrackIndices { audio: Some(index), subtitle: None }));
+            let mut all = memory(memory_json);
+            track_rule::write_choice(&mut all, &title, &Choice::Track(imprint));
             serde_json::to_string(&all).unwrap_or_default()
         })
     }
@@ -880,7 +1085,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let Some(ready) = s.ready.as_ref() else {
                 return memory_json.to_owned();
             };
-            let title = Self::title_key(ready);
+            let title = self.title_key(ready);
             let mut all = memory(memory_json);
             let position = (id >= 0)
                 .then(|| sub_tracks.iter().position(|t| t.id == id))
@@ -1412,5 +1617,100 @@ mod subtitle_format_tests {
             subtitle_format_hint("http://h/Videos/1/Subtitles/2/0/Stream.vtt", Some("vtt")),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod server_audio_tests {
+    use super::*;
+    use swiftly_l10n::Locale;
+
+    fn streams() -> Vec<MediaStream> {
+        serde_json::from_str(
+            r#"[
+            {"Type":"Video","Index":0,"Codec":"h264"},
+            {"Type":"Audio","Index":1,"Codec":"truehd","Language":"eng","Channels":8},
+            {"Type":"Audio","Index":2,"Codec":"eac3","Language":"ger","Channels":6},
+            {"Type":"Audio","Index":3,"Codec":"aac","Language":"jpn","Channels":2},
+            {"Type":"Subtitle","Index":4,"Codec":"subrip","Language":"eng"}]"#,
+        )
+        .unwrap()
+    }
+
+    fn player(name: &str, language: &str, codec: &str, channels: i64) -> PlayerTrack {
+        PlayerTrack {
+            identifier: String::new(),
+            name: name.into(),
+            language: Some(language.into()),
+            // The player names a codec as the core's list does.
+            codec: codec_name_value(Some(codec)),
+            channels: Some(channels),
+        }
+    }
+
+    #[test]
+    fn the_server_list_has_every_audio_track_even_those_the_player_cannot_decode() {
+        let words = LabelWords::new(Locale::parse("en"));
+        let rows = server_audio(&streams(), Some(2), None, &words);
+        assert_eq!(rows.iter().map(|r| r.index).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(rows.iter().map(|r| r.current).collect::<Vec<_>>(), vec![false, true, false]);
+        assert!(rows.iter().all(|r| !r.text.is_empty()));
+    }
+
+    #[test]
+    fn a_server_track_maps_to_the_players_track_that_is_the_same_or_to_none() {
+        // The device decodes only German and Japanese: two player tracks against three server tracks.
+        let ap = vec![player("Deutsch", "ger", "eac3", 6), player("Japanese", "jpn", "aac", 2)];
+        let z = TrackMapping::compose(&ap, &[], &streams(), &[]);
+        assert_eq!(z.audio_position(2), Some(0), "German is the first player track");
+        assert_eq!(z.audio_position(3), Some(1), "Japanese is the second");
+        assert_eq!(z.audio_position(1), None, "TrueHD is not decodable: the stream is reloaded for it");
+    }
+
+    fn wishes(setting: &str) -> LanguageWishes<'_> {
+        LanguageWishes { setting, device: None, original: OriginalStep::Off }
+    }
+
+    fn decoders(list: &[&str]) -> Vec<String> {
+        list.iter().map(|c| audio_codec_key(c)).collect()
+    }
+
+    #[test]
+    fn a_wanted_track_the_device_cannot_decode_is_asked_of_the_server_at_the_start() {
+        // English is wanted (TrueHD); the device decodes E-AC-3 and AAC only.
+        let d = decoders(&["eac3", "aac"]);
+        assert_eq!(audio_start_reload(&streams(), None, &wishes("English"), Some(2), None, Some(&d)), Some(1));
+    }
+
+    #[test]
+    fn a_decodable_wanted_track_or_an_unknown_device_asks_for_nothing() {
+        let d = decoders(&["eac3", "aac"]);
+        assert_eq!(audio_start_reload(&streams(), None, &wishes("Deutsch"), Some(1), None, Some(&d)), None);
+        assert_eq!(audio_start_reload(&streams(), None, &wishes("English"), Some(2), None, None), None);
+        assert_eq!(audio_start_reload(&streams(), None, &wishes(""), Some(2), None, Some(&d)), None, "the default is decodable");
+    }
+
+    #[test]
+    fn the_viewers_order_counts_even_when_the_device_cannot_decode_it() {
+        let d = decoders(&["eac3", "aac"]);
+        assert_eq!(audio_start_reload(&streams(), None, &wishes("Deutsch"), Some(2), Some(1), Some(&d)), Some(1));
+    }
+
+    #[test]
+    fn codec_aliases_are_one_format() {
+        assert_eq!(audio_codec_key("AAC_LATM"), "aac");
+        assert_eq!(audio_codec_key("dca"), "dts");
+        assert_eq!(audio_codec_key("pcm_s16le"), "pcm");
+    }
+
+    #[test]
+    fn a_player_with_all_tracks_maps_them_in_order() {
+        let ap = vec![
+            player("English", "eng", "truehd", 8),
+            player("Deutsch", "ger", "eac3", 6),
+            player("Japanese", "jpn", "aac", 2),
+        ];
+        let z = TrackMapping::compose(&ap, &[], &streams(), &[]);
+        assert_eq!((1..=3).map(|i| z.audio_position(i)).collect::<Vec<_>>(), vec![Some(0), Some(1), Some(2)]);
     }
 }

@@ -1,14 +1,25 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// The frame around everything: four sections and the bar at the bottom.
 struct MainView: View {
     let model: AppModel
 
-    @State private var section: Region = .start
+    /// The gates open the shell on a given area (and the profile) without a tap; the app itself always starts on Start.
+    init(model: AppModel, opening: Region = .start, opensProfile: Bool = false) {
+        self.model = model
+        _section = State(initialValue: opening)
+        _visited = State(initialValue: [opening])
+        _profileFirst = State(initialValue: opensProfile)
+    }
+    @State private var profileFirst = false
+
+    @State private var section: Region
     /// Only visited sections are built. Creating all four at launch would
     /// load every library immediately.
-    @State private var visited: Set<Region> = [.start]
+    @State private var visited: Set<Region>
     /// Where a swipe right from search leads back to.
     @State private var previousSection: Region = .start
     /// **One per section, derived rather than counted.**
@@ -19,8 +30,14 @@ struct MainView: View {
     /// added the fifth section, and tapping "Search" went nowhere. Growing
     /// silently means it works; not growing means it breaks, and only at the
     /// last tab.
+    /// The sidebar bookmark whose page is open (or opening): the section stack draws its stand-in cover (`SidebarCover`).
+    @State private var sidebarCover: SidebarCover?
     @State private var paths = Array(repeating: NavigationPath(),
                                      count: Region.allCases.count)
+    /// The title open as a cover above each section (`TitleCover.swift`); `nil` when none.
+    @State private var covers = [Item?](repeating: nil, count: Region.allCases.count)
+    /// The Seerr title open as a cover above each section (a title the own server does not have).
+    @State private var seerrCovers = [SeerrHit?](repeating: nil, count: Region.allCases.count)
     /// **Where the profile branch starts**: in which stack, at what depth.
     /// `nil` means closed. Sidebar only: while it is open, the profile icon
     /// holds the selection instead of one of the sections.
@@ -31,6 +48,19 @@ struct MainView: View {
     /// open set the section that was already selected, and nothing happened.
     /// Leaving via "Movies" left the profile on top on return.
     @State private var profileBranch: ProfileBranch?
+    /// **The place sheet on the phone** (Profil, Merkliste): `nil` when closed. Its stack and the title opened
+    /// from it live here, so a deep link or an account switch can reach them.
+    @State private var place: SheetPlace?
+    @State private var placePath = NavigationPath()
+    @State private var placeCover: Item?
+    /// The phone opens places as a sheet; the iPad keeps them in its sidebar and bar.
+    private var placesInSheet: Bool {
+        #if os(iOS)
+        !wide
+        #else
+        false
+        #endif
+    }
     private struct ProfileBranch { let section: Region; let depth: Int }
     private var inProfile: Bool { profileBranch != nil }
     /// **The second tap on the already open tab.** See
@@ -57,13 +87,15 @@ struct MainView: View {
 
     @Environment(\.wide) private var wide
     @Environment(\.duoColumn) private var duoColumn
+    /// iPad with the sidebar on the left: titles open beside it, not as a cover over it.
+    private var padSidebar: Bool { wide && !Theme.innerDisplay && !duoColumn }
 
     /// The symbol bar of the Duo, see ``Sidebar``.
     private var rightBar: some View {
         Sidebar(selected: Binding(
                     get: { section },
                     set: { new in
-                        if new == section { closeProfileBranch() }
+                        if new == section { if profileBranch != nil { closeProfileBranch() } else { retap() } }
                         section = new
                     }),
                 inProfile: inProfile,
@@ -98,11 +130,30 @@ struct MainView: View {
         }
     }
 
+    /// **The second tap on the open tab** (Apple's rule, `SwiftlyTabRetap`): pages pushed go back to the root, and
+    /// at the root the page scrolls to the top (`anotherTime`).
+    private func retap() {
+        switch SwiftlyTabRetap.action(stackDepth: paths[section.rawValue].count) {
+        case .popToRoot:
+            covers[section.rawValue] = nil
+            seerrCovers[section.rawValue] = nil
+            paths[section.rawValue] = NavigationPath()
+        case .scrollToTop:
+            anotherTime += 1
+        }
+    }
+
     /// The profile icon in the sidebar.
     ///
     /// **If the branch is already open, it goes back to the profile** instead of
     /// opening a second one; before, two taps left profile on top of profile.
     private func toProfile() {
+        // The looks sheet stays on top and the profile is not a page to look at: it does not open.
+        if GiftFlow.shared.looksOpen { return }
+        // The iPad too: the profile is a task of its own, opened from the picture at the top right, so it rises as a sheet
+        // the way Apple's own iPad apps open the account (App Store, TV, Music), with the phone's pages inside unchanged:
+        // X, way back, „Wechseln“.
+        if placesInSheet || padSidebar { openPlace(.profile); return }
         let i = section.rawValue
         if let branch = profileBranch, branch.section == section {
             let above = paths[i].count - (branch.depth + 1)
@@ -112,6 +163,54 @@ struct MainView: View {
         closeProfileBranch()
         profileBranch = ProfileBranch(section: section, depth: paths[i].count)
         paths[i].append(ProfileRoute())
+    }
+
+    /// Pages above a bare Start: the Start stack, plus one while a place sheet is up.
+    private var startDepth: Int { paths[Region.start.rawValue].count + (place == nil ? 0 : 1) }
+
+    /// The place opener for the header marks and the sheet itself (phone only).
+    private var placeSheet: PlaceSheetHost {
+        PlaceSheetHost(model: model, place: $place, path: $placePath, cover: $placeCover,
+                       opener: placesInSheet ? PlaceOpener { openPlace($0) } : nil, full: padSidebar)
+    }
+
+    /// Opens a place sheet at its first page; one already open is replaced.
+    private func openPlace(_ target: SheetPlace) {
+        // A place sheet would cover the looks sheet; only pages to look at open meanwhile.
+        if GiftFlow.shared.looksOpen { return }
+        placeCover = nil
+        placePath = NavigationPath()
+        place = target
+    }
+
+    /// The watchlist the way its bookmark opens it.
+    private func toWatchlist() {
+        if placesInSheet { openPlace(.watchlist) } else { paths[section.rawValue].append(WatchlistRoute()) }
+    }
+
+    /// A bookmark in the iPad sidebar: the title's page opens on top of the area that is open.
+    private func openTitle(_ item: Item, from frame: CGRect) {
+        closeProfileBranch()
+        SidebarMark.shared.itemID = item.id
+        sidebarCover = SidebarCover(item: item, frame: frame, url: model.imageURL(for: item, maxHeight: 160, portrait: true),
+                                    section: section, depth: paths[section.rawValue].count)
+        // Grows out of the bookmark's cover in the sidebar and shrinks back into it. The stand-in must stand before the push
+        // starts: in the same frame (or on the next run loop) Apple's zoom finds no source and grows out of the middle; 20 ms
+        // and more worked in the test app (scratchpad zoomtest, variant a2), 50 leaves room.
+        let open = section.rawValue
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            paths[open].append(SidebarTitle(item: item))
+        }
+    }
+
+    /// A title opened from code: as a cover where links open one (`TitleCover.swift`), else pushed.
+    private func show(_ item: Item) {
+        #if os(iOS)
+        // A cover would lie over the looks sheet; while it is open the page is pushed beneath it.
+        if item.opensAsCover && !GiftFlow.shared.looksOpen && !padSidebar { covers[section.rawValue] = item; return }
+        #endif
+        paths[section.rawValue].append(item)
     }
 
     /// Removes the profile branch; whatever lay beneath it stays.
@@ -139,12 +238,14 @@ struct MainView: View {
                     Sidebar(selected: Binding(
                                      get: { section },
                                      set: { new in
-                                         if new == section { closeProfileBranch() }
+                                         if new == section { if profileBranch != nil { closeProfileBranch() } else { retap() } }
                                          section = new
                                      }),
                                  inProfile: inProfile,
                                  name: model.session?.userName ?? "?",
-                                 image: model.userImageURL()) { toProfile() }
+                                 image: model.userImageURL(),
+                                 model: model,
+                                 openTitle: { openTitle($0, from: $1) }) { toProfile() }
                     // The bar stays fixed; only the content next to it yields to the
                     // keyboard.
                     .ignoresSafeArea(.keyboard)
@@ -179,13 +280,28 @@ struct MainView: View {
                 .environment(\.sectionSelection, Binding(
                     get: { section },
                     set: { new in
-                        if new == section { anotherTime += 1 } else { section = new }
+                        if new == section { retap() } else { section = new }
                     }))
                 .environment(\.tabStillTimes, anotherTime)
                 // **Whoever flips the switch while on the page must not stay there.** The
                 // tab disappears, and the page would be left without a way back.
                 .onChange(of: model.downloadsAn) { _, an in
                     if !an, section == .downloads { section = .start }
+                }
+                // Live TV takes the fifth tab on a narrow bar and Downloads moves into the profile.
+                // "Anfragen" exists only while Seerr is connected.
+                .onChange(of: model.seerr.connected) { _, on in
+                    if !on, section == .requests { section = .start }
+                }
+                .onChange(of: model.liveTvOn) { _, on in
+                    if on, !wide, section == .downloads { section = .start }
+                    // An account or server without Live TV took over (or the switch went off) while the page was open:
+                    // its place is gone from the bar, so the page goes too, and is not kept alive behind the others.
+                    if !on {
+                        if section == .liveTv { section = .start }
+                        if previousSection == .liveTv { previousSection = .start }
+                        visited.remove(.liveTv)
+                    }
                 }
                 // The same for the watchlist: it exists only in the wide layout. Someone
                 // in landscape who narrows the window would otherwise be stuck in a
@@ -211,12 +327,16 @@ struct MainView: View {
                         .ignoresSafeArea()
                 }
             }
+            // While a card of `SharedFlows` is up, the pages are gone for VoiceOver and the test runner (the same
+            // cause as the player's sheets, 08.12.: the page's buttons stayed in the order above the card).
+            .accessibilityHidden(gemeinsam.pagesCardOpen)
             .environment(\.hiddenRegions, model.hiddenRegions)
+            .environment(\.openProfile, { toProfile() })
+            .modifier(placeSheet)
             .environment(\.downloadBar,
-                         DownloadBar(an: model.downloadsAn,
-                                        runningCount: model.downloads.entries
-                                            .filter { $0.state == .loads || $0.state == .waits }
-                                            .count))
+                         DownloadBar(an: model.downloadsAn, owner: model.downloads, running: { [downloads = model.downloads] in
+                            downloads.entries.lazy.filter { $0.state == .loads || $0.state == .waits }.count
+                        }))
 
 
             // **Own sheet instead of `confirmationDialog`.** The system dialog adds
@@ -239,7 +359,7 @@ struct MainView: View {
 
             // Create, join, selection and the way back after leaving. On top of
             // everything because every page can open them.
-            SharedSheets(takeover: takeover.offerings,
+            SharedFlows(takeover: takeover.offerings,
                               continueWatching: { hereContinueWatching($0) })
                 .zIndex(6)
 
@@ -247,19 +367,30 @@ struct MainView: View {
             // short message. Here because not every page with tiles has its own
             // loading sheet.
             if let job = tileRequest.load {
-                LoadSheet(opened: $tileRequest.loadSheetOpen, model: model,
+                LoadFlow(opened: $tileRequest.loadSheetOpen, model: model,
                           entries: [job.entries], title: job.title,
                           images: job.images, qualitySelect: true,
                           audioStreams: job.audioStreams)
                     .zIndex(7)
             }
             if let message = tileRequest.message {
-                HintStrip(text: message) { tileRequest.message = nil }
+                SwiftlyToast(text: message) { tileRequest.message = nil }
                     .zIndex(8)
             }
         }
         .environment(takeover)
-        .animation(Theme.spring, value: selectionOpen)
+        #if os(iOS)
+        // "Server wechseln" of any offline page (`SwiftlyStatusPage.serverDived`): one question for every tab.
+        .overlay(alignment: .topTrailing) {
+            SwiftlySheet(opened: Binding(get: { model.switchServerAsked }, set: { model.switchServerAsked = $0 }),
+                         title: String(localized: "Server wechseln"),
+                         actions: [
+                TitleAction(symbol: "rectangle.portrait.and.arrow.right",
+                            text: "Abmelden", cautionary: true) { model.signOut() },
+            ], note: "Du kannst dich jederzeit wieder anmelden.")
+        }
+        #endif
+        .animation(selectionOpen ? Theme.spring : (Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.sheetExit), value: selectionOpen)
         // A flag instead of a closure from the environment, see
         // `TakeoverModel.angetippt`.
         .onChange(of: takeover.tapped) { _, an in
@@ -268,12 +399,27 @@ struct MainView: View {
             if takeover.multiplePresent { selectionOpen = true }
             else if let a = takeover.offering { hereContinueWatching(a) }
         }
-        .task { takeover.start(model) }
+        .onChange(of: takeover.continueHere) { _, session in
+            guard let session else { return }
+            takeover.continueHere = nil
+            // The remote player covered this page, so `onDisappear` ended the flow; closing it set this flag before the page
+            // came back and restarted the poll. Without a flow the take-over answered "kein Plan" and nothing played.
+            Task {
+                await takeover.resume(model)
+                hereContinueWatching(session)
+            }
+        }
+        #if DEBUG && os(iOS)
+        // Proof runs only: `xcrun simctl spawn <udid> notifyutil -p de.swiftly.debug.tab.<n>` picks tab n (Region raw value),
+        // so a run with the real partial blur (no idle app, XCUITest unusable) can still walk the tabs.
+        .task { for await n in DebugTabSwitch.picks() { if let r = Region(rawValue: n) { section = r } } }
+        #endif
+        .task { takeover.start(model); if profileFirst { profileFirst = false; try? await Task.sleep(for: .milliseconds(600)); toProfile() } }
         // u1-4: another account is active: the takeover flow follows (core `rebind`).
         .onChange(of: model.session?.accountKey) { _, _ in takeover.accountChanged(model) }
         // **The gift sheet and "What's new" wait for a bare Start** (`GiftFlow.pagesAboveStart`): a page the person opened
         // (profile, settings, a title) is not covered by a sheet that came on a timer.
-        .onChange(of: paths[Region.start.rawValue].count, initial: true) { _, depth in
+        .onChange(of: startDepth, initial: true) { _, depth in
             GiftFlow.shared.startDepth(depth)
         }
         // **"Go to the home page"** (the looks from the profile, "Show me my Home" on the
@@ -281,6 +427,8 @@ struct MainView: View {
         // away to the right like on "back", and the person stays on the home page.
         .onChange(of: GiftFlow.shared.homeRequests) { _, _ in
             closeProfileBranch()
+            place = nil
+            covers[Region.start.rawValue] = nil
             paths[Region.start.rawValue] = NavigationPath()
             section = .start
         }
@@ -337,7 +485,7 @@ struct MainView: View {
                 try? await Task.sleep(for: .milliseconds(warm))
             }
             NSLog("Livelauf open item")
-            paths[section.rawValue].append(item)
+            show(item)
         }
         .task {
             // Proof hook: `-SwiftlyOpenProfile` opens the Profile page, `-SwiftlyOpenManagement` the management hub behind its one row.
@@ -345,7 +493,7 @@ struct MainView: View {
             let hub = args.contains("-SwiftlyOpenManagement")
             guard hub || args.contains("-SwiftlyOpenProfile") else { return }
             try? await Task.sleep(for: .seconds(4))
-            guard hub else { paths[section.rawValue].append(ProfileRoute()); return }
+            guard hub else { toProfile(); return }
             let flow = ManagementEntryFlow()
             for _ in 0..<30 {
                 await flow.load(model)
@@ -356,19 +504,57 @@ struct MainView: View {
             paths[section.rawValue].append(ManagementHubRoute(entry))
         }
         .task {
+            // Proof hook: `-SwiftlyKeyboardCycle` opens the search tab, where the page opens and closes the keyboard.
+            #if DEBUG
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyKeyboardCycle") else { return }
+            try? await Task.sleep(for: .seconds(4))
+            section = .search
+            #endif
+        }
+        .task {
             // Proof hook: `-SwiftlyOpenSettings settings|playback|presentation|subtitles` opens that settings page cold
             // (Allgemein, Wiedergabe, Darstellung, and Untertitel-Look as the page one level deeper than Wiedergabe).
             let args = ProcessInfo.processInfo.arguments
             guard let at = args.firstIndex(of: "-SwiftlyOpenSettings"), at + 1 < args.count else { return }
             try? await Task.sleep(for: .seconds(4))
+            #if DEBUG
+            // Proof: `SWIFTLY_PROOF_LAYER_SLOW=<n>` runs the window's layer animations n times slower (a system sheet's way
+            // in), so a window capture catches them.
+            if let slow = ProcessInfo.processInfo.environment["SWIFTLY_PROOF_LAYER_SLOW"].flatMap(Float.init), slow > 0 {
+                for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                    for window in scene.windows { window.layer.speed = 1 / slow }
+                }
+            }
+            #endif
             switch args[at + 1] {
-            case "settings": paths[section.rawValue].append(SettingsRoute())
-            case "playback": paths[section.rawValue].append(PlaybackRoute())
-            case "presentation": paths[section.rawValue].append(PresentationRoute())
-            case "subtitles":
-                paths[section.rawValue].append(PlaybackRoute())
+            case "support": SupportModel.shared.open()
+            case "settings": toProfile()
+            // Wiedergabe the way it is reached: the profile sheet, then the row (phone and iPad alike).
+            case "playback":
+                toProfile()
                 try? await Task.sleep(for: .seconds(1))
-                paths[section.rawValue].append(SubtitleLookRoute())
+                // The iPad shows it in the profile's right column (`PadProfile.firstShown`).
+                if !padSidebar { placePath.append(PlaybackRoute()) }
+            case "profile": toProfile()
+            case "looks": GiftFlow.shared.openLooksOnHome()
+            case "watchlist": toWatchlist()
+            // The settings pages the way a user gets there: the profile, then the row. On the iPad and the Mac the profile is the
+            // split and the page stands in its right column (`PadProfile.firstShown`); only the phone pushes it.
+            case "presentation": await settingsPage(PresentationRoute())
+            case "tiles": await settingsPage(TilesRoute())
+            case "downloads": await settingsPage(DownloadSettingsRoute())
+            case "server": await settingsPage(ServerSyncRoute())
+            // Where a user finds it: the iPad and the Mac show Downloads as a sidebar tab (a root page with search and veil); only
+            // the phone pushes the list. Pushing it onto Start's stack on a wide screen showed a page no user ever sees (prüfer 14.12.).
+            case "downloadslist":
+                if padSidebar, model.downloadsAn { section = .downloads }
+                else { paths[section.rawValue].append(DownloadsListRoute()) }
+            case "subtitles":
+                toProfile()
+                try? await Task.sleep(for: .seconds(1))
+                if !padSidebar { placePath.append(PlaybackRoute()) }
+                try? await Task.sleep(for: .seconds(1))
+                if padSidebar { paths[section.rawValue].append(SubtitleLookRoute()) } else { placePath.append(SubtitleLookRoute()) }
             default: break
             }
         }
@@ -376,7 +562,7 @@ struct MainView: View {
             guard AccountSwitchRun.an else { return }
             try? await Task.sleep(for: .seconds(4))
             AccountSwitchTransition.note("selbsttest: profil oeffnen")
-            paths[section.rawValue].append(ProfileRoute())
+            toProfile()
         }
         .onChange(of: AccountSwitchTransition.shared.back) { _, _ in
             guard AccountSwitchRun.an, let ms = AccountSwitchRun.profileTip else { return }
@@ -384,7 +570,7 @@ struct MainView: View {
                 // `back` steps one pass after the tap.
                 try? await Task.sleep(for: .milliseconds(max(0, ms - 5)))
                 AccountSwitchTransition.note("selbsttest: profil oben angetippt (+\(ms) ms)")
-                paths[section.rawValue].append(ProfileRoute())
+                toProfile()
             }
         }
         #endif
@@ -447,14 +633,26 @@ struct MainView: View {
         // of a view that is not in a window), so a second title never opened.
         .task {
             LiveRun.showRegion = { name in section = Region.allCases.first { String(describing: $0) == name } ?? .start }
-            LiveRun.showDetail = { item in paths[section.rawValue].append(item) }
+            LiveRun.showDetail = { item in show(item) }
+            LiveRun.popPage = { if !paths[section.rawValue].isEmpty { paths[section.rawValue].removeLast() } }
+            LiveRun.openSettings = { toProfile() }
+            #if DEBUG
+            // `-SwiftlyEngineRegion <case name>` (engine-login proof): shows that section a few seconds after the start.
+            let args: [String] = ProcessInfo.processInfo.arguments
+            let flag: Int? = args.firstIndex(of: "-SwiftlyEngineRegion")
+            let at: Int = flag.map { $0.advanced(by: 1) } ?? args.count
+            if at < args.count {
+                let name: String = args[at]
+                Task { try? await Task.sleep(for: .seconds(12)); LiveRun.showRegion?(name) }
+            }
+            #endif
             LiveRun.start(model, open: { takeoverRequest = $0 },
                           close: { if let frame = PlayerFrame.active { frame.close() } else { takeoverRequest = nil } },
                           look: { show in
                               // The page the way a user gets there: Settings > Playback > Subtitle look, pushed on the Home stack.
                               let i = Region.start.rawValue
                               if show {
-                                  paths[i].append(SettingsRoute()); paths[i].append(PlaybackRoute()); paths[i].append(SubtitleLookRoute())
+                                  paths[i].append(PlaybackRoute()); paths[i].append(SubtitleLookRoute())
                               } else { paths[i] = NavigationPath() }
                           })
         }
@@ -493,7 +691,8 @@ struct MainView: View {
         }
         .onChange(of: section) { alt, new in
             visited.insert(new)
-            if alt != .search { previousSection = alt }
+            // Search leads back to where one came from, never to a place the bar no longer has.
+            if alt != .search, !(alt == .liveTv && !model.liveTvOn) { previousSection = alt }
             // **The profile does not stay in the old section**, or it would be on top
             // again on return. The old stack is hidden now; whatever navigates back
             // there is not seen.
@@ -503,6 +702,15 @@ struct MainView: View {
         // meant "the stack is empty"; if a detail page lay under the profile, the
         // icon stayed highlighted although the profile was long gone.
         .onChange(of: paths.map(\.count)) { _, numbers in
+            #if DEBUG
+            // Test probe (SWIFTLY_STACK_LOG=<file>): one line per change of any stack's depth, so a UI test counts pushes
+            // instead of buttons (GhostTapTests: a tap during the zoom must not push a second page).
+            if let log = ProcessInfo.processInfo.environment["SWIFTLY_STACK_LOG"] {
+                let line = "\(Date().timeIntervalSince1970) depths=\(numbers)\n"
+                if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+                else { try? line.write(toFile: log, atomically: true, encoding: .utf8) }
+            }
+            #endif
             if let branch = profileBranch, numbers[branch.section.rawValue] <= branch.depth {
                 profileBranch = nil
             }
@@ -521,7 +729,10 @@ struct MainView: View {
         .onChange(of: model.accountSwitch) { _, _ in
             // Already emptied from the profile selection, on tap, see below.
             guard !AccountSwitchTransition.shared.stackAlreadyEmpty() else { return }
-            emptyStack()
+            // The profile sheet leaves without its slide: the account swap fades (Prüfer #19), a sheet dropping away beside it is a second movement.
+            var without = Transaction()
+            without.disablesAnimations = true
+            withTransaction(without) { emptyStack() }
         }
         // **On tap in the profile selection** (experiment `experiment-glas`,
         // design D) a still image of the page slides away; beneath it the stack
@@ -544,29 +755,69 @@ struct MainView: View {
     /// bar shows them.
     private var keysAbbreviation: some View {
         VStack {
+            #if targetEnvironment(macCatalyst)
+            // The Mac's keys live in its menu bar (`Gehe zu`, SwiftlyApp), where they are listed; they arrive here.
+            EmptyView()
+            #else
             sectionKey("Start", .start, "1")
             sectionKey("Filme", .movies, "2")
             sectionKey("Serien", .seriesList, "3")
-            if wide, model.watchlistShown { sectionKey("Merkliste", .watchlist, "4") }
-            if model.downloadsAn { sectionKey("Downloads", .downloads, "5") }
+            // The numbers follow the order of the sidebar (Funde-2 row 9): Live TV, Downloads, Anfragen, then Merkliste.
+            ForEach(Array(numberedPlaces.enumerated()), id: \.offset) { i, place in
+                sectionKey(place.title, place.region, KeyEquivalent(Character(String(i + 4))))
+            }
             sectionKey("Suchen", .search, "f")
             Button("Einstellungen") { toSettings() }
                 .keyboardShortcut(",", modifiers: .command)
+            #endif
         }
         .opacity(0)
         .accessibilityHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("swiftlyMacBack"))) { _ in
+            // ⌘[ on the Mac: one page back on the open area, as the way-back arrow does.
+            if place == nil, !paths[section.rawValue].isEmpty { paths[section.rawValue].removeLast() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("swiftlyMacGo"))) { note in
+            guard let raw = note.userInfo?["region"] as? Int, let target = Region(rawValue: raw) else { return }
+            if target == .liveTv, !model.liveTvOn { return }
+            if target == .requests, !model.seerr.connected { return }
+            if target == .watchlist, !model.watchlistShown { return }
+            if target == .downloads, !model.downloadsAn { return }
+            withTransaction(Transaction(animation: nil)) { section = target }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("swiftlyMacSettings"))) { _ in toSettings() }
+    }
+
+    private var numberedPlaces: [(title: LocalizedStringKey, region: Region)] {
+        var list: [(LocalizedStringKey, Region)] = []
+        if model.liveTvOn, wide { list.append(("Live TV", .liveTv)) }
+        if model.downloadsAn { list.append(("Downloads", .downloads)) }
+        if padSidebar, model.seerr.connected { list.append(("Anfragen", .requests)) }
+        if wide, model.watchlistShown { list.append(("Merkliste", .watchlist)) }
+        return list.prefix(6).map { (title: $0.0, region: $0.1) }
     }
 
     private func sectionKey(_ title: LocalizedStringKey, _ target: Region,
                                _ keyButton: KeyEquivalent) -> some View {
-        Button(title) { section = target }
+        // A keyboard switch does not animate (Emil: repeated keyboard actions stay instant).
+        Button(title) { withTransaction(Transaction(animation: nil)) { section = target } }
             .keyboardShortcut(keyButton, modifiers: .command)
     }
 
+    #if DEBUG
+    /// Proof hook helper: a settings page through the profile (see `-SwiftlyOpenSettings`).
+    private func settingsPage<R: Hashable>(_ route: R) async {
+        toProfile()
+        try? await Task.sleep(for: .seconds(1))
+        if !padSidebar { placePath.append(route) }
+    }
+    #endif
+
     /// Open the profile, then settings on it: the path a tap also takes.
     private func toSettings() {
+        if GiftFlow.shared.looksOpen { return }
+        // The profile is the settings: on the iPad and the Mac it is the split (list left, page right); no page of its own.
         toProfile()
-        paths[section.rawValue].append(SettingsRoute())
     }
 
     private func emptyStack() {
@@ -574,11 +825,24 @@ struct MainView: View {
             paths[i] = NavigationPath()
         }
         profileBranch = nil
+        place = nil
     }
 
     @ViewBuilder
     private func stack(_ b: Region) -> some View {
-        NavigationStack(path: $paths[b.rawValue]) {
+        // The lift after a long press is not a tap: a push it would cause is dropped (`SwiftlyPressGate`).
+        NavigationStack(path: Binding(get: { paths[b.rawValue] }, set: { new in
+            if new.count > paths[b.rawValue].count && SwiftlyPressGate.swallowsTap { return }
+            #if os(iOS)
+            // The Mac: a page opening is not a slide from the right; it grows out of its tile on its own (`SwiftlyMacZoom`).
+            if SwiftlyMacZoom.runs, new.count > paths[b.rawValue].count {
+                var t = Transaction(); t.disablesAnimations = true
+                UIView.performWithoutAnimation { withTransaction(t) { paths[b.rawValue] = new } }
+                return
+            }
+            #endif
+            paths[b.rawValue] = new
+        })) {
             Group {
                 switch b {
                 case .start:
@@ -593,7 +857,11 @@ struct MainView: View {
                         section = previousSection
                     }
                 case .downloads:
-                    DownloadsView(model: model)
+                    DownloadsView(model: model) // tab-ok: the tab keeps its tab look
+                case .liveTv:
+                    LiveTVView(model: model)
+                case .requests:
+                    SeerrRequestsPlace(model: model, active: section == .requests)
                 case .watchlist:
                     // **Wide, it is a place, not a path.** Narrow, it slides in from the
                     // right because it hangs on the icon at the top right; wide, it sits in
@@ -601,8 +869,54 @@ struct MainView: View {
                     WatchlistView(model: model)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if let cover = sidebarCover, cover.section == b, section == b, padSidebar { SidebarCoverStandIn(cover: cover) }
+            }
+            .onChange(of: paths[b.rawValue].count) { _, count in
+                guard let cover = sidebarCover, cover.section == b, count <= cover.depth else { return }
+                SidebarMark.shared.itemID = nil
+                // The flight back needs its source until it lands; then the stand-in goes, so it never stays behind
+                // when the sidebar's list scrolls.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(800))
+                    if sidebarCover == cover, paths[b.rawValue].count <= cover.depth { sidebarCover = nil }
+                }
+            }
+            .onChange(of: section) { _, _ in SidebarMark.shared.itemID = nil }
             .targetPlace(model: model)
+            #if os(iOS)
+            .environment(\.titleOpener, TitleOpener { item in
+                if SwiftlyPressGate.swallowsTap { return }
+                AppLog.writeOut("[Zoom] Öffnen \(item.id)")
+                if padSidebar { paths[b.rawValue].append(item) } else { covers[b.rawValue] = item }
+            } openSeerr: { hit in
+                if SwiftlyPressGate.swallowsTap { return }
+                AppLog.writeOut("[Zoom] Öffnen Seerr \(hit.art)-\(hit.id)")
+                if padSidebar { paths[b.rawValue].append(hit) } else { seerrCovers[b.rawValue] = hit }
+            })
+            // iPad with the sidebar (element-18): a title opens beside the sidebar, in the section's own stack, so the
+            // sidebar stays; and it grows out of the tapped tile like on the phone, not from the middle.
+            .liveSessionCover(model)
+            #if DEBUG
+            .modifier(LiveTourHook(model: model, section: $section))
+            #endif
+            #endif
         }
+        #if os(iOS)
+        .titleCover(model: model, item: Binding(get: { covers[b.rawValue] }, set: { new in
+            // Passive marks for the log (does a ghost "Gesehen" fall into a close?).
+            if new == nil, let old = covers[b.rawValue] {
+                AppLog.writeOut("[Zoom] Schließen beginnt \(old.id)")
+                #if DEBUG
+                NotificationCenter.default.post(name: .swiftlyTitleCoverCloses, object: nil)
+                #endif
+            }
+            covers[b.rawValue] = new
+        }), seerr: Binding(get: { seerrCovers[b.rawValue] }, set: { seerrCovers[b.rawValue] = $0 }))
+        #endif
+        // The shared zoom open (Parts/ZoomTransition.swift) hangs on the stack itself: only there do the pushed pages
+        // see the namespace the tiles register in.
+        .swiftlyZoomScope()
     }
 
 }
@@ -622,23 +936,18 @@ extension View {
             // opened it. The type itself stays: Mac and TV use it, where it leads to
             // a library page of its own.
             .navigationDestination(for: SeerrHit.self) { hit in
+                // Zooms out of its tile like every other title page; the same key as the Seerr cover on the phone (`TitleCover.seerrCover`).
                 SeerrDetailView(model: model, hit: hit)
+                    .swiftlyZoomDestination(id: "\(hit.art)-\(hit.id)")
             }
             .navigationDestination(for: Item.self) { item in
-                if item.type == "Series" {
-                    SeriesDetailView(model: model, series: item)
-                } else if item.type == "Playlist" {
-                    PlaylistView(model: model, playlist: item, art: nil)
-                } else if item.type == "BoxSet" {
-                    // A collection from search or watchlist: no section, so everything in it.
-                    CollectionView(model: model, collection: item, art: nil)
-                } else if item.type == "Episode" {
-                    // Episodes get no page of their own; they lead to their season. A page
-                    // for a single episode would carry nothing the list does not already show.
-                    SeasonTarget(model: model, episode: item)
-                } else {
-                    ItemDetailView(model: model, item: item)
-                }
+                TitlePage(model: model, item: item)
+                    .swiftlyZoomDestination(id: item.id)
+            }
+            .navigationDestination(for: SidebarTitle.self) { opened in
+                TitlePage(model: model, item: opened.item)
+                    .environment(\.swiftlyBackHidden, true)
+                    .swiftlyZoomDestination(id: opened.item.id, row: SidebarTitle.row)
             }
             .navigationDestination(for: CollectionRoute.self) { route in
                 CollectionView(model: model, collection: route.collection, art: route.art)
@@ -655,12 +964,17 @@ extension View {
             .navigationDestination(for: ProfileRoute.self) { _ in
                 ProfileView(model: model)
             }
+            .navigationDestination(for: SettingsTreeRoute.self) { route in
+                SettingsTreeView(model: model, page: route.page)
+            }
             .navigationDestination(for: QuickConnectRoute.self) { _ in
                 QuickConnectView(model: model)
             }
-            .navigationDestination(for: SettingsRoute.self) { _ in
-                SettingsView(model: model)
-            }
+            #if os(iOS)
+            .navigationDestination(for: KontoRoute.self) { _ in KontoView(model: model) }
+            .navigationDestination(for: HilfeRoute.self) { _ in HilfeView(model: model) }
+            .navigationDestination(for: FehlerRoute.self) { _ in ReportView(model: model) }
+            #endif
             .navigationDestination(for: SeerrRoute.self) { _ in
                 SeerrSettingsView(model: model, seerr: model.seerr)
             }
@@ -671,7 +985,8 @@ extension View {
                 AdminIssuesView(model: model)
             }
             .navigationDestination(for: SeerrAdminRoute.self) { _ in
-                AdminQueueView(model: model)
+                // The same page as the profile's "Verwaltung" row (one set of tabs), not a second queue page.
+                AdminEntryPage(model: model)
             }
             .navigationDestination(for: ManagementHubRoute.self) { route in
                 ManagementHubView(model: model, route: route)
@@ -695,7 +1010,19 @@ extension View {
                 GenreView(model: model, name: route.name)
             }
             .navigationDestination(for: PresentationRoute.self) { _ in
-                PresentationView(model: model)
+                PresentationView(model: model, page: .start)
+            }
+            .navigationDestination(for: TilesRoute.self) { _ in
+                PresentationView(model: model, page: .tiles)
+            }
+            .navigationDestination(for: DownloadsListRoute.self) { _ in
+                DownloadsView(model: model, subpage: true)
+            }
+            .navigationDestination(for: DownloadSettingsRoute.self) { _ in
+                SettingsView(model: model, page: .downloads)
+            }
+            .navigationDestination(for: ServerSyncRoute.self) { _ in
+                SettingsView(model: model, page: .server)
             }
             .navigationDestination(for: LicensesRoute.self) { _ in
                 LicensesView()
@@ -760,14 +1087,6 @@ struct LibraryView: View {
         self.filter = filter
         _state = State(initialValue: LibraryModel(rememberName: art))
     }
-    /// How far it has scrolled; the hairline under the header depends on it.
-    @State private var offset: CGFloat = 0
-    /// How tall the header is. **Measured, not typed.**
-    ///
-    /// This used to be `112`, computed for title plus chip row. Once the
-    /// server name was added under the title, the number was wrong, and it
-    /// would be wrong again after the next addition: the first row of tiles
-    /// disappeared under the header with no build warning.
     /// Which library of this kind is shown.
     ///
     /// A server can have several movie libraries (for example one on an
@@ -830,11 +1149,11 @@ struct LibraryView: View {
         // do the transitions of scrim and card run separately.
         .shelfSheets(state: state, filter: offeredFilter,
                        filterOpen: $filterListOpen, sortingOpen: $sortListOpen)
-        // No `Menu`. The same `SelectionSheet` as for sorting; the
+        // No `Menu`. The same `SwiftlySheet` as for sorting; the
         // "Libraries" section separates the libraries from "All" and
         // "Collections", which are not libraries.
         .overlay(alignment: .topTrailing) {
-                SelectionSheet(opened: $libraryListOpen,
+                SwiftlySheet(opened: $libraryListOpen,
                              title: title,
                              entries: offering.entries,
                              label: { label($0) },
@@ -868,7 +1187,15 @@ struct LibraryView: View {
         // request of the old account is cancelled instead of continuing next to
         // the new one. `load()` explains why a cancellation is not a failure
         // here.
-        .task(id: "\(state.identifier)|\(model.accountSwitch)") { await loadAlone() }
+        .task(id: taskKey) {
+            // **Not again on coming back from a pushed page.** The stack keeps this page as its root, but SwiftUI
+            // restarts a root's `.task` when the page above is popped; a second load then ran inside the pop's frames
+            // and reset the tiles. Same key, run finished, nothing stale: nothing is owed (a changed sort, filter,
+            // account or library changes the key; a due refresh is `catchUp`'s job). Same guard as Start's `loadedKey`.
+            if loadedTaskKey == taskKey, !state.loads, !state.outdated(model) { return }
+            await loadAlone()
+            if !Task.isCancelled { loadedTaskKey = taskKey }
+        }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: LiveRun.libraryCommand)) { note in
             guard let command = note.object as? LiveRun.LibraryCommand, command.art == art else { return }
@@ -942,10 +1269,18 @@ struct LibraryView: View {
     #endif
 
     private func content(usableNow: CGFloat) -> some View {
-        let count = Theme.columns(usableNow: usableNow, wide: wide)
+        let posterCount = Theme.columns(usableNow: usableNow, wide: wide)
+        // Landscape collection tiles are wider: two thirds of the poster columns, never fewer than two.
+        let count = choice == .collections && model.collectionsLandscape ? max(2, posterCount * 2 / 3) : posterCount
         return ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
 
+            // **The one root-page frame** (rule B12): the glass header with the big title, the small title that takes its
+            // place over the glass, the profile marks and the pills as the page's own rows are `TabPage`'s, the same as on
+            // Start. The page passes its scroll view and its title row's parts, nothing of the header is drawn here.
+            TabPage(model: model, compact: libraryCompactTitle,
+                    glowImage: state.items.first.flatMap { model.gridTileImageURL($0) },
+                    title: { libraryTitle }, trailing: { libraryTrailing }, below: { distance in libraryPills(distance) }) {
             ScrollViewReader { reader in
             ScrollView {
                 // **Placeholder instead of a spinner.** While nothing is there, the grid
@@ -953,8 +1288,9 @@ struct LibraryView: View {
                 // cross-fades once the titles arrive.
                 if state.items.isEmpty, state.loads, !listChoice {
                     GridPlaceholder(columns: count)
-                        .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, 8)
+                        .padding(.leading, Theme.margin(wide: wide))
+                        .padding(.trailing, trailingLane)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
                         .transition(.opacity)
                 }
 
@@ -965,10 +1301,11 @@ struct LibraryView: View {
                         playlistTiles
                     } else {
                     ForEach(state.items) { item in
-                        NavigationLink(value: item) {
-                            PosterTile(model: model, item: item, width: nil)
+                        TitleLink(item) {
+                            SwiftlyTile(model: model, item: item, width: nil)
                         }
                         .buttonStyle(Theme.PressButton())
+                        .swiftlyZoomSource(id: item.id)
                         .tileMenu(item, model: model)
                         .id(item.id)
                         // Load more as soon as the third-to-last row appears, so the next batch
@@ -989,7 +1326,7 @@ struct LibraryView: View {
                 }
                 .padding(.leading, Theme.margin(wide: wide))
                 .padding(.trailing, trailingLane)
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
                 .opacity(state.items.isEmpty && !listChoice ? 0 : 1)
 
                 // **No spinner when loading more.** The next row arrives on its own
@@ -1001,15 +1338,16 @@ struct LibraryView: View {
                         Task { await state.loadMore(model, from: source) }
                     }
                     .buttonStyle(Theme.PressButton())
-                    .font(.app(size: 15, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelButton.size, weight: .semibold))
                     .foregroundStyle(Theme.accent)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
-                    .padding(.top, 12)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
                 } else if state.stillMorePresent, !listChoice {
                     GridPlaceholder(columns: count, rails: 1)
-                        .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, 20)
+                        .padding(.leading, Theme.margin(wide: wide))
+                        .padding(.trailing, trailingLane)
+                        .padding(.top, SwiftlyTokens.Spacing.page)
                 }
             }
             // **iPhone: Apple's own scroll indicator where the letter strip is not shown**
@@ -1029,6 +1367,7 @@ struct LibraryView: View {
             // you are already in.
             .toTop(order: "\(state.identifier)|\(choice)", anotherTime: anotherTime,
                       active: sectionActive)
+            .swiftlyRefreshable { await loadAlone() }
             // **A plain reader, not scroll targets.** `scrollTargetLayout` made the scroll
             // view anchor on tiles and, when the list changed (library, filter), centre them
             // sideways: the grid ended up off to the left. `.topLeading` never moves it
@@ -1041,6 +1380,10 @@ struct LibraryView: View {
                 withAnimation(Motion.select) {
                     reader.scrollTo(new.id, anchor: anchor)
                 }
+            }
+            .onScrollPhaseChange { _, phase in
+                // A finger on the list ends a running letter jump (`LibraryModel.cancelJump`); its own glide is `.animating`.
+                if phase == .interacting { state.cancelJump() }
             }
             .overlay(alignment: .trailing) {
                 if let alphabet = shownAlphabet {
@@ -1055,7 +1398,7 @@ struct LibraryView: View {
                         }
                     }, compactRow: 17)
                     .padding(.trailing, (trailingLane - AlphabetRail.width) / 2)
-                    .padding(.top, 8)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
                     .padding(.bottom, wide ? 24 : Theme.stripHeight + 12)
                 }
             }
@@ -1063,40 +1406,7 @@ struct LibraryView: View {
                 guard model.alphabetShown, !listChoice else { return }
                 await state.loadAlphabet(model, from: source)
             }
-            // The finger's path, not the offset adjusted for the edge; why is
-            // explained in `HeaderScrollDistance` in the package.
-            // Stored clamped to the range the header's hairline and the value row use
-            // (0...44): a write per scroll tick would re-evaluate this whole page, the grid
-            // included. Past 44 pt the value no longer changes, so nothing is written.
-            .scrollDistance(active: sectionActive) {
-                let clamped = min(max($0, 0), Theme.valueRailsDistance)
-                if clamped != offset { offset = clamped }
             }
-            .contentMargins(.bottom, wide ? 24 : Theme.stripHeight + 12,
-                            for: .scrollContent)
-            // Only the scroll area draws in on the switch; the header above sits
-            // fixed like the bar below.
-            // The look's glow, the same on every main page; goes up with the content.
-            .lookGlow()
-            .areaContent()
-            // **The header is a safe-area inset, not an overlay.**
-            //
-            // Before, it hung above as an overlay, and its top margin came from its
-            // own measurement: `onGeometryChange` wrote the height into a state that
-            // fed back into **the same** area as `contentMargins(.top,)`. That is a
-            // cycle, and it oscillated: the server name only appears once fetched,
-            // the header grows by a line, the margin changes, the content shifts, the
-            // geometry changes again.
-            //
-            // Two dampings were tried first and both were wrong: a threshold does not
-            // catch it because the jump is a whole line, and "only grow" turns a
-            // single oversized measurement into a permanent huge gap, which was the
-            // hole afterwards.
-            //
-            // `safeAreaInset` measures nothing. SwiftUI places the header at the top,
-            // adjusts the inset itself and lets content run underneath: the same
-            // image without feedback. There is no number left that could be wrong.
-            .safeAreaInset(edge: .top, spacing: 0) { header }
             }
 
 
@@ -1109,7 +1419,7 @@ struct LibraryView: View {
                 // The same text as on the home page, including the server address.
                 // Before it said "Nothing here yet": the same cause with two diagnoses,
                 // and the wrong one sends you to the server instead of the network.
-                EmptyState.serverDived(model, trouble: state.trouble, retry: { newLoad() })
+                SwiftlyStatusPage.serverDived(model, trouble: state.trouble, retry: { newLoad() })
                     .padding(.bottom, Theme.stripHeight)
             } else if state.items.isEmpty, !state.loads {
                 // **`!loads` is not decoration.** It was here while a spinner hung next
@@ -1117,16 +1427,15 @@ struct LibraryView: View {
                 // "Nothing here yet" flashed for a second on first open before the titles
                 // arrived. Reporting an empty library before having asked is a false
                 // statement.
-                EmptyState(
-                    symbol: state.filter == .all ? "tray" : "line.3.horizontal.decrease",
-                    headerLine: state.filter == .all ? "Hier ist noch nichts"
-                                                 : "Nichts gefunden",
-                    text: state.filter == .all
-                        ? "Sobald in dieser Bibliothek etwas liegt, taucht es hier auf."
-                        : "Unter \u{201E}\(state.filter.label)\u{201C} liegt gerade nichts. Nimm einen anderen Filter.",
-                    quietButton: state.filter == .all
-                        ? ("Aktualisieren", { newLoad() })
-                        : ("Filter zurücksetzen", { state.filter = .all }))
+                SwiftlyStatusPage(
+                    symbol: state.isNarrowed ? "line.3.horizontal.decrease" : "tray",
+                    title: state.isNarrowed ? "Nichts gefunden" : "Hier ist noch nichts",
+                    text: state.isNarrowed
+                        ? "Mit diesem Filter liegt gerade nichts in der Liste."
+                        : "Sobald in dieser Bibliothek etwas liegt, taucht es hier auf.",
+                    quiet: state.isNarrowed
+                        ? ("Filter zurücksetzen", { state.resetNarrowing() })
+                        : ("Aktualisieren", { newLoad() }))
                     .padding(.bottom, wide ? 0 : Theme.stripHeight)
             }
         }
@@ -1136,86 +1445,43 @@ struct LibraryView: View {
     /// still.
     private var present: Bool { !change && !AccountSwitchTransition.shared.waits }
 
-    private var header: some View {
-        BlurHeader(offset: offset) {
-            // No spacing in the stack: the 14 between title and value row is carried
-            // by `ValueRail` itself so it disappears with it.
-            VStack(alignment: .leading, spacing: 0) {
-                // **Centered, not top.** While the server name still sat under the title,
-                // `.top` was right: the block was two lines tall, and the icons on the
-                // right should hang on the first. Without the second line the title sits
-                // at the top and the icons beside it lower, on different lines.
-                // Feedback: "they are not on the same line as the profile picture".
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        // **A menu only from two libraries.**
-                        //
-                        // Whoever has one (almost everyone) sees exactly what they saw before: a
-                        // heading, no icon, no tap target. A switcher with nothing to switch is a
-                        // question without an answer.
-                        if offering.isMenu {
-                            // No `Menu`. The same `SelectionSheet` as for sorting, and it
-                            // takes the label as a `String`, which is needed here: library names
-                            // come from the server.
-                            //
-                            // **"All" is simply called "Movies".** The title says where you are;
-                            // "All movies" appears only in the menu.
-                            Button { libraryListOpen = true } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Group {
-                                        if choice == .all { Text(title) }
-                                        else { Text(verbatim: label(choice)) }
-                                    }
-                                        .font(Theme.titleLarge).tracking(Theme.lockTitle)
-                                        .lineLimit(1).minimumScaleFactor(0.6)
-                                    Image(icon: "chevron.down", size: 15)
-                                        .font(Theme.listTitle)
-                                        .foregroundStyle(Theme.font)
-                                        .accountSwitchPart(present: present)
-                                }
-                            }
-                            .buttonStyle(Theme.PressButton())
-                        } else {
-                            Text(title).font(Theme.titleLarge).tracking(Theme.lockTitle)
-                        }
+    /// The big title: the library's name, with the switch chevron only from two libraries (an empty switch asks a question
+    /// with no answer). The name comes from the server, so it is not translated.
+    private var libraryHeading: Text { choice == .all ? Text(title) : Text(verbatim: label(choice)) }
 
-                        // **No server name under the title.**
-                        //
-                        // It was here so that two accounts' libraries could be told apart. On the
-                        // device the line costs more than it brings: it pushes the filter pills
-                        // and the grid down, and the page title gets a base no other root page
-                        // has. Whoever wants to know which server they are on finds it in the
-                        // profile, where it is shown anyway.
-                    }
-                    Spacer(minLength: 0)
-                    // **Wide, the count sits up here, not in the chip row**, just as on the
-                    // Mac, where it sits next to the title. If it stayed below, something
-                    // stood after the sort chips and the two gaps shared the space equally:
-                    // the chips ended up in the middle instead of on the right.
-                    if wide, shown > 0 {
-                        CountMark(count: shown).accountSwitchPart(present: present)
-                    }
-                    // Wide, the profile icon sits in the sidebar, for all four sections. Here
-                    // it would be the second. The same group as on the home page: watchlist
-                    // and profile belong together, so they stand together everywhere. The
-                    // "continue watching here" offer stays with the home page: a tap on it
-                    // starts playback, and the player hangs there.
-                    if !wide {
-                        HeaderTargets(name: model.session?.userName ?? "?",
-                                  image: model.userImageURL())
-                    }
+    private var libraryCompactTitle: CompactTitle {
+        CompactTitle(text: libraryHeading, onSwitch: offering.isMenu ? { libraryListOpen = true } : nil)
+    }
+
+    @ViewBuilder private var libraryTitle: some View {
+        if offering.isMenu {
+            // The same `SwiftlySheet` as for sorting takes the label as a `String`, which is needed here.
+            Button { libraryListOpen = true } label: {
+                HStack(alignment: .firstTextBaseline, spacing: SwiftlyTokens.Spacing.xs) {
+                    SwiftlyHeaderTitle(libraryHeading).lineLimit(1).truncationMode(.tail)
+                    Image(icon: "chevron.down", size: 15)
+                        .font(Theme.listTitle)
+                        .foregroundStyle(Theme.font)
+                        .accountSwitchPart(present: present)
                 }
-                .foregroundStyle(Theme.font)
-
-                // The same pills as on iPhone, also wide.
-                ShelfControls(state: state, filter: offeredFilter,
-                               filterOpen: $filterListOpen,
-                               sortingOpen: $sortListOpen,
-                               offset: offset,
-                               onlyCount: listChoice ? shown : nil)
-                    .accountSwitchPart(present: present)
             }
+            .buttonStyle(Theme.PressButton())
+        } else {
+            SwiftlyHeaderTitle(libraryHeading)
         }
+    }
+
+    /// Wide, the count sits up in the title row, as on the Mac; narrow, the profile marks are the frame's.
+    @ViewBuilder private var libraryTrailing: some View {
+        if wide, shown > 0, listChoice || state.countShown != nil {
+            CountMark(count: shown).accountSwitchPart(present: present)
+        }
+    }
+
+    private func libraryPills(_ distance: CGFloat) -> some View {
+        ShelfControls(state: state, filter: offeredFilter, filterOpen: $filterListOpen, sortingOpen: $sortListOpen,
+                      offset: distance, onlyCount: listChoice ? shown : nil)
+            .accountSwitchPart(present: present)
     }
 
     // The control row lives in `ShelfControls` (CollectionPage.swift); the
@@ -1279,6 +1545,9 @@ struct LibraryView: View {
         }
     }
     @State private var loadedSource: String?
+    /// The `.task` key the last finished load ran for (see the guard on the task).
+    @State private var loadedTaskKey: String?
+    private var taskKey: String { "\(state.identifier)|\(model.accountSwitch)|\(source?.key ?? "-")" }
 
     private var collectionList: [ItemCollection] {
         model.collectionDirectory?.collections(art: art) ?? []
@@ -1337,10 +1606,14 @@ struct LibraryView: View {
     /// changes**: tiles come and go on every scroll, and a state change per tile would
     /// redraw the whole page each time.
     private func updateTopLetter() {
-        guard let alphabet = shownAlphabet,
-              let item = state.items.first(where: { onScreen.ids.contains($0.id) }) else { return }
-        let letter = state.key(of: item, in: alphabet)
-        if letter != topLetter { topLetter = letter }
+        guard shownAlphabet != nil else { return }
+        // One scan per burst of appear/disappear calls (about six tiles per row passed), not one per tile.
+        onScreen.coalesce {
+            guard let alphabet = shownAlphabet,
+                  let item = state.items.first(where: { onScreen.ids.contains($0.id) }) else { return }
+            let letter = state.key(of: item, in: alphabet)
+            if letter != topLetter { topLetter = letter }
+        }
     }
 
     private var playlistList: [VideoPlaylist] {
@@ -1353,7 +1626,7 @@ struct LibraryView: View {
     private var playlistTiles: some View {
         ForEach(playlistList) { list in
             NavigationLink(value: PlaylistRoute(playlist: list.item, art: art)) {
-                PosterTile(model: model, item: list.item, width: nil,
+                SwiftlyTile(model: model, item: list.item, width: nil,
                            inquiry: String(localized: "\(list.count(art: art)) Titel"))
             }
             .buttonStyle(Theme.PressButton())
@@ -1366,9 +1639,11 @@ struct LibraryView: View {
     private var collectionTiles: some View {
         ForEach(collectionList) { collection in
             NavigationLink(value: CollectionRoute(collection: collection.item, art: art)) {
-                PosterTile(model: model, item: collection.item, width: nil,
+                SwiftlyTile(model: model, item: collection.item, width: nil,
                            inquiry: countText(collection.count(art: art)),
-                           mosaicSource: (collection, art))
+                           mosaicSource: (collection, art),
+                           landscapeURL: model.collectionsLandscape ? model.collectionLandscapeURL(for: collection.item) : nil,
+                           landscape: model.collectionsLandscape)
             }
             .buttonStyle(Theme.PressButton())
         }
@@ -1406,6 +1681,8 @@ struct SeasonTarget: View {
     let episode: Item
 
     @State private var series: Item?
+    @State private var slow = false
+    @Environment(\.dismiss) private var dismiss
 
     /// **What is prefetched is there immediately**, so the empty page never
     /// appears.
@@ -1429,7 +1706,9 @@ struct SeasonTarget: View {
 
     var body: some View {
         ZStack {
-            Theme.reason.ignoresSafeArea()
+            // On the Mac the page opens with a cross-fade over the page before: this ground fades in with the content
+            // (it stood solid over the old page, so an episode's page came out of a dark area instead).
+            Theme.reason.ignoresSafeArea().swiftlyMacFadesIn()
             if let series {
                 SeriesDetailView(model: model, series: series,
                                  startSeasonID: freshSeasonID ?? episode.seasonId,
@@ -1437,12 +1716,20 @@ struct SeasonTarget: View {
             } else if disrupted {
                 // Fetching the series failed: otherwise a black page would remain, with
                 // only the back swipe as a way out.
-                DisturbHint(model: model, retry: { Task { await seriesFetch() } },
-                             spacingTop: 120)
-                    .frame(maxHeight: .infinity, alignment: .top)
+                ZStack(alignment: .topLeading) {
+                    DisturbHint(model: model, retry: { Task { await seriesFetch() } },
+                                 spacingTop: 120)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                    SwiftlyBackButton(perform: { dismiss() })
+                }
             } else {
-                // No spinner: the page arrives on its own shortly.
-                Color.clear
+                // **Never a black page** (Emil pass 11.12.: the episode page stood black, no picture, no ring, twice). The page
+                // usually arrives by itself, so the first 0.4 s stay quiet; after that the shared "one moment" page with a way back.
+                ZStack(alignment: .topLeading) {
+                    if slow { SwiftlyStatusPage(.loading, title: Text("Wird geladen")) }
+                    SwiftlyBackButton(perform: { dismiss() })
+                }
+                .task { try? await Task.sleep(for: .milliseconds(400)); slow = true }
             }
         }
         #if os(iOS)
@@ -1462,8 +1749,13 @@ struct SeasonTarget: View {
     @State private var disrupted = false
 
     private func seriesFetch() async {
-        guard let id = episode.seriesId else { return }
+        // An episode that names no series cannot lead to a season page: say so (with a way to try again) instead of waiting.
+        guard let id = episode.seriesId else { disrupted = true; return }
         disrupted = false
+        #if DEBUG
+        // Proof hook: `-SwiftlyEpisodeHang` never answers, so a run can see the waiting state.
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyEpisodeHang") { try? await Task.sleep(for: .seconds(3600)); return }
+        #endif
         async let freshValue = model.item(id: episode.id)
         if series == nil {
             let fetched = await model.item(id: id)
@@ -1477,3 +1769,203 @@ struct SeasonTarget: View {
         freshSeasonID = await freshValue?.seasonId
     }
 }
+
+#if DEBUG
+/// Proof hook: `-SwiftlyLiveTour` walks Start -> Live TV -> tune a channel -> channel box -> close -> back, about 2 s per
+/// step, for a screen recording (needs Live TV on; run with `-SwiftlyFixtureToken`).
+private struct LiveTourHook: ViewModifier {
+    let model: AppModel
+    @Binding var section: Region
+    func body(content: Content) -> some View {
+        content.task {
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveTour") else { return }
+            func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+            await pause(4); section = .start
+            await pause(2); section = .liveTv
+            await pause(4)
+            guard let store = LiveStore.shared(app: model) else { return }
+            store.open()
+            await pause(2)
+            if let first = store.menuChannels().first { store.select(first.id) }
+            await pause(6)
+            NotificationCenter.default.post(name: LiveRun.openLayer, object: "episodes")
+            await pause(2.5)
+            NotificationCenter.default.post(name: LiveRun.openLayer, object: "episodes")
+            await pause(2)
+            store.stop()
+            await pause(2.5)
+            section = .start
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension Notification.Name {
+    /// A title cover begins to close (proof hook `-SwiftlyPlayDuringClose`, HomeView).
+    static let swiftlyTitleCoverCloses = Notification.Name("swiftlyTitleCoverCloses")
+}
+#endif
+
+/// Hands the place opener down and presents the place sheet.
+private struct PlaceSheetHost: ViewModifier {
+    let model: AppModel
+    @Binding var place: SheetPlace?
+    @Binding var path: NavigationPath
+    @Binding var cover: Item?
+    let opener: PlaceOpener?
+    /// iPad: the profile rises from below over the whole screen and keeps the design's two columns; the phone keeps its sheet.
+    var full = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.placeOpener, opener)
+            #if os(iOS)
+            .swiftlySystemSheet(item: Binding(get: { full ? nil : place }, set: { place = $0 }), onDismiss: reset) { shown in
+                PlaceStack(model: model, place: shown, path: $path, cover: $cover, full: false) { place = nil }
+            }
+            // iPad and Mac alike: Apple's own cover from below. The Mac had a hand-made layer that moved up instead; the system's cover is one move, drawn by the system.
+            .swiftlySystemCover(item: Binding(get: { full ? place : nil }, set: { place = $0 }), onDismiss: reset) { shown in
+                PlaceStack(model: model, place: shown, path: $path, cover: $cover, full: true) { place = nil }
+            }
+            #endif
+    }
+
+    private func reset() {
+        path = NavigationPath()
+        cover = nil
+    }
+}
+
+#if os(iOS)
+// MARK: - SheetPlace sheet
+
+/// **Profil and Merkliste on the phone: a large sheet from below**. They are a place of their own, not a level deeper, so they no longer slide in from
+/// the right. The pages inside are the same pages; what they open pushes from the right in the sheet's own stack (the same
+/// destinations as every tab, `targetPlace`), a title zooms up as its cover like everywhere, and the X or a swipe down
+/// closes the whole sheet however deep it is.
+struct PlaceStack: View {  // internal: the gate (Tests/GatesIOS) shows the profile the way the app does, inside this stack
+    let model: AppModel
+    let place: SheetPlace
+    @Binding var path: NavigationPath
+    @Binding var cover: Item?
+    /// iPad: shown as a full-screen cover with the iPad's own layout (two columns), not phone-wide.
+    let full: Bool
+    let close: () -> Void
+
+    var body: some View {
+        // The lift after a long press is not a tap (`SwiftlyPressGate`), as in the tab stacks.
+        NavigationStack(path: Binding(get: { path }, set: { new in
+            if new.count > path.count && SwiftlyPressGate.swallowsTap { return }
+            path = new
+        })) {
+            Group {
+                switch place {
+                case .profile: ProfileView(model: model)
+                case .watchlist: WatchlistView(model: model)
+                }
+            }
+            .targetPlace(model: model)
+            .environment(\.titleOpener, TitleOpener { item in
+                if SwiftlyPressGate.swallowsTap { return }
+                AppLog.writeOut("[Zoom] Öffnen \(item.id) (Blatt)")
+                cover = item
+            })
+        }
+        .titleCover(model: model, item: $cover)
+        .swiftlyZoomScope()
+        .environment(\.placeClose, PlaceClose(close: close))
+        .presentationDetents([.large])
+        .presentationBackground(Theme.reason)
+        .presentationCornerRadius(Theme.cornerSheet)
+    }
+}
+#endif
+
+
+#if DEBUG && os(iOS)
+/// Proof runs only (see `MainView`): Darwin notifications `de.swiftly.debug.tab.0...7` as a stream of tab indices.
+enum DebugTabSwitch {
+    nonisolated(unsafe) private static var continuation: AsyncStream<Int>.Continuation?
+    static func picks() -> AsyncStream<Int> {
+        AsyncStream { c in
+            continuation = c
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            for n in 0...7 {
+                CFNotificationCenterAddObserver(center, nil, { _, _, name, _, _ in
+                    guard let raw = (name?.rawValue as String?)?.split(separator: ".").last, let i = Int(raw) else { return }
+                    DebugTabSwitch.continuation?.yield(i)
+                }, "de.swiftly.debug.tab.\(n)" as CFString, nil, .deliverImmediately)
+            }
+        }
+    }
+}
+#endif
+
+/// A title opened from a bookmark in the iPad sidebar: its own route so the page zooms out of the sidebar's cover, which
+/// lies outside the section stack's zoom scope.
+struct SidebarTitle: Hashable {
+    static let row = "sidebar"
+    let item: Item
+}
+
+/// The cover of the sidebar bookmark that was tapped, where it stands in the window.
+struct SidebarCover: Equatable {
+    let item: Item
+    let frame: CGRect
+    let url: URL?
+    /// The section whose stack opened the page, and its path length before the push: back at or below it, the page is
+    /// closed and the stand-in goes once the flight back is over.
+    var section: Region
+    var depth: Int
+}
+
+/// **The stand-in of the tapped sidebar cover inside the section stack.** Apple's zoom finds only sources inside the stack
+/// that pushes the page; the sidebar lies beside it, so the page grew out of the middle. This draws the same cover exactly
+/// over the sidebar's (the stack does not clip it) and is the zoom source, so the page grows out of it and shrinks back.
+private struct SidebarCoverStandIn: View {
+    let cover: SidebarCover
+    var body: some View {
+        GeometryReader { room in
+            let origin = room.frame(in: .global).origin
+            NetworkImage(url: cover.url, symbolText: "film")
+                .frame(width: SwiftlyLibraryRow<EmptyView>.posterSize.width, height: SwiftlyLibraryRow<EmptyView>.posterSize.height)
+                .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
+                .swiftlyZoomSource(id: cover.item.id, row: SidebarTitle.row)
+                .offset(x: cover.frame.minX - origin.x, y: cover.frame.minY - origin.y)
+        }
+        #if os(iOS)
+        .background(SidebarZoomUnclip())
+        #endif
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+#if os(iOS)
+/// **The stack must not clip the stand-in.** It lies left of the stack's bounds, over the sidebar; the navigation
+/// controller's views clip to their bounds, so the flight would slide out from behind the sidebar's edge. Turns clipping off
+/// on the way from here up to the window and in the top levels of the navigation controller's view (the transition's
+/// container), never deeper: the pages' own scroll views keep theirs.
+private struct SidebarZoomUnclip: UIViewRepresentable {
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            var up: UIView? = self
+            while let v = up { v.clipsToBounds = false; up = v.superview }
+            var responder = next
+            while let r = responder, !(r is UINavigationController) { responder = r.next }
+            guard let nav = responder as? UINavigationController else { return }
+            func open(_ v: UIView, _ depth: Int) {
+                if v is UIScrollView { return }
+                v.clipsToBounds = false
+                if depth < 3 { v.subviews.forEach { open($0, depth + 1) } }
+            }
+            open(nav.view, 0)
+        }
+    }
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ uiView: Probe, context: Context) {}
+}
+#endif

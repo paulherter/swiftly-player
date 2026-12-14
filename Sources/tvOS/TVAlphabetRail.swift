@@ -80,7 +80,7 @@ private struct LetterLabel: View {
 
     var body: some View {
         Text(verbatim: letter)
-            .font(.app(size: 24, weight: .semibold))
+            .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
             .foregroundStyle(isFocused ? Theme.font : current ? Theme.accent : Theme.fontVeryQuiet)
             .frame(width: 40, height: 40)
             .background(Circle().fill(isFocused ? Theme.accent : .clear))
@@ -92,7 +92,7 @@ private struct LetterLabel: View {
 }
 
 /// No system card or lift: the circle in ``LetterLabel`` is the whole focus look.
-private struct LetterStyle: ButtonStyle {
+private struct LetterStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.7 : 1)

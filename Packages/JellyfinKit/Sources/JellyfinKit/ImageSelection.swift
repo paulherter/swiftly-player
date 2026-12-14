@@ -75,6 +75,17 @@ public enum ImageSelection {
         return chain.compactMap { $0 }.first.map { (url: $0.0, source: $0.1) }
     }
 
+    /// The landscape picture of a collection tile: its own Backdrop, else its own Thumb (a collection has no parent).
+    /// `nil` keeps the poster; mirrors the core's `ImageSelection::collection_landscape`.
+    public static func collectionLandscape(_ item: Item, addresses: ImageAddress, width: Int = 640) -> URL? {
+        let mass = ImageMetric.atMostWide(width)
+        let chain: [(ImageKind, String?)] = [(.background, item.backdropImageTags?.first),
+                                             (.preview, item.imageTags?["Thumb"])]
+        return chain.lazy.compactMap { art, mark in
+            mark.flatMap { addresses.construct(itemID: item.id, art: art, mark: $0, mass: mass) }
+        }.first
+    }
+
     /// **The image for the head of a page: only what is really landscape.**
     ///
     /// Own background, the series', then the thumbnails. If nothing comes out, the app keeps

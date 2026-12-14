@@ -72,6 +72,7 @@ mod tests {
             background: true,
             position: Position::Raised,
             keep_file_style: false,
+            ..SubtitleLook::default()
         };
         let s = style_of(&look, 0.0);
         assert!(

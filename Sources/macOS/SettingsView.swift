@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// App settings.
 ///
@@ -7,7 +8,10 @@ import SwiftUI
 /// own, otherwise the same thing would appear in two places. This split matches
 /// the iPhone version and stays the same on all platforms.
 struct SettingsView: View {
+    /// The pages of Settings R5 this view draws: "Downloads", "Server und Abgleich", "Erweitert".
+    enum Part { case downloads, serverSync, advanced }
     let model: AppModel
+    var part: Part = .serverSync
     let back: () -> Void
     @State private var headerState = HeaderState()
 
@@ -19,22 +23,42 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                MacPageTitle(text: "Allgemein", bottom: 0)
+                MacPageTitle(text: part == .downloads ? "Downloads" : part == .advanced ? "Erweitert" : "Server und Abgleich", bottom: 0)
 
                 // Two columns of 470, gap 24 (design). Left: offline. Right: server
                 // and services, then sync. Rows only the connected kind can use are not shown.
-                HStack(alignment: .top, spacing: 24) {
+                HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.xl) {
                     VStack(alignment: .leading, spacing: 0) {
-                        offline
+                        switch part {
+                        case .downloads: offline
+                        case .serverSync: server
+                        case .advanced: advancedRows
+                        }
                     }
                     .frame(minWidth: 0, maxWidth: 470, alignment: .topLeading)
                     VStack(alignment: .leading, spacing: 0) {
-                        server
-                        // Settings follow the account to every device (`SettingsSyncRun`).
-                        // Only servers that keep display preferences (`ServerCapability.settingsSync`).
-                        if model.can(.settingsSync) {
-                            SettingGroup(title: "Synchronisierung", topGap: 28) {
-                                switchRow("einstellungenSync", "arrow.triangle.2.circlepath")
+                        if part == .serverSync {
+                            if model.can(.settingsSync) {
+                                SettingGroup(title: "Abgleich") {
+                                    switchRow("einstellungenSync", "arrow.triangle.2.circlepath")
+                                }
+                                if let line = feed.syncFooter(model) {
+                                    Text(verbatim: line)
+                                        .font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .padding(.top, SwiftlyTokens.Spacing.sm)
+                                }
+                            }
+                            if model.showsSeerrSettings {
+                                SettingGroup(title: "", topGap: 18) {
+                                    SwiftlyRow(.navigation, symbol: "sparkle.magnifyingglass", title: feed.title("seerr"),
+                                              under: feed.under("seerr"),
+                                              value: model.seerr.connected ? String(localized: "Verbunden") : nil, action: { navigator.openIt(.seerr, in: section) })
+                                }
+                            }
+                            SettingGroup(title: "", topGap: 18) {
+                                SwiftlyRow(.navigation, symbol: "slider.horizontal.3", title: Text("Erweitert"),
+                                          action: { navigator.openIt(.settingsPage(.advanced), in: section) })
                             }
                         }
                     }
@@ -43,24 +67,24 @@ struct SettingsView: View {
                 .frame(maxWidth: 964, alignment: .leading)
 
                 // The version is a minor detail: 12 pt in `schriftSehrLeise`.
-                HStack(spacing: 10) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Text(verbatim: Version.withBase)
                         .font(Theme.small)
                         .foregroundStyle(Theme.fontVeryQuiet)
                     MacSupporterMark()
                 }
-                .padding(.top, 26)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .onChange(of: feed.facts(model), initial: true) { _, new in feed.apply(new, model) }
         // ‹ › and, once scrolled, the page name.
         .overlay(alignment: .top) {
-            StateBar(title: "Allgemein", state: headerState, back: back)
+            StateBar(title: part == .downloads ? "Downloads" : part == .advanced ? "Erweitert" : "Server und Abgleich", state: headerState, back: back)
         }
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
             headerState.offset = new
@@ -83,13 +107,10 @@ struct SettingsView: View {
         SettingGroup(title: "Offline") {
             switchRow("downloadsAn", "arrow.down.circle")
             if feed.isOn("downloadsAn") {
-                GroupLine()
                 switchRow("nurUeberWLAN", "wifi")
-                GroupLine()
                 switchRow("naechsteFolgeLaden", "play.square.stack")
-                GroupLine()
                 if let row = feed.row("downloadsSpeicher") {
-                    ValuesRow(symbol: "internaldrive", title: feed.title("downloadsSpeicher"),
+                    SwiftlyRow(.value, symbol: "internaldrive", title: feed.title("downloadsSpeicher"),
                               under: feed.under("downloadsSpeicher"), value: feed.shown("downloadsSpeicher"))
                         .disabled(!row.enabled)
                 }
@@ -98,7 +119,7 @@ struct SettingsView: View {
         // **Switching off never deletes anything unasked.** On the Mac the confirmation is
         // a system dialog instead of a sheet: the question belongs to the window, not to a
         // row in it.
-        .confirmationDialog(Text("Downloads ausschalten?"),
+        .swiftlyActionList(Text("Downloads ausschalten?"),
                             isPresented: Binding(get: { feed.asksAboutDownloads },
                                                  set: { if !$0 { feed.dismissQuestion() } })) {
             Button("Behalten") { feed.answerDisable(delete: false) }
@@ -115,7 +136,7 @@ struct SettingsView: View {
 
     @ViewBuilder private func switchRow(_ key: String, _ symbol: String) -> some View {
         if let row = feed.row(key) {
-            ToggleRow(symbol: symbol, title: feed.title(key), under: feed.under(key), an: feed.binding(key))
+            SwiftlyRow(.toggle, symbol: symbol, title: feed.title(key), under: feed.under(key), isOn: feed.binding(key))
                 .disabled(!row.enabled)
         }
     }
@@ -129,17 +150,17 @@ struct SettingsView: View {
     /// **Seerr and Discord inside "Server und Dienste"**, as the iPhone keeps Seerr there.
     /// Rows the connected kind cannot use are not shown (`ServerCapability`).
     @ViewBuilder private var serviceRows: some View {
-        if model.can(.seerr) {
+        if model.showsSeerrSettings {
             GroupLine()
-            ValuesRow(symbol: "sparkle.magnifyingglass", title: feed.title("seerr"),
+            SwiftlyRow(.action, symbol: "sparkle.magnifyingglass", title: feed.title("seerr"),
                        under: feed.under("seerr"),
                        value: model.seerr.connected ? String(localized: "Verbunden") : nil,
                        action: { navigator.openIt(.seerr, in: section) })
             // The core's switch: every "Vom Server löschen" entry asks it, no copy of the rule here.
             if let row = feed.row("loeschenSperren") {
                 GroupLine()
-                ToggleRow(symbol: SettingsRowsFeed.symbol("loeschenSperren"), title: row.titleText,
-                          under: row.underText, an: feed.binding("loeschenSperren"))
+                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("loeschenSperren"), title: row.titleText,
+                          under: row.underText, isOn: feed.binding("loeschenSperren"))
             }
         }
         // **In the sandbox it is not shown at all.** Discord's socket lives in a `TMPDIR`
@@ -148,10 +169,10 @@ struct SettingsView: View {
         // greyed-out switch would raise the question every time.
         if !inSandbox {
             GroupLine()
-            ToggleRow(symbol: "bubble.left.and.text.bubble.right",
+            SwiftlyRow(.toggle, symbol: "bubble.left.and.text.bubble.right",
                           title: Text(verbatim: "Discord"),
                           under: Text("Zeigt im Profil, was gerade läuft"),
-                          an: Binding(get: { model.discordShow },
+                          isOn: Binding(get: { model.discordShow },
                                       set: { model.discordShow = $0 }))
         }
     }
@@ -169,30 +190,36 @@ struct SettingsView: View {
 
     private var server: some View {
         SettingGroup(title: "Server und Dienste") {
-            ValuesRow(symbol: "externaldrive.connected.to.line.below",
+            SwiftlyRow(.value, symbol: "externaldrive.connected.to.line.below",
                        title: Text(verbatim: model.serverName ?? String(localized: "Server")),
                        value: model.serverVersion ?? "?")
-            GroupLine()
-            ValuesRow(symbol: "wifi", title: Text("Verbindung prüfen"),
+            SwiftlyRow(.action, symbol: "wifi", title: Text("Verbindung prüfen"),
                        under: verification.map { Text(verbatim: $0) },
                        value: examine ? String(localized: "Moment…") : nil,
                        trailingSymbol: examine ? nil : "arrow.triangle.2.circlepath",
                        action: examine ? nil : { check() })
-            GroupLine()
-            // Custom headers for a service in front of the server (issue #4): the editor opens
-            // in place under the row.
+        }
+    }
+
+    /// "Erweitert": own headers, the delete lock (Seerr), Discord.
+    private var advancedRows: some View {
+        SettingGroup(title: "") {
             Button { withAnimation(Theme.timeFloat) { headersOpen.toggle() } } label: {
-                ValuesRow(symbol: "key", title: feed.title("eigeneHeader"),
-                           under: feed.under("eigeneHeader"),
-                           arrow: true, hoverable: true)
+                SwiftlyRow(.navigation, symbol: "key", title: feed.title("eigeneHeader"), under: feed.under("eigeneHeader"))
             }
             .buttonStyle(Theme.PressRow())
             if headersOpen {
-                MacOwnHeaders(model: model)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                MacOwnHeaders(model: model).padding(.horizontal, SwiftlyTokens.Spacing.lg).padding(.bottom, SwiftlyTokens.Spacing.md)
             }
-            serviceRows
+            if model.showsSeerrSettings, let row = feed.row("loeschenSperren") {
+                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("loeschenSperren"), title: row.titleText,
+                          under: row.underText, isOn: feed.binding("loeschenSperren"))
+            }
+            if !inSandbox {
+                SwiftlyRow(.toggle, symbol: "bubble.left.and.text.bubble.right", title: Text(verbatim: "Discord"),
+                          under: Text("Zeigt im Profil, was gerade läuft"),
+                          isOn: Binding(get: { model.discordShow }, set: { model.discordShow = $0 }))
+            }
         }
     }
 

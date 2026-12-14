@@ -1,0 +1,28 @@
+[package]
+name = "swiftly-engine-client"
+description = "Client of the Swiftly Engine v1 API over the HttpTransport seam, typed with the vendored swiftly-proto, with the per-method v1/Jellyfin decision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swiftly-net = { path = "../swiftly-net", default-features = false }
+swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
+swiftly-livetv = { path = "../swiftly-livetv" }
+swiftly-model = { path = "../swiftly-model" }
+swiftly-proto = { path = "../swiftly-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
+
+[dev-dependencies]
+futures-executor = "0.3"
+swiftly-library = { path = "../swiftly-library" }
+swiftly-net = { path = "../swiftly-net" }
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true

@@ -33,6 +33,11 @@ pub fn discord_on(store: &dyn KeyValueStore) -> bool {
     store.get_bool("discordAnzeigen").unwrap_or(false)
 }
 
+/// The interface size in percent as stored (`oberflaecheGroesse`, 100 until chosen).
+pub fn ui_percent(store: &dyn KeyValueStore) -> i64 {
+    store.get_int("oberflaecheGroesse").unwrap_or(100)
+}
+
 /// "Wi-Fi only" as stored (`nurUeberWLAN`, on at first activation).
 pub fn only_over_wlan(store: &dyn KeyValueStore) -> bool {
     store.get_bool("nurUeberWLAN").unwrap_or(true)
@@ -68,6 +73,17 @@ pub fn apply_effect(vm: &DownloadsVm<Dyn>, store: &dyn KeyValueStore, effect: &S
         SettingsEffect::DeleteDownloads => {
             let _ = vm.send(DownloadsIntent::DeleteAll);
         }
+        // Follow-up: the desktop shell still signs out, removes accounts and disconnects Seerr through its own
+        // screens (`suite.rs` `Dest::SignOut`, `live_accounts.rs` `sign_out_account`, `seerr_link.rs`), which also
+        // reload the live wiring. This function only sees the download engine and the store, so it cannot do that
+        // reload; until the settings tree drives those screens, these effects are logged and left to them.
+        SettingsEffect::SignOut
+        | SettingsEffect::RemoveAccount
+        | SettingsEffect::DisconnectSeerr => {
+            eprintln!("settings effect {effect:?}: not handled here, the desktop screens own it");
+        }
+        // The settings screen runs the check itself (`SettingsScreen::run_effects`).
+        SettingsEffect::CheckServer => {}
         SettingsEffect::Changed { key, .. } => match key.as_str() {
             "nurUeberWLAN" => {
                 let _ = vm.send(DownloadsIntent::OnlyOverWlan(only_over_wlan(store)));
@@ -145,7 +161,7 @@ fn sync_loop(core: &Arc<crate::live::Core>) {
             continue;
         };
         // Only Jellyfin accounts have display preferences on the server.
-        if entry.kind != swiftly_jellyfin::ServerKind::Jellyfin {
+        if !entry.kind.is_jellyfin_wire() {
             continue;
         }
         if account_seen.as_deref() != Some(entry.key.as_str()) {

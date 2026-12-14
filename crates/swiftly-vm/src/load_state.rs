@@ -143,24 +143,26 @@ impl LoadFailure {
     /// answer get their own, because "does it still run?" is the wrong question for them.
     #[must_use]
     pub fn copy(self, server: &str) -> (&'static str, String) {
-        match self {
+        // Translated here, once for every screen: the desktop drew these as given, so 1.1.1 showed them in German in
+        // every language (A21).
+        let (title, sentence) = match self {
             Self::Offline | Self::Failed(FailKind::Server) => (
                 "Server ist abgetaucht",
-                format!("{server} antwortet nicht. Läuft er noch, oder hängt das WLAN?"),
+                "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
             ),
             Self::Failed(FailKind::Denied) => (
                 "Anmeldung abgelehnt",
-                format!(
-                    "{server} hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an."
-                ),
+                "%@ hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an.",
             ),
             Self::Failed(FailKind::Unreadable) => (
                 "Antwort unlesbar",
-                format!(
-                    "{server} hat etwas geschickt, das die App nicht lesen kann. Versuch es gleich nochmal."
-                ),
+                "%@ hat etwas geschickt, das die App nicht lesen kann. Versuch es gleich nochmal.",
             ),
-        }
+        };
+        (
+            swiftly_l10n::tr(title),
+            swiftly_l10n::t_args(sentence, &[swiftly_l10n::Arg::Str(server.to_owned())]),
+        )
     }
 
     /// What a failed request means for the page's own error text: the network could not be

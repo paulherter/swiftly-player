@@ -1,0 +1,9 @@
+{
+  "Items": [
+    {"Name": "The Band", "Id": "ar1", "Type": "MusicArtist", "SortName": "band", "ChildCount": 3,
+     "UserData": {"IsFavorite": false}, "ImageTags": {"Primary": "tag-ar1"}},
+    {"Name": "Guest", "Id": "ar2", "Type": "MusicArtist", "ImageTags": {}}
+  ],
+  "TotalRecordCount": 42,
+  "StartIndex": 0
+}

@@ -173,12 +173,16 @@ fn typed_default_port(text: &str, url: &Url) -> Option<u16> {
 pub fn normalize_string(raw: &str) -> Option<String> {
     let address = normalize_zoned(raw)?;
     let s = address.with_zone(&address.url);
-    Some(match address.url.path() {
-        "/" if address.url.query().is_none() && address.url.fragment().is_none() => {
+    // Dot segments collapse while parsing ("http://h//." has the path "//"), which can leave slashes at
+    // the end that the trimming of the typed text never saw: without this a second pass would cut them
+    // and give another address.
+    Some(
+        if address.url.query().is_none() && address.url.fragment().is_none() {
             s.trim_end_matches('/').to_string()
-        }
-        _ => s,
-    })
+        } else {
+            s
+        },
+    )
 }
 
 /// [`reversed`] for an address as text, zone id included (`None` unless it is `https`).
@@ -324,6 +328,16 @@ mod tests {
         assert!(normalize("").is_none());
         assert!(normalize("   \n").is_none());
         assert!(normalize("http://").is_none());
+    }
+
+    // Found by the property test of the music app: the address of "-//." kept a slash that the second pass dropped.
+    #[test]
+    fn normalising_is_idempotent_when_dot_segments_leave_slashes() {
+        for raw in ["-//.", "host//./", "https://h/a//..//", "h/./"] {
+            let once = normalize_string(raw).expect(raw);
+            assert!(!once.ends_with('/'), "{raw}: {once}");
+            assert_eq!(normalize_string(&once).as_deref(), Some(once.as_str()), "{raw}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import JellyfinKit
 import Observation
 import SwiftUI
+import enum SwiftlyCore.PageId
 
 /// The per-section page stack, **managed by hand instead of `NavigationStack`.**
 ///
@@ -256,6 +257,8 @@ enum PagesTarget: Hashable, Identifiable {
     /// All titles of a genre, from the home page chips.
     case genre(String)
     case profile
+    /// A page of the core's settings tree below the profile.
+    case settingsPage(PageId)
     case settings
     case playback
     /// The look of text subtitles, under Playback.
@@ -294,6 +297,7 @@ enum PagesTarget: Hashable, Identifiable {
         case let .person(p, _, seerr): "person-\(seerr.map { "tmdb\($0.tmdb)" } ?? p.id)"
         case let .genre(name): "gattung-\(name)"
         case .profile:           "profil"
+        case let .settingsPage(page): "einst-\(page)"
         case .settings:    "einstellungen"
         case .playback:       "wiedergabe"
         case .subtitleLook:   "untertitel"
@@ -317,7 +321,7 @@ enum PagesTarget: Hashable, Identifiable {
     /// a click on a section removes it again.
     var inAccountBranch: Bool {
         switch self {
-        case .profile, .settings, .playback, .subtitleLook, .seerr, .management, .issue, .serverLogs, .presentation,
+        case .profile, .settingsPage, .settings, .playback, .subtitleLook, .seerr, .management, .issue, .serverLogs, .presentation,
              .licenses, .license, .licenseOffering, .genreSelection, .librarySelection, .quickConnect, .accountAdd, .serverAdd: true
         // **The person page belongs to the section, not the account.** It is reached from a
         // title and the user wants to continue from there to the next one, so it lies in

@@ -1,0 +1,5 @@
+Post /Sessions/Capabilities/Full {"PlayableMediaTypes":["Video","Audio"],"SupportedCommands":["Play","PlayState","PlayNext","PlayMediaSource","DisplayMessage","SetAudioStreamIndex","SetSubtitleStreamIndex","Mute","Unmute","ToggleMute","SetVolume"],"SupportsMediaControl":true,"SupportsPersistentIdentifier":true}
+Post /Sessions/Playing {"AudioStreamIndex":1,"CanSeek":true,"IsPaused":false,"ItemId":"ep1","MediaSourceId":"m1","PlayMethod":"DirectPlay","PlaySessionId":"s1","PositionTicks":0,"SubtitleStreamIndex":-1}
+Post /Sessions/Playing/Progress {"AudioStreamIndex":1,"CanSeek":true,"IsPaused":false,"ItemId":"ep1","MediaSourceId":"m1","PlayMethod":"DirectPlay","PlaySessionId":"s1","PositionTicks":100000000,"SubtitleStreamIndex":-1}
+Post /Sessions/Playing/Progress {"AudioStreamIndex":1,"CanSeek":true,"IsPaused":true,"ItemId":"ep1","MediaSourceId":"m1","PlayMethod":"DirectPlay","PlaySessionId":"s1","PositionTicks":205000000,"SubtitleStreamIndex":-1}
+Post /Sessions/Playing/Stopped {"CanSeek":true,"IsPaused":false,"ItemId":"ep1","MediaSourceId":"m1","PlayMethod":"DirectPlay","PlaySessionId":"s1","PositionTicks":300000000}

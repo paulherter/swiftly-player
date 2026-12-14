@@ -58,6 +58,33 @@ pub struct ExternalSubtitle {
     pub format_hint: Option<String>,
 }
 
+/// What kind of live stream the engine opens (Live TV core plan 5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveKind {
+    /// An HLS playlist.
+    Hls,
+    /// A raw MPEG-TS stream.
+    Ts,
+}
+
+/// How fast a channel change must start; the engines pick their small-buffer settings from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZapProfile {
+    /// Smallest start buffer: a channel change.
+    Fast,
+}
+
+/// The extra a live load carries; `EngineLoad::start` is `None` for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveLoad {
+    /// Stream kind.
+    pub kind: LiveKind,
+    /// Seconds of back buffer the engine keeps for stepping behind live; 0 = none.
+    pub dvr_seconds: u32,
+    /// Start profile.
+    pub zap: ZapProfile,
+}
+
 /// Everything an engine needs to open a title (D4: `EngineLoad`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineLoad {
@@ -79,6 +106,8 @@ pub struct EngineLoad {
     pub buffer_level: BufferLevel,
     /// Frame-rate matching (`bildrateAnpassen`).
     pub frame_rate_match: bool,
+    /// `Some` for a live channel: the engine uses its live profile and never reports a duration.
+    pub live: Option<LiveLoad>,
 }
 
 /// The thin driver behind the player (D4). Commands return at once; results arrive as
@@ -110,8 +139,15 @@ pub trait PlaybackEngine: Send + Sync {
     fn select_subtitle(&self, server_index: i32) -> SubtitleRoute;
     /// Fill the frame instead of fitting it.
     fn set_fill(&self, on: bool);
+    /// The picture format: whole picture, zoomed onto the real picture (burnt-in bars cut away, sides keep their margin)
+    /// or filling the frame. Engines without the zoom keep the whole picture for [`PictureMode::Zoom`].
+    fn set_picture(&self, mode: PictureMode) {
+        self.set_fill(mode == PictureMode::Fill);
+    }
     /// Places the video surface.
     fn place(&self, rect: Rect);
+    /// Jumps to the live edge; engines without a live mode ignore it.
+    fn live_edge(&self);
     /// Stops; `reset_display` also resets the display mode.
     fn stop(&self, reset_display: bool);
     /// Picture in picture.
@@ -317,4 +353,52 @@ pub enum EngineEvent {
         /// The target the seek was started with.
         target: f64,
     },
+    /// The live window: the seekable range, the playback position and the distance to the live edge, all in
+    /// seconds. Sent instead of `Duration` and an absolute clock when the load was live.
+    Live {
+        /// Start of the seekable window.
+        start: f64,
+        /// End of the seekable window (the live edge).
+        end: f64,
+        /// Playback position inside the window.
+        position: f64,
+        /// Seconds behind the live edge.
+        behind: f64,
+    },
+    /// The live source stopped delivering (reset, dead playlist); the session retunes.
+    LiveLost,
+    /// The live playlist ended (`ENDLIST` / end of stream); the session retunes.
+    LiveEnded,
+}
+
+/// The picture format of the player: one choice in the "Bild" menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PictureMode {
+    /// The whole picture, nothing cut (bars of the file stay).
+    #[default]
+    Original,
+    /// The real picture (without burnt-in black bars) as large as the frame lets it, sides keep their margin.
+    Zoom,
+    /// The picture fills the frame, edges are cut, nothing is distorted.
+    Fill,
+}
+
+impl PictureMode {
+    /// The word stored in the settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Zoom => "zoom",
+            Self::Fill => "fill",
+        }
+    }
+
+    /// Reads a stored word; anything unknown is the whole picture.
+    pub fn from_key(word: &str) -> Self {
+        match word {
+            "zoom" => Self::Zoom,
+            "fill" => Self::Fill,
+            _ => Self::Original,
+        }
+    }
 }

@@ -3,9 +3,9 @@ import SwiftlyCore
 
 @main
 struct SwiftlyApp: App {
-    init() { TestPublicHosts.apply(); CorruptBundleHook.apply() }
+    init() { TestPublicHosts.apply(); CorruptBundleHook.apply(); SubtitleStyle.fontSignIn() }
 
     var body: some Scene {
-        WindowGroup { RootView() }
+        WindowGroup { RootView().appOverlayLook() }
     }
 }

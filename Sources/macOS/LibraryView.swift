@@ -1,5 +1,7 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// Movies or series.
 ///
@@ -104,8 +106,13 @@ struct LibraryView: View {
 
                 // **The large title is the menu** ("Filme ⌄"), at the top of the content as on
                 // Merkliste and Start. It scrolls away and the small one fades into the bar.
-                titleLine(compact: false)
-                    .zIndex(30)
+                // The count up in the title row, at the far edge, as on the iPad (`libraryTrailing`).
+                HStack(alignment: .firstTextBaseline) {
+                    titleLine(compact: false)
+                    Spacer(minLength: SwiftlyTokens.Spacing.md)
+                    if shown > 0 { CountMark(count: shown) }
+                }
+                .zIndex(30)
 
                 // Two buttons instead of eight chips.
                 //
@@ -123,9 +130,9 @@ struct LibraryView: View {
                 // neither filtering nor re-sorting. If the row went away, the grid would jump by
                 // its height on every switch; on iPhone `ShelfControls` keeps its height for the
                 // same reason.
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     // The rows (status, years, language) and the pill text are the core's, as on every platform.
-                    SelectionButton(value: shelf.pillText,
+                    SelectionButton(symbol: "line.3.horizontal.decrease", value: shelf.pillText,
                               entries: shelf.sheetRows(offered: offeredFilter),
                               label: { $0.label },
                               isSelected: { $0.selected },
@@ -152,7 +159,7 @@ struct LibraryView: View {
                     let kept = shelf.filter.kept(in: offeredFilter)
                     if kept != shelf.filter { shelf.filter = kept }
                 }
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
                 // It fades out on scroll: what you want to know before scrolling does not need to
                 // travel along. Opacity only, not height: a height tied to the scroll offset is a
                 // feedback loop.
@@ -171,7 +178,7 @@ struct LibraryView: View {
                 // everything above it.
                 if shelf.items.isEmpty, shelf.loads, !showsCollections {
                     GridPlaceholder(columns: estimatedColumns, rails: 2)
-                        .padding(.top, 22)
+                        .padding(.top, SwiftlyTokens.Spacing.xl)
                         .transition(.opacity)
                         .allowsHitTesting(false)
                 }
@@ -183,7 +190,7 @@ struct LibraryView: View {
                     ForEach(shelf.items, id: \.id) { entryRecord in
                         let look = shelf.coreLook(entryRecord.id)
                         Button { navigator.openIt(.title(entryRecord), in: section) } label: {
-                            PosterCell(title: look?.title ?? entryRecord.name,
+                            SwiftlyTile(poster: look?.title ?? entryRecord.name,
                                          secondLine: look != nil ? look?.subtitle : entryRecord.productionYear.map { "\($0)" },
                                          image: look?.image ?? model.imageURL(for: entryRecord, portrait: true),
                                          progress: entryRecord.userData?.playedPercentage
@@ -225,7 +232,7 @@ struct LibraryView: View {
                 .onGeometryChange(for: CGFloat.self) {
                     $0.frame(in: .named(Self.contentSpace)).minY
                 } action: { gridTop = $0 }
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
 
                 // **A failed "load more" is not an end** (as on iPhone): without this the
                 // list simply stopped, as if the library had no more titles.
@@ -234,11 +241,11 @@ struct LibraryView: View {
                         Task { await shelf.loadMore(model, from: source) }
                     }
                     .buttonStyle(Theme.PressButton())
-                    .font(.app(size: 15, weight: .medium))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.labelLink))
                     .foregroundStyle(Theme.accent)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
-                    .padding(.top, 12)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
                 }
 
                 // The page had neither an empty nor an error state. If nothing loaded, nothing
@@ -249,36 +256,36 @@ struct LibraryView: View {
                 if shelf.items.isEmpty, !shelf.loads, !showsCollections {
                     if shelf.disrupted {
                         let words = shelf.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
-                        EmptyState(
-                            symbol: "externaldrive.badge.xmark",
-                            headerLine: words.title,
+                        SwiftlyStatusPage(
+                            .offline, symbol: "externaldrive.badge.xmark",
+                            title: words.title,
                             text: words.text,
-                            primaryButton: ("Erneut versuchen", { newLoad() }))
-                            .padding(.top, 80)
+                            primary: ("Erneut versuchen", { newLoad() }))
+                            .padding(.top, SwiftlyTokens.Size.desktopHeaderGap)
                     } else {
-                        EmptyState(
+                        SwiftlyStatusPage(
                             symbol: shelf.filter == .all ? "tray" : "line.3.horizontal.decrease",
-                            headerLine: shelf.filter == .all ? "Hier ist noch nichts"
+                            title: shelf.filter == .all ? "Hier ist noch nichts"
                                                              : "Nichts gefunden",
                             text: shelf.filter == .all
                                 ? (collection == nil
                                    ? "Sobald in dieser Bibliothek etwas liegt, taucht es hier auf."
                                    : "Sobald in dieser Sammlung etwas liegt, taucht es hier auf.")
                                 : "Unter \u{201E}\(shelf.filter.label)\u{201C} liegt gerade nichts. Nimm einen anderen Filter.",
-                            quietButton: shelf.filter == .all
+                            quiet: shelf.filter == .all
                                 ? ("Aktualisieren", { newLoad() })
                                 : ("Filter zurücksetzen", { shelf.filter = .all }))
-                            .padding(.top, 80)
+                            .padding(.top, SwiftlyTokens.Size.desktopHeaderGap)
                     }
                 }
             }
             .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.top, Theme.rootContentTop)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .coordinateSpace(.named(Self.contentSpace))
         }
-        // The look's glow, the same on every main page; goes up with the content.
-        .lookGlow()
+        // The look's glow, the same on every main page; without a look it takes Start's first picture, as on iPad.
+        .lookGlow(image: StartGlow.image)
         .scrollIndicators(.never)
         // On an account switch like the home screen: old content disappears immediately,
         // the new content fades in staggered (as on iPhone).
@@ -315,8 +322,8 @@ struct LibraryView: View {
                 AlphabetRail(index: alphabet, current: topLetter, jump: { letter in jumpTo(letter) },
                              compactRow: 17)
                     .padding(.trailing, max(0, (Theme.edgeSpacing - AlphabetRail.width) / 2))
-                    .padding(.top, Theme.contentTop + 96)
-                    .padding(.bottom, 24)
+                    .padding(.top, Theme.rootContentTop + 96)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl)
             }
         }
         .task(id: "\(shelf.identifier)|\(source?.key ?? "")|\(model.accountSwitch)|\(model.alphabetShown)") {
@@ -595,7 +602,7 @@ struct LibraryView: View {
             Button {
                 navigator.openIt(.collection(entryRecord.item, art: art), in: section)
             } label: {
-                PosterCell(title: entryRecord.item.name,
+                SwiftlyTile(poster: entryRecord.item.name,
                              secondLine: countText(entryRecord.count(art: art)),
                              image: model.imageURL(for: entryRecord.item, portrait: true),
                              symbolText: art == "tvshows" ? "tv" : "film",
@@ -614,7 +621,7 @@ struct LibraryView: View {
             Button {
                 navigator.openIt(.playlist(list.item, art: art), in: section)
             } label: {
-                PosterCell(title: list.item.name,
+                SwiftlyTile(poster: list.item.name,
                              secondLine: String(localized: "\(list.count(art: art)) Titel"),
                              image: model.imageURL(for: list.item, portrait: true),
                              symbolText: art == "tvshows" ? "tv" : "film")

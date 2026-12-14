@@ -421,12 +421,12 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
  * **in the accent**. A shape step alone does not survive three meters (tvOS comment on `selected`).
  * Background `erhoeht`, no padding around the rows, no header, the page is not dimmed.
  *
- * **Focus**: on opening to the first row, after selection or back to the capsule again. While open
+ * **Focus**: on opening to the current choice (first row if none), after selection or back to the capsule again. While open
  * it stays inside, the same mechanism as `TvMoreButton`.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choice>, selected: String,
+internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choice>, selected: String,
                              categories: Map<String, String> = emptyMap(),
                              /** Several rows ticked at once (the filter panel); then `selected` is ignored. */
                              ticked: Set<String>? = null,
@@ -453,6 +453,8 @@ private fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choic
         if (opened) {
             BackHandler(onBack = { close() })
             val first = remember { FocusRequester() }
+            // Opens on the current choice (the first row when none is chosen or several are ticked).
+            val start = if (ticked == null) entries.indexOfFirst { it.value == selected }.coerceAtLeast(0) else 0
             LaunchedEffect(Unit) { delay(TvTheme.focusDeadline); runCatching { first.requestFocus() } }
             val status = remember(margin, padding) {
                 object : PopupPositionProvider {
@@ -488,7 +490,7 @@ private fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choic
                             }
                             val an = if (ticked != null) e.value in ticked else e.value == selected
                             TvMenuRow(e.text, check = an, selected = an,
-                                    modifier = (if (i == 0) Modifier.focusRequester(first) else Modifier)
+                                    modifier = (if (i == start) Modifier.focusRequester(first) else Modifier)
                                         .semantics { this.selected = an }) {
                                 if (e.value !in inactive) {
                                     close()

@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// The confirmation before every download.
 ///
@@ -12,7 +13,7 @@ import SwiftUI
 /// Three cases; which one applies is not decided by the view:
 /// `DownloadRules.slot` and `.mayLoad` say so, and both are verified in the
 /// package.
-struct LoadSheet: View {
+struct LoadFlow: View {
     @Binding var opened: Bool
     let model: AppModel
     /// What is to be downloaded. Several for a season.
@@ -76,7 +77,7 @@ struct LoadSheet: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) {
+            .swiftlySheet(opened: $opened) {
                 if !inquiry.suffices {
                     spaceTight
                 } else if !DownloadRules.mayLoad(wLAN: management.wLAN,
@@ -92,7 +93,7 @@ struct LoadSheet: View {
 
     private var normalCase: some View {
         VStack(spacing: 0) {
-            SheetCategory(text: Text(verbatim: String(localized: "\(title) laden")))
+            SwiftlySheetTitle(text: Text(verbatim: String(localized: "\(title) laden")))
             detail("internaldrive", "Größe", sizesText)
             if qualitySelect, model.downloadQualitySelectable, offered.count > 1 {
                 qualityRow
@@ -119,7 +120,7 @@ struct LoadSheet: View {
 
     private var withoutWLAN: some View {
         VStack(spacing: 0) {
-            SheetCategory(text: Text(verbatim: String(localized: "\(title) laden")))
+            SwiftlySheetTitle(text: Text(verbatim: String(localized: "\(title) laden")))
             detail("internaldrive", "Größe", sizesText)
             detail("wifi.slash", "Kein WLAN", String(localized: "Mobilfunk"), cautionary: true)
             // The upper button is the friendly answer and so sits on top and filled. The
@@ -135,7 +136,7 @@ struct LoadSheet: View {
 
     private var spaceTight: some View {
         VStack(spacing: 0) {
-            SheetCategory(text: Text("Nicht genug Platz"))
+            SwiftlySheetTitle(text: Text("Nicht genug Platz"))
             detail("internaldrive", "Diese Datei", sizesText)
             // **The obvious way out is a smaller version.** For a movie the choice
             // therefore appears here too; if it then fits, the sheet switches to the normal
@@ -169,7 +170,7 @@ struct LoadSheet: View {
 
     private func detail(_ symbol: String, _ was: LocalizedStringKey,
                         _ value: String, cautionary: Bool = false) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Image(icon: symbol, size: Theme.rowTitleSize)
                 .font(.app(size: Theme.rowTitleSize))
                 .foregroundStyle(cautionary ? Theme.warning : Theme.font)
@@ -181,11 +182,11 @@ struct LoadSheet: View {
                 .foregroundStyle(cautionary ? Theme.warning : Theme.font)
             Spacer(minLength: 12)
             Text(verbatim: value)
-                .font(.app(size: 15))
+                .font(.swiftlyFixed(SwiftlyTokens.TypeScale.bodyDefault))
                 .monospacedDigit()
                 .foregroundStyle(Theme.font)
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, SwiftlyTokens.Spacing.md)
         .padding(.horizontal, Theme.edgeSpacing)
         // **52 like every row in a sheet.** It was the only one with no measure at
         // all and relied on its padding alone: a good 44 points, eight flatter than the
@@ -193,15 +194,15 @@ struct LoadSheet: View {
         // system font.
         .frame(minHeight: 52)
         .overlay(alignment: .top) {
-            // Sheet, so continuous; see `SheetLine`.
-            SheetLine()
+            // Sheet, so continuous; see `SwiftlySheetLine`.
+            SwiftlySheetLine()
         }
     }
 
     /// **Quality as a row with the choice on the right**, the same pill as in the
     /// download selection, so movie and series have the same place.
     private var qualityRow: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Image(icon: "sparkles", size: Theme.rowTitleSize)
                 .font(.app(size: Theme.rowTitleSize))
                 .foregroundStyle(Theme.font)
@@ -211,20 +212,20 @@ struct LoadSheet: View {
                 .growing(15)
                 .foregroundStyle(Theme.font)
             Spacer(minLength: 12)
-            QualityBadge(choice: $choice, offered: offered, selectable: true,
+            QualityPicker(choice: $choice, offered: offered, selectable: true,
                                size: { q in entries.reduce(0) {
                                    $0 + q.estimatedBytes(original: $1.bytes,
                                                            runtimeTicks: $1.runtimeTicks) } })
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, SwiftlyTokens.Spacing.xs)
         .padding(.horizontal, Theme.edgeSpacing)
         .frame(minHeight: 52)
-        .overlay(alignment: .top) { SheetLine() }
+        .overlay(alignment: .top) { SwiftlySheetLine() }
     }
 
     /// **Audio as a row with the choice on the right**, built like the quality row.
     private var audioRow: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Image(icon: "speaker.wave.2", size: Theme.rowTitleSize)
                 .font(.app(size: Theme.rowTitleSize))
                 .foregroundStyle(Theme.font)
@@ -234,13 +235,13 @@ struct LoadSheet: View {
                 .growing(15)
                 .foregroundStyle(Theme.font)
             Spacer(minLength: 12)
-            AudioBadge(choice: Binding(get: { audio }, set: { audioChosen = $0 }),
+            AudioPicker(choice: Binding(get: { audio }, set: { audioChosen = $0 }),
                        options: audioOptions)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, SwiftlyTokens.Spacing.xs)
         .padding(.horizontal, Theme.edgeSpacing)
         .frame(minHeight: 52)
-        .overlay(alignment: .top) { SheetLine() }
+        .overlay(alignment: .top) { SwiftlySheetLine() }
     }
 
     /// What the audio row says when it is not a choice: a series brings the language
@@ -253,11 +254,17 @@ struct LoadSheet: View {
 
     private func button(_ text: LocalizedStringKey, filled: Bool,
                        perform: @escaping () -> Void) -> some View {
-        Button(action: perform) { Text(text) }
-            .buttonStyle(filled ? AnyButtonStyle(PrimaryButtonStyle(stretches: true))
-                                  : AnyButtonStyle(SecondaryButtonStyle(stretches: true)))
-            .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.top, 14)
+        Group {
+            if filled {
+                Button(action: perform) { Text(text) }
+                    .buttonStyle(SwiftlyButtonStyle.primary(stretches: true))
+            } else {
+                Button(action: perform) { Text(text) }
+                    .buttonStyle(SwiftlyButtonStyle.secondary(stretches: true))
+            }
+        }
+        .padding(.horizontal, Theme.edgeSpacing)
+        .padding(.top, SwiftlyTokens.Spacing.md)
     }
 
     private func hint(_ text: LocalizedStringKey) -> some View {
@@ -267,7 +274,7 @@ struct LoadSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.top, 10)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
     }
 
     /// What the quality row consists of: the details that justify the price. If
@@ -293,16 +300,4 @@ struct LoadSheet: View {
             if let reason = await lager.immediateFailed(new) { report(reason) }
         }
     }
-}
-
-/// Two button styles in one expression; without it the `if` in `buttonStyle`
-/// becomes a type error.
-struct AnyButtonStyle: ButtonStyle {
-    private let construct: (Configuration) -> AnyView
-
-    init<S: ButtonStyle>(_ style: S) {
-        construct = { AnyView(style.makeBody(configuration: $0)) }
-    }
-
-    func makeBody(configuration: Configuration) -> some View { construct(configuration) }
 }

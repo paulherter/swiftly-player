@@ -431,7 +431,7 @@ pub(crate) fn mac_pick(
     // Quality: a check for the original, the "smaller" arrow otherwise; sound: the speaker.
     let lead = if key.ends_with("sound") {
         "speaker-high"
-    } else if value.starts_with("Original") {
+    } else if value.starts_with(swiftly_l10n::tr("Original")) {
         "check"
     } else {
         "arrow-down"

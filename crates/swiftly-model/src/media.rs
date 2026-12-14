@@ -22,6 +22,42 @@ pub struct PlaybackInfoResponse {
     pub error_code: Option<String>,
 }
 
+/// Gives every stream of the file its place in the container (`container_index`) where the server's `Index` is not
+/// that place. Jellyfin lists external subtitle files too, and may list them before the file's own streams, so its
+/// `Index` is shifted by the files in front: the place of an embedded stream is the number of embedded streams (any
+/// kind) with a lower `Index`. Nothing changes without an external stream, and a stream that already has a place
+/// (Plex) keeps it. External streams have no place in the container and get none.
+pub fn assign_container_places(streams: &mut [MediaStream]) {
+    if !streams.iter().any(|s| s.is_external == Some(true)) {
+        return;
+    }
+    let mut embedded: Vec<i64> = streams
+        .iter()
+        .filter(|s| s.is_external != Some(true))
+        .filter_map(|s| s.index)
+        .collect();
+    embedded.sort_unstable();
+    for s in streams.iter_mut() {
+        if s.container_index.is_some() || s.is_external == Some(true) {
+            continue;
+        }
+        if let Some(i) = s.index {
+            s.container_index = embedded.iter().position(|e| *e == i).map(|p| p as i64);
+        }
+    }
+}
+
+fn streams_with_container_places<'de, D>(d: D) -> Result<Option<Vec<MediaStream>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut streams = <Option<Vec<MediaStream>> as Deserialize>::deserialize(d)?;
+    if let Some(list) = streams.as_mut() {
+        assign_container_places(list);
+    }
+    Ok(streams)
+}
+
 /// One file version of a title (Models.swift:537).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -55,7 +91,11 @@ pub struct MediaSource {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcoding_url: Option<String>,
     /// Video, audio and subtitle tracks.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "streams_with_container_places",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub media_streams: Option<Vec<MediaStream>>,
     /// Audio track the server would choose for this user (Models.swift:547).
     #[serde(
@@ -78,6 +118,14 @@ pub struct MediaSource {
         skip_serializing_if = "Option::is_none"
     )]
     pub run_time_ticks: Option<i64>,
+    /// Overall bitrate of the file in bits per second (`Bitrate`); the music app shows it for lossy tracks. A value of
+    /// the wrong type empties only this field.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bitrate: Option<i64>,
 }
 
 impl MediaSource {
@@ -296,6 +344,20 @@ pub struct MediaStream {
         skip_serializing_if = "Option::is_none"
     )]
     pub channels: Option<i64>,
+    /// Bitrate of this track in bits per second (`BitRate`). A value of the wrong type empties only this field.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bit_rate: Option<i64>,
+    /// Sample rate in hertz (`SampleRate`). A value of the wrong type empties only this field.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sample_rate: Option<i64>,
     /// Default track.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
@@ -603,5 +665,88 @@ mod tests {
         let m = stream(r#"{"Codec":"h264","RealFrameRate":"24"}"#);
         let back: MediaStream = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back.real_frame_rate(), Some(24.0));
+    }
+}
+
+#[cfg(test)]
+mod container_place_tests {
+    use super::*;
+
+    fn stream(index: i64, kind: &str, external: bool) -> MediaStream {
+        MediaStream {
+            index: Some(index),
+            type_: Some(kind.into()),
+            is_external: Some(external),
+            ..MediaStream::default()
+        }
+    }
+
+    fn places(list: &[MediaStream]) -> Vec<Option<i64>> {
+        list.iter().map(|s| s.container_index).collect()
+    }
+
+    /// The table of issue 100: two external subtitle files first, then video and two audio tracks.
+    #[test]
+    fn external_files_in_front_shift_the_places() {
+        let mut v = vec![
+            stream(0, "Subtitle", true),
+            stream(1, "Subtitle", true),
+            stream(2, "Video", false),
+            stream(3, "Audio", false),
+            stream(4, "Audio", false),
+        ];
+        assign_container_places(&mut v);
+        assert_eq!(places(&v), vec![None, None, Some(0), Some(1), Some(2)]);
+    }
+
+    /// An embedded subtitle behind three external files is place 2 in the file (issue 100, second table).
+    #[test]
+    fn an_embedded_subtitle_behind_external_files() {
+        let mut v = vec![
+            stream(0, "Subtitle", true),
+            stream(1, "Subtitle", true),
+            stream(2, "Subtitle", true),
+            stream(3, "Video", false),
+            stream(4, "Audio", false),
+            stream(5, "Subtitle", false),
+        ];
+        assign_container_places(&mut v);
+        assert_eq!(v[5].container_index, Some(2));
+        assert_eq!(v[3].container_index, Some(0));
+    }
+
+    /// External files behind the file's own streams (older servers) leave the embedded places alone.
+    #[test]
+    fn external_files_behind_change_nothing() {
+        let mut v = vec![
+            stream(0, "Video", false),
+            stream(1, "Audio", false),
+            stream(2, "Subtitle", true),
+        ];
+        assign_container_places(&mut v);
+        assert_eq!(places(&v), vec![Some(0), Some(1), None]);
+    }
+
+    #[test]
+    fn no_external_stream_no_change_and_plex_places_stay() {
+        let mut v = vec![stream(0, "Video", false), stream(1, "Audio", false)];
+        assign_container_places(&mut v);
+        assert_eq!(places(&v), vec![None, None]);
+        let mut p = vec![stream(900, "Audio", false), stream(901, "Subtitle", true)];
+        p[0].container_index = Some(1);
+        assign_container_places(&mut p);
+        assert_eq!(places(&p), vec![Some(1), None]);
+    }
+
+    #[test]
+    fn decoding_a_source_fills_the_places() {
+        let json = r#"{"Id":"a","MediaStreams":[
+            {"Index":0,"Type":"Subtitle","IsExternal":true},
+            {"Index":1,"Type":"Video","IsExternal":false},
+            {"Index":2,"Type":"Audio","IsExternal":false}]}"#;
+        let s: MediaSource = serde_json::from_str(json).unwrap();
+        let m = s.media_streams.unwrap();
+        assert_eq!(m[2].container_index, Some(1));
+        assert_eq!(m[0].container_index, None);
     }
 }

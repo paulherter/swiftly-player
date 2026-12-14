@@ -167,14 +167,14 @@ public final class SupportController {
 
     public func setStatus(_ status: SupportStatusInfo) throws { try model.setStatus(status: status); reread() }
     public func recordLaunch(now: Double) throws { try model.recordLaunch(now: now); reread() }
+    /// Starts of the app on this device, counted in the core.
+    public var launchCount: Int { Int(model.launchCount()) }
     public func playbackProgress(isPlaying: Bool, at: Double) throws {
         try model.playbackProgress(isPlaying: isPlaying, at: at)
         reread()
     }
     public func playbackStopped(at: Double) throws { try model.playbackStopped(at: at); reread() }
-    public func snoozeCard(now: Double) throws { try model.snoozeCard(now: now) }
-    public func dismissCard() throws { try model.dismissCard() }
-    public func recordSheetShown(now: Double) throws { try model.recordSheetShown(now: now) }
+    public func recordNoticeShown(now: Double) throws { try model.recordNoticeShown(now: now) }
 
     public func decide(
         now: Double, isPlaying: Bool, secondsSinceLaunch: Double, platform: SupportPlatformKind, utcOffset: Int64

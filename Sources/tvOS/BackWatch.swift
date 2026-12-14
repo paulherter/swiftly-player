@@ -12,6 +12,14 @@ enum BackWatch {
     nonisolated(unsafe) private static var handler: (@MainActor () -> Void)?
     nonisolated(unsafe) private static var handledAt: CFTimeInterval = 0
 
+    /// Claims one Menu press for whoever answers first (the player's `onExitCommand` on the root or on the rest layer).
+    static func claim() -> Bool {
+        let now = CACurrentMediaTime()
+        guard now - handledAt > 0.35 else { return false }
+        handledAt = now
+        return true
+    }
+
     static func arm(_ handler: @escaping @MainActor () -> Void) {
         self.handler = handler
         guard !installed else { return }
@@ -50,3 +58,5 @@ extension UIApplication {
         backWatchSendEvent(event)
     }
 }
+
+

@@ -1,6 +1,7 @@
 import JellyfinKit
 import Observation
 import SwiftUI
+import SwiftlyDesign
 
 /// **Watch state as an entry of an action panel**, the same building block as
 /// the tile menu, for the detail page's More panel.
@@ -68,7 +69,7 @@ final class TileRequest {
 /// download, watch together, and for "Continue Watching" removal from the row.
 ///
 /// The actions themselves are the existing ones: `PlayRequest.start`,
-/// `AppModel.setWatched`, `LoadSheet`, `SharedModel.createFor`.
+/// `AppModel.setWatched`, `LoadFlow`, `SharedModel.createFor`.
 struct TileMenu: ViewModifier {
     let item: Item
     let model: AppModel
@@ -86,7 +87,7 @@ struct TileMenu: ViewModifier {
     var inPlayer = false
     /// **The address of the picture the tile itself shows**, when the caller knows it (Home rows do: it comes from the
     /// core or from the Swift rule, see ``AppModel/homeTileImageURL(_:landscape:look:)``). The preview then draws exactly that
-    /// image, which the cache already holds. `nil`: the preview works it out (``TilePreview``).
+    /// image, which the cache already holds. `nil`: the preview works it out (``TitlePreviewPane``).
     var image: URL? = nil
     /// "Remove from Continue Watching": the page owns the row and removes at once (`HomeModel.takeOutOfContinue`: it takes the
     /// title out, sends the request and rolls back). `nil`: the menu has no such entry.
@@ -103,7 +104,9 @@ struct TileMenu: ViewModifier {
         // **No preview on TV**: the focused tile already stands large, and tvOS lifts it
         // itself on long press.
         if Self.carries(item) {
-            content.contextMenu { entries }
+            content.swiftlyContextMenu { TileMenu.TileMenuEntries(menu: self) }
+                // Play/Pause on a focused tile starts it at once (Apple TV rule); a long press opens this menu.
+                .onPlayPauseCommand { play() }
                 // If the tile holds focus, `TileStyle` fetches the series' state ahead of time;
                 // see `SeriesCache.nextPreload`.
                 .environment(\.tilePreload, { [item, model] in
@@ -121,10 +124,10 @@ struct TileMenu: ViewModifier {
                 // the image so mask and image stay one.
                 .contentShape(.contextMenuPreview,
                               RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
-                .contextMenu {
-                entries
+                .swiftlyContextMenu {
+                TileMenu.TileMenuEntries(menu: self)
             } preview: {
-                TilePreview(item: item, model: model, landscape: landscape, image: image)
+                TitlePreviewPane(item: item, model: model, landscape: landscape, image: image)
             }
         } else {
             content
@@ -134,8 +137,16 @@ struct TileMenu: ViewModifier {
 
     private var isSeries: Bool { item.type == "Series" }
 
+    /// The menu's rows as their own view: `contextMenu`'s closure runs in every tile's body pass, so what the rows
+    /// read (`model.downloads`, `PlayOutputs`, `SharedModel`) tied every tile to those observables. In this struct
+    /// the reads happen in ITS body, which SwiftUI runs only when the menu is built.
+    struct TileMenuEntries: View { // lint-components: allow (observation boundary: draws the menu's own rows, no look of its own)
+        let menu: TileMenu
+        var body: some View { menu.entries }
+    }
+
     @ViewBuilder
-    private var entries: some View {
+    fileprivate var entries: some View {
         if !inPlayer {
             Button { play() } label: {
                 if !isSeries, item.resumeFrom != nil {
@@ -146,7 +157,7 @@ struct TileMenu: ViewModifier {
             }
         }
         if continueWatching {
-            NavigationLink(value: item) {
+            TitleLink(item) {
                 Label("Zur Übersicht", icon: "info.circle")
             }
         }
@@ -166,6 +177,13 @@ struct TileMenu: ViewModifier {
                 Label("Als ungesehen markieren", icon: "eye.slash")
             }
         }
+        // The watchlist from the tile, as on the page's button row: "Merken", or "Gemerkt" with its tick to take it off.
+        if !inPlayer, item.type != "Episode" {
+            let onList = item.userData?.isFavorite ?? false
+            Button { watchlist(!onList) } label: {
+                Label(onList ? "Gemerkt" : "Merken", icon: onList ? "bookmark.fill" : "bookmark")
+            }
+        }
         // The TV downloads nothing; there are no downloads there.
         #if !os(tvOS)
         if !isSeries, !inPlayer, model.downloadButtonShow, model.downloads.entries(for: item.id) == nil {
@@ -178,7 +196,9 @@ struct TileMenu: ViewModifier {
         if !isSeries, !inPlayer {
             let targets = PlayOutputs.shared.targets.compactMap(PlayOutput.init(session:))
             if !targets.isEmpty {
-                Menu {
+                // The system's own submenu: these rows live inside the long-press menu, which is the system's; our hosted
+                // popup cannot open from inside it, so the entry opened nothing.
+                SwiftlyPopupMenu(system: true) {
                     ForEach(targets, id: \.deviceID) { target in
                         Button {
                             let item = item, model = model
@@ -240,8 +260,23 @@ struct TileMenu: ViewModifier {
 
     private func watched(_ an: Bool) {
         let model = model, item = item, afterwards = afterwards
+        // The same light tap as the page's button row (`TitleActionRow`): on the press, not on the server's answer.
+        Theme.jerk(.lightweight)
         Task {
             if let error = await model.setWatched(item, an: an) {
+                TileRequest.shared.message = error
+                return
+            }
+            await afterwards?()
+        }
+    }
+
+    private func watchlist(_ an: Bool) {
+        let model = model, item = item, afterwards = afterwards
+        // The same light tap as the page's button row (`TitleActionRow`): on the press, not on the server's answer.
+        Theme.jerk(.lightweight)
+        Task {
+            if let error = await model.setWatchlist(item, an: an) {
                 TileRequest.shared.message = error
                 return
             }
@@ -253,6 +288,7 @@ struct TileMenu: ViewModifier {
     /// details; the load sheet needs size and container.
     private func load() {
         let model = model, item = item
+        Theme.jerk(.lightweight)
         Task {
             guard let account = model.session?.storageAccount else { return }
             let title = await model.item(id: item.id) ?? item
@@ -288,7 +324,7 @@ struct TileMenu: ViewModifier {
 /// **The preview above the menu**: landscape image, below it the title and the
 /// details you want before tapping: year and runtime, for an episode season,
 /// episode and its name.
-private struct TilePreview: View {
+private struct TitlePreviewPane: View {
     let item: Item
     let model: AppModel
     let landscape: Bool
@@ -334,7 +370,7 @@ private struct TilePreview: View {
             Picture(url: address, width: width, height: height, corner: 0)
                 .frame(width: width, height: height)
                 .clipped()
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: item.seriesName ?? item.name)
                     .font(Theme.listTitle)
                     .foregroundStyle(Theme.font)
@@ -347,8 +383,8 @@ private struct TilePreview: View {
                         .lineLimit(2)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.rowPadV)
+            .padding(.vertical, SwiftlyTokens.Spacing.md)
             .frame(width: width, alignment: .leading)
         }
         .background(Theme.reason)
@@ -377,14 +413,74 @@ extension View {
     }
 }
 
+extension View {
+    /// The tile menu, except on an episode the server lists without a file (the missing-episodes switch): that one has
+    /// nothing to play, mark or download, so it gets no menu.
+    @ViewBuilder
+    func tileMenuUnlessMissing(_ missing: Bool, _ item: Item, model: AppModel, landscape: Bool = false,
+                               inPlayer: Bool = false, afterwards: (() async -> Void)? = nil) -> some View {
+        if missing {
+            self
+        } else {
+            tileMenu(item, model: model, landscape: landscape, inPlayer: inPlayer, afterwards: afterwards)
+        }
+    }
+}
+
 extension AppModel {
     /// **The one rule for the picture of a Home tile**, read by the card (`Tile`) and by the long-press preview
     /// (`TileMenu.image`), so the two cannot drift apart again. The core's own address when it feeds the page; else the
     /// landscape image of the title (an episode: its series' image, `ImageSelection.landscape`) or the poster, with the
     /// poster as the landscape card's stand-in when the title has no landscape image.
+    /// **The player's blurred backdrop, from a picture that is already in memory.** The backdrop is a small copy (320 pt)
+    /// under a heavy blur, so any picture of the title serves; asking the server for its own size made it load after the
+    /// player had appeared (black first, then the colour a few frames later). The first picture of the title that the
+    /// cache holds (the Home tile's, the grid tile's, the poster) wins; `fallback` (the own-size address) only when none
+    /// is cached.
+    func playerBackdropURL(_ item: Item, fallback: URL?) -> URL? {
+        let landscape = landscapeImageURL(for: item, width: 1000)
+        let candidates: [URL?] = [
+            homeTileImageURL(item, landscape: true, look: coreServes ? rustLooks[item.id] : nil),
+            landscape,
+            gridTileImageURL(item),
+            imageURL(for: item, maxHeight: 600, portrait: true),
+            imageURL(for: item, maxHeight: 500, portrait: true),
+        ]
+        for case let url? in candidates where ImageCache.shared.image(url) != nil { return url }
+        return fallback
+    }
+
+    /// **The pictures of the title the memory already holds, in any size** (the cache key carries the size, so the tile's
+    /// 640/1200/1280 pt copy is not found by the backdrop's own 320/1000 address). `Picture(stand:)` draws the first of
+    /// them in frame 1 and the backdrop's own picture replaces it without a fade (same path and tag).
+    func playerBackdropStand(_ item: Item) -> [URL] {
+        Self.backdropStandKept.stand(for: item.id) { playerBackdropStandScan(item) }
+    }
+    /// The scan walks the whole picture memory; the player's body asks on every pass, so the answer for the open title is kept.
+    @MainActor private static var backdropStandKept = BackdropStandMemo()
+
+    private func playerBackdropStandScan(_ item: Item) -> [URL] {
+        let own = [landscapeImageURL(for: item, width: 320), imageURL(for: item, maxHeight: 320, portrait: true)]
+        return own.compactMap { $0 }.flatMap { ImageCache.shared.sameSource(as: $0).sorted { $0.absoluteString < $1.absoluteString } }
+    }
+
     func homeTileImageURL(_ item: Item, landscape: Bool, look: RustTileLook?) -> URL? {
         let poster = imageURL(for: item, maxHeight: 600, portrait: true)
         return look?.image ?? (landscape ? (landscapeImageURL(for: item, width: 1000) ?? poster) : poster)
     }
 }
+
+/// **The last answer of the backdrop scan, empty answers included**: a title with no picture in memory is a miss that would
+/// otherwise be searched again on every re-render of the player (a walk over the whole picture memory).
+struct BackdropStandMemo {
+    private var kept: (id: String, urls: [URL])?
+
+    mutating func stand(for id: String, scan: () -> [URL]) -> [URL] {
+        if let kept, kept.id == id { return kept.urls }
+        let urls = scan()
+        kept = (id, urls)
+        return urls
+    }
+}
+
 #endif

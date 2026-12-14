@@ -12,11 +12,12 @@ struct LookTests {
         #expect(palette.accent.light.css == "#7AE6EA")
         #expect(palette.accent.quiet.css == "#113435")
         #expect(palette.accent.on.css == "#061212")
-        #expect(palette.glow == .off)
-        #expect(palette.glow.opacity == 0)
+        // Looks list round 3: the original's glow starts soft, the ground is `surface.base`.
+        #expect(palette.glow == .soft)
+        #expect(palette.glow.opacity == 0.20)
         #expect(palette.iconName == nil)
         #expect(palette.logoGradient == [LookColor(0x50D5DA)])
-        #expect(palette.look.background.css == "#101010")
+        #expect(palette.look.background.css == "#0A0A0B")
     }
 
     @Test("Neon Night brings its own accent, glow and icon")
@@ -26,7 +27,7 @@ struct LookTests {
         #expect(palette.glow == .soft)
         #expect(palette.glow.opacity == 0.20)
         #expect(palette.iconName == "AppIcon-NeonNight")
-        #expect(palette.logoGradient.count == 2)
+        #expect(palette.logoGradient.count == 3)
     }
 
     @Test("Overrides replace single values of the look")
@@ -96,11 +97,11 @@ struct LookTests {
 
     @Test("The picker order and the ids of all looks")
     func lookOrder() {
-        #expect(Look.all.map(\.id) == ["original", "halloween", "neonNight", "sunset", "aurora",
-                                       "ice", "ember", "gold", "emerald"])
-        #expect(Look.all.map(\.nameKey) == ["Original", "Halloween", "Neon-Nacht", "Sunset", "Aurora",
-                                            "Eis", "Glut", "Gold", "Smaragd"])
-        #expect(Look.free == [.original, .halloween])
+        #expect(Look.all.map(\.id) == ["original", "winter", "halloween", "neonNight", "sunset", "aurora",
+                                       "ice", "ember", "gold", "emerald", "silver"])
+        #expect(Look.all.map(\.nameKey) == ["Original", "Winter", "Halloween", "Neon", "Abendrot", "Polarlicht",
+                                            "Mondlicht", "Kino", "Gold", "Smaragd", "Silber"])
+        #expect(Look.free == [.original, .winter, .halloween])
         #expect(Set(Look.all.map(\.id)).count == Look.all.count)
         #expect(Set(Look.all.compactMap(\.iconName)).count == Look.all.count - 1)
         for look in Look.all {
@@ -118,11 +119,11 @@ struct LookTests {
             }
             return 0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
         }
-        let ground = luminance(LookColor(0x101010))
-        for look in [Look.sunset, .aurora, .ice, .ember, .gold, .emerald] {
+        let ground = luminance(LookColor(0x0A0A0B))
+        for look in [Look.sunset, .aurora, .ice, .ember, .gold, .emerald, .silver] {
             #expect(!look.isGift && look.availability == nil)
             #expect(look.defaultGlow == .soft)
-            #expect(look.background.css == "#101010")
+            #expect(look.background.css == "#0A0A0B")
             #expect(look.iconName?.hasPrefix("AppIcon-Look") == true)
             #expect(look.logoGradient.count >= 2)
             // Text accent on the page ground: at least 4.5:1; the dark tone on the accent too.
@@ -132,8 +133,8 @@ struct LookTests {
             #expect(onAccent >= 4.5, "\(look.id): \(onAccent)")
             #expect(LookAccent.with(id: look.accent.id) == look.accent)
         }
-        #expect(Look.sunset.logoGradient.map(\.css) == ["#FFCB57", "#FF6E7F", "#B83FD0"])
-        #expect(Look.gold.glowColor.css == "#E0B050")
+        #expect(Look.sunset.logoGradient.map(\.css) == ["#FFD66B", "#FF8F5A", "#F0507A"])
+        #expect(Look.gold.glowColor.css == "#E8B455")
         #expect(LookAccent.ember.warning != nil)
     }
 }

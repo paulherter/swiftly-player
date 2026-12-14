@@ -36,6 +36,8 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import de.paulherter.swiftly.rustcore.LegacyVideoDecoder
 import androidx.media3.common.AudioAttributes
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import java.util.concurrent.atomic.AtomicLong
 
@@ -113,6 +115,12 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     @Volatile var lastError: ErrorKind? = null
         private set
 
+    /** Has Media3 reported the tracks of the open title yet (observable: the track menu stops saying "loading" once it has). */
+    var tracksArrived by androidx.compose.runtime.mutableStateOf(false)
+        private set
+    /** The "no decoder for any sound track" case was reported for this open already. */
+    private var silentAudioReported = false
+
     private var listener: ((Event) -> Unit)? = null
 
     fun onEvents(h: ((Event) -> Unit)?) { listener = h }
@@ -140,25 +148,35 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     /** The parsed cues of every text track; see `SubtitleCueTable`. */
     private val cueTable = SubtitleCueTable()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    /** True while the cue on screen came from [cueTable] and not from Media3. */
-    private var fallbackShown = false
+    /** What the caption layer shows: Media3's cues, or ours right after a seek (see `CaptionScreen`). */
+    private val captionScreen = CaptionScreen(cueTable) { cues ->
+        cueBitmaps = cues.count { it.bitmap != null }
+        cueText = cues.mapNotNull { it.text?.toString() }.joinToString("\n")
+        subtitleView?.setCues(cues)
+    }
 
-    /**
-     * A moment after a seek: when Media3 has handed out no cue but the selected track has one active at the new position,
-     * draw that one. Media3 keeps its own cues when it has them (it clears [fallbackShown] with the first real cue).
-     */
+    private fun selectedTextId(e: ExoPlayer): String? = e.currentTracks.groups.firstNotNullOfOrNull { g ->
+        if (g.type != C.TRACK_TYPE_TEXT) null else (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) }
+    }?.id
+
+    /** The caption position (us): the clock less the subtitle delay. */
+    private fun captionPositionUs(e: ExoPlayer) = (e.currentPosition - (renderers?.subtitleDelayMs ?: 0)) * 1000L
+
+    /** A moment after a seek: when Media3 has handed out no cue but the selected track has one active at the new position, draw that one. */
     private val fallbackCheck = Runnable {
         val e = exo ?: return@Runnable
         if (cueText.isNotEmpty() || cueBitmaps > 0) return@Runnable
-        val format = e.currentTracks.groups.firstNotNullOfOrNull { g ->
-            if (g.type != C.TRACK_TYPE_TEXT) null else (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) }
-        } ?: return@Runnable
-        val at = (e.currentPosition - (renderers?.subtitleDelayMs ?: 0)) * 1000L
-        val cues = cueTable.activeAt(format.id, at)
-        if (cues.isEmpty()) return@Runnable
-        fallbackShown = true
-        cueText = cues.mapNotNull { it.text?.toString() }.joinToString("\n")
-        subtitleView?.setCues(cues)
+        captionScreen.settle(selectedTextId(e) ?: return@Runnable, captionPositionUs(e))
+    }
+
+    /** While playing with one of our own cues up: take it down when its time is over. */
+    private val fallbackExpire = object : Runnable {
+        override fun run() {
+            val e = exo ?: return
+            if (!captionScreen.own || !e.isPlaying) return
+            captionScreen.expire(selectedTextId(e), captionPositionUs(e))
+            if (captionScreen.own) mainHandler.postDelayed(this, 150)
+        }
     }
 
     // MARK: Pre-roll for a far jump with a subtitle track on (contract line 4 and 14; `PreRoll`)
@@ -337,6 +355,8 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         preRollCancel(null)
         openedAtMs = ((since ?: 0.0) * 1000).toLong().coerceAtLeast(0)
         reportedPlaying = false
+        tracksArrived = false
+        silentAudioReported = false
         seen.clear()
         e.setMediaItem(item, ((since ?: 0.0) * 1000).toLong().coerceAtLeast(0))
         e.prepare()
@@ -448,6 +468,11 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         }
 
         override fun onRenderedFirstFrame() {
+            // Only a real decoded picture counts: a frame event while the video size is still unknown (surface attach,
+            // renderer reset, a previous stream's last frame) would tell the core the picture is up while the screen is black.
+            val size = exo?.videoSize
+            AppLog.writeOut("[LiveTV] engine onRenderedFirstFrame size=${size?.width}x${size?.height} state=${exo?.playbackState} pos=${exo?.currentPosition}")
+            if (size == null || size.width <= 0 || size.height <= 0) return
             if (unhideOnFrame && preRoll is PreRoll.State.Idle) { unhideOnFrame = false; frameAlphaSet(1f) }
             emit(Event.Frame)
             // The live runner (`Werkzeuge/android-live.py`) waits for this line: the format is known by now.
@@ -457,20 +482,21 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason != Player.DISCONTINUITY_REASON_SEEK) return
-            fallbackShown = false
+            captionScreen.seeked()
             mainHandler.removeCallbacks(fallbackCheck)
             mainHandler.postDelayed(fallbackCheck, 250)
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) { fallbackShown = false; mainHandler.removeCallbacks(fallbackCheck) } }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPlaying) return
+            mainHandler.removeCallbacks(fallbackCheck)
+            mainHandler.removeCallbacks(fallbackExpire)
+            if (captionScreen.own) mainHandler.post(fallbackExpire)
+        }
 
         override fun onCues(cueGroup: CueGroup) {
-            // Our own cue (below) stays while Media3 only says "nothing" after the seek; any real cue replaces it.
-            if (fallbackShown && cueGroup.cues.isEmpty() && exo?.isPlaying != true) return
-            fallbackShown = false
-            cueBitmaps = cueGroup.cues.count { it.bitmap != null }
-            cueText = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
-            subtitleView?.setCues(cueGroup.cues)
+            // Our own cue stays while Media3 only says "nothing" after a paused seek; any real cue replaces it.
+            captionScreen.media3(cueGroup.cues, exo?.isPlaying == true)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -500,6 +526,17 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
         override fun onTracksChanged(tracks: Tracks) {
             exo?.videoFormat?.let { AppLog.writeOut("[Media3] Video ${it.sampleMimeType} ${it.codecs.orEmpty()} ${it.width}×${it.height}") }
+            if (tracks.groups.isNotEmpty()) tracksArrived = true
+            // **Sound tracks, but none the device or the FFmpeg extension can decode** (AC-3 without a decoder): Media3 plays the
+            // picture silently and raises no error, so the retry chain never starts. Treat it as the decoder failing for that sound.
+            val sound = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            if (sound.isNotEmpty() && !silentAudioReported && sound.none { g -> (0 until g.length).any { g.isTrackSupported(it, true) } }) {
+                silentAudioReported = true
+                val mime = sound.first().getTrackFormat(0).sampleMimeType
+                AppLog.writeOut("[Media3] Kein Ton-Dekoder fuer $mime: Ton nicht abspielbar")
+                lastError = ErrorKind("NO_AUDIO_DECODER", soundOutput = false, decoder = true, audio = true, audioMime = mime)
+                emit(Event.Error)
+            }
         }
     }
 
@@ -526,7 +563,11 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     }
 
     /** Stop Media3 (main thread). */
+    /** Live: jump to the live edge (the default position of the live window). */
+    fun liveEdgeMedia3() { onMain { exo?.seekToDefaultPosition() } }
     fun stopMedia3() { onMain { exo?.stop() } }
+    /** Live: jump to the live edge of the channel (the default position of a live window). */
+    fun liveEdge() { onMain { exo?.seekToDefaultPosition() } }
 
     /** 0…100 as with VLC. */
     var volume: Int
@@ -729,6 +770,17 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
                 }
             }
             return rows
+        }
+
+        /** The sound formats the device (or the FFmpeg extension) decodes; `null` when the list could not be read. */
+        val audioDecoders: List<String>? by lazy {
+            runCatching {
+                audioCodecsDecodable { mime ->
+                    MediaCodecUtil.getDecoderInfos(mime, false, false).isNotEmpty() ||
+                        runCatching { androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat(mime) }.getOrDefault(false)
+                }
+            }.onFailure { AppLog.writeOut("[Dekoder] Tonabfrage gescheitert: ${it.javaClass.simpleName}") }.getOrNull()
+                ?.also { AppLog.writeOut("[Dekoder] Ton " + it.joinToString(" ")) }
         }
 
         /** Is there any Dolby Vision decoder at all (the emulator and many TVs have none)? */

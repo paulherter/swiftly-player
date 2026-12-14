@@ -1,5 +1,9 @@
 # swiftly-l10n notes
 
+**Source change (05.12.):** the catalogue is generated from `translations/`, not from the Apple files. The findings
+below describe the old Apple sources and are kept as history; `source.rs` stays only for the one-time `--export`
+and its tests. Fallback is language -> English -> the key itself; German is never a fallback for another language.
+
 ## Findings in the translation sources (as of this commit)
 
 Placeholder mismatches between languages: **none**. Plural categories missing for the language's CLDR

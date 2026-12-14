@@ -1,0 +1,4 @@
+Post /:/timeline duration=3600000&identifier=com.plexapp.plugins.library&key=/library/metadata/ep1&ratingKey=ep1&state=playing&time=0
+Post /:/timeline duration=3600000&identifier=com.plexapp.plugins.library&key=/library/metadata/ep1&ratingKey=ep1&state=playing&time=10000
+Post /:/timeline duration=3600000&identifier=com.plexapp.plugins.library&key=/library/metadata/ep1&ratingKey=ep1&state=paused&time=20500
+Post /:/timeline duration=3600000&identifier=com.plexapp.plugins.library&key=/library/metadata/ep1&ratingKey=ep1&state=stopped&time=30000

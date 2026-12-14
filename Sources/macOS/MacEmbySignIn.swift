@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Sign in with Emby on the Mac: the Jellyfin way, two steps on one page.**
 ///
@@ -57,31 +58,30 @@ struct MacEmbySignIn: View {
     private var addressStep: some View {
         VStack(alignment: .leading, spacing: 0) {
             ServerKindMark(kind: .emby, size: 44)
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             Text("Wo steht dein Emby-Server?")
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
 
             InputRow(text: $model.address, symbol: "globe",
                      placeholder: "emby.beispiel.de", completion: check)
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
                 .focused($field, equals: .address)
                 .disabled(model.checking)
 
             Text("https:// kannst du weglassen.")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 9)
-                .padding(.leading, 2)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
 
             MacAdvanced(rows: $headers)
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
 
             let empty = model.address.trimmingCharacters(in: .whitespaces).isEmpty
-            PrimaryButton(label: model.checking ? "Verbinden…" : "Verbinden",
-                          symbol: "arrow.right", pick: check)
-                .padding(.top, 22)
+            SwiftlyButton(model.checking ? "Verbinden…" : "Verbinden",
+                          symbol: "arrow.right", action: check)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
                 .disabled(empty || model.checking)
                 .opacity(empty ? 0.4 : 1)
 
@@ -96,7 +96,7 @@ struct MacEmbySignIn: View {
             // The same hint as everywhere a server does not answer.
             DisturbHint(retry: check, spacingTop: 32, address: address)
         case let .notEmby(kindFound):
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 Group {
                     if let kindFound {
                         Text("Unter der Adresse läuft \(kindFound), kein Emby.")
@@ -111,18 +111,18 @@ struct MacEmbySignIn: View {
                 // address of a Jellyfin server here only picked the wrong card.
                 if let useJellyfin = model.actions.useJellyfin,
                    kindFound == ServerKind.jellyfin.displayName {
-                    OutlineButton(label: "Mit Jellyfin weiter", symbol: "arrow.right") {
+                    SwiftlyButton("Mit Jellyfin weiter", symbol: "arrow.right", style: .secondary(accent: true)) {
                         useJellyfin(model.address)
                     }
                 }
             }
-            .padding(.top, 14)
+            .padding(.top, SwiftlyTokens.Spacing.md)
         case let .other(message):
             Text(verbatim: message)
                 .font(Theme.secondLine)
                 .foregroundStyle(Theme.error)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
         }
     }
 
@@ -138,8 +138,8 @@ struct MacEmbySignIn: View {
         VStack(alignment: .leading, spacing: 0) {
             // The header of the Jellyfin page, with the other name: the accent dot is the
             // state (it answered), the name the place.
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Circle().fill(Theme.accent).frame(width: 7, height: 7)
                         .accessibilityHidden(true)
                     Text("Verbunden · Emby \(version)")
@@ -151,20 +151,20 @@ struct MacEmbySignIn: View {
                     .foregroundStyle(Theme.font)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.top, 22)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
 
             accounts
 
-            VStack(spacing: 10) {
+            VStack(spacing: SwiftlyTokens.Spacing.sm) {
                 InputRow(text: $user, symbol: "person",
                          placeholder: String(localized: "Benutzername")) { field = .password }
                     .focused($field, equals: .user)
                 InputRow(text: $password, symbol: "lock", secret: true,
                          placeholder: String(localized: "Passwort"), completion: signIn)
                     .focused($field, equals: .password)
-                PrimaryButton(label: model.signingIn ? "Anmelden…" : "Anmelden",
-                              symbol: "arrow.right", pick: signIn)
-                    .padding(.top, 10)
+                SwiftlyButton(model.signingIn ? "Anmelden…" : "Anmelden",
+                              symbol: "arrow.right", action: signIn)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
                     .disabled(user.isEmpty || model.signingIn)
                     .opacity(user.isEmpty ? 0.4 : 1)
                 if let error = model.signInError {
@@ -176,7 +176,7 @@ struct MacEmbySignIn: View {
                 }
             }
             .disabled(model.signingIn)
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
         }
         .onChange(of: user) { _, _ in model.signInError = nil }
     }
@@ -186,32 +186,32 @@ struct MacEmbySignIn: View {
     @ViewBuilder
     private var accounts: some View {
         if model.users == nil {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 GroupsTitle(text: "Wer schaut?")
-                HStack(spacing: 16) {
+                HStack(spacing: SwiftlyTokens.Spacing.lg) {
                     ForEach(0 ..< 3, id: \.self) { _ in
-                        VStack(spacing: 8) {
-                            LoadField(corner: 30).frame(width: 60, height: 60)
-                            LoadField(corner: 3).frame(width: 48, height: 10)
+                        VStack(spacing: SwiftlyTokens.Spacing.sm) {
+                            SwiftlySkeleton(corner: 30).frame(width: 60, height: 60)
+                            SwiftlySkeleton(corner: 3).frame(width: 48, height: 10)
                         }
                     }
                 }
             }
-            .padding(.top, 22)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("Lädt"))
         } else if let users = model.users, !users.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 GroupsTitle(text: "Wer schaut?")
                     .accessibilityAddTraits(.isHeader)
                 ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         ForEach(users) { person in
                             let pick = { user = person.name; field = .password }
                             Button(action: pick) {
                                 AccountCharacter(name: person.name, image: person.image,
                                                  selected: user == person.name)
-                                    .padding(6)
+                                    .padding(SwiftlyTokens.Spacing.sm)
                             }
                             .buttonStyle(Theme.PressButton())
                             .choiceSurface(corner: Theme.cornerCard, activate: pick)
@@ -220,7 +220,7 @@ struct MacEmbySignIn: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            .padding(.top, 22)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
         }
     }
 

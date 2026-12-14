@@ -26,8 +26,12 @@ final class HomeModel {
     /// which share this model, notice nothing.
     private(set) var newMovies: [Item] = []
     private(set) var newSeries: [Item] = []
+    /// New anime, split off the new series by the core. Only the Rust core fills it.
+    private(set) var newAnime: [Item] = []
     /// The chosen genres as their own rows - only when there are no chips.
     private(set) var genreRails: [GenreRail] = []
+    /// The titles on this device while the server does not answer ("Geladen", core rail `downloaded`, B23): the first row.
+    private(set) var downloadedRail: GenreRail?
 
     /// The chosen libraries and collections as their own rows. Shown in the
     /// order of the choice (`libraryRails(fuer:)`), not of the fetch.
@@ -40,17 +44,49 @@ final class HomeModel {
         return choice.compactMap { je[$0.id] }
     }
 
+    private func adoptLibraryNames(_ model: AppModel) {
+        for rail in libraryRails where !rail.name.isEmpty {
+            guard let at = model.startLibraries.firstIndex(where: { $0.id == rail.id }),
+                  model.startLibraries[at].name != rail.name else { continue }
+            let old = model.startLibraries[at]
+            model.startLibraries[at] = StartLibrary(id: old.id, name: rail.name,
+                                                    collection: old.collection)
+        }
+    }
+
     struct GenreRail: Identifiable {
         let name: String
         let items: [Item]
         var id: String { name }
     }
-    private(set) var loaded = false
-    /// None of the three calls got through - so it is the server, not an
-    /// empty library.
-    private(set) var disrupted = false
-    /// Why it is disrupted, for the page's own wording; `.unreachable` unless the core named another reason.
-    private(set) var trouble = Trouble.unreachable
+    /// **Where the page stands.** One value instead of three flags; every change goes through ``reset()``,
+    /// ``markLoaded()`` or ``settle(disrupted:trouble:)``. Whether a loaded page shows rows or "nothing here" is
+    /// decided by the rows (``allEmpty``), so it can change after loading (a removed last tile) without a transition.
+    enum HomeState: Equatable {
+        /// Nothing fetched yet: the page shows its placeholders.
+        case loading
+        /// An answer arrived.
+        case loaded
+        /// None of the three calls got through - so it is the server, not an empty library. The rows (if any) stay.
+        /// The cause drives the page's own wording.
+        case disrupted(Trouble)
+    }
+    private(set) var phase = HomeState.loading
+    /// A model that never fetches: its state stays as built (a gate cell or a test hosts it). Always false in the app.
+    @ObservationIgnored private(set) var held = false
+    var loaded: Bool { phase != .loading }
+    var disrupted: Bool { if case .disrupted = phase { true } else { false } }
+    /// Why it is disrupted; `.unreachable` unless the core named another reason.
+    var trouble: Trouble { if case .disrupted(let cause) = phase { cause } else { .unreachable } }
+
+    /// Back to "nothing loaded yet".
+    func reset() { phase = .loading }
+    /// An answer arrived; a disruption already noted stays.
+    func markLoaded() { if phase == .loading { phase = .loaded } }
+    /// The end of a run: it got through (`disrupted: false`) or not. Without a named cause the last one stays.
+    func settle(disrupted: Bool, trouble: Trouble? = nil) {
+        phase = disrupted ? .disrupted(trouble ?? self.trouble) : .loaded
+    }
 
     /// When last fetched. Basis for `Refresh`.
     ///
@@ -72,6 +108,10 @@ final class HomeModel {
     /// Set by the page: runs a change of the rows with the page's own motion (the rollback of a refused removal).
     @ObservationIgnored var rowMotion: ((() -> Void) -> Void)?
     private var rustLooks: [String: [String: RustTileLook]] = [:]
+    /// The one row a small server shows instead of the discovery rows (title from the core).
+    struct SmallRow { let title: String; let items: [Item] }
+    /// Written only by `adoptRustNow`; settable inside the module so a test can stand in for the core.
+    var smallRow: SmallRow?
 
     /// **How many runs are in flight.** Only for
     /// ``needsRefresh``: while one runs, nothing is due.
@@ -93,9 +133,10 @@ final class HomeModel {
     /// appear on top.
     var allEmpty: Bool {
         continueWatching.isEmpty && nextEpisode.isEmpty
-            && recent.isEmpty && newMovies.isEmpty && newSeries.isEmpty
+            && recent.isEmpty && newMovies.isEmpty && newSeries.isEmpty && newAnime.isEmpty
             && genreRails.allSatisfy { $0.items.isEmpty }
             && libraryRails.isEmpty
+            && (smallRow?.items.isEmpty ?? true)
     }
 
     /// The state belongs to a previous account - the home page was not in the
@@ -103,6 +144,7 @@ final class HomeModel {
     func outdated(_ model: AppModel) -> Bool { forAccount != model.accountSwitch }
 
     func load(_ model: AppModel) async {
+        guard !held else { return }
         let itAccount = model.accountSwitch
         runningRuns += 1
         defer { runningRuns -= 1 }
@@ -140,8 +182,7 @@ final class HomeModel {
         guard applies() else { return }
         // Without a client nothing arrived - as before, when the helpers returned `nil`.
         guard let client = model.client else {
-            disrupted = !Task.isCancelled
-            loaded = true
+            settle(disrupted: !Task.isCancelled)
             return
         }
         let disconnected = model.newAccessDisconnected
@@ -205,15 +246,16 @@ final class HomeModel {
         } else {
             newMovies = []
             newSeries = []
+            newAnime = []
             recent = adopt(state.recent, recent)
         }
-        disrupted = !Task.isCancelled && state.disrupted
+        let disrupted = !Task.isCancelled && state.disrupted
         // If only one of the fixed fetches did not get through, the old state stays
         // - and does not count as fresh: the next return fetches again instead of
         // keeping the stale row past the deadline.
         let partFailure = state.continueWatching == nil || state.nextEpisode == nil
         if !disrupted, !partFailure { lastLoaded = Date() }
-        loaded = true
+        settle(disrupted: disrupted)
         // **And the old state stays until the new one is there.**
         //
         // Refreshing used to clear the list and then refill it - the rows vanished
@@ -234,6 +276,7 @@ final class HomeModel {
             guard applies() else { return }
             if !freshOnes.isEmpty || change || choice.isEmpty { libraryRails = freshOnes }
         }
+        adoptLibraryNames(model)
         // **Not on TV.** Prefetching fills the cache that
         // `SeriesCache.series(fuer:with:)` reads - and only iPhone, iPad and Mac do
         // that, on the way from an episode to its series. tvOS goes via
@@ -249,7 +292,7 @@ final class HomeModel {
         }
         #if !os(tvOS)
         SeriesCache.shared.prefetch(
-            continueWatching + nextEpisode + recent + newSeries, with: model)
+            continueWatching + nextEpisode + recent + newSeries + newAnime, with: model)
         #else
         // **Where to continue is already in these rows** - the episode in "Next
         // up" and "Continue watching" is the server's. The series page's main button
@@ -282,13 +325,14 @@ final class HomeModel {
         recent = disconnected ? [] : store.recent
         newMovies = disconnected ? store.newMovies : []
         newSeries = disconnected ? store.newSeries : []
+        newAnime = []
         // Only genres that are still chosen, in the chosen order.
         let je = Dictionary(store.genreRails.map { ($0.name, $0.items) },
                             uniquingKeysWith: { a, _ in a })
         genreRails = model.genreChips ? [] : model.startGenres.compactMap { name in
             je[name].map { GenreRail(name: name, items: $0) }
         }
-        loaded = true
+        markLoaded()
     }
 
     private static var storeFolder: URL? {
@@ -334,11 +378,12 @@ final class HomeModel {
         recent = []
         newMovies = []
         newSeries = []
+        newAnime = []
         genreRails = []
+        downloadedRail = nil
         libraryRails = []
-        loaded = false
-        disrupted = false
-        trouble = .unreachable
+        smallRow = nil
+        reset()
         lastLoaded = nil
         // After an account switch or sign-out this applies again: what comes from
         // storage is refreshed from the server alongside.
@@ -449,6 +494,7 @@ extension HomeModel {
     /// (libraries, collections, series prefetch). There is no second path: a core error shows as the
     /// server being out of reach.
     func loadRust(_ model: AppModel) async {
+        guard !held else { return }
         guard let session = model.session, let account = AccountRef(session) else { return }
         let itAccount = model.accountSwitch
         runningRuns += 1
@@ -467,10 +513,11 @@ extension HomeModel {
             startGenres: model.startGenres,
             // The two "Next Up" settings (synced, `UserDefaults` like every setting the core also reads).
             nextUpSkipRewatched: UserDefaults.standard.object(forKey: "naechsteWiederschauen") as? Bool != true,
-            nextUpMaxDays: (UserDefaults.standard.object(forKey: "naechsteMaxTage") as? NSNumber)?.int64Value)
+            nextUpMaxDays: (UserDefaults.standard.object(forKey: "naechsteMaxTage") as? NSNumber)?.int64Value,
+            // Continue Watching and Next Up as one row (synced, off by default).
+            oneRow: UserDefaults.standard.object(forKey: "weiterschauenEineReihe") as? Bool == true)
         guard let home = try? feed.model(for: account, prefs: prefs) else {
-            disrupted = true
-            loaded = true
+            settle(disrupted: true)
             return
         }
         watchNotices(of: home)
@@ -481,12 +528,32 @@ extension HomeModel {
         home.setRowOrder(model.startOrder.isEmpty ? [] : model.rowOrder)
         model.refreshLibrariesOff()
         home.setLibrariesOff(model.effectiveLibrariesOff)
+        // Offline the core puts the titles on this device first ("Geladen", B23): finished downloads of this account,
+        // newest first, in the server's own format.
+        let downloaded = Self.downloadedJSON(model)
+        AppLog.writeOut("[Start] Geladen an den Kern beim Laden: \(downloaded.count) von \(model.downloads.entries.count)")
+        home.setDownloaded(downloaded)
+        // **Cold start: the stored rows come with their pictures** (roadmap SP-022). The first adoption of the stored preview
+        // waits (at most `warmLimit`) until the pictures of the first screen's rows are in memory, so the first frame shows
+        // posters, not placeholders. A server answer in the meantime adopts at once and wins.
+        var previewHeld = false
         await home.loadSettled {
-            if applies() { adoptRust(home, itAccount) }
+            guard applies() else { return }
+            if home.status.preview, allEmpty, !previewHeld {
+                previewHeld = true
+                let pictures = home.launchPictures(perRail: 8).compactMap { URL(string: $0.address) }
+                Task { @MainActor in
+                    await ImageCache.shared.warm(pictures)
+                    if applies() { adoptRust(home, itAccount) }
+                }
+                return
+            }
+            adoptRust(home, itAccount)
         }
         await viewsLoad?.value
         guard applies(), !Task.isCancelled else { return }
         adoptRust(home, itAccount)
+        adoptLibraryNames(model)
         if home.status.status == .ready {
             lastLoaded = Date()
             loadedServer = true
@@ -502,7 +569,7 @@ extension HomeModel {
             #endif
             #if !os(tvOS)
             SeriesCache.shared.prefetch(
-                continueWatching + nextEpisode + recent + newSeries, with: model)
+                continueWatching + nextEpisode + recent + newSeries + newAnime, with: model)
             #else
             await enrichForHeader(model, home: home, applies: applies)
             #endif
@@ -514,7 +581,7 @@ extension HomeModel {
     /// focused title) reads more than a lean tile knows. One request of the core for the ids of every row, once
     /// the rows are up (low priority), puts those single facts on the stand-ins; looks and order stay the core's.
     private func enrichForHeader(_ model: AppModel, home: SwiftlyCore.HomeModel, applies: () -> Bool) async {
-        let rows = [continueWatching, nextEpisode, recent, newMovies, newSeries] + genreRails.map(\.items)
+        let rows = [continueWatching, nextEpisode, recent, newMovies, newSeries, newAnime] + genreRails.map(\.items)
         let ids = Array(Set(rows.joined().map(\.id)))
         guard !ids.isEmpty else { return }
         let answer = await home.tileDetails(ids: ids)
@@ -526,6 +593,7 @@ extension HomeModel {
         recent = upgraded(recent)
         newMovies = upgraded(newMovies)
         newSeries = upgraded(newSeries)
+        newAnime = upgraded(newAnime)
         genreRails = genreRails.map { GenreRail(name: $0.name, items: upgraded($0.items)) }
         // Where to continue is in these rows; the series page's main button names it at once.
         SeriesCache.shared.nextRemember(from: nextEpisode)
@@ -539,7 +607,18 @@ extension HomeModel {
     #endif
 
     /// Moves the core's rails and status into the arrays the view reads.
+    ///
+    /// Once rows are on screen, the change waits for a free moment (`StartApplyGate`): not inside the player's closing
+    /// slide and not while a finger is down, so a tile never moves under a tap.
     private func adoptRust(_ home: SwiftlyCore.HomeModel, _ itAccount: Int) {
+        guard loaded, !allEmpty else { adoptRustNow(home, itAccount); return }
+        StartApplyGate.shared.run { [weak self] in
+            guard let self, itAccount == self.forAccount else { return }
+            self.adoptRustNow(home, itAccount)
+        }
+    }
+
+    private func adoptRustNow(_ home: SwiftlyCore.HomeModel, _ itAccount: Int) {
         let status = home.status
         let rails = RustHomeFeed.rails(of: home)
         // Nothing to show yet: the placeholders stay.
@@ -550,8 +629,12 @@ extension HomeModel {
         var recent: [Item] = []
         var newMovies: [Item] = []
         var newSeries: [Item] = []
+        var newAnime: [Item] = []
         var genreRails: [GenreRail] = []
         var libraries: [Home.LibraryRail] = []
+        var smallTitle: String?
+        var smallItems: [Item] = []
+        var downloaded: GenreRail?
         for (rail, tiles) in rails {
             let items = tiles.map(Item.init(rust:))
             if let library = HomeRowOrder.library(of: rail.id) {
@@ -562,12 +645,26 @@ extension HomeModel {
             }
             looks[rail.id] = Dictionary(
                 tiles.map { ($0.id, RustTileLook($0)) }, uniquingKeysWith: { first, _ in first })
+            // The small-library row ("Deine Filme/Serien/Mediathek") keeps the core's title.
+            if rail.id == "mediathek" {
+                // "Deine Mediathek" is no category. A small server's one row is the new
+                // additions, called what the big server's rows are called - never the core's "Deine Mediathek".
+                smallTitle = String(localized: "Zuletzt hinzugefügt")
+                smallItems = items
+                continue
+            }
+            // The core puts it first while offline; the page's configured order does not know it, so it is its own row.
+            if rail.id == "downloaded" {
+                downloaded = items.isEmpty ? nil : GenreRail(name: rail.title, items: items)
+                continue
+            }
             switch rail.kind {
             case .continueWatching: continueWatching = items
             case .nextEpisode: nextEpisode = items
             case .newArrivals: recent = items
             case .newMovies: newMovies = items
             case .newSeries: newSeries = items
+            case .newAnime: newAnime = items
             case .genre: genreRails.append(GenreRail(name: rail.title, items: items))
             }
         }
@@ -577,25 +674,35 @@ extension HomeModel {
         self.recent = recent
         self.newMovies = newMovies
         self.newSeries = newSeries
+        self.newAnime = newAnime
         self.genreRails = genreRails
+        self.downloadedRail = downloaded
+        self.smallRow = smallTitle.map { SmallRow(title: $0, items: smallItems) }
         libraryRails = libraries
         forAccountLibraries = itAccount
         forAccount = itAccount
-        disrupted = status.status == .offline
-        trouble = disrupted ? Trouble(home.loadState) : .unreachable
-        loaded = true
+        let offline = status.status == .offline
+        settle(disrupted: offline, trouble: offline ? Trouble(home.loadState) : .unreachable)
     }
 }
 #endif
 
 #if DEBUG
 extension HomeModel {
+    /// Gate cells and tests: a model standing in `phase` with no rows, which never fetches.
+    static func held(_ phase: HomeState) -> HomeModel {
+        let page = HomeModel()
+        page.phase = phase
+        page.held = true
+        return page
+    }
+
     /// Snapshot tests only (`Tests/SwiftUIParity`): fills the three rails without a server.
     func seedForSnapshot(continueWatching: [Item], nextEpisode: [Item], recent: [Item]) {
         self.continueWatching = continueWatching
         self.nextEpisode = nextEpisode
         self.recent = recent
-        loaded = true
+        markLoaded()
     }
 }
 #endif
@@ -610,3 +717,23 @@ final class NoticeWatch: Sendable {
     deinit { task.cancel() }
 }
 #endif
+
+extension HomeModel {
+    /// Hands the finished downloads to the page's core model again (they change after the page has loaded).
+    func feedDownloaded(_ model: AppModel) {
+        guard let home = rustFeed?.currentModel else { return }
+        let json = Self.downloadedJSON(model)
+        AppLog.writeOut("[Start] Geladen an den Kern: \(json.count)")
+        home.setDownloaded(json)
+    }
+
+    /// The finished downloads as server JSON, newest first (`HomeModel.setDownloaded`).
+    static func downloadedJSON(_ model: AppModel) -> [String] {
+        // Every finished download, like the Downloads page (the core keeps the list per signed-in account).
+        let encoder = JSONEncoder()
+        return model.downloads.entries
+            .filter { $0.state == .done }
+            .sorted { ($0.recent ?? $0.created) > ($1.recent ?? $1.created) }
+            .compactMap { (try? encoder.encode($0.asItem)).flatMap { String(data: $0, encoding: .utf8) } }
+    }
+}

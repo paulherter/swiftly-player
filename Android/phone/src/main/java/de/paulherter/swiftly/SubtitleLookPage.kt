@@ -158,6 +158,11 @@ private fun Rows(app: SwiftlyApplication, facts: SubtitleFacts, playerOpen: Bool
                 SeparatorLine()
                 ChoiceRow(Glyph.FillBackground, translated("Dunkler Hintergrund"), an = facts.background) { set("background", it.toString()) }
                 SeparatorLine()
+                if (facts.background) {
+                    SegmentRow(Glyph.Contrast, translated("Deckkraft"), SubtitleSteps.boxOpacities, facts.boxOpacity, 70.dp, ::subtitleBoxOpacityName,
+                               { set("boxOpacity", it) }) { word, chosen -> SegmentWord(subtitleBoxOpacityName(word), chosen) }
+                    SeparatorLine()
+                }
                 SegmentRow(Glyph.AlignBottom, translated("Position"), SubtitleSteps.positions, facts.position, 70.dp, ::subtitlePositionName,
                            { set("position", it) }) { word, chosen -> SegmentWord(subtitlePositionName(word), chosen) }
             }

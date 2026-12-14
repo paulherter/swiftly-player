@@ -131,6 +131,7 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
                 "," => Some(Action::Settings),
                 "4" => Some(Action::Command("cmd.watchlist")),
                 "5" => Some(Action::Command("cmd.downloads")),
+                "6" => Some(Action::Command("cmd.live_tv")),
                 "[" => Some(Action::Command("cmd.back")),
                 "]" => Some(Action::Command("cmd.forward")),
                 "p" if mods.shift_key() => Some(Action::Command("cmd.profile")),
@@ -157,7 +158,8 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
         Key::Named(NamedKey::Enter) if !repeat => Some(Action::Player(PlayerKey::Enter)),
         Key::Named(NamedKey::ContextMenu) if !repeat => Some(Action::Player(PlayerKey::Context)),
         Key::Character(c) => match c.to_lowercase().as_str() {
-            m @ ("f" | "t" | "m" | "g" | "h" | "j" | "k") if !repeat => m
+            // Live TV also takes L (channel list), the digits and the separator (a typed channel number); the other players ignore them.
+            m @ ("f" | "t" | "m" | "g" | "h" | "j" | "k" | "l" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "." | ",") if !repeat => m
                 .chars()
                 .next()
                 .map(|ch| Action::Player(PlayerKey::Char(ch))),
@@ -325,6 +327,7 @@ pub fn set_fullscreen(window: &Window, on: bool) {
             FullscreenStep::Maximize => window.set_maximized(true),
         }
     }
+    crate::win_shell::set_fullscreen_frame(window, on);
 }
 
 /// What the window does about the player, in ONE place: the window state from before the player is the state to return to

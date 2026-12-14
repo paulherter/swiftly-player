@@ -54,6 +54,14 @@ impl ShelfSource {
         }
         LibraryGenre::recursive_toward(self.art.as_deref())
     }
+    /// [`Self::bearing`] unless the user picked a direction for this library (`Some(true)`: descending).
+    pub fn bearing_in(&self, sorting: Sorting, descending: Option<bool>) -> &'static str {
+        match descending {
+            Some(true) => "Descending",
+            Some(false) => "Ascending",
+            None => self.bearing(sorting),
+        }
+    }
     /// In a collection the year ascends, everywhere else the sort direction applies (:251-253).
     pub fn bearing(&self, sorting: Sorting) -> &'static str {
         if self.collection && sorting == Sorting::Erscheinung {

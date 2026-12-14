@@ -1,0 +1,96 @@
+{
+ "Items": [
+  {
+   "Name": "Headlines 9",
+   "ServerId": "serverid",
+   "Id": "8676e426f757d0876e86b2cba181f234",
+   "ChannelId": "24b7f8d79914aad3e90d98c12f1efde9",
+   "RunTimeTicks": 54000000000,
+   "Type": "Program",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "Program-Headlines 9Sub 9",
+    "ItemId": "8676e426f757d0876e86b2cba181f234"
+   },
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-29T23:30:00.0000000Z",
+   "StartDate": "2026-11-29T22:00:00.0000000Z",
+   "EpisodeTitle": "Sub 9",
+   "IsSeries": true,
+   "IsNews": true
+  },
+  {
+   "Name": "Cartoon 8",
+   "ServerId": "serverid",
+   "Id": "9ecfa099c8c4f0aae6e9fb0fd4b26b19",
+   "ChannelId": "3a33085b4974d822ae39eadb3da70de3",
+   "RunTimeTicks": 18000000000,
+   "Type": "Program",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "Program-Cartoon 8Sub 8",
+    "ItemId": "9ecfa099c8c4f0aae6e9fb0fd4b26b19"
+   },
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-29T22:45:00.0000000Z",
+   "StartDate": "2026-11-29T22:15:00.0000000Z",
+   "EpisodeTitle": "Sub 8",
+   "IsSeries": true,
+   "IsKids": true
+  },
+  {
+   "Name": "Match 9",
+   "ServerId": "serverid",
+   "Id": "1462a6cd58e4942d071aaac2f71f4d6c",
+   "ChannelId": "1ba166c90a6aac7e7b4109406f5d6393",
+   "RunTimeTicks": 18000000000,
+   "Type": "Program",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "Program-Match 9Sub 9",
+    "ItemId": "1462a6cd58e4942d071aaac2f71f4d6c"
+   },
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-29T23:04:00.0000000Z",
+   "StartDate": "2026-11-29T22:34:00.0000000Z",
+   "EpisodeTitle": "Sub 9",
+   "IsSports": true,
+   "IsSeries": true
+  },
+  {
+   "Name": "Midnight Marathon",
+   "ServerId": "serverid",
+   "Id": "33ef97d22a7c971f3cc7c3e85c14aa31",
+   "ChannelId": "8cbb33d764faf3e89b72c6ff850dfc6c",
+   "RunTimeTicks": 180000000000,
+   "Type": "Program",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "33ef97d2-2a7c-971f-3cc7-c3e85c14aa31",
+    "ItemId": "33ef97d22a7c971f3cc7c3e85c14aa31"
+   },
+   "ImageBlurHashes": {},
+   "MediaType": "Unknown",
+   "EndDate": "2026-11-30T00:00:00.0000000Z",
+   "StartDate": "2026-11-29T19:00:00.0000000Z",
+   "IsMovie": true
+  }
+ ],
+ "TotalRecordCount": 4,
+ "StartIndex": 0
+}

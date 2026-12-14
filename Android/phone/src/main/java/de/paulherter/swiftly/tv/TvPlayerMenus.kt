@@ -155,7 +155,7 @@ internal fun TvPlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMe
                 .focusGroup()) {
             val maxH = LocalConfiguration.current.screenHeightDp.dp * 0.78f
             Crossfade(TvSlot(level, session.stack.size, session.tab), animationSpec = tween(180), label = "tvMenuLevel") { slot ->
-                val built = PlayerMenuSpecs(menus(), slot.tab, session.handoffBusy, canReport = false, canLock = false).build(slot.level, slot.depth == 1)
+                val built = PlayerMenuSpecs(menus(), slot.tab, session.handoffBusy, canReport = false, canLock = false, tracksArrived = session.tracksArrived()).build(slot.level, slot.depth == 1)
                 TvLevelView(built.spec, Modifier.padding(TvMenuMetric.boxPad), maxH) { act ->
                     fun doPress(id: String) { built.actions[id]?.let { a -> if (a is PlayerMenuAction.Open) session.push(a.level) else press(a) } }
                     when (act) {

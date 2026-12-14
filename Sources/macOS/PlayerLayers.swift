@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 import enum SwiftlyCore.PlayerMenuPanelTab
 import struct SwiftlyCore.PlayerChapterRow
 import struct SwiftlyCore.PlayerChapters
@@ -60,11 +61,10 @@ enum PlayerLayer: Equatable {
     case tracks, settings
 }
 
-/// One of the plain icon buttons at the top right, in the player as on the layers.
-///
-/// Unlike iOS it shows a faint fill on hover and, when `key` is given, a tooltip in
-/// the design's style ("Ton und Untertitel  T" on #303030) instead of the system one.
-struct IconButton: View {
+/// One of the plain icon buttons at the top right, in the player as on the layers: the family's icon mode (no surface,
+/// faint fill on hover) plus what only the Mac player adds: the muted slash over the glyph and, when `key` is given, a
+/// tooltip in the design's style ("Ton und Untertitel  T" on #303030) instead of the system one.
+struct TipIconEntry: View {
     let symbol: String
     let label: LocalizedStringKey
     let mass: PlayerMetric
@@ -72,7 +72,7 @@ struct IconButton: View {
     var key: String?
     /// Draws a diagonal slash over the glyph (muted speaker), in the glyph's stroke.
     var slashed = false
-    /// A part of the glass bar (design: halves 40 x 36, circles 36 x 36, symbol 18, hover white 6 %): `half` or `circle`.
+    /// A part of the glass bar (design: halves 40 x 36, circles 36 x 36, symbol 18): `half` or `circle`.
     var bar: Bar?
     /// A menu hangs from it: white 18 %.
     var open = false
@@ -90,51 +90,40 @@ struct IconButton: View {
         }
     }
 
-    private var fill: Color {
-        if bar == nil { return hovers ? Theme.hoverArea : .clear }
-        return open ? Theme.ringProgress : (hovers ? Color.white.opacity(0.06) : .clear)
-    }
-
     @State private var hovers = false
     @State private var tipShown = false
 
     var body: some View {
-        Button(action: action) {
-            Image(icon: symbol)
-                .font(.app(size: bar == nil ? mass.symbol : 18, weight: .medium))
-                .foregroundStyle(.white)
-                .overlay {
-                    if slashed {
-                        Path { p in
-                            p.move(to: CGPoint(x: 4, y: 3)); p.addLine(to: CGPoint(x: 18, y: 19))
-                        }
-                        .stroke(.white, style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
-                        .frame(width: 22, height: 22)
-                    }
-                }
-                .frame(width: size.width, height: size.height)
-                .background(fill, in: RoundedRectangle(cornerRadius: bar == nil ? Theme.cornerField : 18, style: .continuous))
-                .animation(.easeOut(duration: 0.12), value: open)
-                .contentShape(Rectangle())
+        SwiftlyButton(label, symbol: symbol, symbolSize: bar == nil ? mass.symbol : 18,
+                      style: .icon(filled: false, open: open, width: bar == .half ? 40 : nil, size: bar == nil ? .regular : .compact))
+        {
+            action()
         }
-        .buttonStyle(Theme.PressButton())
+        .overlay {
+            if slashed {
+                Path { p in
+                    p.move(to: CGPoint(x: 4, y: 3)); p.addLine(to: CGPoint(x: 18, y: 19))
+                }
+                .stroke(Theme.font, style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+                .frame(width: 22, height: 22)
+                .allowsHitTesting(false)
+            }
+        }
         .help(key == nil ? Text(label) : Text(verbatim: ""))
-        .accessibilityLabel(Text(label))
         .onHover { hovers = $0 }
-        .animation(Theme.timeFloat, value: hovers)
         .overlay(alignment: .topTrailing) {
             if let key, tipShown, tip, !open {
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Text(label)
                     if !key.isEmpty { Text(verbatim: key).foregroundStyle(Self.keyColor) }
                 }
-                .font(.app(size: 12, weight: .medium))
+                .font(.swiftly(SwiftlyTokens.TypeScale.captionMedium))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .fixedSize()
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                .padding(.vertical, SwiftlyTokens.Spacing.xs)
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.coverMini, style: .continuous))
                 .shadow(color: .black.opacity(0.5), radius: 9, y: 6)
                 .offset(x: 4, y: size.height + (bar == nil ? 2 : 6))
                 .allowsHitTesting(false)
@@ -153,6 +142,7 @@ struct IconButton: View {
     }
 
     /// The shortcut in the tooltip, #989898 in the design.
+    // lint-components: allow tooltip key grey from the design, no matching colour token
     private static let keyColor = Color(white: 0.596)
 }
 
@@ -161,6 +151,7 @@ struct IconButton: View {
 private struct LayersReason: View {
     var body: some View {
         ZStack {
+            // glass-check: allow Mac port pending (iPhone first); moves to swiftlyGlass with the port.
             Rectangle().fill(.ultraThinMaterial)
             Theme.reason.opacity(0.72)
         }
@@ -180,10 +171,10 @@ private struct LayersHeader<Left: View>: View {
     @ViewBuilder let left: Left
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
             left.padding(.top, mass.titleInset)
             Spacer(minLength: 0)
-            IconButton(symbol: "xmark", label: "Schließen", mass: mass, action: close)
+            TipIconEntry(symbol: "xmark", label: "Schließen", mass: mass, action: close)
         }
         .padding(.leading, mass.titleLeft)
         .padding(.trailing, mass.page)
@@ -214,12 +205,12 @@ private struct SelectionColumn<ContentBody: View>: View {
                     .foregroundStyle(Theme.font)
                     .lineLimit(1)
                     .padding(.horizontal, PlayerMetric.inset)
-                    .padding(.bottom, 9)
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
                     .accessibilityAddTraits(.isHeader)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) { content }
-                    .padding(.bottom, 12)
+                VStack(alignment: .leading, spacing: 0) { content }
+                    .padding(.bottom, SwiftlyTokens.Spacing.md)
             }
             .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
@@ -230,6 +221,7 @@ private struct SelectionColumn<ContentBody: View>: View {
 
 /// Checkmark and name. Selected is white and semibold, otherwise 62 % white, with a
 /// faint fill on hover, which iOS does not need without a pointer.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 private struct LayersRow: View {
     let text: String
     let selected: Bool
@@ -239,7 +231,7 @@ private struct LayersRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Image(icon: "checkmark")
                     .font(Theme.listTitle)
                     .opacity(selected ? 1 : 0)
@@ -259,7 +251,7 @@ private struct LayersRow: View {
             .font(Theme.body)
             .foregroundStyle(selected ? Theme.font : Theme.fontQuiet)
             .padding(.horizontal, PlayerMetric.inset)
-            .padding(.vertical, 7)
+            .padding(.vertical, SwiftlyTokens.Spacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(hovers ? Theme.hoverArea : .clear,
                         in: RoundedRectangle(cornerRadius: Theme.cornerField,
@@ -279,7 +271,7 @@ private struct ColumnsRail<ContentBody: View>: View {
     @ViewBuilder let content: ContentBody
 
     var body: some View {
-        HStack(alignment: .top, spacing: 45) { content }
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.xl * 2) { content }
             .frame(maxWidth: .infinity)
             // Below the close button's row, so no heading runs past it.
             .padding(.top, mass.iconTop + mass.button + 6)
@@ -292,6 +284,7 @@ private struct ColumnsRail<ContentBody: View>: View {
 /// surface for the pointer and the Mac player's dimensions. Subtitles (G/H) and
 /// audio (J/K) can also be adjusted from the keyboard without opening the layer,
 /// as in VLC (`PlayerScreen`).
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct DelayRow: View {
     let value: Delay
     let mass: PlayerMetric
@@ -299,7 +292,7 @@ struct DelayRow: View {
     @State private var hold = Delay.HoldCounter()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             Text("Verzögerung")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
@@ -370,11 +363,11 @@ private struct LagKey: View {
 
 /// A name in the "Together" column: information, not a button. Same dimensions as
 /// `LayersRow`, so the names line up with the rows next to it.
-private struct ParticipantRow: View {
+private struct ParticipantEntry: View {
     let name: String
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: "person.fill")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
@@ -387,7 +380,7 @@ private struct ParticipantRow: View {
         .font(Theme.body)
         .foregroundStyle(Theme.font)
         .padding(.horizontal, PlayerMetric.inset)
-        .padding(.vertical, 7)
+        .padding(.vertical, SwiftlyTokens.Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -417,14 +410,14 @@ private struct SpeedColumn: View {
 }
 
 /// The "Untertitel-Versatz" rows: value, four steps and reset, all from the core's menu.
-private struct SubtitleOffsetRows: View {
+private struct SubtitleOffsetPane: View {
     let area: VLCPlayerView?
     @State private var refresh = 0
 
     var body: some View {
         let _ = refresh
         if let menu = area?.playerMenu() {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(LocalizedStringKey(menu.offsetTitle))
                         .font(Theme.small)
@@ -516,7 +509,7 @@ struct TracksLayer: View {
                             area?.selectSubtitle(track)
                         }
                     }
-                    SubtitleOffsetRows(area: area)
+                    SubtitleOffsetPane(area: area)
                         .padding(.top, Theme.tileSpacing)
                 }
             }
@@ -567,10 +560,10 @@ struct SettingLayer: View {
                 if let gemeinsam, let group = gemeinsam.group {
                     SelectionColumn(title: "Gemeinsam · \(group.name)") {
                         ForEach(Array(gemeinsam.participants.enumerated()), id: \.offset) { pair in
-                            ParticipantRow(name: pair.element)
+                            ParticipantEntry(name: pair.element)
                         }
                         Button(action: groupLeave) {
-                            HStack(spacing: 9) {
+                            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                                 Image(icon: "rectangle.portrait.and.arrow.right")
                                     .font(Theme.listTitle)
                                     .frame(width: 17)
@@ -578,8 +571,8 @@ struct SettingLayer: View {
                             }
                             .font(Theme.body)
                             .foregroundStyle(Theme.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                            .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                            .padding(.vertical, SwiftlyTokens.Spacing.sm)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(leaveHovers ? Theme.hoverArea : .clear,
                                         in: RoundedRectangle(cornerRadius: Theme.cornerField,

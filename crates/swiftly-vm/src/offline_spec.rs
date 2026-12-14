@@ -101,6 +101,7 @@ pub fn offline_player_spec(
         series_id: item.series_identifier.clone(),
         track_title: None,
         downloaded: true,
+        playback: crate::player::Playback::Vod,
     })
 }
 

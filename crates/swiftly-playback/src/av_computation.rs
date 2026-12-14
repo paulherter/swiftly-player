@@ -10,23 +10,47 @@ use std::f64::consts::PI;
 
 // MARK: Numbers (style tokens, `Colors.swift`)
 
-/// Saturation away from the backdrop (AvComputation.swift:17).
-pub const SATURATION: f64 = 0.38;
-/// Saturation added near the backdrop (AvComputation.swift:19).
-pub const SATURATION_NEAR: f64 = 0.20;
-/// Brightness away from the backdrop, just above `reason` (AvComputation.swift:21).
-pub const BRIGHTNESS: f64 = 0.075;
-/// Brightness added near the backdrop (AvComputation.swift:23).
-pub const BRIGHTNESS_NEAR: f64 = 0.140;
-/// How fast brightness falls with distance, exponent (AvComputation.swift:25).
-pub const DROP: f64 = 1.6;
-/// How far the secondary hues may deviate from the main hue, fraction (AvComputation.swift:27).
-pub const SPAN_RANGE: f64 = 0.34;
+/// Saturation away from the backdrop (shared token, STIMMUNG-REGEL).
+pub const SATURATION: f64 = 0.60;
+/// Saturation added near the backdrop.
+pub const SATURATION_NEAR: f64 = 0.14;
+/// Brightness away from the backdrop, just above `reason`.
+pub const BRIGHTNESS: f64 = 0.19;
+/// Brightness added near the backdrop.
+pub const BRIGHTNESS_NEAR: f64 = 0.12;
+/// How fast brightness falls with distance, exponent.
+pub const DROP: f64 = 1.3;
+/// At most this many hues take part in the surface; more makes it restless.
+pub const HUES: usize = 3;
+/// Fixed anchor of each hue on the surface (x, y in 0...1): the strongest hue left behind the
+/// text, the second bottom right, the third at the top edge. Same on every device.
+pub const ANCHORS: [(f64, f64); 3] = [(0.0, 0.45), (1.0, 1.0), (0.55, 0.0)];
+/// Weight of each hue in the mix; the strongest hue counts most.
+pub const WEIGHTS: [f64; 3] = [1.8, 1.0, 1.0];
+/// Exponent of the inverse-distance mix `1 / (d + 0.05)^POWER`.
+pub const POWER: f64 = 2.6;
 
-/// `reason` (#101010) in OKLab, lightness; every fade ends exactly here
-/// (AvComputation.swift:30).
-pub fn reason_l() -> f64 {
-    oklab(16.0 / 255.0, 16.0 / 255.0, 16.0 / 255.0).0
+/// The page ground every fade ends on: token `surface.base` (#0A0A0B, `Theme.reason`), the one source for the core.
+/// It was #101010 (version 1.1.1) while the pages had long moved to the token: the mesh then stopped six levels above
+/// the page and drew a hard line where it ended.
+pub const REASON: Rgb = Rgb {
+    r: 10.0 / 255.0,
+    g: 10.0 / 255.0,
+    b: 11.0 / 255.0,
+};
+
+/// [`REASON`] in OKLab (lightness, a, b); every fade ends exactly here, in all three (the ground is not neutral grey).
+pub fn reason_lab() -> (f64, f64, f64) {
+    oklab(REASON.r, REASON.g, REASON.b)
+}
+
+/// Leads an OKLab colour back to the ground: `decay` 1 keeps it, 0 is exactly [`REASON`].
+fn fade_to_reason(lab: (f64, f64, f64), decay: f64) -> Rgb {
+    let (rl, ra, rb) = reason_lab();
+    let l = rl + (lab.0 - rl) * decay;
+    let a = ra + (lab.1 - ra) * decay;
+    let b = rb + (lab.2 - rb) * decay;
+    srgb(l, a, b).unwrap_or(Rgb { r: l, g: l, b: l })
 }
 
 /// A color in sRGB, each channel 0...1.
@@ -136,41 +160,145 @@ pub fn tones(rgba: &[u8]) -> Vec<f64> {
 
 // MARK: Color at a point
 
-/// The hue at position `run` (0...1), blended between the hues found along the shortest path
-/// on the color wheel; each hue is moved toward the main color by [`SPAN_RANGE`]
-/// (AvComputation.swift:99).
-pub fn audio_at(tones: &[f64], run: f64) -> f64 {
+/// Saturation and brightness at a point of the surface: `x` from left to right, `y` from top to
+/// bottom, both 0...1. The backdrop sits at the top right, where it is brightest.
+fn base(x: f64, y: f64) -> (f64, f64) {
+    let dx = 1.0 - x;
+    let dy = y;
+    let proximity = 1.0 - 1.0_f64.min((dx * dx + dy * dy).sqrt() / 1.414);
+    (
+        SATURATION + SATURATION_NEAR * proximity,
+        BRIGHTNESS + BRIGHTNESS_NEAR * proximity.powf(DROP),
+    )
+}
+
+/// The surface color at a point before the fade: every hue (at most [`HUES`]) gets its fixed
+/// anchor and weight; the hues, each with the saturation and brightness of the point, are mixed
+/// in OKLab by inverse distance `1 / (d + 0.05)^POWER`. Without hues: `None`.
+fn mixed(tones: &[f64], x: f64, y: f64) -> Option<Rgb> {
+    if tones.is_empty() {
+        return None;
+    }
+    let (s, v) = base(x, y);
+    let (mut sum_l, mut sum_a, mut sum_b, mut sum_w) = (0.0, 0.0, 0.0, 0.0);
+    for (i, &hue) in tones.iter().take(HUES).enumerate() {
+        let (ax, ay) = ANCHORS[i];
+        let w = WEIGHTS[i] / ((x - ax).hypot(y - ay) + 0.05).powf(POWER);
+        let c = hsb_post_rgb(hue, s, v);
+        let (l, a, b) = oklab(c.r, c.g, c.b);
+        sum_l += l * w;
+        sum_a += a * w;
+        sum_b += b * w;
+        sum_w += w;
+    }
+    Some(
+        srgb(sum_l / sum_w, sum_a / sum_w, sum_b / sum_w)
+            .unwrap_or_else(|| hsb_post_rgb(tones[0], s, v)),
+    )
+}
+
+/// sRGB (0...1) to hue (degrees), saturation, brightness.
+fn rgb_post_hsb(c: Rgb) -> Hsb {
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    let d = max - min;
+    let mut h = if d <= 0.0 {
+        0.0
+    } else if max == c.r {
+        60.0 * (((c.g - c.b) / d) % 6.0)
+    } else if max == c.g {
+        60.0 * ((c.b - c.r) / d + 2.0)
+    } else {
+        60.0 * ((c.r - c.g) / d + 4.0)
+    };
+    if h < 0.0 {
+        h += 360.0;
+    }
+    Hsb {
+        audio: h,
+        saturation: if max <= 0.0 { 0.0 } else { d / max },
+        brightness: max,
+    }
+}
+
+/// Hue, saturation and brightness of the surface at a point: `x` from left to right, `y` from
+/// top to bottom, both 0...1. This is the mixed color of [`color`] without the fade, so every
+/// consumer of the grid shows the same colors.
+pub fn hsb(tones: &[f64], x: f64, y: f64) -> Hsb {
+    match mixed(tones, x, y) {
+        Some(rgb) => rgb_post_hsb(rgb),
+        None => {
+            let (saturation, brightness) = base(x, y);
+            Hsb {
+                audio: 0.0,
+                saturation,
+                brightness,
+            }
+        }
+    }
+}
+
+/// The same color as sRGB; `decay` (1 ... 0) leads it back to `reason` in OKLab until at 0
+/// exactly `reason` remains. Without hues: `reason` (AvComputation.swift:138; Swift default
+/// `decay` 1).
+pub fn color(tones: &[f64], x: f64, y: f64, decay: f64) -> Rgb {
+    if tones.is_empty() {
+        return REASON;
+    }
+    let Some(rgb) = mixed(tones, x, y) else {
+        return REASON;
+    };
+    if decay >= 1.0 {
+        return rgb;
+    }
+    fade_to_reason(oklab(rgb.r, rgb.g, rgb.b), decay)
+}
+
+// MARK: Title page colour (classic)
+
+/// The colour numbers of the title page's background as it stood in version 1.1.1: one hue running diagonally across
+/// the surface, dark away from the picture, no anchored hue mix. The title page uses these ([`color_classic`]); the
+/// other pages keep the mixed surface above.
+pub mod classic {
+    /// Saturation away from the backdrop.
+    pub const SATURATION: f64 = 0.38;
+    /// Saturation added near the backdrop.
+    pub const SATURATION_NEAR: f64 = 0.20;
+    /// Brightness away from the backdrop, just above `reason`.
+    pub const BRIGHTNESS: f64 = 0.075;
+    /// Brightness added near the backdrop.
+    pub const BRIGHTNESS_NEAR: f64 = 0.140;
+    /// How fast brightness falls with distance, exponent.
+    pub const DROP: f64 = 1.6;
+    /// How far the secondary hues may deviate from the main hue, fraction.
+    pub const SPAN_RANGE: f64 = 0.34;
+}
+
+/// The hue at position `run` (0...1) of the classic title page: blended between the hues along the shortest path
+/// on the colour wheel, each moved toward the main hue by [`classic::SPAN_RANGE`].
+fn audio_at_classic(tones: &[f64], run: f64) -> f64 {
     let Some(&lead) = tones.first() else {
         return 0.0;
     };
-    let damped = |audio: f64| -> f64 {
-        let mut distance = audio - lead;
-        if distance > 180.0 {
-            distance -= 360.0;
+    let wrap = |mut d: f64| -> f64 {
+        if d > 180.0 {
+            d -= 360.0;
         }
-        if distance < -180.0 {
-            distance += 360.0;
+        if d < -180.0 {
+            d += 360.0;
         }
-        lead + distance * SPAN_RANGE
+        d
     };
+    let damped = |audio: f64| -> f64 { lead + wrap(audio - lead) * classic::SPAN_RANGE };
     if tones.len() <= 1 {
         return lead;
     }
-
     let spot = run * (tones.len() - 1) as f64;
     let a = (spot as i64).min(tones.len() as i64 - 2).max(0) as usize;
     let t = spot - a as f64;
-
     let from = damped(tones[a]);
     let until = damped(tones[a + 1]);
-    let mut distance = until - from;
-    if distance > 180.0 {
-        distance -= 360.0;
-    }
-    if distance < -180.0 {
-        distance += 360.0;
-    }
-    let mut audio = from + distance * (t * t * (3.0 - 2.0 * t));
+    let mut audio = from + wrap(until - from) * (t * t * (3.0 - 2.0 * t));
     if audio < 0.0 {
         audio += 360.0;
     }
@@ -180,40 +308,22 @@ pub fn audio_at(tones: &[f64], run: f64) -> f64 {
     audio
 }
 
-/// Hue, saturation and brightness at a point of the surface: `x` from left to right, `y` from
-/// top to bottom, both 0...1. The backdrop sits at the top right, where it is brightest
-/// (AvComputation.swift:126).
-pub fn hsb(tones: &[f64], x: f64, y: f64) -> Hsb {
-    let dx = 1.0 - x;
-    let dy = y;
-    let proximity = 1.0 - 1.0_f64.min((dx * dx + dy * dy).sqrt() / 1.414);
-    Hsb {
-        audio: audio_at(tones, (x + y) / 2.0),
-        saturation: SATURATION + SATURATION_NEAR * proximity,
-        brightness: BRIGHTNESS + BRIGHTNESS_NEAR * proximity.powf(DROP),
-    }
-}
-
-/// The same color as sRGB; `decay` (1 ... 0) leads it back to `reason` in OKLab until at 0
-/// exactly `reason` remains. Without hues: `reason` (AvComputation.swift:138; Swift default
-/// `decay` 1).
-pub fn color(tones: &[f64], x: f64, y: f64, decay: f64) -> Rgb {
-    let gray = 16.0 / 255.0;
+/// [`color`] for the classic title page (version 1.1.1): same fade into `reason`, the old hue run and numbers.
+pub fn color_classic(tones: &[f64], x: f64, y: f64, decay: f64) -> Rgb {
     if tones.is_empty() {
-        return Rgb {
-            r: gray,
-            g: gray,
-            b: gray,
-        };
+        return REASON;
     }
-    let t = hsb(tones, x, y);
-    let rgb = hsb_post_rgb(t.audio, t.saturation, t.brightness);
+    let dx = 1.0 - x;
+    let proximity = 1.0 - 1.0_f64.min((dx * dx + y * y).sqrt() / 1.414);
+    let rgb = hsb_post_rgb(
+        audio_at_classic(tones, (x + y) / 2.0),
+        classic::SATURATION + classic::SATURATION_NEAR * proximity,
+        classic::BRIGHTNESS + classic::BRIGHTNESS_NEAR * proximity.powf(classic::DROP),
+    );
     if decay >= 1.0 {
         return rgb;
     }
-    let (lab_l, lab_a, lab_b) = oklab(rgb.r, rgb.g, rgb.b);
-    let l = reason_l() + (lab_l - reason_l()) * decay;
-    srgb(l, lab_a * decay, lab_b * decay).unwrap_or(Rgb { r: l, g: l, b: l })
+    fade_to_reason(oklab(rgb.r, rgb.g, rgb.b), decay)
 }
 
 /// How much of the color is still present on the way into the background (1 ... 0): fully
@@ -366,8 +476,9 @@ mod tests {
         assert_eq!(decay(1600.0, 300.0, 1300.0), 0.0);
         assert!((decay(301.0, 300.0, 1300.0) - 1.0).abs() < 0.0001);
         let c = color(&[200.0], 0.9, 0.1, 0.0);
-        let g = 16.0 / 255.0;
-        assert!((c.r - g).abs() < 0.003 && (c.g - g).abs() < 0.003 && (c.b - g).abs() < 0.003);
+        assert!((c.r - REASON.r).abs() < 0.003 && (c.g - REASON.g).abs() < 0.003 && (c.b - REASON.b).abs() < 0.003);
+        let c = color_classic(&[200.0], 0.9, 0.1, 0.0);
+        assert!((c.r - REASON.r).abs() < 0.003 && (c.g - REASON.g).abs() < 0.003 && (c.b - REASON.b).abs() < 0.003);
     }
 
     /// Brightest at the top right, where the backdrop sits.
@@ -379,6 +490,47 @@ mod tests {
         assert!((near.brightness - (BRIGHTNESS + BRIGHTNESS_NEAR)).abs() < 0.0001);
     }
 
+    /// Mickey 17 (orange, teal, red): the surface shows no green. Where orange and teal cross,
+    /// the mix is nearly gray and its hue number lands in 70...160 by rounding only; a visible
+    /// green would need saturation above 0.25 (the old hue walk gave about 0.5).
+    #[test]
+    fn mickey_no_green() {
+        let t = [35.8, 188.1, 14.1];
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let (x, y) = (i as f64 / 40.0, j as f64 / 40.0);
+                let m = hsb(&t, x, y);
+                let c = rgb_post_hsb(color(&t, x, y, 1.0));
+                for h in [m, c] {
+                    assert!(
+                        !(70.0..=160.0).contains(&h.audio) || h.saturation < 0.25,
+                        "green hue {} sat {} at {x},{y}",
+                        h.audio,
+                        h.saturation
+                    );
+                }
+            }
+        }
+    }
+
+    /// A red picture gives a red surface everywhere; each hue owns its anchor; at most three
+    /// hues count.
+    #[test]
+    fn red_surface_and_anchors() {
+        for (x, y) in [(0.0, 0.45), (1.0, 1.0), (0.3, 0.7), (0.9, 0.1)] {
+            let h = hsb(&[0.0], x, y);
+            assert!(spacing(h.audio, 0.0) < 6.0 && h.saturation > 0.4);
+        }
+        let t = [10.0, 130.0, 250.0];
+        assert!(spacing(hsb(&t, 0.0, 0.45).audio, 10.0) < 25.0);
+        assert!(spacing(hsb(&t, 1.0, 1.0).audio, 130.0) < 25.0);
+        assert!(spacing(hsb(&t, 0.55, 0.0).audio, 250.0) < 25.0);
+        let four = [10.0, 130.0, 250.0, 70.0];
+        let a = color(&four, 0.4, 0.4, 1.0);
+        let b = color(&t, 0.4, 0.4, 1.0);
+        assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
+    }
+
     /// Points for the surface: count, full opacity, base color when there are no hues.
     #[test]
     fn points() {
@@ -386,6 +538,6 @@ mod tests {
         assert_eq!(p.len(), 40);
         assert!(p.iter().all(|v| (*v as u32) >> 24 == 0xFF));
         let gray = super::points(&[], 2, 2, 10.0, 10.0, 10.0, 0.0);
-        assert!(gray.iter().all(|v| (*v as u32) == 0xFF10_1010));
+        assert!(gray.iter().all(|v| (*v as u32) == 0xFF0A_0A0B));
     }
 }

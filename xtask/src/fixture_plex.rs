@@ -150,7 +150,7 @@ fn movie_full_row(k: usize) -> String {
         .trim_end_matches('}')
         .trim_end_matches(']')
         .to_owned();
-    let inner = inner
+    inner
         .replacen(
             r#""ratingKey":"1""#,
             &format!(r#""ratingKey":"{k}","guid":"{}""#, guid_of(k)),
@@ -167,8 +167,7 @@ fn movie_full_row(k: usize) -> String {
             &format!(r#""titleSort":"{}""#, NAMES[n]),
             1,
         )
-        .replacen(r#""year":"2020""#, &format!(r#""year":{}"#, 2018 + n), 1);
-    inner
+        .replacen(r#""year":"2020""#, &format!(r#""year":{}"#, 2018 + n), 1)
 }
 
 fn show_full() -> String {
@@ -409,12 +408,20 @@ fn resources(base: &str) -> String {
 
 /// The plex.tv routes the desktop sign-in asks (`SWIFTLY_PLEX_FIXTURE` points every Plex host at this server): the code
 /// (`expiresIn` 900), the confirmation, the Home profiles (Mama has a PIN, "1234"), the profile switch and two servers.
-pub(crate) fn account(method: &str, path: &str) -> Option<Reply> {
+///
+/// `SWIFTLY_FIXTURE_PLEX_MODE` (one word) shapes the account for the state runs: `expired` (the code poll answers 404),
+/// `empty` (no servers), `unreachable` (the servers' address refuses connections). A protected profile switch answers
+/// 401 unless the query carries the right PIN, like plex.tv does.
+pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
+    let mode = std::env::var("SWIFTLY_FIXTURE_PLEX_MODE").unwrap_or_default();
     let json = |s: &str| Some(Reply(200, "application/json", s.as_bytes().to_vec()));
     match (method, path) {
         ("POST", "/api/v2/pins") => {
             *PIN_MADE.lock().ok()? = Some(std::time::Instant::now());
             json(r#"{"id":7,"code":"K7QMXXXX","expiresIn":900}"#)
+        }
+        ("GET", "/api/v2/pins/7") if mode == "expired" => {
+            Some(Reply(404, "application/json", br#"{"errors":[{"code":1020,"message":"Code not found or expired"}]}"#.to_vec()))
         }
         ("GET", "/api/v2/pins/7") => {
             let ready = PIN_MADE
@@ -436,12 +443,19 @@ pub(crate) fn account(method: &str, path: &str) -> Option<Reply> {
                 r#"{{"users":[{{"id":"1","uuid":"u1","title":"Paul","protected":false,"admin":true,"thumb":"{base}/Users/u1/Images/Primary"}},{{"id":"2","uuid":"u2","title":"Mama","protected":true}}]}}"#
             ))
         }
+        ("POST", p) if p.starts_with("/api/v2/home/users/u2/switch") && !query.contains("pin=1234") => {
+            Some(Reply(401, "application/json", b"{}".to_vec()))
+        }
         ("POST", p) if p.starts_with("/api/v2/home/users/") && p.ends_with("/switch") => {
             json(r#"{"authToken":"mama-token"}"#)
         }
         ("GET", "/api/v2/resources") => {
             let base = std::env::var("SWIFTLY_PLEX_FIXTURE").unwrap_or_default();
-            json(&resources(&base))
+            match mode.as_str() {
+                "empty" => json("[]"),
+                "unreachable" => json(&resources("http://127.0.0.1:9")),
+                _ => json(&resources(&base)),
+            }
         }
         _ => None,
     }
@@ -449,6 +463,16 @@ pub(crate) fn account(method: &str, path: &str) -> Option<Reply> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_protected_profile_switch_needs_the_pin() {
+        let wrong = super::account("POST", "/api/v2/home/users/u2/switch", "pin=0000").unwrap();
+        assert_eq!(wrong.0, 401);
+        let right = super::account("POST", "/api/v2/home/users/u2/switch", "pin=1234").unwrap();
+        assert_eq!(right.0, 200);
+        let open = super::account("POST", "/api/v2/home/users/u1/switch", "").unwrap();
+        assert_eq!(open.0, 200);
+    }
+
     #[test]
     fn the_watchlist_adds_removes_lists_and_can_go_down() {
         let _ = super::watchlist("POST", "/__plextv/reset", "");

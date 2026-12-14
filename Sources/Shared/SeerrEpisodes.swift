@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 import SwiftlyCore
 
 /// **The episodes of a title the server does not have ("Folgen"): one view for iPhone, iPad, Mac and Apple TV.**
@@ -12,6 +13,9 @@ struct SeerrEpisodes: View {
     let flow: SeerrTitleFlow
     /// The page's left and right margin.
     let margin: CGFloat
+    /// The heading and season chips above the rows. Off where the page has its own season tab (the series page's
+    /// "Staffel N" menu), so the rows stand alone.
+    var chrome = true
     #if os(tvOS)
     /// Whether the season menu is open; the page shows its panel (the series page's `ActionPanel`).
     @Binding var pickerOpen: Bool
@@ -23,10 +27,10 @@ struct SeerrEpisodes: View {
             VStack(alignment: .leading, spacing: 0) {
                 #if os(tvOS)
                 // The season button of the series page (`SeasonPill`) next to the title, not a row of chips.
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.Spacing.xl) {
                     RailTitle(text: "Folgen").accessibilityAddTraits(.isHeader)
                     if flow.episodeSeasons.count > 1 {
-                        SeasonPill(name: current.title, opened: $pickerOpen)
+                        AppParts.seasonPill(name: current.title, opened: $pickerOpen)
                             .focused($atPill)
                             .panelTrigger("staffel")
                     }
@@ -35,11 +39,13 @@ struct SeerrEpisodes: View {
                 .padding(.bottom, Look.headingGap)
                 .onChange(of: pickerOpen) { _, opened in if !opened { atPill = true } }
                 #else
-                RailTitle(text: "Folgen")
-                    .padding(.horizontal, margin)
-                    .padding(.bottom, Look.headingGap)
-                    .accessibilityAddTraits(.isHeader)
-                if flow.episodeSeasons.count > 1 { chips(current: current.number) }
+                if chrome {
+                    RailTitle(text: "Folgen")
+                        .padding(.horizontal, margin)
+                        .padding(.bottom, Look.headingGap)
+                        .accessibilityAddTraits(.isHeader)
+                    if flow.episodeSeasons.count > 1 { chips(current: current.number) }
+                }
                 #endif
                 ForEach(current.episodeList) { episode in
                     SeerrEpisodeRow(episode: episode, margin: margin)
@@ -60,9 +66,9 @@ struct SeerrEpisodes: View {
                     let on = season.number == current
                     Button { flow.pickEpisodeSeason(season.number) } label: {
                         Text(verbatim: season.title)
-                            .font(.app(size: 14, weight: on ? .semibold : .regular))
+                            .font(.app(size: SwiftlyTokens.TypeScale.labelChip.size, weight: on ? .semibold : .regular))
                             .foregroundStyle(on ? Theme.font : Theme.fontQuiet)
-                            .padding(.horizontal, 14).frame(height: 34)
+                            .padding(.horizontal, SwiftlyTokens.Spacing.md).frame(height: 34)
                             .background(Capsule().fill(Theme.font.opacity(on ? 0.14 : 0.06)))
                     }
                     .buttonStyle(Theme.PressButton())
@@ -115,6 +121,7 @@ struct SeerrEpisodes: View {
 }
 
 /// One episode of a Seerr title.
+// lint-components: allow landscape-still episode row; the package has no still row yet
 private struct SeerrEpisodeRow: View {
     let episode: SwiftlyCore.SeerrEpisodeInfo
     let margin: CGFloat
@@ -129,7 +136,7 @@ private struct SeerrEpisodeRow: View {
         #if os(tvOS)
         // **Focusable so the remote can walk down the list** (and the page scrolls with it); a row has no action.
         Button {} label: { content }
-            .buttonStyle(EpisodeFocusStyle())
+            .buttonStyle(.tvRow(quiet: true))
             .padding(.horizontal, margin - Look.rowPadding)
             .accessibilityElement(children: .combine)
         #elseif os(macOS)
@@ -142,9 +149,14 @@ private struct SeerrEpisodeRow: View {
             .padding(.horizontal, margin - Look.rowPadding)
             .accessibilityElement(children: .combine)
         #else
-        content
-            .padding(.horizontal, margin - Look.rowPadding)
-            .accessibilityElement(children: .combine)
+        // The library series page's own row layout (`EpisodesRowsLayout`): same still, type, spacing.
+        EpisodesRowsLayout(title: Text(verbatim: "\(episode.number). \(episode.title)"),
+                           secondaryLine: Text(verbatim: episode.meta).monospacedDigit()) {
+            Picture(url: episode.still.flatMap { URL(string: $0) }, width: Theme.episodeWidth, height: Theme.episodeHeight,
+                    corner: Theme.cornerTile)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
         #endif
     }
 
@@ -153,7 +165,7 @@ private struct SeerrEpisodeRow: View {
             Picture(url: episode.still.flatMap { URL(string: $0) }, width: Look.stillWidth, height: Look.stillHeight,
                     corner: Theme.cornerTile)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 Text(verbatim: "\(episode.number). \(episode.title)")
                     .font(Look.titleFont).foregroundStyle(Theme.font).lineLimit(2)
                 if !episode.meta.isEmpty {
@@ -180,23 +192,3 @@ private struct SeerrEpisodeRow: View {
     }
 }
 
-#if os(tvOS)
-/// The row's focus: the calm surface of the settings rows, no magnification (a row is not a tile).
-private struct EpisodeFocusStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Surface(configuration: configuration)
-    }
-
-    private struct Surface: View {
-        let configuration: ButtonStyleConfiguration
-        @Environment(\.isFocused) private var focus
-
-        var body: some View {
-            configuration.label
-                .background(focus ? Theme.focusArea : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .animation(Theme.focusAnimation, value: focus)
-        }
-    }
-}
-#endif

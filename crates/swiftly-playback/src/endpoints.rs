@@ -157,7 +157,7 @@ impl<T: HttpTransport> PlaybackEndpoints for JellyfinClient<T> {
             )
             .await
             .ok()?;
-        r.of_target(media_source_id, target)
+        r.of_item(Some(item_id), media_source_id, target)
     }
 
     async fn chapters(&self, item_id: &str, media_source_id: Option<&str>) -> Vec<Chapter> {

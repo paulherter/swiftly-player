@@ -72,6 +72,12 @@ pub mod color {
     pub const BADGE_VIDEO: crate::types::Colour = crate::types::Colour { r: 0.24705882, g: 0.29803923, b: 0.6156863, a: 1.0, rgba8: 0x3F4C9DFF };
     /// `badge.audio`.
     pub const BADGE_AUDIO: crate::types::Colour = crate::types::Colour { r: 0.23137255, g: 0.23137255, b: 0.2509804, a: 1.0, rgba8: 0x3B3B40FF };
+    /// `music.mini-sheen`.
+    pub const MUSIC_MINI_SHEEN: crate::types::Colour = crate::types::Colour { r: 1.0, g: 1.0, b: 1.0, a: 0.05882353, rgba8: 0xFFFFFF0F };
+    /// `music.hairline`.
+    pub const MUSIC_HAIRLINE: crate::types::Colour = crate::types::Colour { r: 1.0, g: 1.0, b: 1.0, a: 0.23921569, rgba8: 0xFFFFFF3D };
+    /// `music.cover-edge`.
+    pub const MUSIC_COVER_EDGE: crate::types::Colour = crate::types::Colour { r: 1.0, g: 1.0, b: 1.0, a: 0.078431375, rgba8: 0xFFFFFF14 };
 }
 
 /// Tokens of the `desktop` layout set.
@@ -138,6 +144,18 @@ pub mod desktop {
     pub const SIZE_ROW_HEIGHT: f32 = 52.0;
     /// `size.chip-height`.
     pub const SIZE_CHIP_HEIGHT: f32 = 32.0;
+    /// `size.guide-row`.
+    pub const SIZE_GUIDE_ROW: f32 = 64.0;
+    /// `size.guide-channel-column`.
+    pub const SIZE_GUIDE_CHANNEL_COLUMN: f32 = 184.0;
+    /// `size.guide-channel-column-narrow`.
+    pub const SIZE_GUIDE_CHANNEL_COLUMN_NARROW: f32 = 72.0;
+    /// `size.guide-ruler`.
+    pub const SIZE_GUIDE_RULER: f32 = 32.0;
+    /// `size.guide-points-per-minute`.
+    pub const SIZE_GUIDE_POINTS_PER_MINUTE: f32 = 6.0;
+    /// `size.now-line`.
+    pub const SIZE_NOW_LINE: f32 = 2.0;
     /// `size.poster-width`.
     pub const SIZE_POSTER_WIDTH: f32 = 150.0;
     /// `size.poster-height`.
@@ -310,6 +328,16 @@ pub mod touch {
     pub const SIZE_ROW_HEIGHT: f32 = 60.0;
     /// `size.chip-height`.
     pub const SIZE_CHIP_HEIGHT: f32 = 32.0;
+    /// `size.guide-row`.
+    pub const SIZE_GUIDE_ROW: f32 = 76.0;
+    /// `size.guide-channel-column`.
+    pub const SIZE_GUIDE_CHANNEL_COLUMN: f32 = 112.0;
+    /// `size.guide-ruler`.
+    pub const SIZE_GUIDE_RULER: f32 = 28.0;
+    /// `size.guide-points-per-minute`.
+    pub const SIZE_GUIDE_POINTS_PER_MINUTE: f32 = 5.0;
+    /// `size.now-line`.
+    pub const SIZE_NOW_LINE: f32 = 2.0;
     /// `size.poster-width`.
     pub const SIZE_POSTER_WIDTH: f32 = 116.0;
     /// `size.poster-height`.
@@ -328,6 +356,52 @@ pub mod touch {
     pub const SIZE_READ_WIDTH: f32 = 700.0;
     /// `size.form-width`.
     pub const SIZE_FORM_WIDTH: f32 = 420.0;
+    /// `music.mini-tint-alpha`.
+    pub const MUSIC_MINI_TINT_ALPHA: f32 = 0.62;
+    /// `music.mini-blur`.
+    pub const MUSIC_MINI_BLUR: f32 = 30.0;
+    /// `music.mini-sheen-height`.
+    pub const MUSIC_MINI_SHEEN_HEIGHT: f32 = 28.0;
+    /// `music.hairline-width`.
+    pub const MUSIC_HAIRLINE_WIDTH: f32 = 0.5;
+    /// `music.cover-edge-width`.
+    pub const MUSIC_COVER_EDGE_WIDTH: f32 = 0.5;
+    /// `music.sheet-inset`.
+    pub const MUSIC_SHEET_INSET: f32 = 35.0;
+    /// `music.cover-size`.
+    pub const MUSIC_COVER_SIZE: f32 = 323.0;
+    /// `music.sheet-cover-to-info`.
+    pub const MUSIC_SHEET_COVER_TO_INFO: f32 = 32.0;
+    /// `music.sheet-block-gap`.
+    pub const MUSIC_SHEET_BLOCK_GAP: f32 = 12.0;
+    /// `music.start-grid-tile`.
+    pub const MUSIC_START_GRID_TILE: f32 = 56.0;
+    /// `music.start-grid-gap`.
+    pub const MUSIC_START_GRID_GAP: f32 = 8.0;
+    /// `music.button-radius`.
+    pub const MUSIC_BUTTON_RADIUS: f32 = 16.0;
+    /// `music.button-height`.
+    pub const MUSIC_BUTTON_HEIGHT: f32 = 52.0;
+    /// `music.mini-glyph-size`.
+    pub const MUSIC_MINI_GLYPH_SIZE: f32 = 18.0;
+    /// `music.mini-glyph-gap`.
+    pub const MUSIC_MINI_GLYPH_GAP: f32 = 26.67;
+    /// `music.mini-hit`.
+    pub const MUSIC_MINI_HIT: f32 = 44.0;
+    /// `music.mini-inset`.
+    pub const MUSIC_MINI_INSET: f32 = 8.0;
+    /// `music.progress-height`.
+    pub const MUSIC_PROGRESS_HEIGHT: f32 = 2.0;
+    /// `music.sheet-bounce`.
+    pub const MUSIC_SHEET_BOUNCE: f32 = 0.14;
+    /// `music.sheet-rest-rate-from`.
+    pub const MUSIC_SHEET_REST_RATE_FROM: f32 = 6.0;
+    /// `music.sheet-rest-rate-to`.
+    pub const MUSIC_SHEET_REST_RATE_TO: f32 = 12.0;
+    /// `music.sheet-velocity-cap`.
+    pub const MUSIC_SHEET_VELOCITY_CAP: f32 = 20.0;
+    /// `music.sheet-rubber`.
+    pub const MUSIC_SHEET_RUBBER: f32 = 0.55;
     /// `state.pressed-scale`.
     pub const STATE_PRESSED_SCALE: f32 = 0.97;
     /// `state.pressed-opacity`.
@@ -358,6 +432,36 @@ pub mod touch {
     pub const TEXT_OVERLINE_GROUP: crate::types::TextStyle = crate::types::TextStyle { size: 11.0, weight: 600, tracking: 1.54, uppercase: true };
     /// `overline.badge`.
     pub const TEXT_OVERLINE_BADGE: crate::types::TextStyle = crate::types::TextStyle { size: 10.0, weight: 600, tracking: 1.0, uppercase: false };
+    /// `body.large`.
+    pub const TEXT_BODY_LARGE: crate::types::TextStyle = crate::types::TextStyle { size: 17.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `caption.default`.
+    pub const TEXT_CAPTION_DEFAULT: crate::types::TextStyle = crate::types::TextStyle { size: 13.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `label.control`.
+    pub const TEXT_LABEL_CONTROL: crate::types::TextStyle = crate::types::TextStyle { size: 15.0, weight: 500, tracking: 0.0, uppercase: false };
+    /// `label.pill`.
+    pub const TEXT_LABEL_PILL: crate::types::TextStyle = crate::types::TextStyle { size: 13.0, weight: 600, tracking: 0.0, uppercase: false };
+    /// `label.banner`.
+    pub const TEXT_LABEL_BANNER: crate::types::TextStyle = crate::types::TextStyle { size: 14.0, weight: 600, tracking: 0.0, uppercase: false };
+    /// `glyph.badge`.
+    pub const TEXT_GLYPH_BADGE: crate::types::TextStyle = crate::types::TextStyle { size: 11.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.inline`.
+    pub const TEXT_GLYPH_INLINE: crate::types::TextStyle = crate::types::TextStyle { size: 13.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.row`.
+    pub const TEXT_GLYPH_ROW: crate::types::TextStyle = crate::types::TextStyle { size: 16.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.control-small`.
+    pub const TEXT_GLYPH_CONTROL_SMALL: crate::types::TextStyle = crate::types::TextStyle { size: 18.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.control`.
+    pub const TEXT_GLYPH_CONTROL: crate::types::TextStyle = crate::types::TextStyle { size: 20.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.bar`.
+    pub const TEXT_GLYPH_BAR: crate::types::TextStyle = crate::types::TextStyle { size: 22.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.tile`.
+    pub const TEXT_GLYPH_TILE: crate::types::TextStyle = crate::types::TextStyle { size: 24.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.action`.
+    pub const TEXT_GLYPH_ACTION: crate::types::TextStyle = crate::types::TextStyle { size: 28.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.empty`.
+    pub const TEXT_GLYPH_EMPTY: crate::types::TextStyle = crate::types::TextStyle { size: 34.0, weight: 400, tracking: 0.0, uppercase: false };
+    /// `glyph.hero`.
+    pub const TEXT_GLYPH_HERO: crate::types::TextStyle = crate::types::TextStyle { size: 64.0, weight: 400, tracking: 0.0, uppercase: false };
     /// `motion.instant`.
     pub const MOTION_INSTANT: crate::types::Curve = crate::types::Curve::Linear(0.0);
     /// `motion.quick`.
@@ -384,6 +488,8 @@ pub mod touch {
     pub const MOTION_PRESS: crate::types::Curve = crate::types::Curve::EaseOut(0.14);
     /// `motion.sheet`.
     pub const MOTION_SHEET: crate::types::Curve = crate::types::Curve::Drawer(0.32);
+    /// `music.sheet-spring`.
+    pub const MUSIC_SHEET_SPRING: crate::types::Curve = crate::types::Curve::Spring { response: 0.35, damping: 0.86 };
     /// `shadow.tooltip`.
     pub const SHADOW_TOOLTIP: crate::types::Shadow = crate::types::Shadow { colour: crate::types::Colour { r: 0.0, g: 0.0, b: 0.0, a: 0.5019608, rgba8: 0x00000080 }, blur: 9.0, y: 6.0, scales_with_rest: false };
     /// `shadow.small`.
@@ -456,6 +562,16 @@ pub mod tv {
     pub const SIZE_ROW_HEIGHT: f32 = 84.0;
     /// `size.chip-height`.
     pub const SIZE_CHIP_HEIGHT: f32 = 56.0;
+    /// `size.guide-row`.
+    pub const SIZE_GUIDE_ROW: f32 = 104.0;
+    /// `size.guide-channel-column`.
+    pub const SIZE_GUIDE_CHANNEL_COLUMN: f32 = 240.0;
+    /// `size.guide-ruler`.
+    pub const SIZE_GUIDE_RULER: f32 = 48.0;
+    /// `size.guide-points-per-minute`.
+    pub const SIZE_GUIDE_POINTS_PER_MINUTE: f32 = 10.0;
+    /// `size.now-line`.
+    pub const SIZE_NOW_LINE: f32 = 2.0;
     /// `size.poster-width`.
     pub const SIZE_POSTER_WIDTH: f32 = 208.0;
     /// `size.poster-height`.
@@ -482,6 +598,14 @@ pub mod tv {
     pub const SPACE_TAB_PAD_H: f32 = 28.0;
     /// `space.tab-gap`.
     pub const SPACE_TAB_GAP: f32 = 8.0;
+    /// `space.guide-cell-gap`.
+    pub const SPACE_GUIDE_CELL_GAP: f32 = 6.0;
+    /// `size.guide-header-height`.
+    pub const SIZE_GUIDE_HEADER_HEIGHT: f32 = 252.0;
+    /// `size.guide-tile-width`.
+    pub const SIZE_GUIDE_TILE_WIDTH: f32 = 96.0;
+    /// `size.guide-tile-height`.
+    pub const SIZE_GUIDE_TILE_HEIGHT: f32 = 60.0;
     /// `state.pressed-scale`.
     pub const STATE_PRESSED_SCALE: f32 = 0.97;
     /// `state.pressed-opacity`.

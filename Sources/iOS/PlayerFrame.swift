@@ -1,3 +1,4 @@
+import SwiftlyDesign
 import SwiftUI
 import UIKit
 
@@ -9,33 +10,238 @@ import UIKit
 /// rotating and sliding away judder against each other.
 ///
 /// Streaming apps do it this way: only the player controller allows
-/// landscape, everything else is portrait. On show and close UIKit rotates
-/// **in the same transition** - the app below is never laid out in landscape.
+/// landscape, everything else is portrait. The turn never shares a transition with the fade: on show the frame fades in
+/// over the upright app and turns once it covers the screen; on close it turns back while it still covers the screen and
+/// fades out afterwards. The app below is never laid out or drawn in landscape.
 ///
-/// On iPad it stays a `fullScreenCover`: everything rotates freely there.
+/// On iPad it is the same frame (nothing turns there: all four orientations stay allowed).
 final class PlayerFrame: UIHostingController<AnyView> {
     /// The frame currently shown - `PlayerScreen` closes through it.
     private(set) static weak var active: PlayerFrame?
 
     private var ended: (() -> Void)?
-    /// From closing on, portrait is allowed too: otherwise player and app would
-    /// share no orientation during the transition, and UIKit would not rotate.
-    private var closes = false
-    /// How often UIKit was asked per press - a cap, not a loop.
-    private var attempts = 0
+    /// The model that raises its end counter only after this frame's dismissal has ended (`AppModel.playerDismissal`).
+    weak var dismissalWatcher: AppModel?
+    /// The one close state (open / turning back / closing with its attempt count / gone). From the close on, the frame
+    /// allows portrait only, like the pages: the turn back runs while the frame still covers the screen (`turning`), the
+    /// dismissal afterwards has nothing left to rotate.
+    private var phase = PlayerClosePhase.open
+    /// Still open: no close has started yet.
+    var isOpen: Bool { phase == .open }
+    private var closes: Bool { phase != .open }
+    private var becameActive: NSObjectProtocol?
+    isolated deinit { if let becameActive { NotificationCenter.default.removeObserver(becameActive) } }
+
+    /// **The open: black until the window is sideways.** The frame fades in as a black cover over the upright app (the
+    /// player under it is laid out portrait, but never seen), then the window snaps to landscape behind the cover in one
+    /// step and the cover fades away: the first player picture a person sees is landscape. Like the TV app: the turn
+    /// happens behind the cover, never as a visible player that rotates.
+    private var cover: UIView?
+    /// The cover's fade-out runs (the cover stays referenced until it is gone, so the probe reads its drawn opacity).
+    private var coverLifts = false
+    /// The turn to landscape behind the cover runs (`turnIn`); `viewWillTransition`'s completion or the cap ends it.
+    private var turnsIn = false
+    private var turnInSide: UIInterfaceOrientationMask = .landscapeRight
+    private var turnInStarted: CFTimeInterval = 0
+    private var turnInAsks = 0
+    /// Asks after the cover is gone (see `keepTurning`).
+    private var lateAsks = 0
+    /// **The pages under the player, hidden while the window is sideways** (point 6). A title page
+    /// is a full-screen cover, which leaves the page under it (the tab root) in the window: when the player turns the window,
+    /// that page is laid out sideways behind the player, and a single frame of gap on the device shows it. Hidden from before
+    /// the turn until the window and every page are upright again, nothing sideways can be drawn (lab `orient-lab`, C).
+    private var hiddenPages: [UIView] = []
+    private var turnInBegun = false
+    /// How much of the cover is still drawn (1 = the player is hidden, 0 = no cover): the recede probe logs it per frame.
+    var coverView: UIView? { cover }
+    var coverOpacity: Float {
+        guard let cover, cover.superview != nil else { return 0 }
+        return (cover.layer.presentation() ?? cover.layer).opacity
+    }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        closes ? .allButUpsideDown : Orientierung.shared.allowed
+        closes ? .portrait : Orientierung.shared.allowed
+    }
+
+    /// A rotation of the frame itself ended: the turn back (`turning`) starts the fade-out, the turn in (`turnsIn`) lifts
+    /// the cover.
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        PlayerLayoutLog.after(self, "transition to \(Int(size.width))x\(Int(size.height))", coordinator: coordinator)
+        if turnsIn {
+            SwiftlyRecedeLog.write("turn in runs \(coordinator.transitionDuration) s · animations \(UIView.areAnimationsEnabled)")
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turnedIn("rotation applied") }
+            return
+        }
+        guard phase == .turning else { return }
+        PlayerCloseLog.write("turn back runs \(coordinator.transitionDuration) s · animations \(UIView.areAnimationsEnabled)")
+        // Animations are off (`turnBack`): the turn is applied in one step; the completion follows right away.
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turned("rotation applied") }
+    }
+
+    /// The side the player turns to on open: the one the phone is held on; upright or flat, the home side right. Nil when
+    /// nothing turns (no landscape lock and the phone upright: the player follows the phone, portrait included).
+    static func openSide(landscapeFixed: Bool) -> UIInterfaceOrientationMask? {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
+        default: return landscapeFixed ? .landscapeRight : nil
+        }
+    }
+
+    /// DEBUG A/B switch: the open as it was (no cover, the window turns animated after the fade-in).
+    private static var openTurnVisible: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_OPEN_TURN_VISIBLE"] != nil
+        #else
+        return false
+        #endif
+    }
+
+    /// Lays the black cover over the player for the fade-in.
+    private func addCover() {
+        let black = UIView(frame: view.bounds)
+        black.backgroundColor = .black
+        black.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        black.isUserInteractionEnabled = false
+        black.accessibilityIdentifier = "player-cover"
+        view.addSubview(black)
+        cover = black
+    }
+
+    /// The fade-in is done, the frame covers the screen: snap the window to `side` behind the cover, then lift the cover.
+    /// Without animation, like `turnBack`: the turn is applied in one step. The rotation's completion (`viewWillTransition`)
+    /// or the cap of 250 ms ends the turn; a window still upright after that is asked once more before the cover goes.
+    private func turnIn(side: UIInterfaceOrientationMask?, landscapeFixed: Bool, scene early: UIWindowScene? = nil) {
+        // Once: the present's completion and the hold cap both come here.
+        guard !turnInBegun else { return }
+        turnInBegun = true
+        Orientierung.shared.releaseOpen(landscapeFixed: landscapeFixed, demand: side == nil)
+        guard let side, let scene = view.window?.windowScene ?? early else {
+            SwiftlyRecedeLog.write("turn in skipped side=\(side?.rawValue ?? 0)")
+            liftCover()
+            // No window yet to ask: ask once it has one.
+            if side != nil {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    self?.keepTurning("ohne Fenster")
+                }
+            }
+            return
+        }
+        turnInSide = side
+        turnInStarted = CACurrentMediaTime()
+        askTurnIn(scene)
+    }
+
+    private func askTurnIn(_ scene: UIWindowScene) {
+        turnsIn = true
+        turnInAsks += 1
+        if turnInAsks == 1 { hidePages() }
+        SwiftlyRecedeLog.write("turn in asked side=\(turnInSide.rawValue) ask=\(turnInAsks) landscape=\(scene.interfaceOrientation.isLandscape)")
+        UIView.setAnimationsEnabled(false)
+        Self.refreshChain(scene)
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: turnInSide)) { [weak self] error in
+            AppLog.writeOut("[Rahmen] quer abgelehnt: \(error.localizedDescription)")
+            SwiftlyRecedeLog.write("turn in refused: \(error.localizedDescription)")
+            self?.reportRefusal(scene)
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            self?.turnedIn("cap")
+        }
+    }
+
+    private func turnedIn(_ why: String) {
+        UIView.setAnimationsEnabled(true)
+        guard turnsIn else { return }
+        turnsIn = false
+        let landscape = view.window?.windowScene?.interfaceOrientation.isLandscape ?? false
+        let ms = Int((CACurrentMediaTime() - turnInStarted) * 1000)
+        AppLog.writeOut("[Rahmen] gedreht · quer \(landscape) · \(why) · nach \(ms) ms · Anfrage \(turnInAsks)")
+        #if DEBUG
+        PlayerOpenProbe.write("mark turned \(why) landscape=\(landscape) \(CACurrentMediaTime())")
+        #endif
+        SwiftlyRecedeLog.write("turned in \(why) landscape=\(landscape) ms=\(ms)")
+        // Still upright after the ask (a dropped request): ask once more before the cover goes - a player stuck
+        // portrait behind a black screen would be worse than a visible turn.
+        if !landscape, turnInAsks < 2, let scene = view.window?.windowScene, Orientierung.shared.allowed == .landscape {
+            askTurnIn(scene)
+            return
+        }
+        liftCover()
+        if !landscape { keepTurning("after cover") }
+    }
+
+    /// **A landscape-fixed player must end up sideways**.
+    /// Opened right as the app came back to the front, every ask in the first ~650 ms was refused ("supported: portrait":
+    /// the presentation was still settling) and the player stayed upright. Keep asking a little longer, without the cover.
+    private func keepTurning(_ why: String) {
+        guard !turnsIn, let scene = view.window?.windowScene else { return }
+        let landscape = scene.interfaceOrientation.isLandscape
+        guard Self.asksAgain(landscape: landscape, asks: lateAsks, allowed: Orientierung.shared.allowed,
+                             closing: closes) else { return }
+        lateAsks += 1
+        AppLog.writeOut("[Rahmen] noch hochkant · erneut quer (\(why), \(lateAsks))")
+        Self.refreshChain(scene)
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: turnInSide)) { [weak self] error in
+            AppLog.writeOut("[Rahmen] quer abgelehnt (spät): \(error.localizedDescription)")
+            if let self, self.lateAsks == 1 { AppLog.writeOut("[Rahmen] Ablehnung spät: " + Self.orientationReport(scene, frame: self)) }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            self?.keepTurning(why)
+        }
+    }
+
+    /// Whether a still-upright player asks to turn again: only when the player is landscape-only (the iPhone with
+    /// "Querformat fest"; never the iPad or the Duo's inner display, where `allowed` is `.all`), not while closing, and
+    /// at most `lateAskLimit` times (about 2.4 s).
+    static let lateAskLimit = 8
+    static func asksAgain(landscape: Bool, asks: Int, allowed: UIInterfaceOrientationMask, closing: Bool) -> Bool {
+        !landscape && !closing && allowed == .landscape && asks < lateAskLimit
+    }
+
+    /// The cover fades out over the (now sideways) player.
+    private func liftCover() {
+        guard let cover, !coverLifts else { return }
+        coverLifts = true
+        SwiftlyRecedeLog.write("cover lifts")
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut]) {
+            cover.alpha = 0
+        } completion: { [weak self] _ in
+            cover.removeFromSuperview()
+            self?.cover = nil
+            SwiftlyRecedeLog.write("cover gone")
+        }
     }
 
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
         // If the phone is already held in landscape, open in that direction.
-        // From a handover: portrait until the card is gone.
-        if Orientierung.shared.handoffHolds { return .portrait }
+        // From a handover: portrait until the card is gone; on a plain open: portrait for the fade-in.
+        if Orientierung.shared.portraitHeld { return .portrait }
         switch UIDevice.current.orientation {
         case .landscapeLeft: return .landscapeRight
         case .landscapeRight: return .landscapeLeft
         default: return Orientierung.shared.allowed == .landscape ? .landscapeRight : .portrait
+        }
+    }
+
+    /// Logs where the frame landed, so a player stuck in portrait shows up in the log.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        let scene = view.window?.windowScene
+        AppLog.writeOut("[Rahmen] da · quer \(scene?.interfaceOrientation.isLandscape ?? false) · erlaubt \(supportedInterfaceOrientations.rawValue) · Geraet \(UIDevice.current.orientation.rawValue)")
+        if becameActive == nil {
+            // Back from the background with the player open and still upright: turn it now.
+            becameActive = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                                                  object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.lateAsks = 0
+                    self.keepTurning("aktiv")
+                }
+            }
         }
     }
 
@@ -45,17 +251,88 @@ final class PlayerFrame: UIHostingController<AnyView> {
     /// Shows the player over the topmost controller.
     /// - Parameter `calm`: no cross-fade - from a handover, where the player
     /// opens under the card and is only visible with its zoom.
+    /// The turn was refused for 15 s and on the next open too („unterstützt: portrait“) while this
+    /// frame and the app delegate both allowed landscape. Logs once per open who answers for the scene: every window with its
+    /// root, every presented controller with its style, state and mask, so the device log names the one that says portrait.
+    private var refusalReported = false
+    private func reportRefusal(_ scene: UIWindowScene) {
+        guard !refusalReported else { return }
+        refusalReported = true
+        AppLog.writeOut("[Rahmen] Ablehnung: " + Self.orientationReport(scene, frame: self))
+    }
+
+    static func orientationReport(_ scene: UIWindowScene, frame: UIViewController?) -> String {
+        func mask(_ m: UIInterfaceOrientationMask) -> String { "\(m.rawValue)" }
+        var parts = ["Szenen \(UIApplication.shared.connectedScenes.count)",
+                     "diese \(scene.session.role.rawValue) \(scene.activationState.rawValue)",
+                     "erste \((UIApplication.shared.connectedScenes.first as? UIWindowScene) === scene ? "ja" : "nein")",
+                     "App \(mask(Orientierung.shared.allowed))",
+                     "quer \(scene.interfaceOrientation.isLandscape)"]
+        for window in scene.windows {
+            var line = "Fenster \(type(of: window)) Ebene \(Int(window.windowLevel.rawValue)) key \(window.isKeyWindow) versteckt \(window.isHidden)"
+            var vc = window.rootViewController
+            var depth = 0
+            while let cur = vc, depth < 8 {
+                line += " > \(String(String(describing: type(of: cur)).prefix(40)))[\(cur.modalPresentationStyle.rawValue)"
+                    + " m\(mask(cur.supportedInterfaceOrientations))"
+                    + (cur.isBeingPresented ? " kommt" : "") + (cur.isBeingDismissed ? " geht" : "")
+                    + (cur === frame ? " RAHMEN" : "") + "]"
+                vc = cur.presentedViewController
+                depth += 1
+            }
+            parts.append(line)
+        }
+        return parts.joined(separator: " | ")
+    }
+
+    /// Tells every controller of the scene that the mask changed, not only this frame: a controller further down the chain
+    /// can still hold the old answer after the app came back from the background.
+    static func refreshChain(_ scene: UIWindowScene) {
+        for window in scene.windows {
+            var vc = window.rootViewController
+            while let cur = vc {
+                cur.setNeedsUpdateOfSupportedInterfaceOrientations()
+                vc = cur.presentedViewController
+            }
+        }
+    }
+
     static func showItem(_ content: AnyView, landscapeFixed: Bool, calm: Bool = false,
                        ended: @escaping () -> Void) {
+        // A frame UIKit no longer presents (dropped dismiss) must not block every later player.
+        if let stale = active, stale.presentingViewController == nil { active = nil }
         guard active == nil,
               let scene = UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene }).first,
               var top = scene.keyWindow?.rootViewController else { return }
-        while let proceed = top.presentedViewController { top = proceed }
+        // Never on a controller that is on its way out: a title cover closing (zoom back after a swipe, ~1 s) took the
+        // player presented on it along when it left, so the phone turned and no player came.
+        var leaving = false
+        while let proceed = top.presentedViewController {
+            if proceed.isBeingDismissed { leaving = true; break }
+            top = proceed
+        }
+        if top.isBeingDismissed, let below = top.presentingViewController { top = below; leaving = true }
+        if leaving { AppLog.writeOut("[Rahmen] Öffnen über schließender Seite · auf \(type(of: top)) umgelenkt") }
 
+        // **Fade in upright, turn afterwards.** Presenting and turning in one transition rotated the whole app behind the
+        // fading player, so glow, header and bar shrank with hard edges. Now the window stays portrait while
+        // the player fades in - only the page content recedes under it (`SwiftlyPlayerPresentation`) - and turns once the
+        // player covers the screen (present completion). A handover keeps its own hold.
+        let turnsAfter = !calm && Orientierung.openTurns
+        if turnsAfter { Orientierung.shared.holdOpen() }
+        // Behind which the window turns: the cover is only laid when a turn comes (nothing to hide otherwise).
+        let side = turnsAfter ? openSide(landscapeFixed: landscapeFixed) : nil
         // Open the mask first, then present: UIKit asks during the transition.
         Orientierung.shared.playerOpened(landscapeFixed: landscapeFixed, demand: false)
-        let frameRect = PlayerFrame(rootView: content)
+        // The player is built on fixed heights (pill, bar): the whole hosted hierarchy keeps the fixed-height cap.
+        #if DEBUG
+        PlayerOpenProbe.write("mark build begin \(CACurrentMediaTime())")
+        #endif
+        let frameRect = PlayerFrame(rootView: AnyView(content.swiftlyFixedHeightType()))
+        #if DEBUG
+        PlayerOpenProbe.write("mark build done \(CACurrentMediaTime())")
+        #endif
         frameRect.ended = ended
         frameRect.modalPresentationStyle = .fullScreen
         // **Cross-fade instead of slide.** Sliding happens in the player's coordinate
@@ -65,8 +342,50 @@ final class PlayerFrame: UIHostingController<AnyView> {
         frameRect.modalTransitionStyle = .crossDissolve
         frameRect.overrideUserInterfaceStyle = .dark
         frameRect.view.backgroundColor = .black
+        // A player-only identifier: tests tell "the player is up" from any button that also exists outside it.
+        frameRect.view.accessibilityIdentifier = "player"
         active = frameRect
-        top.present(frameRect, animated: !calm)
+        let legacy = openTurnVisible
+        if side != nil, !legacy { frameRect.addCover() }
+        let rootProbe = RecedeRootProbe.start(window: scene.keyWindow, root: scene.keyWindow?.rootViewController, frame: frameRect)
+        #if DEBUG
+        _ = PlayerOpenProbe.start(window: scene.keyWindow, frame: frameRect)
+        #endif
+        SwiftlyPlayerPresentation.shared.setOpen(!calm, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        // **With a turn coming there is no fade-in:** the black cover is up in the same frame as the present and the window
+        // snaps sideways behind it at once. A fade-in over the upright app showed the portrait app dimming for 0.4 s and
+        // pushed the first landscape picture past one second.
+        let coverOnly = turnsAfter && !legacy && side != nil
+        top.present(frameRect, animated: !calm && !coverOnly) {
+            #if DEBUG
+            PlayerOpenProbe.write("mark present done \(CACurrentMediaTime())")
+            #endif
+            SwiftlyRecedeLog.write("present done turnsAfter=\(turnsAfter) side=\(side?.rawValue ?? 0) legacy=\(legacy)")
+            // From here the frame covers the app: the probe goes on with the player's lines (window side, cover) until
+            // the turn in and the cover's fade are over.
+            rootProbe?.covered()
+            guard turnsAfter else { return }
+            if legacy {
+                // A/B proof only: the turn as it was, animated after the fade-in, the player visible throughout.
+                Orientierung.shared.releaseOpen(landscapeFixed: landscapeFixed)
+            } else {
+                frameRect.turnIn(side: side, landscapeFixed: landscapeFixed)
+            }
+        }
+        // The cover is up and the present is on its way: ask for the turn now instead of after the present's completion, so the
+        // window's rotation and the player's first layout run side by side (measured: the completion came 270 ms in).
+        if coverOnly { frameRect.turnIn(side: side, landscapeFixed: landscapeFixed, scene: scene) }
+        // **The hold has a cap.** A present whose completion never comes (dropped by UIKit, or ended without a callback)
+        // left the player locked portrait for its whole life. After the fade-in's time plus a margin the frame turns in anyway.
+        if turnsAfter, !legacy {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard PlayerFrame.active === frameRect, Orientierung.shared.openHolds else { return }
+                AppLog.writeOut("[Rahmen] Öffnen ohne Abschluss · Halt nach Cap gelöst")
+                SwiftlyRecedeLog.write("open hold cap")
+                frameRect.turnIn(side: side, landscapeFixed: landscapeFixed)
+            }
+        }
     }
 
     /// Closes the player; the rotation back runs in the same transition.
@@ -78,14 +397,134 @@ final class PlayerFrame: UIHostingController<AnyView> {
     /// it. Now the request waits for a running transition to end and counts as
     /// done only once the frame is really gone.
     func close() {
+        PlayerCloseLog.write("close")
+        SwiftlyRecedeLog.write("close")
         AppLog.writeOut("[Rahmen] Schließen · schon dabei \(closes) · Übergang \(transitionCoordinator != nil)")
-        if !closes {
-            closes = true
+        // **Turn back first, fade out afterwards.** Dismissing and turning in one transition drew the app behind the fading
+        // player in landscape and rotated it to portrait, so the whole app shrank and turned while the player left. The frame turns while it still covers the screen; the dismissal starts once the window is upright.
+        let turnsFirst = Self.closeTurnsFirst && (view.window?.windowScene?.interfaceOrientation.isLandscape ?? false)
+        if phase.begin(turnsFirst: turnsFirst) {
+            dismissalWatcher?.playerDismissal(true)
             Orientierung.shared.playerClosed(demand: false)
+            closing = view.window ?? presentingViewController?.view.window
+            PlayerCloseLog.write("window own \(view.window != nil) presenter \(presentingViewController?.view.window != nil) turnsFirst \(turnsFirst)")
+            probe = CloseProbe.start(window: closing, frame: self)
+            rootProbe = RecedeRootProbe.start(window: closing, root: closing?.rootViewController, closing: true)
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_LEGACY_LOCK"] != nil {
+                // A/B proof only: the lock as it was (window locked from the close until the dismissal is done).
+                legacyWindow = presentingViewController?.view.window
+                legacyWindow?.isUserInteractionEnabled = false
+                PlayerCloseLog.write("legacy locked \(legacyWindow != nil)")
+            }
+            #endif
+            if turnsFirst { turnBack(); return }
+            leave()
+            return
         }
-        attempts = 0
+        // The turn's completion continues the close; a second request while turning changes nothing.
+        guard phase != .turning else { return }
+        phase.restartAttempts()
         remove()
     }
+
+    /// Whether the close turns the window upright before the fade-out (DEBUG: `SWIFTLY_PLAYER_TURN_IN_DISMISS` keeps the
+    /// old turn inside the dismissal, for the A/B proof in `PlayerRecedeTests`).
+    private static var closeTurnsFirst: Bool {
+        guard Orientierung.landscapeLockPossible else { return false }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_TURN_IN_DISMISS"] != nil { return false }
+        #endif
+        return true
+    }
+
+    /// Asks UIKit to turn the frame (and with it the window) to portrait while the player still covers the screen. The
+    /// rotation's completion (`viewWillTransition`) starts the fade-out; if no rotation comes, a cap does.
+    private func turnBack() {
+        PlayerCloseLog.write("turn back asked")
+        // **Without animation** (decision 07.12., way a): the window snaps to portrait behind the black player in one step,
+        // so the close costs no extra rotation time and the tap right after the close still meets the page
+        // (PlayerCloseTapTests). UIKit builds the rotation inside a UIView animation on the next turn of the run loop:
+        // with animations off until the rotation's completion, it is applied in one step. `turned` switches them on again.
+        UIView.setAnimationsEnabled(false)
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+            PlayerCloseLog.write("turn back refused: \(error.localizedDescription)")
+        }
+        // A frame that never gets its `viewWillTransition` leaves after the cap.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            self?.turned("cap")
+        }
+    }
+
+    /// The frame is upright (or the cap hit): now the fade-out, with the content coming back under it.
+    private func turned(_ why: String) {
+        UIView.setAnimationsEnabled(true)
+        guard phase.turned() else { return }
+        PlayerCloseLog.write("turned · \(why) · landscape \(view.window?.windowScene?.interfaceOrientation.isLandscape ?? false)")
+        SwiftlyRecedeLog.write("turned \(why)")
+        // The pages come back only once they are upright, then the fade-out starts.
+        guard !hiddenPages.isEmpty else { leave(); return }
+        UprightWait.start(window: view.window ?? closing, below: self) { [weak self] in
+            self?.showPages()
+            self?.leave()
+        }
+    }
+
+    /// Every page view still in the window under this frame (the presenters' chain from the root).
+    private func pageViews() -> [UIView] {
+        var views: [UIView] = []
+        var controller = (view.window ?? closing)?.rootViewController
+        while let current = controller, current !== self {
+            if current.view.window != nil { views.append(current.view) }
+            controller = current.presentedViewController
+        }
+        return views
+    }
+
+    private func hidePages() {
+        hiddenPages = pageViews().filter { !$0.isHidden }
+        hiddenPages.forEach { $0.isHidden = true }
+        SwiftlyRecedeLog.write("pages hidden \(hiddenPages.count)")
+    }
+
+    private func showPages() {
+        guard !hiddenPages.isEmpty else { return }
+        hiddenPages.forEach { $0.isHidden = false }
+        SwiftlyRecedeLog.write("pages shown \(hiddenPages.count)")
+        hiddenPages = []
+    }
+
+    /// Starts the dismissal; the content comes back as the player fades out, on the same spring it receded on.
+    private func leave() {
+        // A close that did not turn (portrait, or the turn was refused) never leaves pages hidden.
+        showPages()
+        SwiftlyRecedeLog.write("dismiss begins")
+        // From here the player is gone for the person: a tap during the fade-out goes to the page under it, not to the
+        // leaving player (measured: after the turn, XCUITest's tap landed on the now-upright player's controls and hit
+        // "close" again instead of the tile - PlayerCloseTapTests).
+        view.isUserInteractionEnabled = false
+        phase.restartAttempts()
+        remove()
+    }
+
+    /// **The content comes back only once the app is back in the window.** Under a full-screen frame the presenter's view is
+    /// out of the hierarchy; a change animated while it is detached is drawn in one step when UIKit re-adds it at the start
+    /// of the dismissal (measured: no frame below 1 during the fade-out). So the return is asked from inside the dismissal's
+    /// transition, where the app's view is in the container again, one frame after it was drawn at its receded state.
+    private func contentReturns(alongside coordinator: UIViewControllerTransitionCoordinator?) {
+        guard !contentReturned else { return }
+        contentReturned = true
+        let ask = {
+            DispatchQueue.main.async {
+                SwiftlyRecedeLog.write("content return asked")
+                SwiftlyPlayerPresentation.shared.setOpen(false, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            }
+        }
+        if let coordinator { coordinator.animate(alongsideTransition: { _ in ask() }) } else { ask() }
+    }
+    private var contentReturned = false
 
     /// On the presenter of the frame: that removes it with everything it presents
     /// itself. `dismiss` on the frame itself would only have removed the topmost
@@ -96,23 +535,388 @@ final class PlayerFrame: UIHostingController<AnyView> {
             ongoing.animate(alongsideTransition: nil) { [weak self] _ in self?.remove() }
             return
         }
-        guard attempts < 3 else {
-            AppLog.writeOut("[Rahmen] nach \(attempts) Versuchen noch da")
+        guard case .dismiss(let animated) = phase.nextStep() else {
+            AppLog.writeOut("[Rahmen] nach \(PlayerClosePhase.maxAttempts) Versuchen noch da, ohne Animation")
+            below.dismiss(animated: false) { [weak self] in self?.done() }
             return
         }
-        attempts += 1
-        below.dismiss(animated: true) { [weak self] in
+        below.dismiss(animated: animated) { [weak self] in
             guard let self else { return }
             // Closed when nobody presents it anymore - otherwise once more.
             if self.presentingViewController == nil { self.done() } else { self.remove() }
         }
+        let coordinator = transitionCoordinator ?? below.transitionCoordinator
+        // **The app comes back already upright.** Under the full-screen frame the app's view is out of the window and keeps the
+        // sideways size it last had; re-added at the start of the fade, it showed sideways for a frame before its first upright
+        // layout. Size and lay it out to the
+        // container before the first frame of the fade is drawn.
+        coordinator?.animate(alongsideTransition: { context in
+            guard let back = context.viewController(forKey: .to) else { return }
+            let upright = context.containerView.bounds
+            guard !upright.isEmpty else { return }
+            UIView.performWithoutAnimation {
+                back.view.frame = upright
+                back.view.layoutIfNeeded()
+            }
+        })
+        contentReturns(alongside: coordinator)
     }
 
+    /// The window the player closes in (kept from the close on: once the frame is gone it has no window).
+    private weak var closing: UIWindow?
+    private var probe: CloseProbe?
+    private var rootProbe: RecedeRootProbe?
+    #if DEBUG
+    private weak var legacyWindow: UIWindow?
+    #endif
+
     private func done() {
+        guard phase != .gone else { return }
+        phase = .gone
+        showPages()
+        PlayerCloseLog.write("frame gone")
+        SwiftlyRecedeLog.write("frame gone")
+        let window = closing
+        probe?.gone(); probe = nil
+        rootProbe?.gone(); rootProbe = nil
+        closing = nil
+        #if DEBUG
+        if let held = legacyWindow {
+            // A/B proof only: the lock as it was, released with a fixed sleep; no gate.
+            legacyWindow = nil
+            held.isUserInteractionEnabled = true
+            return finish()
+        }
+        if ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_LEGACY_LOCK"] != nil {
+            PlayerCloseLog.write("after gone: touch \(window?.isUserInteractionEnabled ?? true) landscape \(window?.windowScene?.interfaceOrientation.isLandscape ?? false)")
+            return finish()
+        }
+        #endif
+        // Only a window that is STILL sideways after the dismissal is held (G2: a page opened now would come up sideways).
+        UprightGate.holdIfSideways(window)
+        PlayerCloseLog.write("after gone: touch \(window?.isUserInteractionEnabled ?? true) landscape \(window?.windowScene?.interfaceOrientation.isLandscape ?? false)")
+        finish()
+    }
+
+    private func finish() {
+        AppLog.writeOut("[Rahmen] Schließen beendet")
+        // Whatever path ended the frame (a forced dismissal too), the content stands at rest again.
+        SwiftlyPlayerPresentation.shared.setOpen(false)
+        dismissalWatcher?.playerDismissal(false)
+        dismissalWatcher = nil
         guard let ended else { return }
         self.ended = nil
         if PlayerFrame.active === self { PlayerFrame.active = nil }
         ended()
+    }
+}
+
+/// **Touches off the window only while it still is sideways after the dismissal - tied to the turn, not to a sleep.**
+///
+/// A page opened while the app was still landscape came up sideways and rotated afterwards (G2). The turn-back runs inside
+/// the dismissal, so normally the window is portrait the moment the player is gone and nothing is held at all. Measured in
+/// the simulator: the window turns upright only ~0.2 s AFTER the dismissal ended, so the window is held for exactly that
+/// turn: it is asked for portrait and held until a frame check sees it portrait (no fixed sleep). A cap of 2 s keeps a
+/// window that never turns from staying deaf.
+@MainActor
+private final class UprightGate: NSObject {
+    private weak var window: UIWindow?
+    private var link: CADisplayLink?
+    private let started = CACurrentMediaTime()
+
+    static func holdIfSideways(_ window: UIWindow?) {
+        guard let window, let scene = window.windowScene, scene.interfaceOrientation.isLandscape else {
+            PlayerCloseLog.write("nothing held (window upright)")
+            return
+        }
+        let gate = UprightGate()
+        gate.window = window
+        window.isUserInteractionEnabled = false
+        PlayerCloseLog.write("held (window still landscape)")
+        if Orientierung.landscapeLockPossible {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+        // The link keeps the gate alive until it releases the window.
+        let link = CADisplayLink(target: gate, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        gate.link = link
+    }
+
+    private func upright(_ window: UIWindow) -> Bool {
+        guard let scene = window.windowScene else { return true }
+        return !scene.interfaceOrientation.isLandscape && window.bounds.width < window.bounds.height
+    }
+
+    @objc private func tick() {
+        guard let window else { release("window gone"); return }
+        if upright(window) { release("upright") } else if CACurrentMediaTime() - started > 2 { release("cap") }
+    }
+
+    private func release(_ why: String) {
+        link?.invalidate()
+        link = nil
+        window?.isUserInteractionEnabled = true
+        PlayerCloseLog.write("released · \(why)")
+    }
+}
+
+/// Test only (SWIFTLY_PLAYER_CLOSE_LOG set): from the close until the frame is gone, once per frame, whether a touch at
+/// SWIFTLY_PLAYER_HIT_POINT ("x,y", default the window's centre) would reach the page under the player or the closing
+/// player itself, and whether the window takes touches at all. This is what a tap right after the close meets.
+@MainActor
+final class CloseProbe: NSObject {
+    private weak var window: UIWindow?
+    private weak var frame: UIViewController?
+    private var link: CADisplayLink?
+    private var last = ""
+    private var point = CGPoint.zero
+    private var isGone = false
+    private let started = CACurrentMediaTime()
+
+    /// The frame is gone: the probe goes on until the window is upright (the stretch a late tap would meet), at most 6 s.
+    func gone() { isGone = true }
+
+    static func start(window: UIWindow?, frame: UIViewController) -> CloseProbe? {
+        let env = ProcessInfo.processInfo.environment
+        guard env["SWIFTLY_PLAYER_CLOSE_LOG"] != nil, let window else { return nil }
+        let probe = CloseProbe()
+        probe.window = window
+        probe.frame = frame
+        let parts = (env["SWIFTLY_PLAYER_HIT_POINT"] ?? "").split(separator: ",").compactMap { Double($0) }
+        probe.point = parts.count == 2 ? CGPoint(x: parts[0], y: parts[1]) : CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        let link = CADisplayLink(target: probe, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        probe.link = link
+        return probe
+    }
+
+    @objc private func tick() {
+        guard let window else { stop(); return }
+        let hit = window.hitTest(point, with: nil)
+        var inPlayer = false
+        var node: UIView? = hit
+        while let view = node { if view === frame?.view { inPlayer = true }; node = view.superview }
+        // The app's own view while it is back in the window: drawn sideways (wider than high) is the flash seen there.
+        let app = window.rootViewController?.view
+        // Drawn means in the window and not hidden: a page hidden under the player (`hiddenPages`) is never drawn.
+        let appShown = app?.window != nil && !(app?.isHidden ?? true)
+        let appWide = appShown && (app.map { $0.bounds.width > $0.bounds.height } ?? false)
+        let state = "\(window.isUserInteractionEnabled ? "touch" : "DEAF") \(hit == nil ? "none" : inPlayer ? "player" : "PAGE") land \(window.windowScene?.interfaceOrientation.isLandscape ?? false) app \(appShown ? (appWide ? "WIDE" : "upright") : "away")"
+        if state != last { last = state; PlayerCloseLog.write("probe \(state)") }
+        let upright = !(window.windowScene?.interfaceOrientation.isLandscape ?? false) && window.bounds.width < window.bounds.height
+        if isGone && (upright || CACurrentMediaTime() - started > 6) { stop() }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        PlayerCloseLog.write("probe stopped")
+    }
+}
+
+/// Test only (SWIFTLY_PLAYER_RECEDE_LOG set): from the player's present until its fade-in is done - and from the close
+/// until the frame is gone and the window upright (`closing`) - once per frame, the transform actually drawn for the app's
+/// root view and every view above it up to the window (presentation layers, concatenated), whether the root is in the
+/// window at all (under a full-screen frame it is not), and the window's interface orientation. Whenever the root is in
+/// the window it must be identity and portrait: only the content recedes (`SwiftlyRecedeLog` writes the content's drawn
+/// scale into the same file).
+@MainActor
+final class RecedeRootProbe: NSObject {
+    private weak var window: UIWindow?
+    private weak var root: UIViewController?
+    private weak var frame: PlayerFrame?
+    private var link: CADisplayLink?
+    private let started = CACurrentMediaTime()
+    private var closing = false
+    private var isGone = false
+
+    static func start(window: UIWindow?, root: UIViewController?, closing: Bool = false, frame: PlayerFrame? = nil) -> RecedeRootProbe? {
+        guard SwiftlyRecedeLog.path != nil, let window, let root else { return nil }
+        let probe = RecedeRootProbe()
+        probe.window = window
+        probe.root = root
+        probe.frame = frame
+        probe.closing = closing
+        let link = CADisplayLink(target: probe, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        probe.link = link
+        probe.tick()
+        return probe
+    }
+
+    /// The drawn transform of `view` and its ancestors up to (and with) the window, as one affine transform.
+    static func drawnTransform(of view: UIView) -> CGAffineTransform {
+        var total = CGAffineTransform.identity
+        var node: UIView? = view
+        while let v = node {
+            let layer = v.layer.presentation() ?? v.layer
+            total = total.concatenating(CATransform3DGetAffineTransform(layer.transform))
+            node = v.superview
+        }
+        return total
+    }
+
+    /// The frame is gone (close only): the probe goes on until the window is upright, at most 6 s.
+    func gone() { isGone = true }
+
+    /// The fade-in is done (open only): the root lines end, the player lines (window side, cover) follow.
+    func covered() { isCovered = true }
+    private var isCovered = false
+
+    @objc private func tick() {
+        guard let window, let view = root?.view else { stop(); return }
+        if isCovered {
+            // The player is shown when its cover is not fully drawn; the window's side from the scene and its bounds.
+            let landscape = window.windowScene?.interfaceOrientation.isLandscape ?? false
+            let wide = window.bounds.width > window.bounds.height
+            let coverOpacity = frame?.coverOpacity ?? 0
+            SwiftlyRecedeLog.write(String(format: "player landscape=%@ wide=%@ playerShown=%@ cover=%.2f",
+                                          landscape ? "true" : "false", wide ? "true" : "false",
+                                          coverOpacity < 0.99 ? "true" : "false", coverOpacity))
+            if CACurrentMediaTime() - started > 4 { stop() }
+            return
+        }
+        let t = Self.drawnTransform(of: view)
+        let frame = (view.layer.presentation() ?? view.layer).frame
+        let identity = abs(t.a - 1) < 0.001 && abs(t.d - 1) < 0.001 && abs(t.b) < 0.001 && abs(t.c) < 0.001
+            && abs(t.tx) < 0.5 && abs(t.ty) < 0.5
+        let upright = !(window.windowScene?.interfaceOrientation.isLandscape ?? false)
+        let inWindow = view.window != nil && !view.isHidden
+        // Open: whether the player can be seen already (its cover not fully drawn; without a cover: from the present on).
+        let playerShown = self.frame != nil && (self.frame?.coverOpacity ?? 0) < 0.99
+        SwiftlyRecedeLog.write(String(format: "root identity=%@ a=%.4f b=%.4f c=%.4f d=%.4f tx=%.1f ty=%.1f frame=%.0f,%.0f,%.0f,%.0f upright=%@ inWindow=%@ playerShown=%@ cover=%.2f",
+                                      identity ? "true" : "false", t.a, t.b, t.c, t.d, t.tx, t.ty,
+                                      frame.minX, frame.minY, frame.width, frame.height, upright ? "true" : "false",
+                                      inWindow ? "true" : "false", playerShown ? "true" : "false", self.frame?.coverOpacity ?? 0))
+        let age = CACurrentMediaTime() - started
+        if closing {
+            let settled = upright && window.bounds.width < window.bounds.height
+            if isGone && (settled || age > 6) { stop() }
+        } else if age > 3 { stop() }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+}
+
+/// Test log (only with SWIFTLY_PLAYER_LAYOUT_LOG=<file>): after every rotation of the frame, the frame's bounds, safe area
+/// and size classes and the frames of the hosted view tree (4 levels), at the rotation's end and again 1.5 s later. Shows
+/// whether the player's content follows the window (PlayerOpenLandscapeTests).
+enum PlayerLayoutLog {
+    static let path = ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_LAYOUT_LOG"]
+
+    /// The width the player's root stack last reported (`PlayerScreen`, `onGeometryChange`): what SwiftUI laid out.
+    @MainActor static var stackWidth: CGFloat = 0
+    /// The per-frame watch of the current rotation (`LayoutWatch`), kept until it stops itself.
+    @MainActor private static var watch: LayoutWatch?
+
+    @MainActor
+    static func after(_ frame: UIViewController, _ why: String, coordinator: UIViewControllerTransitionCoordinator?) {
+        guard path != nil else { return }
+        write("\(why) begins · \(describe(frame))")
+        watch?.stop()
+        watch = LayoutWatch.start(frame, why)
+        coordinator?.animate(alongsideTransition: nil) { [weak frame] _ in
+            guard let frame else { return }
+            write("\(why) ended · \(describe(frame))")
+            check(frame, "\(why) ended")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak frame] in
+                guard let frame else { return }
+                write("\(why) +1.5 s · \(describe(frame))")
+                check(frame, "\(why) +1.5 s")
+                dumpTree(frame.view, depth: 0)
+            }
+        }
+    }
+
+    /// **The one line a test reads**: the SwiftUI content against the host. `FITS` when the root stack is as wide as the
+    /// host's safe area and every hosted subview lies inside the host horizontally; `MISMATCH` otherwise (the content
+    /// kept another window's width: PlayerOpenLandscapeTests, turn back after a sheet).
+    @MainActor
+    static func check(_ frame: UIViewController, _ when: String) {
+        let host: UIView = frame.view
+        let safeWidth = host.bounds.width - host.safeAreaInsets.left - host.safeAreaInsets.right
+        let fits = (frame as? UIHostingController<AnyView>)?.sizeThatFits(in: host.bounds.size)
+        let spans = host.subviews.filter { $0.frame.width > 0 }.map { $0.frame }
+        let minX = spans.map(\.minX).min() ?? 0, maxX = spans.map(\.maxX).max() ?? host.bounds.width
+        let inside = minX >= -1 && maxX <= host.bounds.width + 1
+        let stackFits = stackWidth == 0 || abs(stackWidth - safeWidth) <= 1
+        write("content \(when) · host \(Int(host.bounds.width))x\(Int(host.bounds.height)) safe width \(Int(safeWidth)) · stack width \(Int(stackWidth)) · sizeThatFits \(fits.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-") · subviews x \(Int(minX))..\(Int(maxX)) · \(inside && stackFits ? "FITS" : "MISMATCH")")
+    }
+
+    /// Once per frame from a rotation's start for 2.5 s: the host's model and drawn bounds, its safe area, the root
+    /// stack's width and the first hosted subview's frame, so the order of the size changes under load is in the log.
+    @MainActor
+    private final class LayoutWatch: NSObject {
+        private weak var frame: UIViewController?
+        private var link: CADisplayLink?
+        private let started = CACurrentMediaTime()
+        private let why: String
+        private var last = ""
+
+        init(_ frame: UIViewController, _ why: String) { self.frame = frame; self.why = why }
+
+        static func start(_ frame: UIViewController, _ why: String) -> LayoutWatch {
+            let watch = LayoutWatch(frame, why)
+            let link = CADisplayLink(target: watch, selector: #selector(tick))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            watch.link = link
+            return watch
+        }
+
+        @objc private func tick() {
+            guard let view = frame?.view else { stop(); return }
+            let drawn = (view.layer.presentation() ?? view.layer).bounds
+            let first = view.subviews.first.map { "\(Int($0.frame.minX)),\(Int($0.frame.minY)) \(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "-"
+            let state = "bounds \(Int(view.bounds.width))x\(Int(view.bounds.height)) drawn \(Int(drawn.width))x\(Int(drawn.height)) safe \(Int(view.safeAreaInsets.top)),\(Int(view.safeAreaInsets.left)),\(Int(view.safeAreaInsets.bottom)),\(Int(view.safeAreaInsets.right)) stack \(Int(PlayerLayoutLog.stackWidth)) first \(first) window \(view.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none") animations \(UIView.areAnimationsEnabled)"
+            if state != last { last = state; PlayerLayoutLog.write("watch \(why) · \(state)") }
+            if CACurrentMediaTime() - started > 2.5 { stop() }
+        }
+
+        func stop() { link?.invalidate(); link = nil }
+    }
+
+    @MainActor
+    static func describe(_ frame: UIViewController) -> String {
+        let v: UIView = frame.view
+        let scene = v.window?.windowScene
+        let t = frame.traitCollection
+        func cls(_ c: UIUserInterfaceSizeClass) -> String { c == .compact ? "C" : c == .regular ? "R" : "?" }
+        return "window \(v.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none") landscape \(scene?.interfaceOrientation.isLandscape ?? false) · view \(Int(v.bounds.width))x\(Int(v.bounds.height)) safe \(v.safeAreaInsets) · classes h\(cls(t.horizontalSizeClass)) v\(cls(t.verticalSizeClass)) · animations \(UIView.areAnimationsEnabled)"
+    }
+
+    @MainActor
+    static func dumpTree(_ view: UIView, depth: Int) {
+        guard depth < 4 else { return }
+        let f = view.frame
+        write("\(String(repeating: "  ", count: depth))\(type(of: view)) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) safe \(view.safeAreaInsets)")
+        for sub in view.subviews { dumpTree(sub, depth: depth + 1) }
+    }
+
+    static func write(_ text: String) {
+        guard let path else { return }
+        let line = "\(CACurrentMediaTime()) \(text)\n"
+        if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? line.write(toFile: path, atomically: true, encoding: .utf8) }
+    }
+}
+
+/// Test log (only with SWIFTLY_PLAYER_CLOSE_LOG=<file>): when the window is locked and released while the player closes.
+enum PlayerCloseLog {
+    static func write(_ text: String) {
+        // Test builds: the same steps in swiftly.log next to the touch trace (who locked the window, when it was let go).
+        if Thread.isMainThread { MainActor.assumeIsolated { SwiftlyTouchTrace.note("Player schließen: " + text) } }
+        else { DispatchQueue.main.async { SwiftlyTouchTrace.note("Player schließen: " + text) } }
+        guard let path = ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_CLOSE_LOG"] else { return }
+        let line = "\(CACurrentMediaTime()) \(text)\n"
+        if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? line.write(toFile: path, atomically: true, encoding: .utf8) }
     }
 }
 
@@ -131,19 +935,176 @@ private struct PlayerCover<ContentBody: View>: ViewModifier {
     @AppStorage("querformatFest") private var landscapeFixed = true
 
     func body(content: Content) -> some View {
-        if Theme.roomy {
-            content.fullScreenCover(item: $wish, content: coverContent)
-        } else {
-            content.onChange(of: wish?.id, initial: true) { _, id in
-                if let opened = wish, id != nil {
-                    PlayerFrame.showItem(AnyView(coverContent(opened)), landscapeFixed: landscapeFixed,
-                                        calm: HandoffStage.shared.active) {
-                        wish = nil
-                    }
-                } else {
-                    PlayerFrame.active?.close()
+        // The same frame on iPhone and iPad: a cross-fade, never the system cover's slide from below. The mask is all four on an iPad, so nothing turns.
+        content.onChange(of: wish?.id, initial: true) { _, id in
+            if let opened = wish, id != nil {
+                // The frame is its own UIKit hierarchy: the app's sheet and toast look (words, typeface, icons) must be
+                // set again here, or a sheet the player hosts says "Cancel" and draws system icons.
+                PlayerFrame.showItem(AnyView(coverContent(opened).appOverlayLook()), landscapeFixed: landscapeFixed,
+                                    calm: HandoffStage.shared.active) {
+                    wish = nil
                 }
+            } else {
+                PlayerFrame.active?.close()
             }
         }
+    }
+}
+
+/// **The close of the player frame as ONE state**: open, closing (with the number of animated dismiss attempts), gone.
+/// After the limit the last step is a dismissal without animation, then the frame counts as gone - so `PlayerFrame.active`
+/// can never stay set because UIKit dropped a dismiss without a completion.
+enum PlayerClosePhase: Equatable {
+    case open
+    /// The frame turns back to portrait while it still covers the screen; the dismissal starts afterwards.
+    case turning
+    case closing(attempts: Int)
+    case gone
+
+    static let maxAttempts = 3
+
+    enum Step: Equatable { case dismiss(animated: Bool), force }
+
+    /// The first close request flips open to turning (the window is sideways) or closing; returns false when it was
+    /// already on its way or gone.
+    mutating func begin(turnsFirst: Bool = false) -> Bool {
+        guard self == .open else { return false }
+        self = turnsFirst ? .turning : .closing(attempts: 0)
+        return true
+    }
+
+    /// The turn back ended: on to the dismissal. False when the frame was not turning (a second completion, the cap).
+    mutating func turned() -> Bool {
+        guard self == .turning else { return false }
+        self = .closing(attempts: 0)
+        return true
+    }
+
+    /// A new close call starts counting again (the old cap was per press).
+    mutating func restartAttempts() {
+        if case .closing = self { self = .closing(attempts: 0) }
+    }
+
+    /// The next thing to ask UIKit; `.force` once the animated attempts are used up.
+    mutating func nextStep() -> Step {
+        guard case .closing(let n) = self else { return .force }
+        if n >= Self.maxAttempts { return .force }
+        self = .closing(attempts: n + 1)
+        return .dismiss(animated: true)
+    }
+}
+
+#if DEBUG
+/// **Test probe (only with `SWIFTLY_PLAYER_OPEN_PROBE=<file>`, Debug builds): every display frame from the player's open
+/// until the first picture.** One line per frame: ms since `showItem` (the Abspielen tap reaches it in the same turn),
+/// the scene's interface orientation, the window's bounds, the player view's bounds (`none` before it is in the window),
+/// `black` (how much of the frame's black cover is really drawn, product of the layers' presentation opacities up to the
+/// window: 1 = the screen is black, nothing of the portrait app or the player shows) and `picture` (the player is
+/// visible: sideways and the cover almost gone). A frame is a "portrait frame" when the window is upright and `black` < 0.99
+/// (the person sees the portrait app or the portrait player). Read by `PlayerOpenLandscapeTests`.
+@MainActor
+final class PlayerOpenProbe: NSObject {
+    static let path = ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_OPEN_PROBE"]
+    private weak var frame: PlayerFrame?
+    private weak var window: UIWindow?
+    private var link: CADisplayLink?
+    private let started = CACurrentMediaTime()
+    private var landscapeSince: CFTimeInterval?
+
+    static func start(window: UIWindow?, frame: PlayerFrame) -> PlayerOpenProbe? {
+        guard path != nil, let window else { return nil }
+        let probe = PlayerOpenProbe()
+        write("mark start \(CACurrentMediaTime())")
+        probe.window = window
+        probe.frame = frame
+        write("start epoch \(Date().timeIntervalSince1970) legacy=\(ProcessInfo.processInfo.environment["SWIFTLY_PLAYER_OPEN_TURN_VISIBLE"] != nil)")
+        let link = CADisplayLink(target: probe, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        probe.link = link
+        return probe
+    }
+
+    static func write(_ text: String) {
+        guard let path else { return }
+        let line = text + "\n"
+        if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? line.write(toFile: path, atomically: true, encoding: .utf8) }
+    }
+
+    private static func drawnOpacity(_ view: UIView) -> Float {
+        var value: Float = 1
+        var node: UIView? = view
+        while let current = node {
+            value *= (current.layer.presentation() ?? current.layer).opacity
+            if current.isHidden { return 0 }
+            node = current.superview
+        }
+        return value
+    }
+
+    @objc private func tick() {
+        guard let window, let frame else { stop(); return }
+        let now = CACurrentMediaTime()
+        let ms = (now - started) * 1000
+        let landscape = window.windowScene?.interfaceOrientation.isLandscape ?? false
+        let host = frame.view.window != nil ? frame.view.bounds : .zero
+        let cover = frame.coverView
+        let black = (cover?.superview != nil) ? Self.drawnOpacity(cover!) : 0
+        let picture = landscape && frame.view.window != nil && black < 0.5
+        Self.write(String(format: "frame %.1f ori=%@ win=%dx%d host=%@ black=%.2f picture=%@",
+                          ms, landscape ? "landscape" : "portrait", Int(window.bounds.width), Int(window.bounds.height),
+                          frame.view.window != nil ? "\(Int(host.width))x\(Int(host.height))" : "none", black, picture ? "yes" : "no"))
+        if landscape { landscapeSince = landscapeSince ?? now } else { landscapeSince = nil }
+        if (picture && now - (landscapeSince ?? now) > 0.4) || now - started > 6 { stop() }
+    }
+
+    func stop() { link?.invalidate(); link = nil }
+}
+#endif
+
+/// Calls back once the window and every page under the frame have been upright for two display frames in a row (cap
+/// 500 ms), so the hidden pages never come back sideways (`PlayerFrame.hiddenPages`).
+@MainActor
+private final class UprightWait: NSObject {
+    private var link: CADisplayLink?
+    private var done: (() -> Void)?
+    private weak var window: UIWindow?
+    private weak var below: UIViewController?
+    private var streak = 0
+    private let started = CACurrentMediaTime()
+    private static var running: [UprightWait] = []
+
+    static func start(window: UIWindow?, below: UIViewController, _ done: @escaping () -> Void) {
+        let wait = UprightWait()
+        wait.done = done
+        wait.window = window
+        wait.below = below
+        running.append(wait)
+        // Lay out now: the window has its upright size already, the pages may still carry the sideways one.
+        window?.layoutIfNeeded()
+        let link = CADisplayLink(target: wait, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        wait.link = link
+    }
+
+    @objc private func tick() {
+        var upright = (window.map { $0.bounds.width < $0.bounds.height } ?? true)
+            && !(window?.windowScene?.interfaceOrientation.isLandscape ?? false)
+        var controller = window?.rootViewController
+        while let current = controller, current !== below {
+            if current.view.window != nil, current.view.bounds.width > current.view.bounds.height { upright = false }
+            controller = current.presentedViewController
+        }
+        streak = upright ? streak + 1 : 0
+        let ms = (CACurrentMediaTime() - started) * 1000
+        guard streak >= 2 || ms > 500 else { return }
+        SwiftlyRecedeLog.write(String(format: "upright wait over · %@ · %.0f ms", streak >= 2 ? "upright" : "cap", ms))
+        link?.invalidate()
+        link = nil
+        let done = self.done
+        self.done = nil
+        UprightWait.running.removeAll { $0 === self }
+        done?()
     }
 }

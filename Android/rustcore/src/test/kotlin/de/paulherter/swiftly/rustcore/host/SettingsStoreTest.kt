@@ -119,6 +119,20 @@ class SettingsStoreTest {
         assertNull(prefs.get("fortschritt"))
     }
 
+    /** Live TV can be switched off: the old string forms of the new keys must read as their types, not as text. */
+    @Test fun liveKeysReadAsTheirTypes() {
+        prefs.map.putAll(mapOf(
+            "liveAktiv" to "0", "liveFavoritenZuerst" to "1", "liveStart" to "letzter", "liveMinZellenMinuten" to "30",
+            "liveVersteckt|srv" to """["a","b"]""", "liveGruppe|srv" to "g1",
+        ))
+        assertEquals(SettingValue.Bool(false), store.get("liveAktiv"))
+        assertEquals(SettingValue.Bool(true), store.get("liveFavoritenZuerst"))
+        assertEquals(SettingValue.Text("letzter"), store.get("liveStart"))
+        assertEquals(SettingValue.Int(30), store.get("liveMinZellenMinuten"))
+        assertEquals(SettingValue.Items(listOf("a", "b")), store.get("liveVersteckt|srv"))
+        assertEquals(SettingValue.Text("g1"), store.get("liveGruppe|srv"))
+    }
+
     /** The table is the registry of the Rust crate: same names, same types. */
     @Test fun tableMatchesTheRustRegistry() {
         var dir: File? = File("").absoluteFile

@@ -14,6 +14,34 @@ fn starts_word(term: &str) -> bool {
     last_grapheme(term).is_none_or(|g| g == " " || g == "-")
 }
 
+/// Columns of the TV keyboard grid.
+pub const COLUMNS: usize = 6;
+
+/// Digits and the hyphen, on every layout after the letters.
+const DIGITS_HYPHEN: &str = "1234567890-";
+
+/// The letter keys of the on-screen keyboard for an app language (the language code of the resolved
+/// locale, e.g. "de", "ru"; anything unknown gets English). English: A-Z; German adds the umlauts and
+/// the sharp s; Russian is the Cyrillic alphabet with Yo. Every layout ends with 0-9 and the hyphen.
+/// There is no second page, so Russian has no Latin keys (the hardware keyboard still types them).
+pub fn keys_for(language: &str) -> Vec<char> {
+    let letters = match language.split(['-', '_']).next().unwrap_or("") {
+        "de" => "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{d6}\u{dc}\u{df}",
+        "ru" => "\u{410}\u{411}\u{412}\u{413}\u{414}\u{415}\u{401}\u{416}\u{417}\u{418}\u{419}\u{41a}\u{41b}\u{41c}\u{41d}\u{41e}\u{41f}\u{420}\u{421}\u{422}\u{423}\u{424}\u{425}\u{426}\u{427}\u{428}\u{429}\u{42a}\u{42b}\u{42c}\u{42d}\u{42e}\u{42f}",
+        _ => "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    };
+    letters.chars().chain(DIGITS_HYPHEN.chars()).collect()
+}
+
+/// The letter keys in rows of [`COLUMNS`]; the last row may be shorter, the space key goes there (or
+/// into a row of its own when the last row is full).
+pub fn letter_rows(language: &str) -> Vec<Vec<char>> {
+    keys_for(language)
+        .chunks(COLUMNS)
+        .map(<[char]>::to_vec)
+        .collect()
+}
+
 /// What typing this key adds: a capital at the start of a word, otherwise lower case. The sharp
 /// s stays lower case (its capital form is two characters).
 pub fn typed(character: &str, term: &str) -> String {
@@ -116,6 +144,37 @@ mod tests {
         assert_eq!(typed("M", "Tatort "), "Tatort M");
         assert_eq!(typed("ß", ""), "ß");
         assert_eq!(hardware("tatort münster", ""), "Tatort Münster");
+    }
+
+    #[test]
+    fn key_sets_follow_the_language() {
+        let en = keys_for("en");
+        assert_eq!(en.iter().collect::<String>(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890-");
+        assert_eq!(keys_for("fr"), en, "unknown languages get English");
+        assert_eq!(keys_for(""), en);
+        let de = keys_for("de");
+        assert_eq!(
+            de.iter().collect::<String>(),
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{d6}\u{dc}\u{df}1234567890-"
+        );
+        assert_eq!(keys_for("de-AT"), de);
+        let ru = keys_for("ru");
+        assert_eq!(ru.len(), 33 + 11);
+        assert!(ru.contains(&'\u{401}') && ru.contains(&'\u{42f}') && ru.contains(&'0') && ru.contains(&'-'));
+        assert!(!ru.contains(&'A'));
+        for lang in ["en", "de", "ru"] {
+            let rows = letter_rows(lang);
+            assert!(rows[..rows.len() - 1].iter().all(|r| r.len() == COLUMNS));
+            assert_eq!(rows.concat(), keys_for(lang));
+        }
+        assert_eq!(letter_rows("de").len(), 7, "the German grid is the old one");
+    }
+
+    #[test]
+    fn cyrillic_typing() {
+        assert_eq!(typed("\u{416}", ""), "\u{416}");
+        assert_eq!(typed("\u{416}", "\u{410}"), "\u{410}\u{436}");
+        assert_eq!(hardware("\u{436}\u{438}\u{437}\u{43d}\u{44c}", ""), "\u{416}\u{438}\u{437}\u{43d}\u{44c}");
     }
 
     #[test]

@@ -7,12 +7,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import de.paulherter.swiftly.rustcore.SettleKind
+import de.paulherter.swiftly.rustcore.SyncKind
+import de.paulherter.swiftly.rustcore.settingsSyncEntries
 import de.paulherter.swiftly.rustcore.seerrSessionTimeSlot
 import de.paulherter.swiftly.rustcore.settingsSyncAccountSwitched
 import de.paulherter.swiftly.rustcore.settingsSyncProfileSlots
 import de.paulherter.swiftly.rustcore.settingsSyncSettle
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * Mirrors `SettingsSyncRun`: **keeps the synced settings equal across devices** through the Jellyfin
@@ -29,13 +32,9 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         const val TIME = "einstellungenSyncZeit"
         const val ACCOUNT = "einstellungenSyncKonto"
         const val REMOTE = "einstellungenSyncServer"
-        val bools = listOf("utAuto", "naechsteAuto", "introAbspannAuto", "endzeitImPlayer", "titelAlsLogo", "fortschritt",
-                           "merklisteAn", "alphabetAn", "neuGetrennt", "genreChips", "naechsteWiederschauen",
-                           "seerrArrivalHint", "seerrRequestsRail")
-        val ints = listOf("vorSek", "zurueckSek", "naechsteMaxTage")
-        val texts = listOf("tonSprache", "utSprache")
-        val lists = listOf("startReihen", "startAus", "startGenres")
-        val names = texts + bools.take(4) + ints + bools.drop(4) + lists + "bibliothekenAus" + "startBibliotheken" + "utAussehen"
+        /** The synced settings come from the core (names, per-server, encoding): no list of our own. */
+        val entries by lazy { settingsSyncEntries() }
+        val names by lazy { entries.mapTo(HashSet()) { it.name } }
     }
 
     private val store get() = app.store
@@ -92,14 +91,17 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
 
     private fun values(): Map<String, String> {
         val out = linkedMapOf<String, String>()
-        for (n in bools) store.rememberValue(n)?.takeIf { it == "1" || it == "0" }?.let { out[n] = (it == "1").toString() }
-        for (n in ints) store.rememberValue(n)?.toIntOrNull()?.takeIf { it in 0..3600 }?.let { out[n] = it.toString() }
-        for (n in texts) store.rememberValue(n)?.let { out[n] = it }
-        for (n in lists) store.rememberValue(n)?.takeIf { runCatching { JSONArray(it) }.isSuccess }?.let { out[n] = it }
-        store.rememberValue("utAussehen")?.takeIf { runCatching { JSONObject(it) }.isSuccess }?.let { out["utAussehen"] = it }
-        for (n in listOf("startBibliotheken", "bibliothekenAus")) {
-            store.rememberValue(n + "|" + app.settings.serverKey())
-                ?.takeIf { runCatching { JSONArray(it) }.isSuccess }?.let { out[n] = it }
+        for (e in entries) {
+            val key = if (e.perServer) e.name + "|" + app.settings.serverKey() else e.name
+            val raw = store.rememberValue(key) ?: continue
+            when (e.kind) {
+                SyncKind.BOOL -> raw.takeIf { it == "1" || it == "0" }?.let { out[e.name] = (it == "1").toString() }
+                SyncKind.INT -> raw.toIntOrNull()?.takeIf { it in 0..3600 }?.let { out[e.name] = it.toString() }
+                SyncKind.TEXT -> out[e.name] = raw
+                SyncKind.LIST -> raw.takeIf { runCatching { JSONArray(it) }.isSuccess }?.let { out[e.name] = it }
+                SyncKind.JSON -> raw.takeIf { runCatching { JSONTokener(it).nextValue() }.getOrNull().let { v -> v is JSONObject || v is JSONArray } }
+                    ?.let { out[e.name] = it }
+            }
         }
         return out
     }
@@ -205,7 +207,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
 
     private suspend fun apply(values: Map<String, String>) {
         applying = true
-        try { app.settings.applySynced(values) } finally { applying = false }
+        try { app.settings.applySynced(values, entries.filter { it.perServer }.mapTo(HashSet()) { it.name }, entries.filter { it.kind == SyncKind.BOOL }.mapTo(HashSet()) { it.name }) } finally { applying = false }
         // What was just written is not a change of the user's.
         snapshot = values()
     }

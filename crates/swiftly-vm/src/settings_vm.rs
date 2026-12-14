@@ -108,6 +108,8 @@ pub struct SettingsContext {
     /// The host can show what is playing on Discord. Without it the "Discord" row stays hidden, so no switch does
     /// nothing (the Mac hides it where its presence cannot work). The desktop shell has no presence client yet.
     pub discord_presence: bool,
+    /// The host draws its interface at a size the user can choose (`oberflaecheGroesse`): the desktop only.
+    pub ui_scale_offered: bool,
     /// Name of the connected server (`AppModel.serverName`).
     pub server_name: Option<String>,
     /// Version of the connected server (`AppModel.serverVersion`).
@@ -153,6 +155,7 @@ impl Default for SettingsContext {
             buffer_level_honoured: true,
             title_logo_honoured: true,
             discord_presence: false,
+            ui_scale_offered: false,
             server_name: None,
             server_version: None,
             checking: false,
@@ -298,6 +301,36 @@ pub enum SettingsIntent {
         /// Shown.
         on: bool,
     },
+    /// A row of the tree that runs something (`Action` rows). Accepted for any non-empty key; the host acts on it.
+    Action {
+        /// The row's key.
+        key: String,
+    },
+    /// The answer to a question of the tree: `yes` runs it, otherwise nothing changes. `DisableDownloads` (yes = remove
+    /// the stored titles too), `ResetAll`, `ResetHome` and `ResetSubtitleLook` change the store; `SignOut`,
+    /// `RemoveAccount` and `DisconnectSeerr` raise the effect of the same name for the host to carry out.
+    Confirm {
+        /// Which question.
+        kind: crate::settings_tree::ConfirmKind,
+        /// The answer.
+        yes: bool,
+    },
+    /// Accepted and does nothing: a reset always asks first, so it runs only on
+    /// `Confirm { kind: ResetHome, yes: true }` (the row's `confirm` tells the shell to ask).
+    ResetHome,
+    /// Check the server connection. Accepted; the check itself is a stub until wave B3.
+    CheckServer,
+    /// The host's answer to `SettingsEffect::CheckServer`: whether the server answered, and its name and version.
+    ServerChecked {
+        /// The server answered.
+        reachable: bool,
+        /// Its name, when it told.
+        name: Option<String>,
+        /// Its version, when it told.
+        version: Option<String>,
+    },
+    /// Reset every setting. Refused on its own: the reset runs only on `Confirm { kind: ResetAll, yes: true }`.
+    ResetAll,
     /// "Alle aus" / "Alle ein" of one group of the libraries page. Refused when it would leave no library on.
     SetLibraryGroup {
         /// The group.
@@ -371,6 +404,24 @@ pub enum SettingsEffect {
     },
     /// Remove every stored download.
     DeleteDownloads,
+    /// The user confirmed "Abmelden": the host signs the active account out (server logout, local clear). Settings stay.
+    SignOut,
+    /// The user confirmed removing an account: the host removes the account the row belongs to. Settings stay.
+    RemoveAccount,
+    /// The user confirmed "Verbindung trennen" of Seerr: the host disconnects it (logout, drop the session). The vm
+    /// already shows Seerr as not connected; settings stay.
+    DisconnectSeerr,
+    /// The user asked "Verbindung prüfen": the host asks the server and answers with `SettingsIntent::ServerChecked`.
+    CheckServer,
+}
+
+/// "Verbindung prüfen": the row shows "Moment…" until the host answers; a second tap while it runs does nothing.
+fn start_check(live: &mut Live, effects: &mut Vec<SettingsEffect>) {
+    if !live.context.checking {
+        live.context.checking = true;
+        live.context.check_result = None;
+        effects.push(SettingsEffect::CheckServer);
+    }
 }
 
 type EffectSink = Arc<dyn Fn(SettingsEffect) + Send + Sync>;
@@ -378,6 +429,7 @@ type EffectSink = Arc<dyn Fn(SettingsEffect) + Send + Sync>;
 struct Live {
     context: SettingsContext,
     confirm: Option<Confirm>,
+    resolved_libraries: Vec<swiftly_library::start_libraries::StartLibrary>,
 }
 
 /// What the view reads. Behind its own small lock that is never held across the store: the store is a foreign
@@ -425,6 +477,7 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
             live: Mutex::new(Live {
                 context,
                 confirm: None,
+                resolved_libraries: Vec::new(),
             }),
             shown: Mutex::new(Shown {
                 sections: Arc::new(SectionsPart {
@@ -439,7 +492,7 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
         });
         {
             let mut live = inner.live();
-            inner.publish(&mut live);
+            inner.publish(&mut live, false);
         }
         Self { inner }
     }
@@ -454,18 +507,40 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
         Arc::clone(&self.inner.shown().sections)
     }
 
+    /// Supplies the runtime selections resolved by the Home load for the selected-row labels.
+    pub fn set_start_libraries(&self, choice: Vec<swiftly_library::start_libraries::StartLibrary>) {
+        self.inner.live().resolved_libraries = choice;
+    }
+
     /// The Home rows and the chosen genres of the Appearance page, as stored for the current server.
     pub fn home(&self) -> crate::home_rows::HomeView {
-        let (server, seerr, form) = {
+        let (server, seerr, form, resolved) = {
             let live = self.inner.live();
             self.inner.scope_profile(&live.context);
             (
                 live.context.server.clone(),
                 live.context.seerr_connected,
                 live.context.home_form(),
+                live.resolved_libraries.clone(),
             )
         };
-        crate::home_rows::view(&self.inner.settings, &server, seerr, form)
+        crate::home_rows::view_with_libraries(&self.inner.settings, &server, seerr, form, &resolved)
+    }
+
+    /// One page of the settings tree, built from the stored values and the host facts of the last
+    /// `Context` intent (the `ctx` of `input` is replaced by them). `None` where the page does not exist
+    /// for this input or is drawn by the shell.
+    pub fn tree_page(
+        &self,
+        id: crate::settings_tree::PageId,
+        mut input: crate::settings_tree::TreeInput,
+    ) -> Option<crate::settings_tree::Page> {
+        {
+            let live = self.inner.live();
+            self.inner.scope_profile(&live.context);
+            input.ctx = live.context.clone();
+        }
+        crate::settings_tree::build_page(id, &self.inner.settings, &self.inner.translator, &input)
     }
 
     /// The pending question.
@@ -508,14 +583,93 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
                     Ok(())
                 }
                 SettingsIntent::Context(context) => {
-                    live.context = *context;
+                    // A running or finished check belongs to the core, not to the host's facts.
+                    let old = std::mem::replace(&mut live.context, *context);
+                    live.context.checking = old.checking;
+                    live.context.check_result = old.check_result;
+                    if live.context.server_name.is_none() {
+                        live.context.server_name = old.server_name;
+                    }
+                    if live.context.server_version.is_none() {
+                        live.context.server_version = old.server_version;
+                    }
                     Ok(())
                 }
                 SettingsIntent::Reload => Ok(()),
+                SettingsIntent::Action { key } => {
+                    if key.is_empty() {
+                        Err(Rejected::UnknownKey)
+                    } else {
+                        if key == "verbindungPruefen" {
+                            start_check(&mut live, &mut effects);
+                        }
+                        Ok(())
+                    }
+                }
+                SettingsIntent::Confirm { kind, yes } => {
+                    use crate::settings_tree::ConfirmKind;
+                    if !yes {
+                        live.confirm = None;
+                        Ok(())
+                    } else {
+                        match kind {
+                            ConfirmKind::DisableDownloads => {
+                                inner.confirm_disable(&mut live, true, &mut effects)
+                            }
+                            ConfirmKind::ResetAll => inner.reset_all(&mut effects),
+                            ConfirmKind::ResetHome => inner.reset_home(&live, &mut effects),
+                            ConfirmKind::ResetSubtitleLook => {
+                                inner.reset_subtitle_look(&mut effects)
+                            }
+                            ConfirmKind::SignOut => {
+                                effects.push(SettingsEffect::SignOut);
+                                Ok(())
+                            }
+                            ConfirmKind::RemoveAccount => {
+                                effects.push(SettingsEffect::RemoveAccount);
+                                Ok(())
+                            }
+                            ConfirmKind::DisconnectSeerr => {
+                                live.context.seerr_connected = false;
+                                effects.push(SettingsEffect::DisconnectSeerr);
+                                Ok(())
+                            }
+                        }
+                    }
+                }
+                // The reset must come through the tree's question, never on its own.
+                SettingsIntent::ResetAll => Err(Rejected::NotAllowed),
+                SettingsIntent::ResetHome => Ok(()),
+                SettingsIntent::CheckServer => {
+                    start_check(&mut live, &mut effects);
+                    Ok(())
+                }
+                SettingsIntent::ServerChecked {
+                    reachable,
+                    name,
+                    version,
+                } => {
+                    let c = &mut live.context;
+                    c.checking = false;
+                    if reachable {
+                        c.server_name = name.or(c.server_name.take());
+                        c.server_version = version.or(c.server_version.take());
+                        c.check_result = Some(inner.t_args(
+                            "Erreichbar — %@ %@",
+                            &[
+                                Arg::Str(c.server_name.clone().unwrap_or_default()),
+                                Arg::Str(c.server_version.clone().unwrap_or_default()),
+                            ],
+                        ));
+                    } else {
+                        c.check_result = Some(inner.t("Nicht erreichbar"));
+                    }
+                    Ok(())
+                }
                 SettingsIntent::MoveRow { key, delta } => {
                     inner.move_row(&live, &key, delta, &mut effects)
                 }
-                SettingsIntent::Home(edit) => inner.edit_home(&live, &edit, &mut effects),
+                SettingsIntent::Home(edit) => inner.edit_home(&mut live, &edit, &mut effects),
                 SettingsIntent::SetLibrary { id, on } => {
                     inner.set_libraries(&live, &mut effects, |views, off| {
                         swiftly_library::library_scope::set_off(views, off, &id, on)
@@ -527,7 +681,12 @@ impl<S: KeyValueStore + 'static> SettingsVm<S> {
                     })
                 }
             };
-            inner.publish(&mut live);
+            // A stored setting that only a tree page shows (the subtitle look) leaves `sections` as they were, yet the
+            // page has to be asked again: any write rings the bell.
+            let wrote = effects
+                .iter()
+                .any(|e| matches!(e, SettingsEffect::Changed { .. }));
+            inner.publish(&mut live, wrote);
             result
         };
         for effect in effects {
@@ -575,6 +734,10 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         self.translator.t(key)
     }
 
+    fn t_args(&self, key: &str, args: &[Arg]) -> String {
+        self.translator.t_args(key, args)
+    }
+
     fn get<T: SettingValue>(&self, key: &Key<T>) -> T {
         self.settings.get(key)
     }
@@ -611,7 +774,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
     }
 
     /// Replaces the parts whose content changed and rings the bell once.
-    fn publish(&self, live: &mut Live) {
+    fn publish(&self, live: &mut Live, wrote: bool) {
         // At every publish, so a value that changed in the store (sync, a host page) is picked up too. The app's start
         // already did the same (`apply_stored_settings`), so the switches never wait for this page.
         crate::start_settings::load_core_switches(&self.settings);
@@ -621,7 +784,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             (Arc::clone(&shown.sections), Arc::clone(&shown.status))
         };
         let mut changed = Vec::new();
-        if sections != old_sections.sections {
+        if wrote || sections != old_sections.sections {
             changed.push(0);
         }
         if live.confirm != old_status.confirm {
@@ -668,6 +831,9 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         on: bool,
         fx: &mut Vec<SettingsEffect>,
     ) -> Result<(), Rejected> {
+        if is_look_key(key) {
+            return self.set_look(key, if on { "on" } else { "off" }, fx);
+        }
         let row = self.row(live, key)?;
         if !matches!(row.control, RowControl::Switch { .. }) {
             return Err(Rejected::InvalidValue);
@@ -691,6 +857,21 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 swiftly_model::switches::set_hide_empty_series(on);
                 Ok(())
             }
+            "fehlendeFolgenAn" => {
+                self.put(&keys::FEHLENDE_FOLGEN_AN, on, fx)?;
+                swiftly_model::switches::set_show_missing_episodes(on);
+                Ok(())
+            }
+            "folgenbildInListen" => {
+                self.put(&keys::FOLGENBILD_IN_LISTEN, on, fx)?;
+                swiftly_model::switches::set_episode_images_in_lists(on);
+                Ok(())
+            }
+            "sammlungenQuer" => {
+                self.put(&keys::SAMMLUNGEN_QUER, on, fx)?;
+                swiftly_model::switches::set_landscape_collections(on);
+                Ok(())
+            }
             "loeschenSperren" => {
                 self.put(&keys::LOESCHEN_SPERREN, on, fx)?;
                 swiftly_model::switches::set_server_delete_locked(on);
@@ -711,6 +892,83 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 self.put(k, on, fx)
             }
         }
+    }
+
+    /// Every setting back to its default; the synced ones that moved are reported so the sync pushes the defaults.
+    fn reset_all(&self, fx: &mut Vec<SettingsEffect>) -> Result<(), Rejected> {
+        let before = self.settings.store().keys();
+        self.settings.reset_all().map_err(|e| store_error(&e))?;
+        let after = self.settings.store().keys();
+        let mut seen = std::collections::BTreeSet::new();
+        for stored in before.iter().filter(|k| !after.contains(k)) {
+            let name = stored.split('|').next().unwrap_or(stored);
+            if let Some(info) = keys::ALL.iter().find(|k| k.name == name)
+                && seen.insert(info.name)
+            {
+                fx.push(SettingsEffect::Changed {
+                    key: info.name.to_owned(),
+                    synced: info.scope.is_synced(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the stored `names` (plain keys and, when `per_server`, the key of the active server), reporting every
+    /// one that was set as changed.
+    fn clear_keys(
+        &self,
+        server: &str,
+        names: &[(&'static str, bool)],
+        fx: &mut Vec<SettingsEffect>,
+    ) -> Result<(), Rejected> {
+        for (name, per_server) in names {
+            let stored = if *per_server {
+                swiftly_settings::key::server_key(name, server)
+            } else {
+                (*name).to_owned()
+            };
+            if !self.settings.store().contains(&stored) {
+                continue;
+            }
+            self.settings
+                .store()
+                .remove(&stored)
+                .map_err(|e| store_error(&e))?;
+            let synced = keys::ALL
+                .iter()
+                .find(|k| k.name == *name)
+                .is_some_and(|k| k.scope.is_synced());
+            fx.push(SettingsEffect::Changed {
+                key: (*name).to_owned(),
+                synced,
+            });
+        }
+        Ok(())
+    }
+
+    /// "Startseite zurücksetzen": the rows shown, their order, the chosen libraries and genres and the two Seerr
+    /// rows go back to the defaults. Nothing else of the Home page (display options, "Nächste Folge") changes.
+    fn reset_home(&self, live: &Live, fx: &mut Vec<SettingsEffect>) -> Result<(), Rejected> {
+        self.scope_profile(&live.context);
+        self.clear_keys(
+            &live.context.server,
+            &[
+                (keys::START_REIHEN.name, false),
+                (keys::START_AUS.name, false),
+                (keys::START_GENRES.name, false),
+                (keys::SEERR_REQUESTS_RAIL.name, false),
+                (keys::SEERR_ARRIVAL_HINT.name, false),
+                (keys::START_BIBLIOTHEKEN.name, true),
+                (keys::START_REIHENFOLGE.name, true),
+            ],
+            fx,
+        )
+    }
+
+    /// "Untertitel-Aussehen › Zurücksetzen": size, colour, edge, shadow, background and position back to standard.
+    fn reset_subtitle_look(&self, fx: &mut Vec<SettingsEffect>) -> Result<(), Rejected> {
+        self.clear_keys("", &[(keys::UT_AUSSEHEN.name, false)], fx)
     }
 
     fn confirm_disable(
@@ -810,7 +1068,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
     /// The edits of the Home rows and genres; each one that changes something reports the keys it wrote.
     fn edit_home(
         &self,
-        live: &Live,
+        live: &mut Live,
         edit: &HomeEdit,
         fx: &mut Vec<SettingsEffect>,
     ) -> Result<(), Rejected> {
@@ -833,10 +1091,16 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             ),
             HomeEdit::AddLibrary(l) => {
                 h::add_library(settings, &server, l.clone()).map_err(|e| store_error(&e))?;
+                live.resolved_libraries.retain(|library| {
+                    swiftly_library::start_libraries::normalized_id(&library.id)
+                        != swiftly_library::start_libraries::normalized_id(&l.id)
+                });
+                live.resolved_libraries.push(l.clone());
                 (true, &["startBibliotheken"])
             }
             HomeEdit::RemoveLibrary(id) => {
                 h::remove_library(settings, &server, id).map_err(|e| store_error(&e))?;
+                live.resolved_libraries.retain(|library| &library.id != id);
                 (true, &["startBibliotheken"])
             }
             HomeEdit::AddGenre(g) => {
@@ -854,10 +1118,9 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         };
         if moved {
             for name in names {
-                let synced = *name != "startReihenfolge";
                 fx.push(SettingsEffect::Changed {
                     key: (*name).to_owned(),
-                    synced,
+                    synced: true,
                 });
             }
         }
@@ -903,6 +1166,93 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         self.put(&keys::START_REIHEN, fixed, fx)
     }
 
+    /// One row of the subtitle-look page: reads the stored look, changes the one field, stores the whole look.
+    /// Values are the lowercase names the page lists (`size`: small|normal|large|huge ...); switches send on|off.
+    fn set_look(
+        &self,
+        key: &str,
+        value: &str,
+        fx: &mut Vec<SettingsEffect>,
+    ) -> Result<(), Rejected> {
+        use swiftly_support::subtitle::{
+            BoxOpacity, Colour, Outline, Position, Size, SubtitleLook,
+        };
+        fn by_name<T: Copy + std::fmt::Debug>(all: &[T], value: &str) -> Result<T, Rejected> {
+            all.iter()
+                .copied()
+                .find(|v| format!("{v:?}").to_lowercase() == value)
+                .ok_or(Rejected::InvalidValue)
+        }
+        let flag = || match value {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            _ => Err(Rejected::InvalidValue),
+        };
+        let mut look = SubtitleLook::read(self.get(&keys::UT_AUSSEHEN).as_deref());
+        match key {
+            "utGroesse" => look.size = by_name(&Size::ALL, value)?,
+            "utFarbe" => look.colour = by_name(&Colour::ALL, value)?,
+            "utRand" => look.outline = by_name(&Outline::ALL, value)?,
+            "utPosition" => look.position = by_name(&[Position::Bottom, Position::Raised], value)?,
+            "utSchatten" => look.shadow = flag()?,
+            "utHintergrund" => look.background = flag()?,
+            "utHintergrundStaerke" => look.box_opacity = by_name(&BoxOpacity::ALL, value)?,
+            "utDateiStil" => look.keep_file_style = flag()?,
+            _ => return Err(Rejected::UnknownKey),
+        }
+        self.put(&keys::UT_AUSSEHEN, Some(look.encoded()), fx)
+    }
+
+    /// The merged "Qualität" picker of the settings tree: writes the two stored keys it stands for.
+    fn set_quality(
+        &self,
+        live: &Live,
+        value: &str,
+        fx: &mut Vec<SettingsEffect>,
+    ) -> Result<(), Rejected> {
+        use crate::settings_tree::derived::{Quality, QualityKeys};
+        let wanted = Quality::parse(value).ok_or(Rejected::InvalidValue)?;
+        let c = &live.context;
+        if !c.can_convert && wanted != Quality::Original {
+            return Err(Rejected::NotAllowed);
+        }
+        let prev = QualityKeys {
+            direct_play: self.settings.get_for_server(&keys::IMMER_DIRECT_PLAY, &c.server),
+            limit_mbit: self.settings.get_for_server(&keys::BITRATEN_GRENZE, &c.server),
+        };
+        let next = wanted.to_keys(&prev);
+        self.put_server(&keys::IMMER_DIRECT_PLAY, &c.server, next.direct_play, fx)?;
+        self.put_server(&keys::BITRATEN_GRENZE, &c.server, next.limit_mbit, fx)
+    }
+
+    /// The merged "Untertitel" picker of the settings tree: off, automatic or a language.
+    fn set_subtitles(&self, value: &str, fx: &mut Vec<SettingsEffect>) -> Result<(), Rejected> {
+        use crate::settings_tree::derived::{SubtitleChoice, SubtitleKeys};
+        let wanted = SubtitleChoice::parse(value).ok_or(Rejected::InvalidValue)?;
+        let prev = SubtitleKeys {
+            language: self.get(&keys::UT_SPRACHE),
+            auto: self.get(&keys::UT_AUTO),
+        };
+        let next = wanted.to_keys(&prev);
+        self.put(&keys::UT_SPRACHE, next.language, fx)?;
+        self.put(&keys::UT_AUTO, next.auto, fx)
+    }
+
+    /// The merged "Sprungweite" picker: back and forward seconds as one choice.
+    fn set_skip(&self, value: &str, fx: &mut Vec<SettingsEffect>) -> Result<(), Rejected> {
+        use crate::settings_tree::derived::SkipPair;
+        let wanted = SkipPair::parse(value).ok_or(Rejected::InvalidValue)?;
+        let current = SkipPair::from_keys(
+            self.get(&keys::ZURUECK_SEK),
+            self.get(&keys::VOR_SEK),
+        );
+        if !SkipPair::options_with(current).contains(&wanted) {
+            return Err(Rejected::InvalidValue);
+        }
+        self.put(&keys::ZURUECK_SEK, wanted.back, fx)?;
+        self.put(&keys::VOR_SEK, wanted.forward, fx)
+    }
+
     fn set_choice(
         &self,
         live: &Live,
@@ -910,6 +1260,32 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         value: &str,
         fx: &mut Vec<SettingsEffect>,
     ) -> Result<(), Rejected> {
+        if is_look_key(key) {
+            return self.set_look(key, value, fx);
+        }
+        match key {
+            "quality" => return self.set_quality(live, value, fx),
+            "skip" => return self.set_skip(value, fx),
+            "bitratenGrenzeMobil" => {
+                // -1 = as on Wi-Fi, otherwise one of the known limits.
+                let limit = value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|v| {
+                        *v == swiftly_rules::playback_levels::MOBILE_LIMIT_FOLLOWS_WIFI
+                            || BITRATE_LEVELS.contains(v)
+                    })
+                    .ok_or(Rejected::InvalidValue)?;
+                return self.put_server(
+                    &keys::BITRATEN_GRENZE_MOBIL,
+                    &live.context.server,
+                    limit,
+                    fx,
+                );
+            }
+            "subtitles" => return self.set_subtitles(value, fx),
+            _ => {}
+        }
         let row = self.row(live, key)?;
         let RowControl::Choice { options, .. } = &row.control else {
             return Err(Rejected::InvalidValue);
@@ -935,6 +1311,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 Ok(())
             }
             "pufferstufe" => self.put(&keys::PUFFERSTUFE, value.to_owned(), fx),
+            "oberflaecheGroesse" => self.put(&keys::OBERFLAECHE_GROESSE, number()?, fx),
             "genreChips" => self.put(&keys::GENRE_CHIPS, value == "chips", fx),
             "naechsteMaxTage" => self.put(&keys::NAECHSTE_MAX_TAGE, number()?, fx),
             _ => Err(Rejected::UnknownKey),
@@ -958,6 +1335,22 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             control: RowControl::Switch { on },
             enabled: true,
         }
+    }
+
+    /// "Größe der Oberfläche" (desktop only): the four sizes of `UI_SCALE_LEVELS` as percent texts.
+    fn ui_scale_row(&self) -> Row {
+        self.choice(
+            "oberflaecheGroesse",
+            "Größe der Oberfläche",
+            swiftly_settings::options::UI_SCALE_LEVELS
+                .iter()
+                .map(|p| ChoiceOption {
+                    value: p.to_string(),
+                    label: format!("{p} %"),
+                })
+                .collect(),
+            &self.get(&keys::OBERFLAECHE_GROESSE).to_string(),
+        )
     }
 
     fn choice(
@@ -1102,11 +1495,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         let mut direct = self.switch(
             "immerDirectPlay",
             "Immer Direct Play",
-            Some(if desk {
-                "Der Server wandelt nie um, es läuft immer die Originaldatei"
-            } else {
-                "Der Server wandelt nie um"
-            }),
+            Some("Der Server wandelt nie um"),
             direct_play,
         );
         direct.enabled = c.can_convert;
@@ -1120,8 +1509,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             &limit.to_string(),
         );
         if direct_play {
-            // The Mac row has no second line, it is only dimmed.
-            bitrate.under = (!desk).then(|| self.t("Nicht nötig bei Direct Play"));
+            bitrate.under = Some(self.t("Nicht nötig bei Direct Play"));
             bitrate.enabled = false;
         }
         let mut quality = vec![direct, bitrate];
@@ -1160,11 +1548,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         // Playback: language.
         let audio: String = self.get(&keys::TON_SPRACHE);
         let subtitle: String = self.get(&keys::UT_SPRACHE);
-        let look_title = if desk {
-            "Aussehen der Untertitel"
-        } else {
-            "Untertitel-Stil"
-        };
+        let look_title = "Untertitel-Stil";
         let look = Row {
             key: "utAussehen",
             title_key: look_title,
@@ -1188,11 +1572,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 self.switch(
                     "utAuto",
                     "Untertitel automatisch",
-                    Some(if desk {
-                        "Nur wenn der Ton nicht in der gewählten Sprache läuft"
-                    } else {
-                        "Wenn der Ton nicht deine Sprache ist"
-                    }),
+                    Some("Wenn der Ton nicht deine Sprache ist"),
                     self.get(&keys::UT_AUTO),
                 ),
                 look,
@@ -1220,6 +1600,12 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                         self.get(&keys::INTRO_ABSPANN_AUTO),
                     ),
                     self.switch(
+                        "naechsteKnopfAus",
+                        "Nächste-Folge-Knopf ausblenden",
+                        None,
+                        self.get(&keys::NAECHSTE_KNOPF_AUS),
+                    ),
+                    self.switch(
                         "technikschild",
                         "Technische Daten im Player",
                         None,
@@ -1245,6 +1631,12 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                         "Intro und Abspann",
                         Some("Werden automatisch übersprungen"),
                         self.get(&keys::INTRO_ABSPANN_AUTO),
+                    ),
+                    self.switch(
+                        "naechsteKnopfAus",
+                        "Nächste-Folge-Knopf ausblenden",
+                        Some("Automatisch weiter bleibt, wie du es eingestellt hast"),
+                        self.get(&keys::NAECHSTE_KNOPF_AUS),
                     ),
                 ],
             ));
@@ -1310,11 +1702,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         }
         look_rows.push(self.switch(
             "alphabetAn",
-            if desk {
-                "Alphabetische Suche in Listen"
-            } else {
-                "Alphabet in Listen"
-            },
+            "Alphabet in Listen",
             None,
             self.get(&keys::ALPHABET_AN),
         ));
@@ -1331,6 +1719,24 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             "Leere Serien ausblenden",
             None,
             self.get(&keys::LEERE_SERIEN_AUSBLENDEN),
+        ));
+        look_rows.push(self.switch(
+            "fehlendeFolgenAn",
+            "Fehlende Folgen zeigen",
+            Some("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut"),
+            self.get(&keys::FEHLENDE_FOLGEN_AN),
+        ));
+        look_rows.push(self.switch(
+            "folgenbildInListen",
+            "Folgenbild in Listen",
+            Some("Folgen zeigen ihr eigenes Bild statt des Serienposters"),
+            self.get(&keys::FOLGENBILD_IN_LISTEN),
+        ));
+        look_rows.push(self.switch(
+            "sammlungenQuer",
+            "Sammlungen im Querformat",
+            None,
+            self.get(&keys::SAMMLUNGEN_QUER),
         ));
         // "Bibliotheken: Alle" opens the page with one switch per library; only with two or more to switch.
         if swiftly_library::library_scope::offers_toggles(&c.libraries) {
@@ -1385,6 +1791,14 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                             on,
                         ));
                     }
+                    if id == swiftly_library::start_order::LIVE_ROW {
+                        return Some(self.switch(
+                            "startLive",
+                            "Läuft gerade",
+                            None,
+                            self.get(&keys::START_LIVE),
+                        ));
+                    }
                     let r = StartRail::from_raw(id).filter(|r| r.fits(disconnected))?;
                     Some(self.switch(
                         start_row_key(r),
@@ -1399,7 +1813,20 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             out.push(self.section("Startseite", rows));
             out.push(self.section("Genres", vec![form]));
         } else {
-            out.push(self.section("Startseite", vec![separate, form]));
+            // Live TV itself is switched on the page "Funktionen"; here only its row on the Start page ("Läuft gerade"),
+            // and only while Live TV is a feature that is on.
+            let mut start = Vec::new();
+            if self.get(&keys::LIVE_AKTIV) {
+                start.push(self.switch(
+                    "startLive",
+                    "Läuft gerade",
+                    None,
+                    self.get(&keys::START_LIVE),
+                ));
+            }
+            start.push(separate);
+            start.push(form);
+            out.push(self.section("Startseite", start));
         }
 
         out.push(self.section("Nächste Folge", self.next_up_rows()));
@@ -1416,7 +1843,15 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             ));
         }
 
-        // Offline.
+        // Offline. On the phone, the tablet and the TV the switches of the areas (Live TV, Downloads) share one
+        // section, "Funktionen"; it decides whether an area exists at all.
+        let features_at = out.len();
+        let mut features = vec![self.switch(
+            "liveAktiv",
+            "Live TV",
+            None,
+            self.get(&keys::LIVE_AKTIV),
+        )];
         if c.capabilities.downloads {
             let on = self.get(&keys::DOWNLOADS_AN);
             let mut rows = vec![self.switch(
@@ -1429,20 +1864,12 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 rows.push(self.switch(
                     "nurUeberWLAN",
                     "Nur über WLAN",
-                    Some(if desk {
-                        "Downloads warten, bis du im WLAN bist"
-                    } else {
-                        "Downloads warten auf WLAN"
-                    }),
+                    Some("Downloads warten auf WLAN"),
                     self.get(&keys::NUR_UEBER_WLAN),
                 ));
                 rows.push(self.switch(
                     "naechsteFolgeLaden",
-                    if desk {
-                        "Nächste Folge laden"
-                    } else {
-                        "Nächste Folge vorab laden"
-                    },
+                    "Nächste Folge vorab laden",
                     Some("Lädt die nächste, löscht die gesehene"),
                     self.get(&keys::NAECHSTE_FOLGE_LADEN),
                 ));
@@ -1463,7 +1890,19 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                     enabled: true,
                 });
             }
-            out.push(self.section("Offline", rows));
+            if desk {
+                out.push(self.section("Offline", rows));
+            } else {
+                // The switch lives on "Funktionen"; "Offline" keeps what only makes sense while Downloads are on.
+                features.push(rows.remove(0));
+                if !rows.is_empty() {
+                    out.push(self.section("Offline", rows));
+                }
+            }
+        }
+        if !desk {
+            let at = features_at;
+            out.insert(at, self.section("Funktionen", features));
         }
 
         // Server and services.
@@ -1497,7 +1936,11 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             title: self.t("Eigene Header"),
             under: Some(self.t("Für einen Dienst vor dem Server")),
             control: RowControl::Link {
-                value: (c.own_headers > 0).then(|| c.own_headers.to_string()),
+                value: Some(if c.own_headers > 0 {
+                    c.own_headers.to_string()
+                } else {
+                    self.t("Keine")
+                }),
             },
             enabled: true,
         });
@@ -1531,6 +1974,9 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 self.get(&keys::DISCORD_ANZEIGEN),
             ));
         }
+        if c.server_rows && c.ui_scale_offered {
+            services.push(self.ui_scale_row());
+        }
         out.push(self.section("Server und Dienste", services));
 
         if c.capabilities.settings_sync {
@@ -1539,7 +1985,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 vec![self.switch(
                     "einstellungenSync",
                     "Auf allen Geräten gleich",
-                    Some("Liegt auf deinem Server"),
+                    None,
                     self.get(&keys::EINSTELLUNGEN_SYNC),
                 )],
             ));
@@ -1554,6 +2000,7 @@ fn bool_key(name: &str) -> Option<&'static Key<bool>> {
         "technikschild" => &keys::TECHNIKSCHILD,
         "discordAnzeigen" => &keys::DISCORD_ANZEIGEN,
         "introAbspannAuto" => &keys::INTRO_ABSPANN_AUTO,
+        "naechsteKnopfAus" => &keys::NAECHSTE_KNOPF_AUS,
         "endzeitImPlayer" => &keys::ENDZEIT_IM_PLAYER,
         "querformatFest" => &keys::QUERFORMAT_FEST,
         "bildrateAnpassen" => &keys::BILDRATE_ANPASSEN,
@@ -1564,6 +2011,8 @@ fn bool_key(name: &str) -> Option<&'static Key<bool>> {
         "alphabetAn" => &keys::ALPHABET_AN,
         "gesehenVonAn" => &keys::GESEHEN_VON_AN,
         "neuGetrennt" => &keys::NEU_GETRENNT,
+        "liveAktiv" => &keys::LIVE_AKTIV,
+        "startLive" => &keys::START_LIVE,
         "naechsteWiederschauen" => &keys::NAECHSTE_WIEDERSCHAUEN,
         "seerrArrivalHint" => &keys::SEERR_ARRIVAL_HINT,
         "seerrRequestsRail" => &keys::SEERR_REQUESTS_RAIL,
@@ -1573,13 +2022,33 @@ fn bool_key(name: &str) -> Option<&'static Key<bool>> {
         "einstellungenSync" => &keys::EINSTELLUNGEN_SYNC,
         "leereSerienAusblenden" => &keys::LEERE_SERIEN_AUSBLENDEN,
         "loeschenSperren" => &keys::LOESCHEN_SPERREN,
+        "fehlendeFolgenAn" => &keys::FEHLENDE_FOLGEN_AN,
+        "weiterschauenEineReihe" => &keys::WEITERSCHAUEN_EINE_REIHE,
+        "folgenbildInListen" => &keys::FOLGENBILD_IN_LISTEN,
+        "sammlungenQuer" => &keys::SAMMLUNGEN_QUER,
         _ => return None,
     })
+}
+
+/// The rows of the subtitle-look page; they edit one field of the stored look (`utAussehen`).
+fn is_look_key(name: &str) -> bool {
+    matches!(
+        name,
+        "utGroesse"
+            | "utFarbe"
+            | "utRand"
+            | "utPosition"
+            | "utSchatten"
+            | "utHintergrund"
+            | "utHintergrundStaerke"
+            | "utDateiStil"
+    )
 }
 
 /// Whether a key name belongs to some row on some device (so "not shown" differs from "unknown").
 fn known_key(name: &str) -> bool {
     bool_key(name).is_some()
+        || is_look_key(name)
         || matches!(
             name,
             "immerDirectPlay"
@@ -1588,9 +2057,11 @@ fn known_key(name: &str) -> bool {
                 | "zurueckSek"
                 | "vorSek"
                 | "bitratenGrenze"
+                | "bitratenGrenzeMobil"
                 | "tonSprache"
                 | "utSprache"
                 | "pufferstufe"
+                | "oberflaecheGroesse"
                 | "genreChips"
                 | "naechsteMaxTage"
         )
@@ -1666,7 +2137,7 @@ mod tests {
                 "Filme und Serien",
                 "Startseite",
                 "Nächste Folge",
-                "Offline",
+                "Funktionen",
                 "Server und Dienste",
                 "Synchronisierung"
             ]
@@ -1677,8 +2148,8 @@ mod tests {
         assert_eq!(
             row(&vm, "vorSek").unwrap().control,
             RowControl::Choice {
-                selected: "30".into(),
-                shown: "30 s".into(),
+                selected: "10".into(),
+                shown: "10 s".into(),
                 options: SPAN_LEVELS
                     .iter()
                     .map(|v| ChoiceOption {
@@ -1698,6 +2169,42 @@ mod tests {
             collection_type: Some(kind.into()),
             ..swiftly_model::Item::default()
         }
+    }
+
+    #[test]
+    fn the_tree_intents_are_accepted_and_a_no_cancels_the_question() {
+        use crate::settings_tree::ConfirmKind;
+        let (vm, _seen, _store) = vm_with(SettingsContext::default());
+        for intent in [
+            SettingsIntent::Action {
+                key: "bewerten".into(),
+            },
+            SettingsIntent::ResetHome,
+            SettingsIntent::CheckServer,
+            SettingsIntent::Confirm {
+                kind: ConfirmKind::ResetHome,
+                yes: true,
+            },
+            SettingsIntent::Confirm {
+                kind: ConfirmKind::SignOut,
+                yes: false,
+            },
+        ] {
+            assert_eq!(vm.send(intent.clone()), Ok(()), "{intent:?}");
+        }
+        assert_eq!(vm.send(SettingsIntent::ResetAll), Err(Rejected::NotAllowed));
+        assert_eq!(
+            vm.send(SettingsIntent::Action { key: String::new() }),
+            Err(Rejected::UnknownKey)
+        );
+        // Yes to "Alles entfernen" without a pending question is refused, like the old intent.
+        assert_eq!(
+            vm.send(SettingsIntent::Confirm {
+                kind: ConfirmKind::DisableDownloads,
+                yes: true
+            }),
+            Err(Rejected::NotAllowed)
+        );
     }
 
     #[test]
@@ -1806,7 +2313,7 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             [SettingsEffect::Changed {
                 key: "technikschild".into(),
-                synced: false
+                synced: true
             }]
         );
         vm.send(SettingsIntent::SetSwitch {
@@ -1970,6 +2477,71 @@ mod tests {
     }
 
     #[test]
+    fn tree_quality_and_skip_write_the_stored_keys() {
+        let ctx = SettingsContext {
+            server: "https://a:8096".into(),
+            ..Default::default()
+        };
+        let (vm, _, store) = vm_with(ctx);
+        let set = |key: &str, value: &str| {
+            vm.send(SettingsIntent::SetChoice {
+                key: key.into(),
+                value: value.into(),
+            })
+        };
+        set("quality", "8").unwrap();
+        assert_eq!(store.get_bool("immerDirectPlay|https://a:8096"), Some(false));
+        assert_eq!(store.get_int("bitratenGrenze|https://a:8096"), Some(8));
+        set("quality", "original").unwrap();
+        assert_eq!(store.get_bool("immerDirectPlay|https://a:8096"), Some(true));
+        assert_eq!(store.get_int("bitratenGrenze|https://a:8096"), Some(8));
+        set("quality", "auto").unwrap();
+        assert_eq!(store.get_int("bitratenGrenze|https://a:8096"), Some(0));
+        assert_eq!(set("quality", "7"), Err(Rejected::InvalidValue));
+        set("skip", "15/15").unwrap();
+        assert_eq!(store.get_int("zurueckSek"), Some(15));
+        assert_eq!(store.get_int("vorSek"), Some(15));
+        assert_eq!(set("skip", "9/9"), Err(Rejected::InvalidValue));
+    }
+
+    #[test]
+    fn tree_subtitles_write_language_and_automatic() {
+        let (vm, _, store) = vm_with(SettingsContext::default());
+        let set = |value: &str| {
+            vm.send(SettingsIntent::SetChoice {
+                key: "subtitles".into(),
+                value: value.into(),
+            })
+        };
+        set("lang:Deutsch").unwrap();
+        assert_eq!(store.get_string("utSprache"), Some("Deutsch".into()));
+        assert_eq!(store.get_bool("utAuto"), Some(true));
+        set("off").unwrap();
+        assert_eq!(store.get_bool("utAuto"), Some(false));
+        assert_eq!(store.get_string("utSprache"), Some("Deutsch".into()));
+        set("auto").unwrap();
+        assert_eq!(store.get_string("utSprache"), Some(String::new()));
+        assert_eq!(set("lang:"), Err(Rejected::InvalidValue));
+    }
+
+    #[test]
+    fn tree_quality_refuses_conversion_when_the_server_cannot_convert() {
+        let ctx = SettingsContext {
+            server: "https://a:8096".into(),
+            can_convert: false,
+            ..Default::default()
+        };
+        let (vm, _, _) = vm_with(ctx);
+        assert_eq!(
+            vm.send(SettingsIntent::SetChoice {
+                key: "quality".into(),
+                value: "auto".into()
+            }),
+            Err(Rejected::NotAllowed)
+        );
+    }
+
+    #[test]
     fn direct_play_locks_bitrate_and_is_per_server() {
         let ctx = SettingsContext {
             server: "https://a:8096".into(),
@@ -2014,6 +2586,98 @@ mod tests {
 
     fn vm_options(vm: &SettingsVm<Mem>) -> Vec<ChoiceOption> {
         vm.inner.bitrate_options()
+    }
+
+    #[test]
+    fn the_connection_check_asks_the_host_and_keeps_its_answer() {
+        let (vm, seen, _) = vm_with(SettingsContext {
+            server_rows: true,
+            server_name: Some("Kino".into()),
+            server_version: Some("10.10.3".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            vm.send(SettingsIntent::Action {
+                key: "verbindungPruefen".into()
+            }),
+            Ok(())
+        );
+        assert!(matches!(
+            seen.lock().unwrap().last(),
+            Some(SettingsEffect::CheckServer)
+        ));
+        assert_eq!(
+            row(&vm, "verbindungPruefen").unwrap().control,
+            RowControl::Link {
+                value: Some("Moment…".into())
+            }
+        );
+        // A second tap while it runs asks nothing more.
+        let asked = seen.lock().unwrap().len();
+        vm.send(SettingsIntent::CheckServer).unwrap();
+        assert_eq!(seen.lock().unwrap().len(), asked);
+        vm.send(SettingsIntent::ServerChecked {
+            reachable: true,
+            name: Some("Kino".into()),
+            version: Some("10.10.4".into()),
+        })
+        .unwrap();
+        let check = row(&vm, "verbindungPruefen").unwrap();
+        assert_eq!(check.under.as_deref(), Some("Erreichbar — Kino 10.10.4"));
+        // The host's next facts (which know no result) do not wipe it.
+        let facts = SettingsContext {
+            server_rows: true,
+            ..Default::default()
+        };
+        vm.send(SettingsIntent::Context(Box::new(facts))).unwrap();
+        let check = row(&vm, "verbindungPruefen").unwrap();
+        assert_eq!(check.under.as_deref(), Some("Erreichbar — Kino 10.10.4"));
+        vm.send(SettingsIntent::CheckServer).unwrap();
+        vm.send(SettingsIntent::ServerChecked {
+            reachable: false,
+            name: None,
+            version: None,
+        })
+        .unwrap();
+        assert_eq!(
+            row(&vm, "verbindungPruefen").unwrap().under.as_deref(),
+            Some("Nicht erreichbar")
+        );
+    }
+
+    #[test]
+    fn the_interface_size_is_a_desktop_choice_that_is_stored_on_this_device() {
+        let (vm, _, _) = vm_with(SettingsContext {
+            server_rows: true,
+            ..Default::default()
+        });
+        assert!(row(&vm, "oberflaecheGroesse").is_none(), "hidden unless the host offers it");
+        let (vm, _, store) = vm_with(SettingsContext {
+            server_rows: true,
+            ui_scale_offered: true,
+            ..Default::default()
+        });
+        let RowControl::Choice { selected, options, .. } = row(&vm, "oberflaecheGroesse").unwrap().control else {
+            panic!("a choice row");
+        };
+        assert_eq!(selected, "100");
+        let labels: Vec<_> = options.iter().map(|o| (o.value.as_str(), o.label.as_str())).collect();
+        assert_eq!(labels, [("90", "90 %"), ("100", "100 %"), ("115", "115 %"), ("130", "130 %")]);
+        vm.send(SettingsIntent::SetChoice {
+            key: "oberflaecheGroesse".into(),
+            value: "130".into(),
+        })
+        .unwrap();
+        assert_eq!(store.get_int("oberflaecheGroesse"), Some(130));
+        assert_eq!(
+            vm.send(SettingsIntent::SetChoice {
+                key: "oberflaecheGroesse".into(),
+                value: "120".into(),
+            }),
+            Err(Rejected::InvalidValue)
+        );
+        // Never synced to other devices.
+        assert!(!keys::OBERFLAECHE_GROESSE.scope.is_synced());
     }
 
     #[test]
@@ -2135,6 +2799,7 @@ mod tests {
             [
                 "naechsteAuto",
                 "introAbspannAuto",
+                "naechsteKnopfAus",
                 "technikschild",
                 "endzeitImPlayer",
                 "zurueckSek",
@@ -2175,10 +2840,7 @@ mod tests {
                 .flat_map(|(_, r)| r)
                 .any(|k| *k == "querformatFest")
         );
-        assert_eq!(
-            row(&mac, "utAussehen").unwrap().title,
-            "Aussehen der Untertitel"
-        );
+        assert_eq!(row(&mac, "utAussehen").unwrap().title, "Untertitel-Stil");
         assert_eq!(
             row(&mac, "introAbspannAuto").unwrap().title,
             "Intro und Abspann automatisch überspringen"
@@ -2186,12 +2848,12 @@ mod tests {
         assert_eq!(row(&mac, "technikschild").unwrap().under, None);
         assert_eq!(
             row(&mac, "immerDirectPlay").unwrap().under.as_deref(),
-            Some("Der Server wandelt nie um, es läuft immer die Originaldatei")
+            Some("Der Server wandelt nie um")
         );
         let bitrate = row(&mac, "bitratenGrenze").unwrap();
         assert!(
-            !bitrate.enabled && bitrate.under.is_none(),
-            "dimmed, no second line"
+            !bitrate.enabled && bitrate.under.is_some(),
+            "dimmed with the one wording"
         );
     }
 
@@ -2296,6 +2958,27 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    fn section_of(vm: &SettingsVm<Mem>, key: &str) -> Option<&'static str> {
+        vm.sections()
+            .sections
+            .iter()
+            .find(|s| s.rows.iter().any(|r| r.key == key))
+            .map(|s| s.title_key)
+    }
+
+    #[test]
+    fn features_are_switched_in_one_section_and_nowhere_else() {
+        let (vm, _, store) = vm_with(SettingsContext::default());
+        assert_eq!(section_of(&vm, "liveAktiv"), Some("Funktionen"));
+        assert_eq!(section_of(&vm, "downloadsAn"), Some("Funktionen"));
+        // The Start page only arranges: its own switch for the Live TV row, no feature switch.
+        assert_eq!(section_of(&vm, "startLive"), Some("Startseite"));
+        assert!(on(&vm, "startLive"));
+        vm.send(SettingsIntent::SetSwitch { key: "startLive".into(), on: false }).unwrap();
+        assert_eq!(store.get_bool("startLive"), Some(false));
+        assert_eq!(store.get_bool("liveAktiv"), None);
+    }
+
     #[test]
     fn downloads_rows_depend_on_switch_and_ask_before_turning_off() {
         let (vm, seen, store) = vm_with(SettingsContext::default());
@@ -2398,6 +3081,38 @@ mod tests {
         assert!(on(&vm, "technikschild"));
         vm.send(SettingsIntent::Reload).unwrap();
         assert_eq!(vm.version(), v + 1);
+    }
+
+    #[test]
+    fn home_rows_use_runtime_names_without_persisting_them() {
+        let ctx = SettingsContext {
+            server: "srv".into(),
+            ..SettingsContext::default()
+        };
+        let (vm, _, store) = vm_with(ctx);
+        vm.send(SettingsIntent::Home(HomeEdit::AddLibrary(
+            swiftly_library::start_libraries::StartLibrary::new("L1", "Kino", false),
+        )))
+        .unwrap();
+        let name = |vm: &SettingsVm<Mem>| {
+            vm.home().rows.into_iter().find_map(|row| match row.kind {
+                crate::home_rows::HomeRowKind::Library { name, .. } => Some(name),
+                _ => None,
+            })
+        };
+        assert_eq!(name(&vm).as_deref(), Some("Kino"));
+        vm.set_start_libraries(vec![swiftly_library::start_libraries::StartLibrary::new(
+            "L1",
+            "Kino aktuell",
+            false,
+        )]);
+        assert_eq!(name(&vm).as_deref(), Some("Kino aktuell"));
+        let stored = store.get("startBibliotheken|srv").unwrap();
+        let swiftly_settings::Value::Data(data) = stored else {
+            panic!("library selection was not stored as data")
+        };
+        let text = String::from_utf8(data).unwrap();
+        assert_eq!(text, r#"[{"id":"L1","sammlung":false}]"#);
     }
 
     #[test]

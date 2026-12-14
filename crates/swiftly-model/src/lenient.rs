@@ -107,6 +107,58 @@ pub(crate) fn whole_number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64
     d.deserialize_option(V)
 }
 
+/// A field that costs only itself: a value of the wrong type (or `null`) becomes `None` instead of failing the entry.
+/// The music fields use it (the Swift music app read every field on its own, `JellyfinDaten.swift:8-10`), so one odd tag
+/// on one track never drops the track.
+pub(crate) fn soft<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// Like [`soft`] for a whole number: `320000`, `320000.0` and `3.2e5` are read, a fraction, a string or any other type
+/// gives `None`.
+pub(crate) fn soft_whole<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| {
+        let n = v.as_number()?;
+        n.as_i64().or_else(|| {
+            let f = n.as_f64()?;
+            (f.is_finite()
+                && f.fract() == 0.0
+                && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f))
+            .then_some(f as i64)
+        })
+    }))
+}
+
+/// Like [`soft`] for a decimal number; a non-finite value or any other type gives `None`.
+pub(crate) fn soft_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| v.as_f64()).filter(|f| f.is_finite()))
+}
+
+/// Like [`soft`] for a list: an element that cannot be read is skipped, anything that is not a list gives `None`.
+pub(crate) fn soft_list<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(match raw {
+        Some(serde_json::Value::Array(items)) => Some(
+            items
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
 /// `decodeIfPresent(...) ?? []`: missing and `null` both give the default.
 pub(crate) fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -137,5 +189,36 @@ mod tests {
         assert_eq!(n("null"), None);
         assert_eq!(n("true"), None);
         assert_eq!(n("[1]"), None);
+    }
+
+    #[test]
+    fn soft_fields_cost_only_themselves() {
+        #[derive(Deserialize, Default, Debug)]
+        #[serde(default)]
+        struct T {
+            #[serde(deserialize_with = "soft")]
+            text: Option<String>,
+            #[serde(deserialize_with = "soft_whole")]
+            whole: Option<i64>,
+            #[serde(deserialize_with = "soft_f64")]
+            gain: Option<f64>,
+            #[serde(deserialize_with = "soft_list")]
+            names: Option<Vec<String>>,
+        }
+        let t: T = serde_json::from_str(r#"{"text":5,"whole":"x","gain":[1],"names":["a",2,"b"]}"#)
+            .unwrap();
+        assert_eq!(t.text, None);
+        assert_eq!(t.whole, None);
+        assert_eq!(t.gain, None);
+        assert_eq!(t.names, Some(vec!["a".to_owned(), "b".to_owned()]));
+        let t: T =
+            serde_json::from_str(r#"{"text":"ok","whole":320000.0,"gain":-6.5,"names":null}"#)
+                .unwrap();
+        assert_eq!(t.text.as_deref(), Some("ok"));
+        assert_eq!(t.whole, Some(320_000));
+        assert_eq!(t.gain, Some(-6.5));
+        assert_eq!(t.names, None);
+        let t: T = serde_json::from_str(r#"{"whole":1.5,"names":"x"}"#).unwrap();
+        assert_eq!((t.whole, t.names), (None, None));
     }
 }

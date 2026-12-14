@@ -23,7 +23,7 @@ extension AppModel {
         case "tv": kind = "Series"
         default: kind = "Movie"
         }
-        guard let id = try? await client.itemID(tmdb: Int(card.tmdb), kind: kind),
+        guard let id = try? await client.itemID(tmdb: Int(card.tmdb), kind: kind, title: card.title),
               let item = try? await client.item(id: id) else { return nil }
         switch card.art {
         case "person": return .person(Person(id: item.id, name: item.name, type: "Actor"))
@@ -39,20 +39,51 @@ extension AppModel {
 /// shown (groups, words, the "nothing at Seerr" line, offline); this file keeps the records, resolves which
 /// tile the own library has (so it opens its normal page) and never decides a word itself.
 /// While Seerr is not connected nothing is loaded and `ready` stays false: the page draws no Seerr part.
+/// An answer that knows the word it was made for; it is only handed out for that same word.
+struct SearchAnswer<Value> {
+    private var word = ""
+    private var stored: Value?
+
+    mutating func store(_ value: Value, for word: String) {
+        self.word = word
+        stored = value
+    }
+
+    mutating func clear() { stored = nil; word = "" }
+
+    func value(for current: String) -> Value? {
+        guard !current.isEmpty, word == current else { return nil }
+        return stored
+    }
+}
+
+extension SeerrModel {
+    /// Reads the discover rails once (the core stashes them), so Search shows them at once on its first visit.
+    func warmDiscover() {
+        let hub = hub
+        Task { _ = try? await SwiftlyCore.SeerrListsScreen(hub: hub).loadDiscover() }
+    }
+}
+
 @MainActor
 @Observable
 final class SeerrSearchFlow {
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var lists: SwiftlyCore.SeerrListsScreen
     @ObservationIgnored private var listsHub: SwiftlyCore.SeerrHub
-    @ObservationIgnored private var current = ""
+    /// The word the page wants answered now. Observed: a new word hides the old answer at once.
+    private var current = ""
 
     /// Seerr is connected and its session works.
     private(set) var ready = false
     /// Connected, but the server does not answer at all (no session to read yet).
     private(set) var unreachable = false
     private(set) var rails: SwiftlyCore.SeerrDiscoverRails?
-    private(set) var found: SwiftlyCore.SeerrSearchInfo?
+    /// Seerr's genres (films and series merged by the core) for the idle page; empty until read, or when Seerr gives none.
+    private(set) var genres: [SwiftlyCore.SeerrGenre] = []
+    private var answer = SearchAnswer<SwiftlyCore.SeerrSearchInfo>()
+    /// The answer for the current word only; the answer of an earlier word is never shown for a new one.
+    var found: SwiftlyCore.SeerrSearchInfo? { answer.value(for: current) }
     /// The library pages of tiles (by `SeerrCard.id`) that the own server has.
     private(set) var own: [String: SeerrOwn] = [:]
 
@@ -70,7 +101,8 @@ final class SeerrSearchFlow {
         ready = false
         unreachable = false
         rails = nil
-        found = nil
+        genres = []
+        answer.clear()
         own = [:]
         current = ""
     }
@@ -91,20 +123,37 @@ final class SeerrSearchFlow {
 
     // MARK: Discover
 
+    /// The idle page's genres (the core merges films and series by name). Own call, so the rails never wait for it.
+    func loadGenres() async {
+        guard await prepare() else { return }
+        let screen = lists
+        guard let named = try? await screen.loadGenres(), screen === lists else { return }
+        genres = named
+    }
+
     func loadDiscover() async {
         // The rails of the last visit are there at once (the core's stash); the live read below replaces them.
         renew()
         if rails == nil, model.seerr.connected, let stale = try? await lists.restoreDiscover() {
             rails = stale
             ready = true
+            // The rails of the last visit open their library pages too: a tap before the live read must not reach
+            // Seerr's request page for a film the server has.
+            await resolve(Self.titles(stale))
         }
         guard await prepare() else { return }
         let screen = lists
         guard let loaded = try? await screen.loadDiscover(), screen === lists else { return }
         rails = loaded
         // A title the library has only in part (some seasons) opens the library's page too: the season chooser
-        // there requests the rest.
-        await resolve(loaded.rails.flatMap(\.tiles).filter { $0.onServer || $0.badge?.kind == .partial })
+        // there requests the rest. Every film and series is asked, not only those Seerr marks as on the server:
+        // Seerr learns about the library only on its own sync, so a title can stand on the server unmarked.
+        await resolve(Self.titles(loaded))
+    }
+
+    /// The film and series tiles of the rails, the ones that can have a library page.
+    private static func titles(_ rails: SwiftlyCore.SeerrDiscoverRails) -> [SeerrCard] {
+        rails.rails.flatMap(\.tiles).filter { $0.art == "movie" || $0.art == "tv" }
     }
 
     // MARK: Search
@@ -113,24 +162,30 @@ final class SeerrSearchFlow {
     func search(_ term: String) async {
         current = term
         guard !term.isEmpty else {
-            found = nil
+            answer.clear()
             return
         }
         guard await prepare() || unreachable else {
-            found = nil
+            answer.clear()
             return
         }
         guard ready else { return }
         let screen = lists
         guard let info = try? await screen.search(term: term), term == current, screen === lists else { return }
-        found = info
+        answer.store(info, for: term)
         // Persons and collections open the library's own page; without one they have nowhere to go.
         await resolve(info.groups.filter { $0.kind == .people || $0.kind == .collections }.flatMap(\.tiles))
     }
 
+    /// The page typed a new word: whatever answered an older word is gone from the page at once, before the
+    /// typing pause is over.
+    func expect(_ term: String) {
+        current = term
+    }
+
     func reset() {
         current = ""
-        found = nil
+        answer.clear()
     }
 
     // MARK: What a Search page draws (one answer for every platform)
@@ -186,12 +241,20 @@ final class SeerrSearchFlow {
         let todo = cards.filter { own[$0.id] == nil }
         guard !todo.isEmpty else { return }
         let model = model
+        // Every tile, six questions at a time (the rails hold far more than the first 24, and a tile left out opens
+        // Seerr's page even when the server has the title).
         let results = await withTaskGroup(of: (String, SeerrOwn?).self) { group in
-            for card in todo.prefix(24) {
-                group.addTask { (card.id, await model.ownTarget(for: card)) }
-            }
+            var waiting = todo[...]
+            for card in waiting.prefix(6) { group.addTask { (card.id, await model.ownTarget(for: card)) } }
+            waiting = waiting.dropFirst(6)
             var done: [String: SeerrOwn] = [:]
-            for await (id, target) in group { if let target { done[id] = target } }
+            for await (id, target) in group {
+                if let target { done[id] = target }
+                if let next = waiting.first {
+                    waiting = waiting.dropFirst()
+                    group.addTask { (next.id, await model.ownTarget(for: next)) }
+                }
+            }
             return done
         }
         guard !results.isEmpty else { return }

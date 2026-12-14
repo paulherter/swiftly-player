@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 swiftly-model = { path = "../swiftly-model" }
+swiftly-livetv = { path = "../swiftly-livetv" }
 swiftly-rules = { path = "../swiftly-rules" }
 swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
 swiftly-library = { path = "../swiftly-library" }
@@ -19,6 +20,7 @@ workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
 futures-executor = "0.3"
+proptest = "1"
 
 [lints]
 workspace = true

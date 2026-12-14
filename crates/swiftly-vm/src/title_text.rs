@@ -71,24 +71,11 @@ impl TitleText {
     /// Year, runtime and genre in one line (`Item.secondaryLine`). Series have no runtime of
     /// their own (the server delivers 0), so only a positive one counts.
     pub(crate) fn secondary_line(&self, item: &Item) -> String {
-        let mut parts = Vec::new();
-        if let Some(year) = item.production_year {
-            parts.push(year.to_string());
-        }
-        if let Some(line) = self.runtime_line(item.runtime_seconds()) {
-            parts.push(line);
-        }
-        if let Some(genres) = item.genres.as_ref().filter(|g| !g.is_empty()) {
-            parts.push(
-                genres
-                    .iter()
-                    .take(2)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-        }
-        parts.join(" · ")
+        swiftly_rules::info_line::secondary_line(
+            item.production_year,
+            self.runtime_line(item.runtime_seconds()).as_deref(),
+            item.genres.as_deref().unwrap_or(&[]),
+        )
     }
 
     /// "Noch 12 Min." or nothing (`Item.remainingTimeText`).
@@ -96,7 +83,7 @@ impl TitleText {
         let total = item.runtime_seconds().filter(|t| *t > 0.0)?;
         let since = resume_from(item)?;
         let minutes = whole(((total - since) / 60.0).ceil()).max(1);
-        Some(self.with("Noch %lld Min.", &[Arg::Int(minutes)]))
+        Some(crate::live_texts::remaining_words(&self.translator, minutes, true))
     }
 
     /// The line under the Play button: the remaining time of a started title, else its runtime ("1 Std. 52 Min."),

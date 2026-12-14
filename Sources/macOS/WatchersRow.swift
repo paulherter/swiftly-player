@@ -1,10 +1,11 @@
+import SwiftlyDesign
 import JellyfinKit
 import SwiftUI
 
 /// **"Gesehen von"** on movie and series pages: one row of round avatars with a progress
 /// ring. Name and "2 × · gestern" show as the hover help. Completely absent without the
 /// plugin, with the switch off, or when nobody has watched the title.
-struct WatchersRow: View {
+struct WatchersStrip: View {
     let model: AppModel
     let item: Item
     /// The core's own list (detail pages); `nil` fetches it here (other pages).
@@ -15,9 +16,9 @@ struct WatchersRow: View {
     var body: some View {
         Group {
             if !list.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                     RailTitle(text: "Gesehen von")
-                    HStack(spacing: 22) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xl) {
                         ForEach(list) { watcher in
                             WatcherAvatar(watcher: watcher, image: model.watcherImageURL(watcher))
                                 .help(watcher.spoken)

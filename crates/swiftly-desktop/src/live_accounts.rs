@@ -57,6 +57,7 @@ pub fn server_name(kind: ServerKind) -> &'static str {
         ServerKind::Jellyfin => "Jellyfin",
         ServerKind::Emby => "Emby",
         ServerKind::Plex => "Plex",
+        ServerKind::Swiftly => "Swiftly",
     }
 }
 
@@ -64,7 +65,7 @@ pub fn server_name(kind: ServerKind) -> &'static str {
 /// settings sync).
 pub fn capabilities_of(kind: ServerKind) -> Capabilities {
     match kind {
-        ServerKind::Jellyfin => Capabilities::ALL,
+        ServerKind::Jellyfin | ServerKind::Swiftly => Capabilities::ALL,
         ServerKind::Emby | ServerKind::Plex => Capabilities {
             seerr: false,
             settings_sync: false,

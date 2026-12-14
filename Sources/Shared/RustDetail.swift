@@ -15,4 +15,9 @@ struct RustEpisodeLook: Equatable {
     let watched: Bool
     /// The BlurHash of the still, painted in the row's final size until the still is there.
     var blur: String? = nil
+    /// The server lists the episode without a file (the missing-episodes switch): dimmed, never played.
+    var missing = false
+    /// The episode's description (the row shows two lines) and its community rating, as the core words them.
+    var overview: String? = nil
+    var rating: String? = nil
 }

@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.tv.tvFocusLight
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -342,7 +343,7 @@ private fun FooterButton(modifier: Modifier, perform: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(modifier.height(footerRoom).onFocusChanged { focused = it.isFocused }.clickable(onClick = perform), contentAlignment = Alignment.Center) {
         Text(translated("Weniger anzeigen"), style = Theme.small, color = Theme.fontQuiet,
-             modifier = Modifier.clip(CircleShape).background(Theme.area).border(if (focused) 2.dp else 0.dp, Theme.font, CircleShape)
+             modifier = Modifier.clip(CircleShape).background(Theme.area).tvFocusLight(focused, CircleShape)
                  .padding(horizontal = 14.dp, vertical = 7.dp))
     }
 }
@@ -375,7 +376,7 @@ private fun ArrivalCard(a: SeerrArrival, pending: Boolean, tv: Boolean, live: Bo
         .clip(shape).background(Theme.area)
         .background(Color.Black.copy(alpha = 0.10f * depth))
         .border(1.dp, Color.White.copy(alpha = if (depth > 0) 0.12f else 0f), shape)
-        .border(if (focused && tv && live) 2.dp else 0.dp, Theme.font, shape)
+        .tvFocusLight(focused && tv && live, shape)
         .then(if (tv && live) Modifier.onPreviewKeyEvent { e ->
             if (focused && e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && e.key == androidx.compose.ui.input.key.Key.DirectionRight) { playReq.requestFocus(); true } else false
         } else Modifier)
@@ -427,7 +428,7 @@ private fun CardAction(text: String, perform: () -> Unit, modifier: Modifier = M
     var focused by remember { mutableStateOf(false) }
     Text(text, style = Theme.body, color = Theme.accent,
          modifier = modifier.clip(CircleShape).onFocusChanged { focused = it.isFocused }
-             .border(if (focused) 2.dp else 0.dp, Theme.font, CircleShape).clickable(onClick = perform).padding(horizontal = 8.dp, vertical = 3.dp))
+             .tvFocusLight(focused, CircleShape).clickable(onClick = perform).padding(horizontal = 8.dp, vertical = 3.dp))
 }
 
 /** One Seerr section of the TV Home: same cards and rows, drawn with the TV's focusable parts. */

@@ -20,7 +20,9 @@ use crate::subtitle_search::SubtitleSearchVm;
 use crate::transport::{CoreTransport, HttpClient};
 
 mod runtime;
-use runtime::{CoreRuntime, CoreSpawner};
+mod spawner;
+use runtime::CoreRuntime;
+use spawner::CoreSpawner;
 
 /// The version the app told the core (`Core::set_client_version`).
 static CLIENT_VERSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -37,6 +39,24 @@ pub trait Platform: Send + Sync {
     /// The OS may clear it at any time; the core rebuilds what is gone. `None`: keep everything
     /// in memory (nothing survives a launch).
     fn cache_dir(&self) -> Option<String>;
+}
+
+/// The device's time zone, for the guide ruler, day cuts and program times. Optional; install it with
+/// [`Core::set_time_zone`]. Without it the core counts UTC.
+#[uniffi::export(with_foreign)]
+pub trait TimeZoneSource: Send + Sync {
+    /// Minutes the local clock is ahead of UTC at the instant `utc_ms` (milliseconds since 1970), DST included.
+    /// Apple: `TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(utcMs) / 1000)) / 60`;
+    /// Android: `ZoneId.systemDefault().rules.getOffset(Instant.ofEpochMilli(utcMs)).totalSeconds / 60`.
+    fn offset_minutes(&self, utc_ms: i64) -> i32;
+}
+
+struct HostZone(Arc<dyn TimeZoneSource>);
+
+impl swiftly_livetv::time::ZoneOffset for HostZone {
+    fn offset_minutes(&self, utc_ms: i64) -> i32 {
+        self.0.offset_minutes(utc_ms)
+    }
 }
 
 /// The system's names of languages, for track lists: Swift names a track language with the device's language
@@ -64,6 +84,32 @@ impl swiftly_vm::NameSource for HostNames {
     }
 }
 
+/// What the core knows about the server of an account beyond its kind. Today only the Swiftly Engine
+/// fills it; every other server reads as the default (requests on, no features).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerFacts {
+    /// The Engine's admin switch "Anfragen". When false the shells hide the Requests tab, row and search results.
+    /// True when the server says nothing and for every non-Engine server.
+    #[uniffi(default = true)]
+    pub requests_enabled: bool,
+    /// The Engine's `features[]` from its last answer.
+    pub features: Vec<String>,
+}
+
+impl Default for ServerFacts {
+    fn default() -> Self {
+        Self {
+            requests_enabled: true,
+            features: Vec::new(),
+        }
+    }
+}
+
+/// The key of an address in the facts table: lower case, no trailing slash.
+fn facts_key(base_url: &str) -> String {
+    base_url.to_lowercase().trim_end_matches('/').to_string()
+}
+
 /// Everything `legacy_home` takes besides the account and the language (one record, see the note there).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct LegacyHomeOptions {
@@ -84,6 +130,8 @@ pub struct LegacyHomeOptions {
     pub next_up_max_days: Option<i64>,
     /// The libraries switched off (`bibliothekenAus`).
     pub libraries_off: Vec<String>,
+    /// Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row.
+    pub one_row: bool,
 }
 
 /// What `legacy_library_page` takes besides the account and the language.
@@ -95,6 +143,15 @@ pub struct LegacyLibraryPageRequest {
     pub filter: String,
     pub since: i64,
     pub count: i64,
+}
+
+/// **Call once at start, before the first text**, with the language the app's own interface runs in (Apple:
+/// `Bundle.main.preferredLocalizations.first`, Android: `Texts.language`). Every core text that is not handed a locale
+/// (Seerr errors, sign-in, rule descriptions, library names) follows it; unset, the core spoke German (its key language)
+/// in every app but the desktop, which already did this (A21). Returns the language the core now uses.
+#[uniffi::export]
+pub fn set_app_language(tag: Option<String>) -> String {
+    swiftly_l10n::set_device_locale(tag.as_deref()).tag()
 }
 
 /// The entry point of the core. One per app.
@@ -115,6 +172,10 @@ pub struct Core {
     cache: Option<swiftly_vm::ViewCache>,
     /// Counts "the account's lists went stale" for the hosts that draw their own pages (`lists_stale_after`).
     stale: Option<Arc<swiftly_vm::StaleLists>>,
+    /// Where the settings sync of the active account is: the one copy the settings page reads.
+    pub(crate) sync: std::sync::Mutex<crate::settings_sync::SyncStateInfo>,
+    /// What the Engines at the known addresses said last (`/swiftly/v1/system`), by address.
+    facts: std::sync::Mutex<std::collections::HashMap<String, ServerFacts>>,
 }
 
 impl Core {
@@ -231,6 +292,8 @@ impl Core {
             pressure: Arc::new(MemoryPressure::new()),
             cache,
             stale,
+            sync: std::sync::Mutex::new(crate::settings_sync::SyncStateInfo::Off),
+            facts: std::sync::Mutex::default(),
         })
     }
 
@@ -513,6 +576,14 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(version);
     }
 
+    /// The device's time zone (process-wide; `None` goes back to UTC). Call once after creating the core, before the
+    /// first Live TV screen; the zone is asked at every use, so a zone or DST change is followed without a new call.
+    pub fn set_time_zone(&self, zone: Option<Arc<dyn TimeZoneSource>>) {
+        swiftly_vm::set_zone_source(zone.map(|z| {
+            Arc::new(HostZone(z)) as Arc<dyn swiftly_livetv::time::ZoneOffset + Send + Sync>
+        }));
+    }
+
     /// The system's language names for track lists and file lines (process-wide; `None` removes it again and
     /// leaves the built-in table). Call once after creating the core, before the first player opens.
     pub fn set_language_names(&self, names: Option<Arc<dyn LanguageNames>>) {
@@ -594,6 +665,41 @@ impl Core {
         Ok(LibraryVm::wrap(vm))
     }
 
+    /// Stores the order a library opens in before its page exists (a jump from elsewhere asks for one order):
+    /// `sortierung.<remember_name>`, the key the library's `LibraryVm` reads when it loads.
+    pub fn remember_library_sorting(
+        &self,
+        remember_name: String,
+        sorting: swiftly_library::library_filter::Sorting,
+    ) {
+        let kv = TextKeys(Arc::clone(&self.blobs.0));
+        swiftly_library::LibraryState::remember(sorting, &remember_name, &kv);
+    }
+
+    /// Live TV of a signed-in account: the guide, the channel list and the availability check over one
+    /// shared source and guide cache. The core builds the playback profile the server gets when a channel
+    /// opens (Jellyfin and Emby; Plex ignores it) from `max_streaming_bitrate` (zero or less: no limit).
+    /// Nothing loads before the first `Open` intent.
+    pub fn live_tv(
+        &self,
+        account: AccountRef,
+        locale: String,
+        max_streaming_bitrate: i64,
+    ) -> Result<Arc<crate::livetv::LiveTv>, CoreError> {
+        crate::livetv::LiveTv::build(
+            Arc::new(self.transport.clone()),
+            self.host(&locale)?,
+            &account,
+            max_streaming_bitrate,
+            &locale,
+            Arc::clone(&self.blobs.0),
+            {
+                let platform = Arc::clone(&self.platform);
+                Arc::new(move |line: &str| platform.log(line.to_owned()))
+            },
+        )
+    }
+
     /// Search with recent terms per account.
     pub fn search_vm(
         &self,
@@ -609,6 +715,28 @@ impl Core {
             Some(account),
         )?;
         Ok(SearchVm::wrap(vm))
+    }
+
+    /// The client of one Swiftly Engine at `base_url` (calls under `/swiftly/v1`), over the host's HTTP. Check
+    /// `engine_uses_v1` with the answer of `system()` before routing a call to it.
+    pub fn engine_model(
+        &self,
+        base_url: String,
+        device_id: String,
+        device_name: String,
+        client: String,
+        client_version: String,
+    ) -> Result<Arc<crate::engine::EngineModel>, CoreError> {
+        crate::engine::EngineModel::build(
+            self.transport.clone(),
+            &base_url,
+            swiftly_engine_client::EngineConfig {
+                device_id,
+                device_name,
+                client,
+                client_version,
+            },
+        )
     }
 
     /// The subtitle search of one title (`subtitle_language`: the settings value `utSprache`). Asks the server's
@@ -801,6 +929,7 @@ impl Core {
             libraries_off: options.libraries_off,
             next_up_skip_rewatched: options.next_up_skip_rewatched,
             next_up_max_days: options.next_up_max_days,
+            one_row: options.one_row,
             disconnected: options.disconnected,
             stored: options.stored,
             from: options.hidden,
@@ -888,6 +1017,43 @@ impl Core {
                 .next()
                 .is_some_and(|f| format!("{}{}", f.to_lowercase(), chars.as_str()) == capability)
         })
+    }
+
+    /// What the core last learned about this account's server: `requests_enabled` is true until an Engine says
+    /// otherwise. Cheap and offline; `probe_server` refreshes it.
+    pub fn server_facts(&self, account: AccountRef) -> ServerFacts {
+        self.facts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&facts_key(&account.base_url))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Asks a Swiftly Engine for `/swiftly/v1/system` and keeps the answer; call it when the app connects and on
+    /// every reconnect. Other servers are not asked and read as the default. A failed question keeps the last
+    /// answer (a flaky network must not flip the Requests tab).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn probe_server(&self, account: AccountRef) -> Result<ServerFacts, CoreError> {
+        if account.server_kind != swiftly_jellyfin::ServerKind::Swiftly {
+            return Ok(ServerFacts::default());
+        }
+        let client = swiftly_vm::make_client(
+            &Arc::new(self.transport.clone()),
+            &self.host("en")?,
+            &account,
+        )?;
+        if let Some(system) = client.engine_system().await {
+            let facts = ServerFacts {
+                requests_enabled: system.requests_on(),
+                features: system.features,
+            };
+            self.facts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(facts_key(&account.base_url), facts);
+        }
+        Ok(self.server_facts(account))
     }
 
     /// `Kern.serverName`: the server's public name.
@@ -1422,6 +1588,7 @@ impl Core {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone()
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
+            zone: swiftly_vm::system_zone(),
             cache: self.cache.clone(),
         })
     }
@@ -1514,6 +1681,162 @@ mod stale_tests {
             plex_machine_id: None,
             plex_account_token: None,
         }
+    }
+
+    /// Records every request; answers 204.
+    #[derive(Default)]
+    struct Tape(std::sync::Mutex<Vec<(String, String)>>);
+    #[async_trait::async_trait]
+    impl HttpClient for Tape {
+        async fn send(&self, r: NetRequest) -> Result<NetResponse, HttpFailure> {
+            let body = String::from_utf8_lossy(r.body.as_deref().unwrap_or_default()).into_owned();
+            self.0.lock().unwrap().push((r.url, body));
+            Ok(NetResponse {
+                status: 204,
+                headers: vec![],
+                body: vec![],
+                url: None,
+            })
+        }
+    }
+
+    /// A key-value store in memory.
+    #[derive(Default)]
+    struct Memory(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+    impl KeyValueStore for Memory {
+        fn get(&self, key: String) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+        fn set(&self, key: String, value: Vec<u8>) {
+            self.0.lock().unwrap().insert(key, value);
+        }
+        fn remove(&self, key: String) {
+            self.0.lock().unwrap().remove(&key);
+        }
+    }
+
+    /// A jump into a library stores its order under the key the library page reads, through the core.
+    #[test]
+    fn a_jump_stores_the_library_order_under_the_pages_key() {
+        use swiftly_library::SortingExt;
+        use swiftly_library::library_filter::Sorting;
+        let kv = Arc::new(Memory::default());
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::clone(&kv) as Arc<dyn KeyValueStore>,
+            Arc::new(Offline),
+        );
+        core.remember_library_sorting("filme".into(), Sorting::Latest);
+        let stored = kv
+            .get("sortierung.filme".into())
+            .map(|b| String::from_utf8(b).unwrap());
+        assert_eq!(stored.as_deref(), Some(Sorting::Latest.raw_value()));
+        let state = swiftly_library::LibraryState::new(Some("filme"), &TextKeys(kv));
+        assert_eq!(state.sorting, Sorting::Latest);
+    }
+
+    /// The settings page reads the sync state from the core: nothing but the facts the shell knows goes in.
+    #[test]
+    fn the_settings_tree_reads_the_cores_own_sync_state() {
+        use crate::settings_sync::{SyncEventInfo, SyncStateInfo};
+        use crate::settings_tree::{SettingsAddable, SettingsAppFactsNow, SettingsSyncLine};
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Empty),
+            Arc::new(Tape::default()),
+        );
+        let facts = || SettingsAppFactsNow {
+            kind: ServerKind::Jellyfin,
+            live_tv: false,
+            look: swiftly_vm::settings_tree::LookCardPart::NoLook,
+            account_name: "Anna".into(),
+            is_administrator: false,
+            hub: None,
+            downloads_running: 0,
+            version: "Swiftly Player 1.1.2".into(),
+            supporter: false,
+            cloud_available: true,
+            addable: SettingsAddable {
+                loaded: false,
+                offline: false,
+                libraries: vec![],
+                genres: vec![],
+                collections: vec![],
+            },
+            seerr: None,
+            disk_total_bytes: 0,
+            several_servers: false,
+            new_layout: false,
+        };
+        assert_eq!(core.sync_state(), SyncStateInfo::Off);
+        assert_eq!(
+            core.settings_tree_input_now(facts(), "en".into()).sync,
+            SettingsSyncLine::Off
+        );
+        let on = core.sync_event(SyncEventInfo::SwitchOn { now: 10.0 });
+        assert!(matches!(on.state, SyncStateInfo::Running { .. }));
+        assert_eq!(core.sync_state(), on.state);
+        assert_eq!(
+            core.settings_tree_input_now(facts(), "en".into()).sync,
+            SettingsSyncLine::Running
+        );
+        core.sync_event(SyncEventInfo::Agreed { now: 20.0 });
+        assert!(matches!(
+            core.settings_tree_input_now(facts(), "en".into()).sync,
+            SettingsSyncLine::Idle { .. }
+        ));
+    }
+
+    /// The live player reports through the real reporter: one `Start` with the stream id, and the server's answer
+    /// reaches the caller (that answer is the session's `StartAcked`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_live_start_reaches_the_server_with_its_stream_id_and_is_acknowledged() {
+        use swiftly_jellyfin::{PlayMethod, ReportPlan};
+        use swiftly_vm::{ReportKind, ReportMessage, ReportOutcome};
+        let tape = Arc::new(Tape::default());
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::new(Empty),
+            Arc::<Tape>::clone(&tape),
+        );
+        let tv = core.live_tv(account("u1"), "de".into(), 0).unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tv.player_reporter().report_acked(
+            ReportMessage {
+                kind: ReportKind::Start,
+                item_id: "ch1".into(),
+                plan: ReportPlan {
+                    play_session_id: None,
+                    media_source_id: None,
+                    method: PlayMethod::Transcode,
+                },
+                seconds: 0.0,
+                tracks: swiftly_jellyfin::TrackIndices {
+                    audio: None,
+                    subtitle: None,
+                },
+                runtime_ms: None,
+                live_stream_id: Some("LS-1".into()),
+            },
+            Box::new(move |o| {
+                let _ = tx.send(o);
+            }),
+        );
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+            .await
+            .expect("the start was never answered")
+            .unwrap();
+        assert_eq!(outcome, ReportOutcome::Sent);
+        let seen = tape.0.lock().unwrap().clone();
+        let starts: Vec<_> = seen
+            .iter()
+            .filter(|(u, b)| u.ends_with("/Sessions/Playing") && b.contains("LS-1"))
+            .collect();
+        assert_eq!(starts.len(), 1, "{seen:?}");
+        assert!(starts[0].1.contains("LiveStreamId"));
     }
 
     /// What a host that draws its own pages does: read the count, wait for more, reload. The socket's messages, the

@@ -1,3 +1,4 @@
+import SwiftlyDesign
 import AppKit
 import SwiftUI
 
@@ -50,7 +51,7 @@ struct VolumeSlider: View {
     private let symbol = "speaker.wave.2"
 
     var body: some View {
-        IconButton(symbol: symbol,
+        TipIconEntry(symbol: symbol,
                    label: value <= 0 ? "Ton an" : "Ton aus",
                    mass: mass, key: "M", slashed: value <= 0, bar: .half, tip: !opened, action: mutedToggle)
             .onHover { overSpeaker = $0 }
@@ -91,14 +92,14 @@ struct VolumeSlider: View {
             Circle().fill(Color.white).frame(width: 12, height: 12)
                 .padding(.top, Self.padTop + Self.track - Self.inset - 6 - (Self.track - 2 * Self.inset) * CGFloat(level))
             Text(verbatim: "\(Int((level * 100).rounded())) %")
-                .font(.app(size: 11, weight: .semibold))
+                .font(.swiftly(SwiftlyTokens.TypeScale.labelIndex))
                 .monospacedDigit()
                 .foregroundStyle(Theme.fontQuiet)
                 .frame(width: Self.pillWidth, height: Self.labelHeight)
                 .padding(.top, Self.padTop + Self.track + Self.labelGap)
         }
         .frame(width: Self.pillWidth, height: Self.pillHeight, alignment: .top)
-        .playerGlass(Capsule())
+        .swiftlyGlass(.knopf, in: Capsule())
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { g in

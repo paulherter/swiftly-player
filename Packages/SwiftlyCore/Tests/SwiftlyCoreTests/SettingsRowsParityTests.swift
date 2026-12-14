@@ -69,6 +69,7 @@ import Testing
         expect(m, section: "Ablauf", [
             Old(key: "naechsteAuto", title: "Nächste Folge automatisch"),
             Old(key: "introAbspannAuto", title: "Intro und Abspann", under: "Werden automatisch übersprungen"),
+            Old(key: "naechsteKnopfAus", title: "Nächste-Folge-Knopf ausblenden", under: "Automatisch weiter bleibt, wie du es eingestellt hast"),
         ])
         expect(m, section: "Im Player", [
             Old(key: "zurueckSek", title: "Zurückspulen", value: "10 s"),
@@ -112,13 +113,14 @@ import Testing
         var facts = settingsFacts()
         facts.storedDownloads = 3
         facts.storedBytes = 2_310_000_000
+        // The Downloads switch lives on the page "Funktionen" since dac6b4306a; "Offline" keeps the rows that need it on.
         let off = try model(facts)
-        expect(off, section: "Offline", [
-            Old(key: "downloadsAn", title: "Downloads", under: "Titel offline schauen"),
-        ])
+        #expect(off.sections.sections.first { $0.titleKey == "Offline" } == nil)
+        let features = off.sections.sections.first { $0.titleKey == "Funktionen" }?.rows.first { $0.key == "downloadsAn" }
+        #expect(features?.title == "Downloads")
+        #expect(features?.under == "Titel offline schauen")
         let on = try model(facts) { $0.set(true, forKey: "downloadsAn") }
         expect(on, section: "Offline", [
-            Old(key: "downloadsAn", title: "Downloads", under: "Titel offline schauen"),
             Old(key: "nurUeberWLAN", title: "Nur über WLAN", under: "Downloads warten auf WLAN"),
             Old(key: "naechsteFolgeLaden", title: "Nächste Folge vorab laden",
                 under: "Lädt die nächste, löscht die gesehene"),
@@ -146,7 +148,8 @@ import Testing
             Old(key: "loeschenSperren", title: "Löschen vom Server sperren", under: "Blendet „Vom Server löschen“ aus"),
         ])
         expect(m, section: "Synchronisierung", [
-            Old(key: "einstellungenSync", title: "Auf allen Geräten gleich", under: "Liegt auf deinem Server"),
+            // No second line since 03e1379779 / 9fd2a8e931: the footer under the card says where it lives.
+            Old(key: "einstellungenSync", title: "Auf allen Geräten gleich"),
         ])
         // A server without Seerr and without display preferences shows neither.
         facts.seerr = false
@@ -175,8 +178,11 @@ import Testing
         #expect(gesehen?.title == "Gesehen von")
         #expect(gesehen?.under == nil)
         let start = plain.sections.sections.first { $0.titleKey == "Startseite" }?.rows
-        #expect(start?.first?.title == "Neuzugänge trennen")
+        // "Läuft gerade" (Live TV row) comes first since dac6b4306a; "Neuzugänge trennen" follows it.
+        #expect(start?.first?.title == "Läuft gerade")
         #expect(start?.first?.under == nil)
+        #expect(start?.dropFirst().first?.title == "Neuzugänge trennen")
+        #expect(start?.dropFirst().first?.under == nil)
     }
 
     /// Old screen: choosing a subtitle language switches "automatic" on (it starts on; this is a user who turned it off).

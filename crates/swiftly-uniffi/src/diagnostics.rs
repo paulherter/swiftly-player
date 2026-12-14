@@ -10,7 +10,103 @@ use swiftly_rules::title_marks;
 use swiftly_support::discord::{
     self, DiscordDisplay, DiscordEnv, DiscordPlatform, DiscordPresence, PresenceAction,
 };
-use swiftly_support::{log_ring, marks};
+use swiftly_support::{crash_report, log_link, log_ring, marks};
+
+// MARK: Log on a TV (QR code, served on the local network)
+
+/// What to write back on the connection, and whether the file went out with it.
+#[derive(uniffi::Record)]
+pub struct LogLinkAnswer {
+    pub bytes: Vec<u8>,
+    pub served: bool,
+}
+
+/// The log file of a TV for a short time on the local network (`swiftly_support::log_link`): the host opens the
+/// socket, shows `url` as a QR code and passes each request head to `answer`.
+#[derive(uniffi::Object)]
+pub struct LogLinkModel {
+    inner: std::sync::Mutex<log_link::LogLink>,
+}
+
+impl LogLinkModel {
+    fn lock(&self) -> std::sync::MutexGuard<'_, log_link::LogLink> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[uniffi::export]
+impl LogLinkModel {
+    /// `random`: at least 12 bytes from the system's secure source. `body`: the "Share log" file text.
+    #[uniffi::constructor]
+    pub fn new(random: Vec<u8>, body: String) -> Arc<Self> {
+        Arc::new(Self { inner: std::sync::Mutex::new(log_link::LogLink::new(&random, body)) })
+    }
+
+    /// The address for the QR code.
+    pub fn url(&self, host: String, port: u16) -> String {
+        self.lock().url(&host, port)
+    }
+
+    /// The secret part of the path.
+    pub fn token(&self) -> String {
+        self.lock().token().to_owned()
+    }
+
+    /// Whether the file may still go out.
+    pub fn alive(&self) -> bool {
+        self.lock().alive()
+    }
+
+    /// The answer to one request head.
+    pub fn answer(&self, request: Vec<u8>) -> LogLinkAnswer {
+        let a = self.lock().answer(&request);
+        LogLinkAnswer { bytes: a.bytes, served: a.served }
+    }
+
+    /// The most bytes of a request head the host should read.
+    pub fn max_request(&self) -> u32 {
+        log_link::MAX_REQUEST as u32
+    }
+}
+
+// MARK: Crash report
+
+/// The crash report text from its parts (`swiftly_support::crash_report::compose`): redacted and cut.
+#[uniffi::export]
+pub fn crash_report_compose(version_line: String, system: String, unix_seconds: f64, thread: String, stack: String) -> String {
+    crash_report::compose(&version_line, &system, unix_seconds, &thread, &stack)
+}
+
+/// `Swiftly-Absturz.txt`: the file the host keeps the pending report in.
+#[uniffi::export]
+pub fn crash_report_file_name() -> String {
+    crash_report::FILE_NAME.to_owned()
+}
+
+/// The notice offered on the next start: state of one pending report.
+#[derive(uniffi::Object)]
+pub struct CrashNoticeModel {
+    inner: std::sync::Mutex<crash_report::CrashNotice>,
+}
+
+#[uniffi::export]
+impl CrashNoticeModel {
+    /// `file_text`: the content of the pending file, or none.
+    #[uniffi::constructor]
+    pub fn new(file_text: Option<String>) -> Arc<Self> {
+        Arc::new(Self { inner: std::sync::Mutex::new(crash_report::CrashNotice::found(file_text)) })
+    }
+
+    /// The text to share while the notice is open.
+    pub fn report(&self) -> Option<String> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).report().map(str::to_owned)
+    }
+
+    /// Shared or dismissed: true when the file has to be deleted now.
+    pub fn answered(&self) -> bool {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).close()
+    }
+}
 
 // MARK: Log ring and redaction
 
@@ -132,6 +228,12 @@ pub fn log_share_system_ios(major: i64, minor: i64, patch: i64, model: String) -
 #[uniffi::export]
 pub fn log_share_system_macos(major: i64, minor: i64, patch: i64) -> String {
     log_ring::share_system_macos(major, minor, patch)
+}
+
+/// tvOS system line: `tvOS 18.1.0 · Apple TV`.
+#[uniffi::export]
+pub fn log_share_system_tvos(major: i64, minor: i64, patch: i64) -> String {
+    log_ring::share_system_tvos(major, minor, patch)
 }
 
 /// Linux or Windows system line: `Linux <os version string>` / `Windows <...>`.

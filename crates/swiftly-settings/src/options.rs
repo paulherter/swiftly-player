@@ -4,6 +4,16 @@
 pub const SKIP_SECONDS_LEVELS: [i64; 5] = [5, 10, 15, 30, 60];
 /// Bitrate limits in Mbit/s; 0 = unlimited (`Bitrate.levels`, `JK/PlaybackSelection.swift:16`).
 pub const BITRATE_LEVELS: [i64; 6] = [0, 4, 8, 20, 40, 80];
+/// Desktop interface sizes in percent (`oberflaecheGroesse`); 100 follows the OS scale factor as it is.
+pub const UI_SCALE_LEVELS: [i64; 4] = [90, 100, 115, 130];
+/// The factor a stored interface size multiplies onto the OS scale factor; an unknown value counts as 100 %.
+pub fn ui_scale_factor(percent: i64) -> f32 {
+    if UI_SCALE_LEVELS.contains(&percent) {
+        percent as f32 / 100.0
+    } else {
+        1.0
+    }
+}
 /// Sleep timer minutes (`SleepTimes.values`, `JK/PlaybackLevels.swift:25`).
 pub const SLEEP_TIMER_MINUTES: [i64; 5] = [15, 30, 45, 60, 90];
 /// Playback speeds (`SpeedLevels.values`, `JK/PlaybackLevels.swift:9`).

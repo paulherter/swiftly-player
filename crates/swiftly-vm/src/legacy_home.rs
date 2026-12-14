@@ -16,7 +16,7 @@ use swiftly_net::{ErrorKind, HttpTransport};
 use swiftly_rules::display_rules::{TileMark, tile_mark};
 
 use crate::account::AccountRef;
-use crate::home::{Source, build_source};
+use crate::home::{ANIME_RAIL, ANIME_TITLE, Source, build_source};
 use crate::host::Host;
 use crate::load_state::{FailKind, Load, LoadFailure};
 use crate::parts::{ImageKind, ImageRef};
@@ -44,6 +44,8 @@ pub struct LegacyHomeArgs {
     pub next_up_skip_rewatched: bool,
     /// Setting `naechsteMaxTage`; `None` = Jellyfin Web's 365.
     pub next_up_max_days: Option<i64>,
+    /// Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row (the rule of `HomePrefs::one_row`).
+    pub one_row: bool,
 }
 
 /// `TileResponse`.
@@ -280,7 +282,7 @@ async fn home_with(
             None => swiftly_library::LibraryScope::All,
         }
     };
-    let choice: Vec<_> = StartLibraries::read(Some(&args.libraries))
+    let mut choice: Vec<_> = StartLibraries::read(Some(&args.libraries))
         .into_iter()
         .filter(|l| scope.shows(&l.id))
         .collect();
@@ -288,7 +290,7 @@ async fn home_with(
         if choice.is_empty() {
             Vec::new()
         } else {
-            HomeLoader::library_rails(client, &choice).await
+            HomeLoader::library_rails_resolved(client, &mut choice).await
         }
     };
     let none_if_empty = |s: &str| (!s.is_empty()).then(|| s.to_owned());
@@ -310,35 +312,53 @@ async fn home_with(
 
     let hidden: std::collections::HashSet<String> = args.from.iter().cloned().collect();
     let mut rails: Vec<LegacyRail> = Vec::new();
+    // One row: the resume items, then the next episodes of the other series; the Next Up row is then empty, unless
+    // the Continue Watching row is hidden (the next episodes must not vanish with it).
+    let merged = args.one_row && !hidden.contains(StartRail::ContinueWatching.raw_value());
+    let merged_row: Option<Vec<Item>> = merged.then(|| {
+        swiftly_library::ListRules::one_row(
+            state.continue_watching.as_deref().unwrap_or_default(),
+            state.next_episode.as_deref().unwrap_or_default(),
+        )
+    });
     for rail in StartRailsEpisode::visible(&args.stored, &hidden, args.disconnected) {
         let (landscape, new, mark, items) = match rail {
+            StartRail::ContinueWatching if merged => (true, false, false, &merged_row),
+            StartRail::NextEpisode if merged => (false, false, false, &None),
             StartRail::ContinueWatching => (true, false, false, &state.continue_watching),
             StartRail::NextEpisode => (false, false, false, &state.next_episode),
             StartRail::NewArrivals => (false, true, true, &state.recent),
             StartRail::NewMovies => (false, true, true, &state.new_movies),
             StartRail::NewSeries => (false, true, true, &state.new_series),
         };
-        let Some(items) = items.as_ref().filter(|i| !i.is_empty()) else {
-            continue;
-        };
-        let jump = rail.library_jump();
-        let tiles: Vec<LegacyTile> = items
-            .iter()
-            .map(|i| legacy_tile(i, new, mark, addresses, &words, &text))
-            .collect();
-        note_pictures(items, &tiles, landscape);
-        shown.extend(items.iter().cloned());
-        rails.push(LegacyRail {
-            id: rail.raw_value().to_owned(),
-            title_key: Some(rail.rails_title().to_owned()),
-            name: None,
-            landscape,
-            tiles,
-            library: None,
-            collection: false,
-            jump_art: jump.map(|j| j.art.to_owned()),
-            jump_sorting: jump.map(|j| j.sorting.raw_value().to_owned()),
-        });
+        // The new anime row follows the new series row (same switch, same library jump), hidden when empty.
+        let mut entries = vec![(rail.raw_value(), rail.rails_title(), items)];
+        if rail == StartRail::NewSeries {
+            entries.push((ANIME_RAIL, ANIME_TITLE, &state.new_anime));
+        }
+        for (id, title_key, items) in entries {
+            let Some(items) = items.as_ref().filter(|i| !i.is_empty()) else {
+                continue;
+            };
+            let jump = rail.library_jump();
+            let tiles: Vec<LegacyTile> = items
+                .iter()
+                .map(|i| legacy_tile(i, new, mark, addresses, &words, &text))
+                .collect();
+            note_pictures(items, &tiles, landscape);
+            shown.extend(items.iter().cloned());
+            rails.push(LegacyRail {
+                id: id.to_owned(),
+                title_key: Some(title_key.to_owned()),
+                name: None,
+                landscape,
+                tiles,
+                library: None,
+                collection: false,
+                jump_art: jump.map(|j| j.art.to_owned()),
+                jump_sorting: jump.map(|j| j.sorting.raw_value().to_owned()),
+            });
+        }
     }
     for w in &choice {
         let Some(r) = library_state.iter().find(|r| r.id == w.id) else {
@@ -347,7 +367,7 @@ async fn home_with(
         rails.push(LegacyRail {
             id: format!("library:{}", w.id),
             title_key: None,
-            name: Some(w.name.clone()),
+            name: Some(r.name.clone()),
             landscape: false,
             tiles: {
                 let tiles: Vec<LegacyTile> = r
@@ -422,6 +442,10 @@ pub async fn legacy_home_json<T: HttpTransport + 'static>(
         Source::Jellyfin(c) => {
             let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
             home_with(&**c, &a, args, host).await
+        }
+        Source::Engine(_, e) => {
+            let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
+            home_with(&**e, &a, args, host).await
         }
         Source::Plex(c) => {
             let a = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;

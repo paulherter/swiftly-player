@@ -212,7 +212,8 @@ fun FirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Unit,
     BackHandler(enabled = chosen != null) { carried = null; chosen = null }
     when (chosen?.let { ServerKind.from(it) }) {
         null -> Box(Modifier.fillMaxSize()) {
-            ServerKindPicker(PickerPurpose.FirstStart, { chosen = it.raw })
+            // The core's sign-in flow (`LoginFlowRun`) hosts the Jellyfin steps; Plex and Emby keep their pages, as on Apple.
+            LoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun, otherKind = { chosen = it.raw }, back = {}, finished = finished)
             // Saved accounts the core could not read (u7-1b): said here too, with a row that leads to that server's sign-in.
             Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { UnreadableAccountsAtStart(app) { kind, address, _ -> carried = address; chosen = kind.raw } }
         }
@@ -237,10 +238,18 @@ fun AddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?, b
     // System back from a flow goes to the picker first; at the picker (or without one) the stack handles it.
     BackHandler(enabled = kind == null && chosen != null) { carried = null; chosen = null }
     when (current) {
-        null -> ServerKindPicker(PickerPurpose.AddServer, { chosen = it.raw }, back)
-        ServerKind.Jellyfin -> ServerOnboardingPage(app, preset ?: carried, kindPicked = true, back = { step() }, presetUser = presetUser)
+        null -> LoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer, otherKind = { chosen = it.raw }, back = back, finished = {})
+        ServerKind.Jellyfin -> LoginFlowPage(app, flowEntry(preset ?: carried, presetUser), otherKind = {}, back = { step() }, finished = {})
         ServerKind.Emby -> EmbySignInPage(app, address = preset, finished = {}, back = { step() }, userName = presetUser,
             useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
         ServerKind.Plex -> PlexSignInPage(app, finished = {}, back = { step() })
     }
+}
+
+/** The core entry for Jellyfin on a known server: sign in again (user known), a second account, or a new server. */
+private fun flowEntry(address: String?, user: String?): de.paulherter.swiftly.rustcore.LoginFlowEntry = when {
+    address != null && !user.isNullOrEmpty() ->
+        de.paulherter.swiftly.rustcore.LoginFlowEntry.SignInAgain(user, address, de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)
+    address != null -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddAccount(address)
+    else -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer
 }

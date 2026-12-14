@@ -38,6 +38,28 @@ impl<S: KeyValueStore> Settings<S> {
         self.store.remove(key.name)
     }
 
+    /// Puts every setting back to its default: removes each registry key (also its `name|server` slots) and the
+    /// sort and filter families, except [`keys::KEPT_ON_RESET`] and the search-history family. Keys that are not
+    /// ours stay. Returns how many stored values went. Accounts are not in this store, so none is touched.
+    ///
+    /// # Errors
+    /// The store's error; keys removed before it stay removed.
+    pub fn reset_all(&self) -> Result<usize, StoreError> {
+        let mut removed = 0;
+        for stored in self.store.keys() {
+            let base = stored.split('|').next().unwrap_or(&stored);
+            let family =
+                base.starts_with(keys::SORT_PREFIX) || base.starts_with(keys::FILTER_PREFIX);
+            let registered = keys::ALL.iter().any(|k| k.name == base);
+            let kept = keys::KEPT_ON_RESET.contains(&base) || base.starts_with("letzteSuchen.");
+            if (registered || family) && !kept {
+                self.store.remove(&stored)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Whether the user ever set the key.
     pub fn is_set<T: SettingValue>(&self, key: &Key<T>) -> bool {
         self.store.contains(key.name)

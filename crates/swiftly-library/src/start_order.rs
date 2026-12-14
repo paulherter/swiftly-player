@@ -24,6 +24,10 @@ pub const SEERR_REQUESTS_ROW: &str = "seerr:requests";
 /// The Seerr sections in their basic order. They are rows of the combined list only while Seerr is connected.
 pub const SEERR_ROWS: [&str; 2] = [SEERR_ARRIVAL_ROW, SEERR_REQUESTS_ROW];
 
+/// The id of the Live TV row ("Läuft gerade"). A row of the combined order only while Live TV is switched on as a
+/// feature (`liveAktiv`); its own switch (`startLive`) only hides it from the Start page.
+pub const LIVE_ROW: &str = "live:now";
+
 /// Whether a row id is a Seerr section.
 pub fn is_seerr_row(id: &str) -> bool {
     SEERR_ROWS.contains(&id)
@@ -81,12 +85,12 @@ impl SeerrSection {
     }
 
     /// Whether the section belongs on the Start page of `form` at all (whatever its switch says). Handhelds show both.
-    /// The desktop has no "ist da" banner (its Start page stays quiet) but keeps "Meine Anfragen", off until the user
-    /// switches it on, exactly as on a handheld. A TV shows neither: its Start page is for browsing and playing.
+    /// The desktop shows both like a handheld: the "ist da" cards and "Meine Anfragen" (off until the user switches it on).
+    /// A TV shows neither: its Start page is for browsing and playing.
     pub fn on_start(self, form: HomeForm) -> bool {
         match form {
-            HomeForm::Handheld => true,
-            HomeForm::Desktop => self == Self::Requests,
+            // The desktop looks like the iPad: both sections.
+            HomeForm::Handheld | HomeForm::Desktop => true,
             HomeForm::Tv => false,
         }
     }
@@ -117,8 +121,8 @@ impl StartOrder {
     }
 
     /// [`Self::applicable`] with the two Seerr sections (`seerr:arrival`, `seerr:requests`) when Seerr is connected.
-    /// Without Seerr they are not rows at all. A Seerr section that is not stored yet goes to the top, in basic
-    /// order, where the block used to stand above the rows.
+    /// Without Seerr they are not rows at all. A Seerr section that is not stored yet goes behind "Weiterschauen" and "Nächste Folge"
+    /// ([`Self::after_watching`]), in basic order.
     pub fn applicable_with_seerr(
         stored: &[String],
         disconnected: bool,
@@ -137,6 +141,19 @@ impl StartOrder {
         seerr: bool,
         form: HomeForm,
     ) -> Vec<String> {
+        Self::applicable_with_live(stored, disconnected, libraries, seerr, form, false)
+    }
+
+    /// [`Self::applicable_for`] with the rows of the switchable features: with `live` (Live TV is on) the row
+    /// [`LIVE_ROW`] is part of the list, behind Continue watching and Next episode until the user places it.
+    pub fn applicable_with_live(
+        stored: &[String],
+        disconnected: bool,
+        libraries: &[StartLibrary],
+        seerr: bool,
+        form: HomeForm,
+        live: bool,
+    ) -> Vec<String> {
         let mut all: Vec<String> = StartRail::ALL
             .into_iter()
             .filter(|r| r.fits(disconnected))
@@ -151,6 +168,9 @@ impl StartOrder {
                     .map(|s| (*s).to_owned()),
             );
         }
+        if live {
+            all.push(LIVE_ROW.to_owned());
+        }
         let valid: HashSet<&str> = all.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
         let mut out: Vec<String> = stored
@@ -162,10 +182,28 @@ impl StartOrder {
         let (new_seerr, rest): (Vec<String>, Vec<String>) = all
             .into_iter()
             .filter(|a| !have.contains(a))
-            .partition(|a| is_seerr_row(a));
+            .partition(|a| is_seerr_row(a) || a == LIVE_ROW);
         out.extend(rest);
-        out.splice(0..0, new_seerr);
+        // The arrival cards ("… ist da") that were never placed go on the very top; "Meine Anfragen" and "Läuft gerade" stand behind Continue watching and Next episode.
+        let (arrival, behind): (Vec<String>, Vec<String>) =
+            new_seerr.into_iter().partition(|a| a == SEERR_ARRIVAL_ROW);
+        let at = Self::after_watching(&out);
+        out.splice(at..at, behind);
+        out.splice(0..0, arrival);
         out
+    }
+
+    /// **Where the rows that are not "carry on watching" start:** the index right behind the last of "Weiterschauen" and
+    /// "Nächste Folge" in `rows` (0 when neither is there). "Läuft gerade" (Live TV) and the Seerr sections that were never
+    /// placed go here (the arrival cards excepted: they go on the very top), so what the person was watching comes first
+    /// after them. Hosts insert the live shelf
+    /// at this index of the rows they draw; they never decide the order themselves.
+    pub fn after_watching(rows: &[String]) -> usize {
+        rows.iter()
+            .rposition(|r| {
+                r == StartRail::ContinueWatching.raw_value() || r == StartRail::NextEpisode.raw_value()
+            })
+            .map_or(0, |i| i + 1)
     }
 
     /// The one-time carry-over of the old per-kind order: while no combined order is stored (`stored` empty), the
@@ -385,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn seerr_sections_are_rows_only_with_seerr_and_new_ones_go_to_the_top() {
+    fn seerr_sections_are_rows_only_with_seerr_and_new_ones_follow_continue_and_next() {
         // Without Seerr nothing changes, and a stored Seerr id is dropped like any row that does not exist.
         let stored = v(&["seerr:requests", "neuzugaenge"]);
         let without = StartOrder::applicable(&stored, false, &[]);
@@ -393,21 +431,21 @@ mod tests {
             without,
             v(&["neuzugaenge", "weiterschauen", "naechsteFolge"])
         );
-        // With Seerr, never stored: both on top in basic order, then the old default.
+        // With Seerr, never stored: the arrival cards on the very top, then Continue watching and Next episode, then "Meine Anfragen", then the old default.
         let fresh = StartOrder::applicable_with_seerr(&[], false, &libs(), true);
         assert_eq!(
             fresh,
             v(&[
                 "seerr:arrival",
-                "seerr:requests",
                 "weiterschauen",
                 "naechsteFolge",
+                "seerr:requests",
                 "neuzugaenge",
                 "library:L1",
                 "library:C1"
             ])
         );
-        // A stored place is kept; only the missing section comes on top.
+        // A stored place is kept; a missing arrival section comes on top.
         let kept = StartOrder::applicable_with_seerr(&stored, false, &[], true);
         assert_eq!(
             kept,
@@ -430,6 +468,37 @@ mod tests {
     }
 
     #[test]
+    fn the_live_shelf_and_new_sections_stand_behind_continue_and_next() {
+        // The index a host inserts "Läuft gerade" at: right after the last of the two rows that carry on watching.
+        let rows = v(&["weiterschauen", "naechsteFolge", "neuzugaenge", "library:L1"]);
+        assert_eq!(StartOrder::after_watching(&rows), 2);
+        // Only one of them shown (the other is switched off): behind that one.
+        assert_eq!(StartOrder::after_watching(&v(&["neuzugaenge", "naechsteFolge", "library:L1"])), 2);
+        // Neither shown: the top, there is nothing to go behind.
+        assert_eq!(StartOrder::after_watching(&v(&["neuzugaenge", "library:L1"])), 0);
+        // A user who moved Continue watching down keeps the shelf behind it, never above it.
+        assert_eq!(StartOrder::after_watching(&v(&["neuzugaenge", "weiterschauen"])), 2);
+    }
+
+    #[test]
+    fn the_live_row_is_a_row_only_while_live_tv_is_a_feature() {
+        let stored = v(&["weiterschauen", "naechsteFolge", "neuzugaenge"]);
+        // Live TV off: no such row, whatever is stored.
+        let off = StartOrder::applicable_with_live(&v(&["live:now", "neuzugaenge"]), false, &[], false, HomeForm::Handheld, false);
+        assert!(!off.iter().any(|r| r == LIVE_ROW));
+        // Live TV on, never placed: behind Continue watching and Next episode.
+        let on = StartOrder::applicable_with_live(&stored, false, &[], false, HomeForm::Handheld, true);
+        assert_eq!(on.iter().position(|r| r == LIVE_ROW), Some(2));
+        // A placed row keeps its place, a repeat is dropped.
+        let moved = v(&["neuzugaenge", "live:now", "weiterschauen", "live:now"]);
+        let on = StartOrder::applicable_with_live(&moved, false, &[], false, HomeForm::Handheld, true);
+        assert_eq!(on.iter().position(|r| r == LIVE_ROW), Some(1));
+        assert_eq!(on.iter().filter(|r| *r == LIVE_ROW).count(), 1);
+        // The old call (no features) never lists it.
+        assert!(!StartOrder::applicable_for(&moved, false, &[], false, HomeForm::Handheld).iter().any(|r| r == LIVE_ROW));
+    }
+
+    #[test]
     fn seerr_sections_follow_the_device_form() {
         let all = ["seerr:arrival", "seerr:requests"];
         let stored = v(&["seerr:requests", "neuzugaenge", "seerr:arrival"]);
@@ -439,17 +508,18 @@ mod tests {
                 .filter(|r| all.contains(&r.as_str()))
                 .collect::<Vec<_>>()
         };
-        // Handheld: both, as stored. Desktop: only the requests rail. TV: none, even when stored or new.
+        // Handheld and desktop: both, as stored. TV: none, even when
+        // stored or new.
         assert_eq!(
             rows(HomeForm::Handheld),
             v(&["seerr:requests", "seerr:arrival"])
         );
-        assert_eq!(rows(HomeForm::Desktop), v(&["seerr:requests"]));
+        assert_eq!(rows(HomeForm::Desktop), v(&["seerr:requests", "seerr:arrival"]));
         assert!(rows(HomeForm::Tv).is_empty());
-        // Never stored: the same sections, still on top.
+        // Never stored: the same sections, behind Continue watching and Next episode.
         let fresh = StartOrder::applicable_for(&[], false, &[], true, HomeForm::Desktop);
         assert!(fresh.contains(&"seerr:requests".to_owned()));
-        assert!(!fresh.contains(&"seerr:arrival".to_owned()));
+        assert_eq!(fresh.first().map(String::as_str), Some("seerr:arrival"));
         assert_eq!(
             StartOrder::applicable_for(&[], false, &[], true, HomeForm::Tv),
             StartOrder::applicable(&[], false, &[])
@@ -461,7 +531,7 @@ mod tests {
         );
         assert!(SeerrSection::Requests.on_start(HomeForm::Handheld));
         assert!(SeerrSection::Requests.on_start(HomeForm::Desktop));
-        assert!(!SeerrSection::Arrival.on_start(HomeForm::Desktop));
+        assert!(SeerrSection::Arrival.on_start(HomeForm::Desktop));
         assert!(!SeerrSection::Arrival.on_start(HomeForm::Tv));
     }
 

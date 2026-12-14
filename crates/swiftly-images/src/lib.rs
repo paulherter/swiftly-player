@@ -8,6 +8,7 @@
 pub mod address;
 pub mod blurhash;
 pub mod color;
+pub mod cover_tint;
 pub mod decode;
 pub mod fixture;
 pub mod loader;
@@ -21,6 +22,7 @@ pub mod trim;
 mod url_build;
 
 pub use address::{ImageAddress, ImageKind, ImageMetric};
+pub use cover_tint::{CoverTint, TintCache, cover_tint};
 pub use decode::{Decoded, PixelDecoder, RustDecoder, border_for};
 pub use loader::{ImageLoader, Limits, LoadError, Priority, Slot};
 pub use memory::{Device, MemoryImageCache};

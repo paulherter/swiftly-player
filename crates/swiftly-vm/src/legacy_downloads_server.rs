@@ -479,7 +479,7 @@ impl<T: HttpTransport + 'static> LegacyDetail<T> {
     /// Jellyfin), the caller remembers that per server; `""`: no answer this time; otherwise the list as JSON.
     pub async fn watchers(&self, id: &str) -> String {
         let c = &*self.client;
-        if c.server_kind() != swiftly_jellyfin::ServerKind::Jellyfin {
+        if !c.server_kind().is_jellyfin_wire() {
             return "absent".into();
         }
         let Some(list) = c.watchers(id).await else {

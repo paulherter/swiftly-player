@@ -14,6 +14,8 @@ import SwiftlyCore
 final class SeerrTitleMenu {
     var reportOpen = false
     var deleteOpen = false
+    /// One of the two sheets is up: the page beneath hides for accessibility meanwhile (`accessibilityHidden`).
+    var sheetOpen: Bool { reportOpen || deleteOpen }
     let report = SeerrReportFlow()
     let delete = SeerrDeleteFlow()
     /// A short line when an entry could not start (the title has no TMDB id, Seerr does not know it).
@@ -54,6 +56,7 @@ final class SeerrTitleMenu {
 }
 
 /// The two sheets of ``SeerrTitleMenu``.
+// lint-components: allow flow host: hangs the package sheets of the title menu
 struct SeerrTitleMenuSheets: View {
     let menu: SeerrTitleMenu
     let model: AppModel

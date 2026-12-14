@@ -349,3 +349,154 @@ fn quiet_list_change_marks_stale_but_tells_nobody() {
     c.lists_changed(&scope());
     assert_eq!(heard.lock().expect("lock").len(), 1);
 }
+
+// ------------------------------------------------------------ live tv tables (schema v2)
+
+fn livetv_tables(conn: &Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'livetv_%' ORDER BY name")
+        .expect("prepare");
+    st.query_map([], |r| r.get(0))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect()
+}
+
+fn user_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("version")
+}
+
+const LIVETV_NAMES: [&str; 3] = ["livetv_channel", "livetv_program", "livetv_slot"];
+
+fn insert_livetv_rows(conn: &Connection, scope: &str) {
+    conn.execute_batch(&format!(
+        "INSERT INTO livetv_channel VALUES('{scope}','c1',x'00','0',1.0);
+         INSERT INTO livetv_program VALUES('{scope}','c1','p1',0,10,x'00',1);
+         INSERT INTO livetv_slot VALUES('{scope}','c1',0,1.0,1);"
+    ))
+    .expect("rows");
+}
+
+fn livetv_rows(conn: &Connection) -> i64 {
+    LIVETV_NAMES
+        .iter()
+        .map(|t| {
+            conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("count")
+        })
+        .sum()
+}
+
+#[test]
+fn v1_file_migrates_to_v2_and_keeps_its_entities() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cache.sqlite");
+    {
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(SCHEMA).expect("v1 tables");
+        conn.execute(
+            "INSERT INTO entity VALUES('s','item','a',x'7b7d',1.0,1.0,2,0)",
+            [],
+        )
+        .expect("row");
+        conn.pragma_update(None, "user_version", 1).expect("v1");
+    }
+    let c = EntityCache::open(&path, CacheConfig::default()).expect("open");
+    assert_eq!(c.recoveries(), 0);
+    let (names, version, entities) = c
+        .with_db(|c| {
+            Ok((
+                livetv_tables(c),
+                user_version(c),
+                c.query_row("SELECT count(*) FROM entity", [], |r| r.get::<_, i64>(0))?,
+            ))
+        })
+        .expect("db");
+    assert_eq!(names, LIVETV_NAMES);
+    assert_eq!((version, entities), (2, 1));
+}
+
+#[test]
+fn schema_v1_v2_v1_v2_roundtrip() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cache.sqlite");
+    // v1 file (what the shipping build wrote).
+    {
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(SCHEMA).expect("v1 tables");
+        conn.pragma_update(None, "user_version", 1).expect("v1");
+    }
+    // v2: migrate and store guide rows.
+    {
+        let c = EntityCache::open(&path, CacheConfig::default()).expect("v2 open");
+        c.with_db(|c| {
+            insert_livetv_rows(c, "s");
+            assert_eq!(user_version(c), 2);
+            Ok(())
+        })
+        .expect("db");
+    }
+    // An older build (schema constant 1) opens the v2 file: it rebuilds and sets v1. The new wipe also
+    // drops the guide tables.
+    {
+        let conn = open_connection_as(Some(&path), 1, &[]).expect("v1 build");
+        assert_eq!(user_version(&conn), 1);
+        assert!(livetv_tables(&conn).is_empty());
+    }
+    // The shipping v1 build has the old wipe: guide tables survive with stale rows.
+    {
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS entity; DROP TABLE IF EXISTS list; DROP TABLE IF EXISTS blob;",
+        )
+        .expect("old wipe");
+        conn.execute_batch(SCHEMA).expect("v1 tables");
+        conn.execute_batch(LIVETV_SCHEMA).expect("leftover tables");
+        insert_livetv_rows(&conn, "s");
+        conn.pragma_update(None, "user_version", 1).expect("v1");
+    }
+    // v2 again: no error, no full wipe, no stale guide rows.
+    let c = EntityCache::open(&path, CacheConfig::default()).expect("v2 reopen");
+    assert_eq!(c.recoveries(), 0);
+    c.with_db(|c| {
+        assert_eq!(user_version(c), 2);
+        assert_eq!(livetv_tables(c), LIVETV_NAMES);
+        assert_eq!(livetv_rows(c), 0);
+        Ok(())
+    })
+    .expect("db");
+}
+
+#[test]
+fn drop_scope_and_wipe_remove_livetv_rows() {
+    let c = mem();
+    c.with_db(|c| {
+        insert_livetv_rows(c, &scope().0);
+        insert_livetv_rows(c, "other|scope");
+        Ok(())
+    })
+    .expect("rows");
+    c.drop_scope(&scope());
+    let (total, other) = c
+        .with_db(|c| {
+            Ok((
+                livetv_rows(c),
+                c.query_row(
+                    "SELECT count(*) FROM livetv_program WHERE scope='other|scope'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?,
+            ))
+        })
+        .expect("count");
+    assert_eq!((total, other), (3, 1), "only the dropped scope goes");
+    c.with_db(|c| {
+        wipe(c)?;
+        assert!(livetv_tables(c).is_empty());
+        Ok(())
+    })
+    .expect("wipe");
+}

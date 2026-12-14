@@ -10,6 +10,7 @@
 %lld Problem
 %lld Probleme
 %lld Prozent gesehen
+%lld Std.
 %lld Std. %lld Min.
 %lld anfragen
 %lld entfernen
@@ -26,6 +27,8 @@ Folge %lld
 Kapitel %lld
 Läuft ab in %lld:%@
 Noch %lld Min.
+Noch %lld Std.
+Noch %lld Std. %lld Min.
 Noch %lld von %lld %@ frei %@
 Nur noch %lld frei
 S%lld F%lld
@@ -40,6 +43,9 @@ Teil %lld
 Warte auf Freigabe · noch %1$lld:%2$@
 Warte auf Freigabe · noch %lld:%@
 Warte auf Plex · noch %lld:%@
+in %lld Min.
+in %lld Std.
+in %lld Std. %lld Min.
 in %lld s
 noch %lld Min.
 noch %lld Std.

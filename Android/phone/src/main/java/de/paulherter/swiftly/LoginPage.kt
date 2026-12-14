@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -136,8 +137,8 @@ fun LoginPage(app: SwiftlyApplication, serverName: String, version: String,
                     }
                 }
                 Column(Modifier.padding(top = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    InputField(user, { user = it }, Glyph.Person, translated("Benutzername"))
-                    InputField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true) { signIn() }
+                    InputField(user, { user = it }, Glyph.Person, translated("Benutzername"), content = FieldContent.Username)
+                    InputField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true, content = FieldContent.Password) { signIn() }
                     PrimaryButton(if (running) translated("Anmelden…") else translated("Anmelden"),
                                released = user.isNotBlank() && !running,
                                modifier = Modifier.padding(top = 10.dp)) { signIn() }

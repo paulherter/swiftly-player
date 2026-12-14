@@ -60,6 +60,9 @@ enum WindowButtons {
     @MainActor
     static func inWindow(windowWidthValue: CGFloat) -> Bool {
         guard Theme.atPad, windowWidthValue > 0 else { return false }
+        // The iPad app on a Mac: its traffic lights sit in the window's own title bar, above the content, and the safe area
+        // already keeps the page below it. The extra room doubled the top gap of every page and the sidebar
+        if ProcessInfo.processInfo.isMacCatalystApp { return false }
         let screen = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first?.screen.bounds.width ?? 0

@@ -867,7 +867,7 @@ impl LibraryScreen {
                 settings: false,
                 card: crate::desk::Card::Demo,
                 offer: None,
-                mine: (true, true),
+                mine: (true, true, 0),
                 glow: (crate::look_glow::Glow::default(), 0),
             },
             open: Open::None,
@@ -957,9 +957,11 @@ impl LibraryScreen {
             collection_type: Some(art.into()),
             ..swiftly_model::Item::default()
         };
+        // l10n:demo (made-up collection of the `--demo` library)
         let (a, b) = if series {
             (swiftly_l10n::tr("Serien"), "Anime")
         } else {
+            // l10n:demo
             (swiftly_l10n::tr("Filme"), "Filme 4K")
         };
         self.vm
@@ -989,8 +991,10 @@ impl LibraryScreen {
             swiftly_l10n::tr("Filme")
         };
         self.vm.set_cards(
+            // l10n:demo
             vec![
                 card(0, "Marvel", &format!("12 {unit}")),
+                // l10n:demo
                 card(1, "Die Tribute von Panem", &format!("4 {unit}")),
                 card(2, "Star Wars", &format!("11 {unit}")),
             ],
@@ -2086,6 +2090,15 @@ fn live_spec(kind: &Kind) -> LibrarySpec {
     }
 }
 
+/// Whether the tile menu offers "Nicht mehr merken": what this screen just toggled, else the heart the core put on the
+/// tile (the Merkliste carries it on every title; a library list on the titles it knows).
+fn is_remembered(over: &[(String, bool)], tile: Option<&swiftly_vm::Tile>, id: &str) -> bool {
+    over.iter().rev().find(|(i, _)| i == id).map_or_else(
+        || tile.is_some_and(|t| t.badges.contains(&swiftly_vm::Badge::Favorite)),
+        |(_, on)| *on,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2289,13 +2302,4 @@ mod tests {
         assert_eq!(heads, ["Erscheinungsjahr", "Sprache"]);
         assert_eq!(s.filter.title, "Filtern");
     }
-}
-
-/// Whether the tile menu offers "Nicht mehr merken": what this screen just toggled, else the heart the core put on the
-/// tile (the Merkliste carries it on every title; a library list on the titles it knows).
-fn is_remembered(over: &[(String, bool)], tile: Option<&swiftly_vm::Tile>, id: &str) -> bool {
-    over.iter().rev().find(|(i, _)| i == id).map_or_else(
-        || tile.is_some_and(|t| t.badges.contains(&swiftly_vm::Badge::Favorite)),
-        |(_, on)| *on,
-    )
 }

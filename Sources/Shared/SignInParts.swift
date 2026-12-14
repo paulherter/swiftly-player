@@ -1,5 +1,6 @@
 import AuthenticationServices
 import SwiftUI
+import SwiftlyDesign
 
 // **The small parts the Plex and Emby sign-in and the picker share between iPhone, iPad and Mac.**
 //
@@ -8,11 +9,11 @@ import SwiftUI
 
 extension View {
     /// **Something is being prepared here**: the opacity breathes, as on the empty
-    /// state's icon. Scoped to the opacity, the trap described at `LoadField`; still
+    /// state's icon. Scoped to the opacity, the trap described at `SwiftlySkeleton`; still
     /// under Reduce Motion, where the words carry it alone.
     func breathing(_ on: Bool) -> some View {
         animation(on && !Theme.motionReduced
-                  ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
+                  ? SwiftlyMotion.breath
                   : Theme.reveal) {
             $0.opacity(on ? 0.45 : 1)
         }
@@ -30,18 +31,12 @@ final class PlexBrowser: NSObject, ASWebAuthenticationPresentationContextProvidi
     private var generation = 0
 
     /// - Parameter ended: the window is gone without the app having closed it.
-    func open(_ url: URL, callbackScheme: String?, ended: @escaping (Error?) -> Void) {
+    func open(_ url: URL, callbackScheme: String?, ended: @escaping @MainActor @Sendable (Error?) -> Void) {
         close()
         generation += 1
         let mine = generation
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] _, error in
-            Task { @MainActor in
-                // Our own `close()` has already taken the session away.
-                guard let self, self.generation == mine, self.session != nil else { return }
-                self.session = nil
-                ended(error)
-            }
-        }
+        let handler = completion(generation: mine, ended: ended)
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { url, error in handler(url, error) }
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         self.session = session
@@ -50,6 +45,34 @@ final class PlexBrowser: NSObject, ASWebAuthenticationPresentationContextProvidi
             ended(nil)
         }
     }
+
+    /// The session's completion. It arrives on an XPC thread: this closure must stay nonisolated (`@Sendable`), or Swift 6 traps on
+    /// its main-actor check before the hop below runs.
+    nonisolated func completion(generation mine: Int, ended: @escaping @MainActor @Sendable (Error?) -> Void) -> @Sendable (URL?, Error?) -> Void {
+        { @Sendable [weak self] _, error in
+            Task { @MainActor in
+                // Our own `close()` has already taken the session away.
+                guard let self, self.generation == mine, self.session != nil else { return }
+                self.session = nil
+                ended(error)
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Proof (`-SwiftlyPlexCallbackProof`): fires the completion from a background queue, the way the XPC callback does, and
+    /// reports whether the hop to the main actor ran without trapping.
+    func proofFireOffMain(report: @escaping @MainActor @Sendable (String) -> Void) {
+        generation += 1
+        let mine = generation
+        session = ASWebAuthenticationSession(url: URL(string: "https://example.invalid/")!, callbackURLScheme: nil) { _, _ in }
+        let handler = completion(generation: mine) { error in report("ended on main, error=\(String(describing: error))") }
+        DispatchQueue.global(qos: .userInitiated).async {
+            handler(nil, nil)   // off the main thread, as the XPC callback
+            Task { @MainActor in report("fired off-main, no trap") }
+        }
+    }
+    #endif
 
     func close() {
         guard let session else { return }
@@ -74,29 +97,13 @@ final class PlexBrowser: NSObject, ASWebAuthenticationPresentationContextProvidi
 
 /// **A code in single boxes**, the build of the Quick Connect code: nobody reads four
 /// or six characters in a row off a screen without errors. `active` marks the box the
-/// next digit goes into with the stronger edge, the way `InputField` shows focus.
+/// next digit goes into with the stronger edge, the way `SwiftlyField` shows focus.
 struct CodeBoxes: View {
     let characters: [Character]
     var active: Int?
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(Array(characters.enumerated()), id: \.offset) { index, character in
-                Text(String(character))
-                    .font(Theme.titleLarge)
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.font)
-                    .frame(width: 46, height: 60)
-                    .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous)
-                            .strokeBorder(Theme.margin, lineWidth: active == index ? 2 : 0)
-                    }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: String(characters).trimmingCharacters(in: .whitespaces)))
+        SwiftlyCode(characters, active: active, look: .app)
     }
 }
 
@@ -107,7 +114,7 @@ struct AccountCharacter: View {
     let selected: Bool
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
             // **The building block, not a copy of it.**
             //
             // The symbol was built a second time by hand here: `erhoeht` as the

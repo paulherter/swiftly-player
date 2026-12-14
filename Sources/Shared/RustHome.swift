@@ -122,15 +122,37 @@ final class RustShelf {
         var offline = false
         var trouble = Trouble.unreachable
         var signedOut = false
+        /// The direction the core shows the list in (the sort's own or the viewer's).
+        var descending = false
     }
 
     private let core: SwiftlyCore.LibraryModel
 
     init(_ core: SwiftlyCore.LibraryModel) { self.core = core }
 
+    /// The Merkliste kind the core remembered, as the page's art (`nil` = movies and series).
+    var rememberedKindArt: String? {
+        switch core.rememberedKind {
+        case .all: nil
+        case .movies: "movies"
+        case .seriesList: "tvshows"
+        }
+    }
+
+    /// Makes this grid the Merkliste of that art (`nil` = movies and series); the core remembers it.
+    func setKind(art: String?) {
+        core.setRememberKind(art == "movies" ? .movies : art == "tvshows" ? .seriesList : .all)
+    }
+
+    /// The order, filter and direction the core remembered for this place (before any load).
+    var remembered: (sorting: JellyfinKit.Sorting, filter: JellyfinKit.LibraryFilter, descending: Bool) {
+        let status = core.status
+        return (JellyfinKit.Sorting(rust: status.sorting), JellyfinKit.LibraryFilter(rust: status.filter), status.descending)
+    }
+
     /// First page (or a refresh) in this order and filter; returns when the core has settled.
-    func load(sorting: JellyfinKit.Sorting, filter: JellyfinKit.LibraryFilter) async -> Page {
-        await core.loadSettled(sorting: sorting.rust, filter: filter.rust)
+    func load(sorting: JellyfinKit.Sorting, filter: JellyfinKit.LibraryFilter, descending: Bool? = nil) async -> Page {
+        await core.loadSettled(sorting: sorting.rust, filter: filter.rust, descending: descending)
         return page()
     }
 
@@ -161,7 +183,7 @@ final class RustShelf {
     }
 
     /// The filter sheet the core builds for this list.
-    func sheet(offered: [JellyfinKit.LibraryFilter]) -> SwiftlyCore.FilterSheetPart {
+    func filterSheet(offered: [JellyfinKit.LibraryFilter]) -> SwiftlyCore.FilterSheetPart {
         core.filterSheet(offered: offered.map(\.rust))
     }
     /// The sheet is about to open: the core fetches what it offers.
@@ -207,6 +229,7 @@ final class RustShelf {
         page.offline = status.status == .offline
         page.trouble = page.offline ? Trouble(core.loadState) : .unreachable
         page.signedOut = status.status == .signedOut
+        page.descending = status.descending
         return page
     }
 }
@@ -219,6 +242,17 @@ extension AppModel {
         return imageURL(for: item, maxHeight: maxHeight, portrait: true)
     }
 
+    /// The stand-ins of core tiles for a view that still routes by `Item` (detail rails, collections). The tile's own
+    /// picture address is kept by id (`rustLooks`), because the stand-in has no image marks: every conversion goes
+    /// through here, never `Item.init(rust:)` directly (`Werkzeuge/tile-image-check.py`).
+    func standIns(_ tiles: [SwiftlyCore.Tile]) -> [Item] {
+        for tile in tiles {
+            let look = RustTileLook(tile)
+            if look.image != nil { rustLooks[tile.id] = look }
+        }
+        return tiles.map(Item.init(rust:))
+    }
+
     /// Search through the core; `nil` means: ask the old way.
     func searchRust(_ term: String) async -> [Item]? {
         var looks: [String: RustTileLook] = [:]
@@ -229,6 +263,15 @@ extension AppModel {
 }
 
 extension JellyfinKit.Sorting {
+    init(rust: SwiftlyCore.Sorting) {
+        switch rust {
+        case .name: self = .name
+        case .latest: self = .latest
+        case .rating: self = .rating
+        case .erscheinung: self = .erscheinung
+        }
+    }
+
     var rust: SwiftlyCore.Sorting {
         switch self {
         case .name: .name

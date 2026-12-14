@@ -41,7 +41,7 @@ struct TVServerKindPicker: View {
 
                 if purpose == .addServer {
                     Button("Abbrechen", action: back)
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                         .padding(.top, TVSpec.pickerCancelTop)
                 }
             }
@@ -112,7 +112,7 @@ struct TVServerKindPicker: View {
 /// **A kind's card**: `area` at rest, the calm focus surface on top while the remote is on
 /// it, and the wide step of the focus magnifier (the card is wider than 500). Never white
 /// and never the accent, as the settings rows.
-struct TVKindCardStyle: ButtonStyle {
+struct TVKindCardStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         ContentBody(configuration: configuration)
     }
@@ -126,7 +126,7 @@ struct TVKindCardStyle: ButtonStyle {
             configuration.label
                 .background {
                     ZStack {
-                        Theme.area
+                        Theme.groupsArea
                         Theme.focusArea.opacity(focus ? 1 : 0)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))

@@ -1,0 +1,19 @@
+[package]
+name = "swiftly-livetv"
+description = "Live TV logic of the Swiftly core: channel and program model, guide window and cell geometry, now/next, search, number entry, channel groups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+swiftly-model = { path = "../swiftly-model" }
+workspace-hack = { version = "0.1", path = "../../workspace-hack" }
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

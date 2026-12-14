@@ -1,6 +1,7 @@
 import JellyfinKit
 import StoreKit
 import SwiftUI
+import SwiftlyDesign
 
 // **"Help Swiftly grow" on Apple TV** (the counterpart of
 // `Sources/Shared/SupportGrowSheet.swift`). The same steps as on the iPhone: the offer with
@@ -59,39 +60,39 @@ struct TVSupportGrowView: View {
                     }
                     .disabled(busy)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 36)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.lg)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                        HStack(alignment: .firstTextBaseline, spacing: SwiftlyTokens.TV.Spacing.xs) {
                             Text("Hilf Swiftly zu wachsen")
-                                .font(.app(size: 56, weight: .bold))
+                                .font(.app(size: 56, weight: .bold))  // lint-components: allow tv type role pending (Design)
                                 .tracking(-1.1)
                                 .foregroundStyle(Theme.font)
                                 .accessibilityAddTraits(.isHeader)
                             Text(verbatim: "🌱")
-                                .font(.app(size: 34))
+                                .font(.app(size: 34))  // lint-components: allow tv type role pending (Design)
                                 .accessibilityHidden(true)
                         }
                         Text("Dein Beitrag hält Swiftly am Laufen.")
-                            .font(.app(size: 32))
+                            .font(.app(size: 32))  // lint-components: allow tv type role pending (Design)
                             .foregroundStyle(Theme.font.opacity(0.9))
                         Text("Open Source, keine Werbung, alles zum Schauen bleibt kostenlos.")
-                            .font(.app(size: 26))
+                            .font(.app(size: 26))  // lint-components: allow tv type role pending (Design)
                             .foregroundStyle(Theme.fontVeryQuiet)
                     }
-                    .padding(.top, 24)
-                    .padding(.horizontal, 20)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.md)
+                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)
 
                     if support.pricesUnavailable {
-                        unavailable.padding(.top, 28)
+                        unavailable.padding(.top, SwiftlyTokens.TV.Spacing.md)
                     } else {
-                        plans.padding(.top, 26)
-                        tips.padding(.top, 16)
+                        plans.padding(.top, SwiftlyTokens.TV.Spacing.md)
+                        tips.padding(.top, SwiftlyTokens.TV.Spacing.sm)
                     }
                 }
                 .frame(width: column)
                 .padding(.top, Theme.edgeTop - 24)
-                .padding(.bottom, 4)
+                .padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
@@ -102,7 +103,7 @@ struct TVSupportGrowView: View {
     }
 
     private var plans: some View {
-        HStack(alignment: .top, spacing: 28) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
             planTile(.monthly, badge: "Beliebt", loud: true, title: "Monatlich",
                      detail: "im Monat · jederzeit kündbar")
             planTile(.lifetime, badge: "Guter Deal", loud: false, title: "Für immer",
@@ -119,42 +120,42 @@ struct TVSupportGrowView: View {
                           title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
         let isChosen = chosen == choice
         return Button { chosen = choice } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text(title)
-                    .font(.app(size: 28))
+                    .font(.app(size: 28))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.fontQuiet)
-                    .padding(.top, 14)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.sm)
                 Text(verbatim: pricesShown ? price(choice) : "···")
-                    .font(.app(size: 52, weight: .bold))
+                    .font(.app(size: 52, weight: .bold))  // lint-components: allow tv type role pending (Design)
                     .monospacedDigit()
                     .foregroundStyle(Theme.font)
-                    .padding(.top, 6)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.xs)
                 Text(detail)
-                    .font(.app(size: 24))
+                    .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.fontVeryQuiet)
             }
             .frame(maxWidth: .infinity, minHeight: 112, maxHeight: .infinity, alignment: .topLeading)
-            .padding(28)
+            .padding(SwiftlyTokens.TV.Spacing.md)
             .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous)
                     .strokeBorder(Theme.accent, lineWidth: isChosen ? 4 : 0)
             }
-            .overlay(alignment: .topTrailing) { indicator(isChosen).padding(26) }
+            .overlay(alignment: .topTrailing) { indicator(isChosen).padding(SwiftlyTokens.TV.Spacing.md) }
             .overlay(alignment: .topLeading) {
                 Text(badge)
-                    .font(.app(size: 20, weight: .bold))
+                    .font(.app(size: 20, weight: .bold))  // lint-components: allow tv type role pending (Design)
                     .tracking(0.8)
                     .textCase(.uppercase)
-                    .foregroundStyle(loud ? Color(white: 0.04) : Theme.font)
+                    .foregroundStyle(loud ? Color(white: 0.04) : Theme.font)  // lint-components: allow tv colour without token pending (Design)
                     .lineLimit(1)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)
                     .frame(height: 38)
                     .background(loud ? Theme.font : Theme.pressedArea, in: Capsule())
                     .offset(x: 28, y: -18)
             }
         }
-        .buttonStyle(TileStyle())
+        .buttonStyle(TileStyle(lifts: true))
         .focused($focus, equals: choice)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
@@ -168,7 +169,7 @@ struct TVSupportGrowView: View {
                 .opacity(isChosen ? 0 : 1)
             if isChosen {
                 Image(icon: "checkmark", size: 20)
-                    .font(.app(size: 20, weight: .heavy))
+                    .font(.app(size: 20, weight: .heavy))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.onAccent)
                     .frame(width: 40, height: 40)
                     .background(Theme.accent, in: Circle())
@@ -180,19 +181,19 @@ struct TVSupportGrowView: View {
 
     /// The label and the three tips in one row, as on the iPhone.
     private var tips: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             Text("Einfach Danke ☕")
-                .font(.app(size: 24))
+                .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .lineLimit(1)
                 .fixedSize()
-                .padding(.trailing, 6)
+                .padding(.trailing, SwiftlyTokens.TV.Spacing.xs)
             ForEach(SupportTip.ordered, id: \.self) { tip in
                 let choice = SupportChoice.tip(tip)
                 let isChosen = chosen == choice
                 Button { chosen = choice } label: {
                     Text(verbatim: pricesShown ? price(choice) : "···")
-                        .font(.app(size: 28, weight: .semibold))
+                        .font(.app(size: 28, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                         .monospacedDigit()
                         .foregroundStyle(Theme.font)
                         .lineLimit(1)
@@ -200,7 +201,7 @@ struct TVSupportGrowView: View {
                         .background(Theme.area, in: Capsule())
                         .overlay { Capsule().strokeBorder(Theme.accent, lineWidth: isChosen ? 4 : 0) }
                 }
-                .buttonStyle(TileStyle())
+                .buttonStyle(TileStyle(lifts: true))
                 .focused($focus, equals: choice)
                 .accessibilityLabel(Text("Einfach Danke ☕") + Text(verbatim: ", \(price(choice))"))
                 .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
@@ -212,10 +213,10 @@ struct TVSupportGrowView: View {
 
     /// The purchase and the terms right below it (the iPhone's footer).
     private var footer: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             if let notice = support.notice {
                 Text(notice.text)
-                    .font(.app(size: 24))
+                    .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.fontQuiet)
                     .multilineTextAlignment(.center)
             }
@@ -225,11 +226,11 @@ struct TVSupportGrowView: View {
                 .frame(width: column)
 
             Text("Das Monatsabo verlängert sich, bis du in den Einstellungen deines Apple Accounts kündigst. Für immer ist eine einmalige Zahlung. Trinkgelder sind nur ein Dankeschön.")
-                .font(.app(size: 22))
+                .font(.app(size: 22))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .multilineTextAlignment(.center)
                 .frame(width: column)
-                .padding(.top, 4)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xs)
 
             Button { restore() } label: {
                 Text("Wiederherstellen")
@@ -240,35 +241,35 @@ struct TVSupportGrowView: View {
         }
         .focusSection()
         .padding(.horizontal, Theme.edgePage)
-        .padding(.top, 10)
+        .padding(.top, SwiftlyTokens.TV.Spacing.xs)
         .padding(.bottom, Theme.edgeTop - 24)
         .frame(maxWidth: .infinity)
     }
 
     private var unavailable: some View {
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
             Image(icon: "icloud.slash", size: 36)
-                .font(.app(size: 36))
+                .font(.app(size: 36))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.font)
                 .frame(width: 80, height: 80)
                 .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text("Preise sind gerade nicht verfügbar")
-                    .font(.app(size: 30, weight: .semibold))
+                    .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.font)
                 Text("Der App Store hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe in der Bildschirmzeit aus sind. Nichts geht verloren, und Swiftly läuft wie immer.")
-                    .font(.app(size: 26))
+                    .font(.app(size: 26))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.fontQuiet)
                 Button(action: retry) {
                     Label("App Store erneut fragen", icon: "arrow.clockwise")
                 }
-                .buttonStyle(ThemedButtonStyle())
-                .padding(.top, 8)
+                .buttonStyle(.tv())
+                .padding(.top, SwiftlyTokens.TV.Spacing.xs)
             }
             Spacer(minLength: 0)
         }
-        .padding(30)
+        .padding(SwiftlyTokens.TV.Spacing.lg)
         .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
         .focusSection()
     }
@@ -297,30 +298,30 @@ struct TVSupportGrowView: View {
         let look = kept ?? LookStore.shared.palette.look
         let name = model.session?.userName
         return VStack(spacing: 0) {
-            LookTile(look: look, size: 180)
+            SwiftlyLookCard(look: look, size: 180)
             Text(thanksTitle(name))
                 .font(Theme.titleLarge)
                 .foregroundStyle(Theme.font)
-                .padding(.top, 36)
+                .padding(.top, SwiftlyTokens.TV.Spacing.lg)
                 .accessibilityAddTraits(.isHeader)
             Text(thanksMessage(kept))
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 1100)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xs)
             Text("Looks kannst du jederzeit im Profil wechseln.")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 14)
-            HStack(spacing: 24) {
+                .padding(.top, SwiftlyTokens.TV.Spacing.sm)
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Button { flow.goHome() } label: { Text("Zeig mir meine Startseite") }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                 Button { close() } label: { Text(SupportCopy.done.localized) }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
             }
             .focusSection()
-            .padding(.top, 48)
+            .padding(.top, SwiftlyTokens.TV.Spacing.xl)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -366,7 +367,7 @@ struct TVSupportGrowView: View {
 
 /// The big white purchase button of the iPhone: white, muted when it cannot be used; the
 /// remote's focus lifts it.
-private struct TVBuyStyle: ButtonStyle {
+private struct TVBuyStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         Content(configuration: configuration)
     }
@@ -380,7 +381,7 @@ private struct TVBuyStyle: ButtonStyle {
             configuration.label
                 .font(Theme.button)
                 .lineLimit(1)
-                .foregroundStyle(released ? Color(white: 0.04) : Theme.fontVeryQuiet)
+                .foregroundStyle(released ? Color(white: 0.04) : Theme.fontVeryQuiet)  // lint-components: allow tv colour without token pending (Design)
                 .frame(maxWidth: .infinity)
                 .frame(height: 88)
                 .background(released ? Color.white : Theme.area,
@@ -393,7 +394,7 @@ private struct TVBuyStyle: ButtonStyle {
 }
 
 /// A quiet text link in the footer ("Restore"); focus puts a soft surface behind it.
-private struct TVLinkStyle: ButtonStyle {
+private struct TVLinkStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         Content(configuration: configuration)
     }
@@ -404,9 +405,9 @@ private struct TVLinkStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.app(size: 26, weight: .medium))
+                .font(.app(size: 26, weight: .medium))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(focus ? Theme.reason : Theme.fontQuiet)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
                 .frame(height: 60)
                 .background(focus ? Color.white : Color.clear, in: Capsule())
                 .scaleEffect(focus ? Theme.focusMagnifier : 1)
@@ -416,7 +417,7 @@ private struct TVLinkStyle: ButtonStyle {
 }
 
 /// The pill under the phones: dark with a thin edge, white when focused.
-private struct TVPillStyle: ButtonStyle {
+private struct TVPillStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         Content(configuration: configuration)
     }
@@ -427,11 +428,11 @@ private struct TVPillStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.app(size: 28, weight: .semibold))
+                .font(.app(size: 28, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(focus ? Theme.reason : Theme.font)
-                .padding(.horizontal, 34)
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg)
                 .frame(height: 72)
-                .background(focus ? Color.white : Color(white: 0.16).opacity(0.92), in: Capsule())
+                .background(focus ? Color.white : Color(white: 0.16).opacity(0.92), in: Capsule())  // lint-components: allow tv colour without token pending (Design)
                 .overlay { Capsule().strokeBorder(Theme.font.opacity(focus ? 0 : 0.14), lineWidth: 2) }
                 .lift(focus)
                 .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusMagnifier : 1))
@@ -457,9 +458,9 @@ private struct TVLooksHero: View {
     ]
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             // Drawn at 256 x 144 and shown at 208 x 117, so the whole offer fits one screen.
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 ForEach(Self.looks.indices, id: \.self) { index in
                     TVMiniScreen(palette: Self.looks[index].palette)
                         .scaleEffect(208 / 256)
@@ -468,10 +469,10 @@ private struct TVLooksHero: View {
             }
             .accessibilityHidden(true)
             Button(action: tryLooks) {
-                HStack(spacing: 12) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text("Look ausprobieren")
                     Image(icon: "chevron.right", size: 22)
-                        .font(.app(size: 22, weight: .bold))
+                        .font(.app(size: 22, weight: .bold))  // lint-components: allow tv type role pending (Design)
                         .accessibilityHidden(true)
                 }
             }
@@ -494,7 +495,7 @@ private struct TVMiniScreen: View {
                                center: UnitPoint(x: 0.62, y: 0.3),
                                startRadiusFraction: 0, endRadiusFraction: 0.6)
             // Head: four tabs from the left edge (the first one current) and avatar.
-            HStack(spacing: 7) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 ForEach(0..<4, id: \.self) { index in
                     Capsule()
                         .fill(index == 0 ? Theme.font : Theme.font.opacity(0.35))
@@ -503,20 +504,20 @@ private struct TVMiniScreen: View {
                 Spacer(minLength: 0)
                 Circle().fill(accent).frame(width: 7, height: 7)
             }
-            .padding(.horizontal, 11)
+            .padding(.horizontal, SwiftlyTokens.TV.Spacing.xs)
             .offset(y: 10)
             // Hero: title, meta line, text.
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 0) {
                 Capsule().fill(Theme.font).frame(width: 52, height: 6)
                 Capsule().fill(Theme.font.opacity(0.45)).frame(width: 36, height: 2.5)
                 Capsule().fill(Theme.font.opacity(0.3)).frame(width: 90, height: 2.5)
-                    .padding(.top, 2)
+                    .padding(.top, 0)
             }
             .offset(x: 11, y: 32)
             // Weiterschauen: label and four tiles, the first one focused, with progress.
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Capsule().fill(Theme.font.opacity(0.8)).frame(width: 30, height: 3)
-                HStack(spacing: 5) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                     ForEach(0..<4, id: \.self) { index in
                         tile(focused: index == 0, accent: accent)
                     }
@@ -525,25 +526,25 @@ private struct TVMiniScreen: View {
             .offset(x: 11, y: 78)
         }
         .frame(width: 256, height: 144)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))  // lint-components: allow tv odd radius pending (Design)
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)  // lint-components: allow tv odd radius pending (Design)
                 .strokeBorder(Theme.font.opacity(0.12), lineWidth: 1)
         }
     }
 
     private func tile(focused: Bool, accent: Color) -> some View {
-        RoundedRectangle(cornerRadius: 3, style: .continuous)
+        RoundedRectangle(cornerRadius: 3, style: .continuous)  // lint-components: allow tv odd radius pending (Design)
             .fill(LinearGradient(colors: [Theme.raised, Theme.area], startPoint: .top, endPoint: .bottom))
             .overlay(alignment: .bottomLeading) {
                 if focused {
                     Rectangle().fill(accent).frame(width: 22, height: 2)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))  // lint-components: allow tv odd radius pending (Design)
             .overlay {
                 if focused {
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)  // lint-components: allow tv odd radius pending (Design)
                         .strokeBorder(Theme.font.opacity(0.7), lineWidth: 1)
                 }
             }
@@ -552,14 +553,14 @@ private struct TVMiniScreen: View {
 }
 
 /// The status line on the profile for a supporter: what kind of support, since when.
-struct TVSupportStatusRow: View {
+struct TVSupportStatusEntry: View {
     var body: some View {
         let support = SupportModel.shared
-        HStack(spacing: 24) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
             Image(icon: "heart.fill")
                 .foregroundStyle(Theme.accent)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(title(support.plan))
                 if let since = support.supporterSince {
                     Text(since, format: .dateTime.day().month(.wide).year())
@@ -569,9 +570,9 @@ struct TVSupportStatusRow: View {
             }
             Spacer(minLength: 0)
         }
-        .font(.app(size: 30, weight: .medium))
+        .font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
         .foregroundStyle(Theme.font)
-        .padding(.horizontal, 26)
+        .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
         .frame(height: Theme.rowsHeight + 10)
         .accessibilityElement(children: .combine)
     }

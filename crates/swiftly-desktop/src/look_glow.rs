@@ -159,6 +159,27 @@ pub fn node(glow: Glow, width: f32, scrolled: u16) -> Node {
     .offset(0.0, -f32::from(scrolled), swiftly_ui::Motion::Instant)
 }
 
+/// The sign-in's glow (`.glow` of the login design): the accent as an ellipse at the top centre of a box 1.5 x the page
+/// wide and 420 tall, shifted left by a quarter of the width, fading out over half of each axis. `strength` is the centre
+/// opacity in thousandths (soft 200, bright 320).
+pub fn login_node(width: f32, strength: u16) -> Node {
+    let tone = accent().rgba8 >> 8;
+    let s = f32::from(strength) / 1000.0;
+    Node::spacer()
+        .frame(Some(width * 1.5), Some(420.0), Alignment::TOP_LEADING)
+        .paint(Paint::Radial {
+            center: [0.5, 0.0],
+            radii: [0.5, 0.5],
+            stops: vec![
+                (0.0, colour(tone, s)),
+                (0.35, colour(tone, s * 0.62)),
+                (0.7, colour(tone, s * 0.22)),
+                (1.0, colour(tone, 0.0)),
+            ],
+        })
+        .offset(-width * 0.25, 0.0, swiftly_ui::Motion::Instant)
+}
+
 /// What a page's chrome carries: the glow and how far the page has scrolled. The scroll counts only while a glow shows,
 /// so a page without one is not rebuilt for every scrolled point.
 pub fn bar_state(offset: f64) -> (Glow, u16) {
@@ -205,10 +226,16 @@ mod tests {
     }
 
     fn store_with(look: &str, supporter: bool) -> Mem {
+        store_glow(look, supporter, None)
+    }
+
+    fn store_glow(look: &str, supporter: bool, glow: Option<swiftly_support::look::LookGlow>) -> Mem {
         let m = Mem::default();
+        let mut selection = LookSelection::of(look);
+        selection.glow = glow;
         m.set(
             storage_key::SELECTION,
-            Value::Data(LookSelection::of(look).encoded()),
+            Value::Data(selection.encoded()),
         )
         .unwrap();
         if supporter {
@@ -234,9 +261,11 @@ mod tests {
 
     #[test]
     fn a_supporters_look_gives_its_tone_and_strength() {
-        let g = read(store_with("neonNight", true));
-        assert!(g.visible() && g.strength >= 200, "{g:?}");
+        // the look's colour is the choice "Farbe" (one strength, 20 percent); "Dynamisch" is the default.
+        let g = read(store_glow("neonNight", true, Some(swiftly_support::look::LookGlow::Soft)));
+        assert!(g.visible() && g.strength == 200, "{g:?}");
         assert_ne!(g.tone, 0);
+        assert!(!read(store_with("neonNight", true)).visible(), "default Dynamisch draws no look colour");
     }
 
     fn quads(glow: Glow, scrolled: u16) -> Vec<swiftly_render::DrawQuad> {

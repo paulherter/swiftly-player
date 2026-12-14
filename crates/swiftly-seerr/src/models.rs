@@ -256,7 +256,7 @@ impl SeerrDetail {
 
 /// The stored connection: address, session cookie (`name=value`), own headers.
 /// JSON keys `adresse`, `keks`, `koepfe` (omitted when empty).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SeerrAccess {
     /// Base address without `/api`.
     pub address: String,
@@ -264,6 +264,20 @@ pub struct SeerrAccess {
     pub cookie: String,
     /// The user's own headers (cleaned).
     pub headers: Vec<OwnHeader>,
+}
+
+/// `Debug` never shows the session cookie or the values of the gateway headers.
+impl std::fmt::Debug for SeerrAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeerrAccess")
+            .field("address", &self.address)
+            .field("cookie", &"<redacted>")
+            .field(
+                "headers",
+                &format_args!("{} (values hidden)", self.headers.len()),
+            )
+            .finish()
+    }
 }
 
 impl SeerrAccess {

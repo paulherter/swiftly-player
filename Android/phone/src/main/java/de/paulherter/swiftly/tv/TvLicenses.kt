@@ -2,7 +2,6 @@ package de.paulherter.swiftly.tv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
@@ -153,7 +152,7 @@ private fun LicenseRow(title: String, under: String?, modifier: Modifier, perfor
 /**
  * A page to read: title fixed, the text below in a **focusable** surface. Down and Up page by 80
  * percent of the height; only at the end (or start) is the key no longer consumed. The focus
- * border shows that the surface takes the keys.
+ * light shows that the surface takes the keys.
  */
 @Composable
 private fun TvReadArea(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -168,7 +167,9 @@ private fun TvReadArea(title: String, content: @Composable ColumnScope.() -> Uni
         Spacer(Modifier.height(16.dp))
         Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { height = it.height }
                 .clip(smoothRoundedShape(TvTheme.cornerTile))
-                .border(2.dp, if (has) Theme.accent else androidx.compose.ui.graphics.Color.Transparent, smoothRoundedShape(TvTheme.cornerTile))
+                // The shared focus look (calm fill + edge of light, tvOS `Theme.focusArea` + `focusRim`), no plain border.
+                .background(tvFocusSurface(has), smoothRoundedShape(TvTheme.cornerTile))
+                .tvFocusLight(has, smoothRoundedShape(TvTheme.cornerTile))
                 .focusRequester(focus).onFocusChanged { has = it.isFocused }
                 .onPreviewKeyEvent { e ->
                     val down = e.key == Key.DirectionDown || e.key == Key.PageDown

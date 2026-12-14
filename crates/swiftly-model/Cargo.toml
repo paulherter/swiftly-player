@@ -19,3 +19,6 @@ workspace = true
 [[bench]]
 name = "parse"
 harness = false
+
+[dev-dependencies]
+proptest = "1"

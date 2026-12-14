@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
 
@@ -37,15 +38,15 @@ struct SeerrConnectView: View {
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .frame(width: 900, alignment: .leading)
-                    .padding(.top, 16)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.sm)
 
                 if seerr.connected { connected } else { formSheet }
 
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Button("Fertig") { close() }
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                 }
-                .padding(.top, 44)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xl)
             }
             .frame(width: 900, alignment: .leading)
         }
@@ -66,7 +67,7 @@ struct SeerrConnectView: View {
 
     @ViewBuilder
     private var connected: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
             Text(verbatim: seerr.address ?? "")
                 .font(Theme.body).foregroundStyle(Theme.font)
             // A value, not a state color. The template shows it as an ordinary row value
@@ -80,9 +81,9 @@ struct SeerrConnectView: View {
             Button("Verbindung trennen") {
                 seerr.disconnect(); address = ""; password = ""
             }
-            .buttonStyle(ThemedButtonStyle())
+            .buttonStyle(.tv())
         }
-        .padding(.top, 44)
+        .padding(.top, SwiftlyTokens.TV.Spacing.xl)
     }
 
     @ViewBuilder
@@ -93,7 +94,7 @@ struct SeerrConnectView: View {
                 Text(verbatim: flow.info.notSetUp ?? "")
                     .font(Theme.body).foregroundStyle(Theme.fontQuiet)
                     .frame(width: 900, alignment: .leading)
-                    .padding(.top, 44)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.xl)
             case .askAddress, .knownAddress:
                 signInForm(flow)
             }
@@ -101,29 +102,29 @@ struct SeerrConnectView: View {
             // The core's own loading line; no spinner on the TV, the page keeps its shape.
             Text(verbatim: flow?.info.busy ?? "")
                 .font(Theme.body).foregroundStyle(Theme.fontQuiet)
-                .padding(.top, 44)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xl)
         }
     }
 
     private func signInForm(_ flow: SeerrSetupFlow) -> some View {
         let rows = flow.methods
         let chosen = rows.first { $0.method == method } ?? rows.first
-        return VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
             // The address: asked once per server of the administrator only. Everyone else sees it as a line.
             if flow.info.entry == .askAddress {
                 InputField(placeholder: "seerr.example.de", text: $address, content: .URL)
                 TVAdvanced(rows: $headers)
             } else if let known = flow.info.address {
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Text(verbatim: known).font(Theme.body).foregroundStyle(Theme.fontQuiet).lineLimit(1)
                     if flow.info.canEditAddress {
                         Button("Adresse ändern") { flow.editAddress() }
-                            .buttonStyle(ThemedButtonStyle())
+                            .buttonStyle(.tv())
                     }
                 }
             }
             if rows.count > 1 {
-                HStack(spacing: 16) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         Button {
                             method = row.method
@@ -131,9 +132,9 @@ struct SeerrConnectView: View {
                             user = row.method == .jellyfin ? (model.session?.userName ?? "") : ""
                         } label: {
                             Text(verbatim: row.title).font(Theme.body)
-                                .padding(.horizontal, 26).padding(.vertical, 10)
+                                .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                         }
-                        .buttonStyle(HubTabStyle(selected: row.method == chosen?.method))
+                        .buttonStyle(.tvChip(selected: row.method == chosen?.method))
                     }
                 }
                 .focusSection()
@@ -161,7 +162,7 @@ struct SeerrConnectView: View {
                     guard !flow.working else { return }
                     Task { await signIn(chosen, flow) }
                 }
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(.tv())
             }
 
             Text("Swiftly speichert dein Passwort nicht, nur die Anmeldung bei Seerr.")
@@ -169,13 +170,13 @@ struct SeerrConnectView: View {
                 .foregroundStyle(Theme.fontVeryQuiet)
         }
         .frame(width: 900, alignment: .leading)
-        .padding(.top, 44)
+        .padding(.top, SwiftlyTokens.TV.Spacing.xl)
     }
 
     private func ready(_ row: SwiftlyCore.SetupMethodRow, _ flow: SeerrSetupFlow) -> Bool {
         if flow.info.entry == .askAddress, address.isEmpty { return false }
         if row.userLabel != nil, user.isEmpty { return false }
-        if row.needsPassword, password.isEmpty { return false }
+        if row.passwordRequired, password.isEmpty { return false }
         return true
     }
 
@@ -234,7 +235,7 @@ struct SeerrDetailView: View {
                     } content: {
                         strip {
                             ForEach(similar.prefix(20)) { card in
-                                NavigationLink(value: card.route) { SeerrTile(card: card, width: Theme.posterWidth) }
+                                NavigationLink(value: card.route) { SwiftlyTile(card: card, width: Theme.posterWidth) }
                                     .buttonStyle(TileStyle())
                             }
                         }
@@ -247,7 +248,7 @@ struct SeerrDetailView: View {
                         strip {
                             ForEach(Array(cast.prefix(12).enumerated()), id: \.offset) { _, person in
                                 NavigationLink(value: PersonRoute(seerrCast: person, origin: info?.title)) {
-                                    CastTile(image: person.image.flatMap { URL(string: $0) },
+                                    SwiftlyTile(person: person.image.flatMap { URL(string: $0) },
                                              name: person.name, role: person.role)
                                 }
                                 .buttonStyle(TileStyle())
@@ -267,7 +268,8 @@ struct SeerrDetailView: View {
         }
         .scrollIndicators(.hidden)
         .ignoresSafeArea()
-        .imageReason(url: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(width: 1280))
+        .imageReason(url: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(width: 1280),
+                     title: .movie)
         // While the panel is open the rest is not a focus target, like the More sheet of the detail page.
         .defaultFocus($atButton, true, priority: .userInitiated)
         .onChange(of: seasonsOpen) { _, opened in if !opened { atButton = true } }
@@ -278,7 +280,7 @@ struct SeerrDetailView: View {
         }
         .panel(under: episodeSeasonsOpen ? "staffel" : nil) {
             if let flow {
-                ActionPanel(actions: episodeSeasonActions(flow), opened: $episodeSeasonsOpen,
+                TVActionPanel(actions: episodeSeasonActions(flow), opened: $episodeSeasonsOpen,
                             start: flow.episodeSeasons.firstIndex { $0.number == flow.episodeSeasonRow?.number } ?? 0)
                     .transition(.opacity)
             }
@@ -319,7 +321,7 @@ struct SeerrDetailView: View {
             HeaderShadow()
             block
                 .padding(.leading, Theme.edgePage)
-                .padding(.top, 140 + Theme.headerOffsetDetail)
+                .padding(.top, 140 + Theme.headerOffsetDetail)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
         }
         .frame(height: Theme.heroHeightDetail, alignment: .topLeading)
         .focusSection()
@@ -335,7 +337,7 @@ struct SeerrDetailView: View {
                 .minimumScaleFactor(0.62)
                 .frame(height: 68, alignment: .leading)
 
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Text(verbatim: secondaryLine)
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
@@ -346,17 +348,17 @@ struct SeerrDetailView: View {
                          own: info?.badge.map { ($0.symbol, $0.line, $0.kind.tint) })
             }
             .frame(height: 34)
-            .padding(.top, 14)
+            .padding(.top, SwiftlyTokens.TV.Spacing.sm)
 
             Text(verbatim: info?.overview ?? "")
                 .font(Theme.body)
                 .lineSpacing(Theme.descriptionPadding)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .lineLimit(3)
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.TV.Spacing.md)
                 .frame(width: 1000, height: Theme.descriptionHeight(3), alignment: .topLeading)
 
-            action.padding(.top, 36)
+            action.padding(.top, SwiftlyTokens.TV.Spacing.lg)
         }
         .frame(width: 1000, alignment: .topLeading)
     }
@@ -370,10 +372,10 @@ struct SeerrDetailView: View {
     @ViewBuilder
     private var action: some View {
         if let info, info.primary.kind == .request || info.primary.kind == .locked {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
                 // The same plus the iPhone and the Mac put on this button (`DetailPlayButton`, "plus").
                 Button { flow?.open(season: nil) } label: { Label(info.primary.text, icon: "plus") }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .disabled(!info.primary.enabled)
                     .focused($atButton)
                     .panelTrigger("staffeln")
@@ -401,7 +403,7 @@ struct SeerrDetailView: View {
                                 guard row.selectable else { return }
                                 flow?.toggle(row.number)
                             } label: { seasonRow(row) }
-                            .buttonStyle(RowsStyle())
+                            .buttonStyle(.tvRow())
                             .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
                             .focused($firstRow, equals: row.number)
                         }
@@ -414,7 +416,7 @@ struct SeerrDetailView: View {
 
             if let error = sheet?.error {
                 Text(verbatim: error).font(Theme.small).foregroundStyle(Theme.error)
-                    .padding(.horizontal, 24).padding(.vertical, 12)
+                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
             }
 
             // Never send empty: while nothing is ticked the row says so and does nothing.
@@ -423,14 +425,14 @@ struct SeerrDetailView: View {
                 guard enabled else { return }
                 Task { await flow?.confirm() }
             } label: {
-                HStack(spacing: 22) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Image(icon: "plus").frame(width: 38)
-                    Text(verbatim: sheet?.primary.text ?? "")
+                    Text(verbatim: sheet?.primary.text ?? "").lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(enabled ? Theme.font : Theme.fontVeryQuiet)
             }
-            .buttonStyle(RowsStyle())
+            .buttonStyle(.tvRow())
             .focused($atJob)
         }
         .frame(width: 620)
@@ -452,20 +454,20 @@ struct SeerrDetailView: View {
             SeasonAdmin.waitingRequest(row, model: model).map { (row, $0) }
         }
         if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
                 RailTitle(text: "Staffeln")
                 ForEach(rows, id: \.0.number) { row, request in
-                    HStack(spacing: 24) {
-                        VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                             Text(verbatim: row.title).font(Theme.body).foregroundStyle(Theme.font)
                             Text(verbatim: row.badge.line.isEmpty ? row.badge.word : row.badge.line)
                                 .font(Theme.small).foregroundStyle(row.badge.kind.tint)
                         }
                         .frame(width: 420, alignment: .leading)
                         Button("Ablehnen") { decide(request, approve: false) }
-                            .buttonStyle(ThemedButtonStyle(height: 64))
+                            .buttonStyle(.tv(height: 64))
                         Button("Freigeben") { decide(request, approve: true) }
-                            .buttonStyle(ThemedButtonStyle(height: 64))
+                            .buttonStyle(.tv(height: 64))
                     }
                     .disabled(adminBusy == request)
                     .opacity(adminBusy == request ? 0.5 : 1)
@@ -486,17 +488,19 @@ struct SeerrDetailView: View {
     }
 
     private func seasonRow(_ row: SwiftlyCore.SeerrSeasonRowInfo) -> some View {
-        HStack(spacing: 22) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
             Image(icon: row.selectable ? (row.selected ? "checkmark.square.fill" : "square") : "checkmark.circle")
                 .frame(width: 38)
                 .foregroundStyle(row.selected ? Theme.accent : Theme.fontQuiet)
                 .accessibilityHidden(true)
-            Text(verbatim: row.title)
+            // The row has a fixed height: the title takes one line and yields, the count or state beside it never wraps.
+            Text(verbatim: row.title).lineLimit(1)
             Spacer(minLength: 0)
             if let episodes = row.episodes {
-                Text(verbatim: episodes).foregroundStyle(Theme.fontQuiet)
+                Text(verbatim: episodes).foregroundStyle(Theme.fontQuiet).lineLimit(1).fixedSize()
             } else if !row.selectable {
                 Text(verbatim: row.badge.word.isEmpty ? row.badge.line : row.badge.word).foregroundStyle(Theme.fontQuiet)
+                    .lineLimit(1).fixedSize()
             }
         }
         .foregroundStyle(row.selected ? Theme.accent : (row.selectable ? Theme.font : Theme.fontQuiet))
@@ -507,21 +511,7 @@ struct SeerrDetailView: View {
             .font(Theme.body)
             .foregroundStyle(Theme.fontQuiet)
             .frame(width: 900, alignment: .leading)
-            .padding(.vertical, 20).padding(.horizontal, 24)
+            .padding(.vertical, SwiftlyTokens.TV.Spacing.sm).padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
             .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-    }
-}
-
-/// A focus target without action: grows in focus like a tile but doesn't give way on press, since nothing happens.
-private struct WatchTile<ContentBody: View>: View {
-    @ViewBuilder let content: ContentBody
-    @FocusState private var focus: Bool
-
-    var body: some View {
-        content
-            .scaleEffect(focus ? Theme.focusMagnifier : 1)
-            .animation(Theme.focusAnimation, value: focus)
-            .focusable()
-            .focused($focus)
     }
 }

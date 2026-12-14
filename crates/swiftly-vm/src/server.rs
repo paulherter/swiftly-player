@@ -22,9 +22,9 @@ use crate::host::{Host, Shared};
 use crate::plex::{Plex, build_plex_client, is_plex};
 
 /// What an Emby server can do (`ServerKind.embyCapabilities`, EmbyPaths.swift:73). Left out:
-/// Quick Connect, SyncPlay, remote control, play on another device, settings sync, trickplay,
-/// intro segments and Seerr.
-pub const EMBY_CAPABILITIES: [ServerCapability; 10] = [
+/// Quick Connect, SyncPlay, remote control, play on another device, trickplay, intro segments and
+/// Seerr. Settings sync is in (display preferences are a normal Emby API; [verify] the shape on a real Emby).
+pub const EMBY_CAPABILITIES: [ServerCapability; 11] = [
     ServerCapability::PublicUsers,
     ServerCapability::Chapters,
     ServerCapability::Collections,
@@ -35,13 +35,15 @@ pub const EMBY_CAPABILITIES: [ServerCapability; 10] = [
     ServerCapability::Extras,
     ServerCapability::Genres,
     ServerCapability::Downloads,
+    ServerCapability::SettingsSync,
 ];
 
 /// What a server of this kind can do (`ServerKind.capabilities`, MediaServer.swift:25): Jellyfin
 /// everything, Emby and Plex their own tables. Usable before a client is connected.
 pub fn capabilities_for(kind: ServerKind) -> Vec<ServerCapability> {
     match kind {
-        ServerKind::Jellyfin => ServerCapability::ALL.to_vec(),
+        // Swiftly Engine speaks the Jellyfin wire for now: same capabilities.
+        ServerKind::Jellyfin | ServerKind::Swiftly => ServerCapability::ALL.to_vec(),
         ServerKind::Emby => EMBY_CAPABILITIES.to_vec(),
         ServerKind::Plex => PlexFeatures::capabilities(),
     }
@@ -186,6 +188,28 @@ impl<T: HttpTransport + 'static> ServerClient<T> {
         }
     }
 
+    /// The address check with Engine detection: `/swiftly/v1/system` first, then the old classifier.
+    /// Plex has no Engine question; its old check answers as `Detected::Classic`.
+    ///
+    /// # Errors
+    /// The transport or decoding error of the old check.
+    pub async fn detect(&self) -> Result<swiftly_jellyfin::Detected, ErrorKind> {
+        match self {
+            Self::Jellyfin(c) => c.detect().await,
+            Self::Plex(c) => MediaServer::check_reachability(&**c)
+                .await
+                .map(swiftly_jellyfin::Detected::Classic),
+        }
+    }
+
+    /// The Engine's own `/swiftly/v1/system`, `None` when this is no Engine or it did not answer.
+    pub async fn engine_system(&self) -> Option<swiftly_jellyfin::EngineSystem> {
+        match self {
+            Self::Jellyfin(c) => c.engine_system().await.ok().filter(|s| s.is_engine()),
+            Self::Plex(_) => None,
+        }
+    }
+
     /// Like [`Self::public_system_info`], for the address check.
     ///
     /// # Errors
@@ -293,13 +317,16 @@ mod tests {
             SyncPlay,
             RemoteControl,
             PlayOnOtherDevice,
-            SettingsSync,
             Seerr,
         ] {
             assert!(can(ServerKind::Jellyfin, lacking));
             assert!(!can(ServerKind::Emby, lacking), "{lacking:?}");
             assert!(!can(ServerKind::Plex, lacking), "{lacking:?}");
         }
+        // Reason of this change (settings wave C): Emby keeps display preferences as a normal API, so it gets the
+        // settings sync as well (owner decision, 30.11.). Plex still has none; Jellyfin and Emby both do.
+        assert!(can(ServerKind::Jellyfin, SettingsSync) && can(ServerKind::Emby, SettingsSync));
+        assert!(!can(ServerKind::Plex, SettingsSync));
         assert!(can(ServerKind::Emby, PublicUsers));
         assert!(!can(ServerKind::Plex, PublicUsers));
         assert!(can(ServerKind::Plex, IntroSegments) && !can(ServerKind::Emby, IntroSegments));

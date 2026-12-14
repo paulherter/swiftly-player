@@ -1,13 +1,13 @@
 import AVFoundation
 import OSLog
+import SwiftlyDesign
 import SwiftUI
 import UIKit
 
 /// Controls which orientations the app may rotate to.
 ///
-/// On **iPhone** the app stays in portrait; library and detail pages are built
-/// for it. Only the player allows landscape, and there it can additionally be
-/// locked so the picture does not flip when the phone lies flat.
+/// On **iPhone** every page stays upright; only the player turns. The player has its own lock (`querformatFest`) so
+/// the picture does not flip when the phone lies flat.
 ///
 /// On **iPad** this class does nothing, by necessity: without
 /// `UIRequiresFullScreen` the app counts as multitasking-capable, and such an
@@ -17,15 +17,58 @@ import UIKit
 @MainActor
 final class Orientierung {
     static let shared = Orientierung()
-    private init() {}
+    private init() {
+        upright = Self.uprightStored
+        // The settings switch writes `hochformatFest` through the core's store; follow it so the open page turns at once.
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.uprightMaybeChanged() }
+        }
+    }
+
+    private static var uprightStored: Bool { UserDefaults.standard.bool(forKey: "hochformatFest") }
+    /// The last `hochformatFest` value this class acted on.
+    private var upright: Bool
+
+    private func uprightMaybeChanged() {
+        let now = Self.uprightStored
+        guard now != upright else { return }
+        upright = now
+        AppLog.writeOut("[Drehen] Seiten hochkant: \(now), Player offen: \(playerOpen)")
+        applyPage()
+        // Allowing landscape again does not turn a page the phone already holds sideways (measured in the simulator: the
+        // window stayed upright); ask for the side the phone points to.
+        guard !now, !playerOpen, !portraitHeld, Self.landscapeLockPossible else { return }
+        let side: UIInterfaceOrientationMask? = switch UIDevice.current.orientation {
+        case .landscapeLeft: .landscapeRight
+        case .landscapeRight: .landscapeLeft
+        default: nil
+        }
+        guard let side, let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: side))
+    }
 
     /// Nothing is restricted on iPad, so the full mask is set from the start.
-    private var held: UIInterfaceOrientationMask = .portrait
+    private lazy var held: UIInterfaceOrientationMask = Self.pageBase
+
+    /// What a page allows: upright only; the player is the one place that turns.
+    static var pageBase: UIInterfaceOrientationMask { .portrait }
 
     /// All four on a tablet and on the Duo's inner display, where a locked
     /// portrait would waste half the screen; read live because the Duo changes
     /// display when it is folded.
-    var allowed: UIInterfaceOrientationMask { Theme.roomy ? .all : held }
+    var allowed: UIInterfaceOrientationMask { Self.allowed(roomy: Theme.roomy, held: held) }
+
+    /// iPad and the Duo's inner display follow the device (all four); the iPhone keeps what the player or page set.
+    /// Keyed on `Theme.roomy` (idiom, then the screen's short side), never on a size class that can be regular for a
+    /// moment during a transition.
+    static func allowed(roomy: Bool, held: UIInterfaceOrientationMask) -> UIInterfaceOrientationMask { roomy ? .all : held }
+
+    /// What an open player allows on a phone: landscape only with "Querformat fest", else both.
+    static func playerMask(landscapeFixed: Bool) -> UIInterfaceOrientationMask {
+        landscapeFixed ? .landscape : [.portrait, .landscape]
+    }
 
     /// `demand: false` when a transition takes the rotation along itself
     /// (`PlayerFrame`); then only set the mask.
@@ -39,9 +82,45 @@ final class Orientierung {
         guard demand else { return }
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+            AppLog.writeOut("[Drehen] Anfrage \(mask.rawValue) abgelehnt: \(error.localizedDescription)")
+        }
         scene.keyWindow?.rootViewController?
             .setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
+    /// **A page that turns with the phone**: Live TV shows its programme grid in landscape (design "Quer: Raster").
+    /// Outside the player the app is held in portrait, so without this the tab never saw a wide size. The player
+    /// hands back to this mask when it closes.
+    private lazy var pageMask: UIInterfaceOrientationMask = Self.pageBase
+    private var playerOpen = false
+
+    /// Pages that hold the turning right now (the tab's list/grid and the subpages pushed on it). A push hides the page below
+    /// and shows the subpage in the same moment, so the set can be empty for an instant; taking the turning away is therefore
+    /// decided after a short hop, when only a real leave (other tab, pop to a portrait page) still finds it empty.
+    private var holders: Set<String> = []
+
+    func page(turns: Bool, owner: String = "live") {
+        AppLog.writeOut("[Drehen] Seite dreht mit: \(turns) (\(owner)), Player offen: \(playerOpen)")
+        if turns { holders.insert(owner) } else { holders.remove(owner) }
+        if turns { applyPage() } else {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                self.applyPage()
+            }
+        }
+    }
+
+    private func applyPage() {
+        // Pages never turn any more; `holders` stays only so callers need no change until they are removed.
+        pageMask = Self.pageBase
+        guard !playerOpen, !portraitHeld else { return }
+        // Allowing more needs no rotation; taking landscape away turns the phone's picture back to portrait.
+        setDown(pageMask, demand: pageMask == .portrait)
+        if pageMask != .portrait {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?
+                .keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
     }
 
     /// Player open: may rotate.
@@ -87,20 +166,56 @@ final class Orientierung {
         frameRect.setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 
-    func playerOpened(landscapeFixed: Bool, demand: Bool = true) {
-        audioExclusive(true)
+    /// **The player fades in over the upright app first and turns only once it covers the screen.** Presenting and turning
+    /// in one transition rotated the whole app behind the fading player - glow, header and bar shrank with hard edges
+    /// `PlayerFrame.showItem` holds portrait for its fade and releases it in the present's completion.
+    private(set) var openHolds = false
+
+    /// The player holds portrait right now (a handover card, or its own fade-in).
+    var portraitHeld: Bool { handoffHolds || openHolds }
+
+    func holdOpen() { openHolds = true }
+
+    /// The fade-in is done: the player now turns as its setting says. A no-op once the player closed meanwhile.
+    /// `demand: false` when the caller turns the window itself (`PlayerFrame.turnIn`: one step behind the black cover).
+    func releaseOpen(landscapeFixed: Bool, demand: Bool = true) {
+        guard openHolds else { return }
+        openHolds = false
+        guard playerOpen, let frameRect = PlayerFrame.active else { return }
+        // A handover hold without a handover card (the card never reported its end) must not keep the player portrait.
         if handoffHolds {
+            AppLog.writeOut("[Drehen] alter Übergabe-Halt beim Öffnen gelöst")
+            handoffHolds = false
+        }
+        playerOpened(landscapeFixed: landscapeFixed, demand: demand)
+        frameRect.setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+
+    /// Whether opening the player now would turn the window (a phone, held upright): then it fades in upright first.
+    static var openTurns: Bool {
+        guard landscapeLockPossible, let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first else { return false }
+        return scene.interfaceOrientation.isPortrait
+    }
+
+    func playerOpened(landscapeFixed: Bool, demand: Bool = true) {
+        playerOpen = true
+        audioExclusive(true)
+        if portraitHeld {
             setDown(.portrait, demand: false)
             return
         }
-        setDown(landscapeFixed ? .landscape : [.portrait, .landscape], demand: demand)
+        setDown(Self.playerMask(landscapeFixed: landscapeFixed), demand: demand)
     }
 
     /// Back to the app: portrait again.
     func playerClosed(demand: Bool = true) {
         handoffHolds = false
+        openHolds = false
+        playerOpen = false
         audioExclusive(false)
-        setDown(.portrait, demand: demand)
+        pageMask = holders.isEmpty ? Self.pageBase : [.portrait, .landscape]
+        setDown(pageMask, demand: demand)
     }
 
     /// Whether the lock can be offered at all. Not on iPad, where a switch with
@@ -165,9 +280,30 @@ struct RotationListener: UIViewControllerRepresentable {
 
 /// Without a delegate iOS has nowhere to ask for the allowed orientations;
 /// SwiftUI alone does not provide one.
-final class SwiftlyAppDelegate: NSObject, UIApplicationDelegate {
+final class SwiftlyAppDelegate: UIResponder, UIApplicationDelegate {
 
     private static let log = Logger(subsystem: "de.paulherter.swiftly", category: "start")
+
+    /// **Esc, once for the whole app**: a menu command with the Escape key, which reaches the app wherever the focus is (a plain
+    /// SwiftUI shortcut never arrived on the iPad, and one per layer closed two layers at once on the Mac). It closes the topmost
+    /// layer (`EscapeLayers`: menu, sheet or cover, pushed page, player).
+    @objc func swiftlyEscape() { EscapeLayers.shared.closeTop() }
+
+    /// The menu bar: Esc (both platforms); on the Mac without what a document app brings along (duplicate, move, rename, export,
+    /// the system help and the toolbar entries, which this app has no toolbar for): Pruefer Mac, FUNDE 9.
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .main else { return }
+        let esc = UIKeyCommand(title: String(localized: "Schließen"), action: #selector(swiftlyEscape), input: UIKeyCommand.inputEscape)
+        esc.wantsPriorityOverSystemBehavior = true
+        builder.insertChild(UIMenu(title: "", options: .displayInline, children: [esc]), atEndOfMenu: .file)
+        #if targetEnvironment(macCatalyst)
+        for id in [UIMenu.Identifier.help, .toolbar, .document, .newScene, .openRecent, .print, .share] {
+            builder.remove(menu: id)
+        }
+        // `View` keeps Neu laden / Zurück (added by the app); the file menu keeps "Schließen" through the system.
+        #endif
+    }
 
     /// Set up the audio session once at launch.
     ///
@@ -179,15 +315,21 @@ final class SwiftlyAppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil)
         -> Bool {
         growImageCache()
+        // The subtitle font (Inter SemiBold) must be known to the process before the preview or the overlay asks for it; it was
+        // registered by the VLC code, which is gone, so both fell back to a thin system font.
+        SubtitleStyle.fontSignIn()
         #if DEBUG
         if CardsRun.an { CardsRun.start() }
         if BatteryRun.an { BatteryRun.start() }
         // Proof hook: `-SwiftlyLiveLandscape` turns the iPad simulator to landscape (simctl cannot rotate a device).
         if ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveLandscape") {
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1.5))
-                (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
-                    .requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                // Twice: the second try lands after a page that lets the phone turn (Live TV, `-SwiftlyLiveSection 6`) has appeared.
+                for pause in [1.5, 5.0] {
+                    try? await Task.sleep(for: .seconds(pause))
+                    (UIApplication.shared.connectedScenes.first as? UIWindowScene)?
+                        .requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                }
             }
         }
         #endif
@@ -244,45 +386,6 @@ final class SwiftlyAppDelegate: NSObject, UIApplicationDelegate {
                      supportedInterfaceOrientationsFor window: UIWindow?)
         -> UIInterfaceOrientationMask {
         MainActor.assumeIsolated { Orientierung.shared.allowed }
-    }
-}
-
-/// Restores the swipe-back gesture.
-///
-/// Hiding the navigation bar loses it: iOS ties the gesture to the bar's back
-/// button. Without this only the custom arrow works, which nobody expects on
-/// iOS.
-struct SwipeBack: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> UIViewController {
-        Holder()
-    }
-    func updateUIViewController(_ vc: UIViewController, context: Context) {}
-
-    private final class Holder: UIViewController, UIGestureRecognizerDelegate {
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            adopt()
-        }
-
-        /// Also when returning from a subpage.
-        ///
-        /// The recognizer has only *one* delegate. Pushing another page makes that
-        /// page's holder take it over; when it disappears the delegate points at
-        /// nothing and the swipe does nothing.
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            adopt()
-        }
-
-        private func adopt() {
-            guard let gesture = navigationController?.interactivePopGestureRecognizer else { return }
-            gesture.delegate = self
-            gesture.isEnabled = true
-        }
-
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            (navigationController?.viewControllers.count ?? 0) > 1
-        }
     }
 }
 

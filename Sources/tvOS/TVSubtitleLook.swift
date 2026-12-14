@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Settings > Languages > "Subtitle look" (Apple TV).** An own full page: the picture on
 /// the left and standing, the rows on the right and scrolling. Layout and numbers:
@@ -13,7 +14,7 @@ struct TVSubtitleLookView: View {
     let model: AppModel
     let close: () -> Void
 
-    private enum Part: Hashable { case size, colour, outline, position }
+    private enum Part: Hashable { case size, colour, outline, boxOpacity, position }
     private enum Place: Hashable {
         case row(Part)
         case step(Part, Int)
@@ -40,7 +41,7 @@ struct TVSubtitleLookView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Theme.reason.ignoresSafeArea()
-            HStack(alignment: .top, spacing: 60) {
+            HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs) {
                 left
                     .frame(width: 1000, alignment: .topLeading)
                 right
@@ -76,15 +77,15 @@ struct TVSubtitleLookView: View {
     // MARK: Left
 
     private var left: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.md) {
             Text("Untertitel")
-                .font(.app(size: 44, weight: .bold))
+                .font(.app(size: 44, weight: .bold))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.font)
-            SubtitlePreview(look: trial ?? look, cornerRadius: 24)
-            VStack(alignment: .leading, spacing: 8) {
+            SubtitlePreview(look: trial ?? look, cornerRadius: SwiftlyTokens.TV.Radius.tile)
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text("Gilt für Untertitel aus Text. Die von Blu-rays sind Bilder und bleiben, wie sie sind.")
             }
-            .font(.app(size: 24))
+            .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
             .foregroundStyle(Theme.fontVeryQuiet)
         }
     }
@@ -101,28 +102,32 @@ struct TVSubtitleLookView: View {
                 SeparatorLine()
                 valueRow("Rand", .outline, value: look.outline.name)
                 SeparatorLine()
-                ToggleRow(title: "Schatten", an: look.shadow) { set { $0.shadow.toggle() } }
+                SwiftlyRow(.toggle, title: "Schatten", isOn: Binding(get: { look.shadow }, set: { _ in ({ set { $0.shadow.toggle() } })() }))
                     .focused($focus, equals: .shadow)
                 SeparatorLine()
-                ToggleRow(title: "Dunkler Hintergrund", an: look.background) { set { $0.background.toggle() } }
+                SwiftlyRow(.toggle, title: "Dunkler Hintergrund", isOn: Binding(get: { look.background }, set: { _ in ({ set { $0.background.toggle() } })() }))
                     .focused($focus, equals: .background)
                 SeparatorLine()
+                if look.background {
+                    valueRow("Deckkraft", .boxOpacity, value: look.boxOpacity.name)
+                    SeparatorLine()
+                }
                 valueRow("Position", .position, value: look.position.name)
 
-                groupTitle("Aufwendige Untertitel").padding(.top, 40)
+                groupTitle("Aufwendige Untertitel").padding(.top, SwiftlyTokens.TV.Spacing.lg)
                 fileSwitch
 
-                SeparatorLine().padding(.top, 20)
-                ActionRow(title: "Zurücksetzen", action: reset)
+                SeparatorLine().padding(.top, SwiftlyTokens.TV.Spacing.sm)
+                SwiftlyRow(.action, title: "Zurücksetzen", action: reset)
                     .disabled(look.isStandard)
                     .focused($focus, equals: .reset)
                 if undo != nil {
-                    ActionRow(title: "Zurückgesetzt · Rückgängig", action: takeBack)
+                    SwiftlyRow(.action, title: "Zurückgesetzt · Rückgängig", action: takeBack)
                         .focused($focus, equals: .undo)
                         .transition(.opacity)
                 }
             }
-            .padding(.bottom, 80)
+            .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
         }
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
@@ -130,30 +135,29 @@ struct TVSubtitleLookView: View {
 
     private func groupTitle(_ text: LocalizedStringKey) -> some View {
         Text(text)
-            .font(.app(size: 30, weight: .semibold))
+            .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
             .foregroundStyle(Theme.fontVeryQuiet)
             .padding(.leading, TVSpec.rowInset)
-            .padding(.bottom, 16)
+            .padding(.bottom, SwiftlyTokens.TV.Spacing.sm)
     }
 
     /// The file switch with its line under it: the line says what applies now.
     private var fileSwitch: some View {
         let adjustable = model.fileStyleAdjustable
         return VStack(alignment: .leading, spacing: 0) {
-            ToggleRow(title: "Gestaltung aus der Datei übernehmen",
-                      an: look.keepFileStyle || !adjustable) {
+            SwiftlyRow(.toggle, title: "Gestaltung aus der Datei übernehmen", isOn: Binding(get: { look.keepFileStyle || !adjustable }, set: { _ in ({
                 set { $0.keepFileStyle.toggle() }
-            }
+            })() }))
             .disabled(!adjustable)
             .focused($focus, equals: .file)
             Group {
                 if adjustable { Text(look.fileStyleLine) }
                 else { Text("Bei Plex-Servern kommt die Gestaltung immer aus der Datei.") }
             }
-            .font(.app(size: 24))
+            .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
             .foregroundStyle(Theme.fontQuiet)
             .padding(.horizontal, TVSpec.rowInset)
-            .padding(.top, 4)
+            .padding(.top, SwiftlyTokens.TV.Spacing.xs)
         }
     }
 
@@ -161,7 +165,7 @@ struct TVSubtitleLookView: View {
 
     private func valueRow(_ title: LocalizedStringKey, _ group: Part, value: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ActionRow(title: title, value: value, expanded: opened == group) {
+            SwiftlyRow(.choice, title: title, value: value, expanded: opened == group) {
                 withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) {
                     opened = opened == group ? nil : group
                 }
@@ -178,7 +182,7 @@ struct TVSubtitleLookView: View {
                             focus = .row(group)
                             withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) { opened = nil }
                         } label: {
-                            HStack(spacing: 24) {
+                            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                                 // The checkmark is in the type colour, not the accent (spec).
                                 Image(icon: current ? "checkmark" : "")
                                     .font(.app(size: TVSpec.valueIcon, weight: .semibold))
@@ -192,7 +196,7 @@ struct TVSubtitleLookView: View {
                                 Spacer(minLength: 0)
                             }
                         }
-                        .buttonStyle(RowsStyle())
+                        .buttonStyle(.tvRow())
                         .focused($focus, equals: .step(group, index))
                         .accessibilityAddTraits(current ? [.isButton, .isSelected] : .isButton)
                     }
@@ -218,6 +222,10 @@ struct TVSubtitleLookView: View {
         case .outline:
             SubtitleLook.Outline.allCases.map { value in
                 Step(name: value.name, apply: { $0.outline = value }, isCurrent: { $0.outline == value })
+            }
+        case .boxOpacity:
+            SubtitleLook.BoxOpacity.allCases.map { value in
+                Step(name: value.name, apply: { $0.boxOpacity = value }, isCurrent: { $0.boxOpacity == value })
             }
         case .position:
             SubtitleLook.Position.allCases.map { value in

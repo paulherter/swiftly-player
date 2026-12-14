@@ -48,16 +48,14 @@ enum Version {
     /// Who the app is. **On the profile page**, where someone checks which
     /// version they have.
     static var row: String {
-        let b = Bundle.main.infoDictionary
-        let version = b?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = b?["CFBundleVersion"] as? String ?? "?"
+        // The version with the device build's commit (`SwiftlyCommit`), like the line the server sees.
         // **"Swiftly Player", not "Swiftly for Jellyfin".**
         //
         // App Review rejected the submission under guideline 4.1(c): an app's name
         // must not carry another developer's product brand. The store listing is
         // therefore "Swiftly Player", and this line is shown in the profile of the
         // same app, so it must say the same.
-        return "Swiftly Player \(version) (Build \(build))"
+        return "Swiftly Player \(VersionNumber.outBundle)"
     }
 
     /// The same line plus the underlying components. **In settings**, because
@@ -77,7 +75,7 @@ enum Version {
         #elseif os(macOS)
         let system = "macOS"
         #else
-        let system = UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS"
+        let system = ProcessInfo.processInfo.isMacCatalystApp ? "macOS" : (UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS")
         #endif
         return Community.errorReport(version: withBase,
                                          platform: "\(system) \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")

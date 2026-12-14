@@ -576,6 +576,26 @@ impl<T: HttpTransport, J: CookieJar> SeerrClient<T, J> {
         }
     }
 
+    /// `POST auth/logout` for a stored connection. The caller clears its own copy whatever this
+    /// returns: a server that fails or never answers must not keep the user signed in here.
+    ///
+    /// # Errors
+    /// The transport error, or an HTTP error status.
+    pub async fn logout(transport: &T, access: &SeerrAccess) -> Result<(), ErrorKind> {
+        let mut req = HttpRequest::new(Method::Post, api_url(&access.address, "auth/logout", &[])?);
+        apply_headers(&mut req, &access.headers);
+        req.set_header("Cookie", &access.cookie);
+        let answer = transport.send(req).await?;
+        if (200..300).contains(&answer.status) {
+            Ok(())
+        } else {
+            Err(ErrorKind::Http {
+                status: answer.status,
+                body: None,
+            })
+        }
+    }
+
     /// `GET auth/me`.
     pub async fn applies(&self) -> SeerrSessionState {
         let Ok(req) = self.petition("auth/me", Method::Get, &[], None) else {

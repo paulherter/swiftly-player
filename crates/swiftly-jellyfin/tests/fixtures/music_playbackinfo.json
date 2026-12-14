@@ -1,0 +1,9 @@
+{
+  "MediaSources": [{
+    "Protocol": "File", "Id": "t1", "Container": "ogg", "Size": 4000000, "Bitrate": 192000,
+    "SupportsDirectPlay": false, "SupportsDirectStream": false, "SupportsTranscoding": true,
+    "TranscodingUrl": "/Audio/t1/universal?audioBitRate=192000&maxStreamingBitrate=256000&container=mp3&api_key=x",
+    "MediaStreams": [{"Codec": "vorbis", "Type": "Audio", "BitRate": 192000, "SampleRate": 44100, "Channels": 2}]
+  }],
+  "PlaySessionId": "ps-1"
+}

@@ -170,6 +170,7 @@ struct Calls<'a, T: HttpTransport + 'static>(&'a Source<T>);
 impl<T: HttpTransport + 'static> Calls<'_, T> {
     async fn items(&self, q: &ItemsQuery) -> Result<swiftly_model::ItemsResponse, ErrorKind> {
         match self.0 {
+            Source::Engine(_, e) => e.items(q).await,
             Source::Jellyfin(c) => c.items(q).await,
             Source::Plex(c) => c.items_page(q).await.map_err(|e| e.into_kind()),
         }
@@ -183,7 +184,7 @@ impl<T: HttpTransport + 'static> Calls<'_, T> {
         count: i64,
     ) -> Result<swiftly_model::ItemsResponse, ErrorKind> {
         match self.0 {
-            Source::Jellyfin(c) => {
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
                 swiftly_library::client_ext::remembered_items(
                     &**c,
                     types,
@@ -202,13 +203,13 @@ impl<T: HttpTransport + 'static> Calls<'_, T> {
     }
     async fn title_genre(&self, name: &str) -> Option<Vec<Item>> {
         match self.0 {
-            Source::Jellyfin(c) => HomePageSource::title(&**c, name, 200).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => HomePageSource::title(&**c, name, 200).await,
             Source::Plex(c) => HomePageSource::title(&**c, name, 200).await,
         }
     }
     async fn genres(&self) -> Result<Vec<String>, ErrorKind> {
         match self.0 {
-            Source::Jellyfin(c) => c.genres().await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => c.genres().await,
             Source::Plex(c) => MediaServer::genres(&**c).await,
         }
     }
@@ -256,7 +257,7 @@ async fn watchlist_with<T: HttpTransport + 'static>(
         .remembered(&types, s.input_field(), s.bearing(), args.since, args.count)
         .await?;
     let items = if args.since == 0 {
-        ListRules::without_double(&answer.items)
+        ListRules::without_double_titles(&answer.items)
     } else {
         answer.items.clone()
     };

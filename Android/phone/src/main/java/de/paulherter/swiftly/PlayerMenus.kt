@@ -100,6 +100,8 @@ internal class PlayerMenuSession {
     /** The chosen audio and subtitle id the menu shows as selected (the engine has no observable state for it). */
     var audioSelected by mutableIntStateOf(-1)
     var subtitleSelected by mutableIntStateOf(-1)
+    /** Has the player reported its tracks yet? Until then the track menu says they are loading; after that it never does. */
+    var tracksArrived: () -> Boolean = { false }
     /** Each opening button's frame in the window. */
     val anchors = mutableStateMapOf<MenuKind, Rect>()
     /** The Folgen button's frame and what it does: not a menu of this session, but a tap on it while a box is open must reach it
@@ -177,7 +179,7 @@ internal fun PlayerMenuWords.text(): String = when (this) {
 /** Turns the core's pages into level data. Decides nothing: order, words and selection come from the core. */
 internal class PlayerMenuSpecs(private val menus: PlayerMenus, private val tab: PlayerMenuTrackTab, private val handoffBusy: String?,
                                private val canReport: Boolean, private val canLock: Boolean,
-                               private val sleepDeadlineMs: Long? = null) {
+                               private val sleepDeadlineMs: Long? = null, private val tracksArrived: Boolean = false) {
     fun build(level: PlayerMenuLevel, isRoot: Boolean): Built {
         val actions = LinkedHashMap<String, PlayerMenuAction>()
         var n = 0
@@ -242,7 +244,7 @@ internal class PlayerMenuSpecs(private val menus: PlayerMenus, private val tab: 
                 val rows = page.rows.map { RowSpec.Check(key(it.action), if (it.labelIsKey) PlayerMenuWords.Key(it.label).text() else it.label, null, it.selected) }
                     // **The bar is up before the stream answers**, so this menu can open too: with no audio track known yet, a quiet
                     // line says the rows are coming (the same spec rebuilds when the tracks arrive; mirrors `PlayerMenuSession.swift`).
-                    .let { if (p.audio.rows.isEmpty()) it + RowSpec.Hint(translated("Spuren werden geladen …")) else it }
+                    .let { if (p.audio.rows.isEmpty() && !tracksArrived) it + RowSpec.Hint(translated("Spuren werden geladen …")) else it }
                 val segs = p.tabs.map { MenuCapsule(tabId(it), (if (it == PlayerMenuTrackTab.SUBTITLES) p.subtitles else p.audio).title.text()) }
                 val search = if (subtitles) page.search else null
                 if (search != null) actions["search"] = search
@@ -373,7 +375,7 @@ internal fun PlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenu
                     }.using(SizeTransform(clip = true) { _, _ -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f) })
                 }, label = "menuLevel") { slot ->
                 val lv = slot.level ?: return@AnimatedContent
-                val built = PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock, sleepDeadlineMs()).build(lv, slot.depth == 1)
+                val built = PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock, sleepDeadlineMs(), session.tracksArrived()).build(lv, slot.depth == 1)
                 LevelView(built.spec, rowHeight, maxHeight - menuBoxPad * 2) { act ->
                     fun doPress(id: String) { built.actions[id]?.let { a -> if (a is PlayerMenuAction.Open) session.push(a.level) else press(a) } }
                     when (act) {
@@ -526,11 +528,11 @@ private fun StepView(s: StepSpec, act: (Act) -> Unit) {
 /** Quiet glass: black 18 % (iOS `Theme.scrimGlass`) with a white 10 % hairline (`glassEdge`); Android has no backdrop blur to put under it. */
 private val scrimGlass = Color.Black.copy(alpha = 0.18f)
 private val glassEdge = Color.White.copy(alpha = 0.10f)
-private fun Modifier.barGlass(shape: androidx.compose.ui.graphics.Shape) =
+internal fun Modifier.barGlass(shape: androidx.compose.ui.graphics.Shape) =
     this.clip(shape).background(scrimGlass).border(BorderStroke(1.dp, glassEdge), shape)
 
 @Composable
-private fun BarGlyph(glyph: Glyph, label: String, width: Dp, open: Boolean, active: Boolean, modifier: Modifier = Modifier, perform: () -> Unit) {
+internal fun BarGlyph(glyph: Glyph, label: String, width: Dp, open: Boolean, active: Boolean, modifier: Modifier = Modifier, perform: () -> Unit) {
     Box(modifier.size(width, 40.dp).clip(smoothRoundedShape(20.dp)).background(if (open) Color.White.copy(alpha = 0.16f) else Color.Transparent)
             .then(if (active) Modifier.pressRow(perform) else Modifier).semantics { contentDescription = label },
         contentAlignment = Alignment.Center) {
@@ -541,12 +543,13 @@ private fun BarGlyph(glyph: Glyph, label: String, width: Dp, open: Boolean, acti
 /** **One capsule** (Folgen, Untertitel, Einstellungen, Übergeben) and the X alone as a circle (`BarRail` on the iPhone). */
 @Composable
 internal fun BarCapsule(showFolgen: Boolean, folgenOpen: Boolean, showHandoff: Boolean, session: PlayerMenuSession, active: Boolean,
-                        folgen: () -> Unit, close: () -> Unit, modifier: Modifier = Modifier) {
+                        folgen: () -> Unit, close: () -> Unit, modifier: Modifier = Modifier, leading: (@Composable () -> Unit)? = null) {
     fun Modifier.anchor(k: MenuKind) = onGloballyPositioned { session.anchors[k] = it.boundsInRoot() }
     val open = session.kind.takeIf { session.isOpen }
     SideEffect { session.folgenTap = folgen }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.barGlass(CircleShape)) {
+            leading?.invoke()
             if (showFolgen) BarGlyph(Glyph.Pile, translated("Folgen"), 44.dp, folgenOpen, active,
                 Modifier.onGloballyPositioned { session.folgenBounds = it.boundsInRoot() }, perform = folgen)
             BarGlyph(Glyph.Subtitle, translated("Audio & Untertitel"), 44.dp, open == MenuKind.Tracks, active, Modifier.anchor(MenuKind.Tracks)) { session.open(MenuKind.Tracks) }
@@ -579,7 +582,7 @@ internal fun SeasonButton(label: String, session: PlayerMenuSession, perform: ()
 
 // MARK: Core inputs and presses (the host side)
 
-private fun lookInfo(app: SwiftlyApplication) =
+internal fun lookInfo(app: SwiftlyApplication) =
     de.paulherter.swiftly.rustcore.subtitleLookRead(app.settings.subtitleLook.takeIf { it.isNotEmpty() }?.toByteArray())
 
 /** Every menu of the running player, built by the core from what the player shows now and what only this host knows. */

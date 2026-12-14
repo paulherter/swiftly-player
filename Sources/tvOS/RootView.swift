@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 
 /// Entry point: enter server, sign in, then the app. Same flow and state holder as
@@ -29,11 +30,20 @@ struct RootView: View {
         withTransaction(without) { pickerOpen = false }
     }
 
+    /// Proof hook: `-SwiftlyPlexPinKeys` opens the sign-in flow even with a stored account (DEBUG only).
+    private static var pinProofPhase: AppModel.Phase? {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-SwiftlyPlexPinKeys") ? .disconnected : nil
+        #else
+        nil
+        #endif
+    }
+
     var body: some View {
         ZStack {
             Theme.reason.ignoresSafeArea()
 
-            switch model.phase {
+            switch Self.pinProofPhase ?? model.phase {
             case .disconnected, .connecting:
                 TVFirstStartView(model: model)
             case let .needsLogin(serverName, version):
@@ -64,7 +74,7 @@ struct RootView: View {
         }
         .overlay(alignment: .top) {
             if let pickerNotice {
-                HintStrip(text: pickerNotice) { self.pickerNotice = nil }
+                SwiftlyToast(text: pickerNotice) { self.pickerNotice = nil }
                     .padding(.top, Theme.barBottom + 20)
             }
         }
@@ -77,15 +87,12 @@ struct RootView: View {
         .onChange(of: model.accounts.count) { _, count in
             if count < ProfilePickerRule.minimum { closePicker() }
         }
-        // Server names for the picker, kept per address (`Session` has none).
-        .onChange(of: model.serverName, initial: true) { _, name in
-            if let name, let url = model.session?.serverURL { ServerNameCache.store(name, for: url) }
-        }
         .animation(.default, value: model.phase)
         // Focus may find nothing in its first pass while the picker, a sign-in screen or a skeleton is up; see `TVFocusGuard`.
         .tvFocusGuard("root", key: RootFocusKey(picker: pickerOpen, phase: model.phase))
         // Once at the root, not on every tile. A setting decides which tile shows its progress bar, and call sites that pass `progress:` should not need to know. It is read where the bar is made; see `EnvironmentValues.progressOnTiles`.
         .environment(\.progressOnTiles, model.progressOnTiles)
+        .environment(\.swiftlyTileShowsProgress, model.progressOnTiles)
         .insecureServerAlert(model.insecureAsk) { model.insecureAnswer($0) }
         .environment(\.watchlistShown, model.watchlistShown)
         // No light theme: the design is built for dark, which is the rule on tvOS anyway.
@@ -103,7 +110,7 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $discordHint) {
-            CodeSheet(target: .discord) { discordHint = false }
+            CodeHost(target: .discord) { discordHint = false }
         }
         .tvSupportPresentation(model: model)
         .tvGiftPresentation(model: model)
@@ -126,11 +133,16 @@ private struct RootFocusKey: Equatable {
 /// opacity, or SwiftUI drops it from the focus chain.
 /// `keyboardType` does not exist here (iOS and Catalyst only), so the kind of input is
 /// given via `textContentType`.
-struct InputField: View {
+struct InputField: View {  // lint-components: allow tv composer with own look, package tv mode pending (name shared with other platforms)
     let placeholder: LocalizedStringKey
     @Binding var text: String
     var safe = false
     var content: UITextContentType?
+    /// A symbol before the text (the design's globe, person, lock) and the semibold "big" weight of the address field.
+    var icon: String?
+    var big = false
+    /// Shows a password's characters instead of dots (the eye on the sign-in page).
+    var reveal = false
     /// Focus set from outside. Search needs it: the keyboard should open as soon as the area is open, without first focusing the field.
     var outer: FocusState<Bool>.Binding?
     var completion: () -> Void = {}
@@ -146,10 +158,12 @@ struct InputField: View {
                 .fill(focus ? Color.white : Theme.raised)
 
 
-            label
-                .font(Theme.body)
-                .lineLimit(1)
-                .padding(.horizontal, 30)
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+                if let icon { Image(icon: icon).font(.app(size: 34, weight: .medium)).foregroundStyle(focus ? Theme.reason.opacity(0.55) : Theme.fontVeryQuiet) }  // lint-components: allow tv type role pending (Design)
+                label.font(big ? .app(size: 30, weight: .semibold) : Theme.body).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg)
 
             // Invisible text, visible view. The real field sits behind the styled label. At 2 % opacity
             // its white system-size text still shimmered through; making only the text transparent
@@ -160,7 +174,7 @@ struct InputField: View {
                 .foregroundStyle(.clear)
                 .tint(.clear)
                 .opacity(0.02)
-                .padding(.horizontal, 30)
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg)
         }
         .frame(height: Theme.buttonHeight)
         .animation(Theme.focusAnimation, value: focus)
@@ -172,7 +186,7 @@ struct InputField: View {
             Text(placeholder)
                 .foregroundStyle(focus ? Theme.reason.opacity(0.45) : Theme.fontVeryQuiet)
         } else {
-            Text(safe ? String(repeating: "\u{2022}", count: text.count) : text)
+            Text(safe && !reveal ? String(repeating: "\u{2022}", count: text.count) : text)
                 .foregroundStyle(focus ? Theme.reason : Theme.font)
         }
     }
@@ -180,7 +194,7 @@ struct InputField: View {
     @ViewBuilder
     private var inputField: some View {
         if safe {
-            SecureField("", text: $text, onCommit: completion)
+            SecureField("", text: $text, onCommit: completion) // secure-swap-ok: `safe` is fixed for the life of the field, the dots are drawn by `label`
                 .textContentType(content)
                 .focused(bound)
         } else {
@@ -232,11 +246,11 @@ struct ServerView: View {
             HStack(spacing: TVSpec.onboardingButtonSpacing) {
                 Button(model.phase == .connecting ? "Verbinden…" : "Verbinden",
                        action: linkUp)
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .disabled(address.isEmpty || model.phase == .connecting)
                 if let back {
                     Button("Zurück", action: back)
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                 }
             }
             .padding(.top, TVSpec.serverButtonTop)
@@ -294,14 +308,14 @@ struct TVFoundServers: View {
                 GroupsTitle(text: "Im Netzwerk gefunden")
                 ForEach(found) { server in
                     Button { pick(server) } label: {
-                        HStack(spacing: 24) {
+                        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                             Text(verbatim: server.name)
                             Spacer(minLength: 40)
                             Text(verbatim: server.shortAddress)
                                 .foregroundStyle(Theme.fontQuiet)
                         }
                     }
-                    .buttonStyle(RowsStyle())
+                    .buttonStyle(.tvRow())
                 }
             }
         }
@@ -344,7 +358,7 @@ struct SignInView: View {
             .padding(.top, TVSpec.loginFieldsTop)
 
             Button(model.isWorking ? "Anmelden…" : "Anmelden", action: signIn)
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(.tv())
                 .disabled(user.isEmpty || model.isWorking)
                 .padding(.top, TVSpec.loginButtonTop)
 
@@ -362,10 +376,10 @@ struct SignInView: View {
                 // On TV the better way than the password field above, so it sits beside it as an equal, not in a submenu as on iPhone.
                 if model.can(.quickConnect) {
                     Button("Quick Connect") { quickConnect = true }
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                 }
                 Button("Anderer Server") { model.signOut() }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
             }
             .padding(.top, TVSpec.loginSwitchTop)
         }
@@ -376,7 +390,7 @@ struct SignInView: View {
                     .transition(.opacity)
             }
         }
-        .animation(Theme.motion(.easeInOut(duration: 0.2)), value: quickConnect)
+        .animation(Theme.motion(SwiftlyMotion.select), value: quickConnect)
     }
 
     private func signIn() {

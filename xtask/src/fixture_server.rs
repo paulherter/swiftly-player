@@ -170,7 +170,7 @@ fn movie_plain(i: usize) -> String {
         r#""Played":false"#.to_string()
     };
     format!(
-        r#"{{"Id":"m{i}","Name":"{}","Type":"Movie","ProductionYear":{},"RunTimeTicks":{rt},"Overview":"Ein ruhiger Testfilm vom Fixture-Server.","Genres":["Drama"],"CommunityRating":7.5,"OfficialRating":"FSK 12","People":[{{"Id":"p1","Name":"Anna Test","Type":"Actor","Role":"Hauptrolle","PrimaryImageTag":"pp1"}},{{"Id":"p2","Name":"Ben Regie","Type":"Director"}}],"RemoteTrailers":[{{"Url":"https://www.youtube.com/watch?v=fixture{i}"}}],"ImageTags":{{"Primary":"p{i}"}},"BackdropImageTags":["b{i}"],"MediaSources":[{{"Id":"src{i}","Name":"Test","Container":"mp4","Size":{clip},"SupportsDirectPlay":true,"SupportsDirectStream":true,"RunTimeTicks":{rt},"MediaStreams":[{{"Type":"Video","Codec":"h264","Index":0,"Width":320,"Height":180}},{{"Type":"Audio","Codec":"aac","Channels":1,"Index":1,"DisplayTitle":"Ton","IsDefault":true}}]}},{{"Id":"src{i}b","Name":"Test klein","Container":"mkv","Size":900000,"SupportsDirectPlay":true,"SupportsDirectStream":true,"RunTimeTicks":{rt},"MediaStreams":[{{"Type":"Video","Codec":"hevc","Index":0,"Width":1280,"Height":720}},{{"Type":"Audio","Codec":"ac3","Channels":6,"Index":1,"Language":"deu","DisplayTitle":"Deutsch 5.1"}},{{"Type":"Subtitle","Codec":"srt","Index":2,"Language":"eng"}}]}}],"UserData":{{{resume}}}}}"#,
+        r#"{{"Id":"m{i}","Name":"{}","Type":"Movie","ProductionYear":{},"RunTimeTicks":{rt},"Overview":"Ein ruhiger Testfilm vom Fixture-Server.","Genres":["Drama"],"CommunityRating":7.5,"OfficialRating":"FSK 12","People":[{{"Id":"p1","Name":"Anna Test","Type":"Actor","Role":"Hauptrolle","PrimaryImageTag":"pp1"}},{{"Id":"p2","Name":"Ben Regie","Type":"Director"}}],"RemoteTrailers":[{{"Url":"https://www.youtube.com/watch?v=fixture{i}"}}],"ImageTags":{{"Primary":"p{i}"}},"BackdropImageTags":["b{i}"],"MediaSources":[{{"Id":"src{i}","Name":"Test","Container":"mp4","Size":{clip},"SupportsDirectPlay":true,"SupportsDirectStream":true,"RunTimeTicks":{rt},"MediaStreams":[{{"Type":"Video","Codec":"h264","Index":0,"Width":320,"Height":180}},{{"Type":"Audio","Codec":"aac","Channels":1,"Index":1,"DisplayTitle":"Ton","IsDefault":true}},{{"Type":"Subtitle","Codec":"srt","Index":2,"Language":"deu","DisplayTitle":"Deutsch","IsExternal":true,"IsTextSubtitleStream":true,"SupportsExternalStream":true,"DeliveryMethod":"External","DeliveryUrl":"/Videos/m{i}/src{i}/Subtitles/2/0/Stream.srt"}}]}},{{"Id":"src{i}b","Name":"Test klein","Container":"mkv","Size":900000,"SupportsDirectPlay":true,"SupportsDirectStream":true,"RunTimeTicks":{rt},"MediaStreams":[{{"Type":"Video","Codec":"hevc","Index":0,"Width":1280,"Height":720}},{{"Type":"Audio","Codec":"ac3","Channels":6,"Index":1,"Language":"deu","DisplayTitle":"Deutsch 5.1"}},{{"Type":"Subtitle","Codec":"srt","Index":2,"Language":"eng"}}]}}],"UserData":{{{resume}}}}}"#,
         NAMES[i % NAMES.len()],
         2015 + i,
         clip = clip_bytes().len(),
@@ -387,7 +387,7 @@ fn extras_trickplay() -> String {
 /// Irregular on purpose: evenly spaced chapters count as a generated grid and are dropped by the client.
 fn extras_movie() -> String {
     format!(
-        r#"{{"Id":"{EXTRAS_ID}","Name":"Player-Extras","Type":"Movie","ProductionYear":2024,"RunTimeTicks":120000000,"Overview":"Kapitel, Vorschaubilder, Untertitel, zwei Tonspuren und zwei Versionen.","Genres":["Drama"],"ImageTags":{{"Primary":"pg1"}},"BackdropImageTags":["bg1"],"Chapters":[{{"Name":"Anfang","StartPositionTicks":0,"ImageTag":"cg1"}},{{"Name":"Mitte","StartPositionTicks":30000000}},{{"Name":"Ende","StartPositionTicks":80000000,"ImageTag":"cg3"}}],"Trickplay":{},"MediaSources":{},"UserData":{{"Played":false}}}}"#,
+        r#"{{"Id":"{EXTRAS_ID}","Name":"Player-Extras","Type":"Movie","ProductionYear":2024,"ProviderIds":{{"Tmdb":"9001"}},"RunTimeTicks":120000000,"Overview":"Kapitel, Vorschaubilder, Untertitel, zwei Tonspuren und zwei Versionen.","Genres":["Drama"],"ImageTags":{{"Primary":"pg1"}},"BackdropImageTags":["bg1"],"Chapters":[{{"Name":"Anfang","StartPositionTicks":0,"ImageTag":"cg1"}},{{"Name":"Mitte","StartPositionTicks":30000000}},{{"Name":"Ende","StartPositionTicks":80000000,"ImageTag":"cg3"}}],"Trickplay":{},"MediaSources":{},"UserData":{{"Played":false}}}}"#,
         extras_trickplay(),
         extras_sources()
     )
@@ -423,7 +423,7 @@ fn playback_info(id: &str) -> String {
         .as_deref()
         .and_then(|j| sources_span(j).map(|span| j[span].to_owned()));
     let sources = own.unwrap_or_else(|| {
-        format!(r#"[{{"Id":"src-{id}","Container":"mp4","SupportsDirectPlay":true,"SupportsDirectStream":true,"RunTimeTicks":{ticks},"MediaStreams":[{{"Type":"Video","Codec":"h264","Index":0,"Width":320,"Height":180}},{{"Type":"Audio","Codec":"aac","Channels":1,"Index":1,"IsDefault":true}}]}}]"#, ticks = clip_ticks())
+        format!(r#"[{{"Id":"src-{id}","Container":"mp4","SupportsDirectPlay":true,"SupportsDirectStream":true,"RunTimeTicks":{ticks},"MediaStreams":[{{"Type":"Video","Codec":"h264","Index":0,"Width":320,"Height":180}},{{"Type":"Audio","Codec":"aac","Channels":1,"Index":1,"IsDefault":true}},{{"Type":"Subtitle","Codec":"srt","Index":2,"Language":"deu","DisplayTitle":"Deutsch","IsExternal":true,"IsTextSubtitleStream":true,"SupportsExternalStream":true,"DeliveryMethod":"External","DeliveryUrl":"/Videos/{id}/src-{id}/Subtitles/2/0/Stream.srt"}}]}}]"#, ticks = clip_ticks())
     });
     format!(r#"{{"MediaSources":{sources},"PlaySessionId":"fx-session"}}"#)
 }
@@ -638,6 +638,7 @@ pub(crate) fn find(id: &str) -> Option<String> {
             series()
         }),
         b'g' if n == 1 => Some(extras_movie()),
+        b'g' if n == 2 => Some(crate::fixture_multitrack::movie()),
         b'p' if n == 1 => Some(r#"{"Id":"p1","Name":"Anna Test","Type":"Person","Overview":"Schauspielerin aus dem Fixture.","PremiereDate":"1980-05-01T00:00:00.0000000Z","ProductionLocations":["Berlin"],"ProviderIds":{"Tmdb":"1234"},"ImageTags":{"Primary":"pp1"}}"#.into()),
         // Rich mode lists a fourth episode (season 2); every listed episode must answer its own item.
         b'e' if (1..=3).contains(&n) || (n == 4 && rich()) => Some(episode(n)),
@@ -659,6 +660,9 @@ fn auth_result_with(name: &str, real: bool) -> String {
     };
     let uid = if crate::fixture_big::enabled() {
         format!("u-{name}")
+    } else if sid == "fx" && name == "Mara" && std::env::var_os("SWIFTLY_FIXTURE_TWO_USERS").is_some() {
+        // A second person has an id of her own, so a client keeps both accounts ("Wer schaut?" at a cold start).
+        "u2".to_string()
     } else if sid == "fx" {
         "u1".to_string()
     } else {
@@ -960,7 +964,85 @@ fn refused_toggle(method: &str, path: &str, ids: &str) -> Option<u16> {
         .then_some(status)
 }
 
+/// Opt-in edge cases for single real-app checks, each by its own variable (off by default, nothing else changes):
+/// - `SWIFTLY_FIXTURE_ENGINE=1`: the server also answers the Engine question (`GET /swiftly/v1/system`) as a Swiftly
+///   Engine, so an account signed in as Jellyfin is recognised as an Engine afterwards.
+/// - `SWIFTLY_FIXTURE_LONG_TITLE=1`: "Nordlicht" carries a very long name (the scrolled title header must keep it clear of
+///   its buttons).
+/// - `SWIFTLY_FIXTURE_PLAIN_CHAPTERS=1`: the chapters of "Player-Extras" have no names of their own ("Chapter 1" ...).
 pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
+    let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+    let path = target
+        .split_once('?')
+        .map_or(target, |(p, _)| p)
+        .trim_end_matches('/');
+    if on("SWIFTLY_FIXTURE_ENGINE") && path == "/swiftly/v1/system" {
+        return json(format!(
+            r#"{{"product":"swiftly-engine","apiVersion":"1","features":[],"name":"Fixture Engine","serverId":"{}","version":"0.9.0"}}"#,
+            server_id()
+        ));
+    }
+    // A watched mark a client writes sticks in the plain fixture too (POST/DELETE `/UserPlayedItems/{id}`), and every later
+    // read of that film or episode carries `Played:true` until the mark is removed (point 85).
+    if path.contains("PlayedItems/") && let Some(reply) = flip_watched(method, path) {
+        return reply;
+    }
+    let reply = route_plain(method, target, body);
+    let reply = if method == "GET" && reply.1 == "application/json" && watched().lock().is_ok_and(|s| !s.is_empty()) {
+        match String::from_utf8(reply.2) {
+            Ok(mut text) => {
+                let ids: Vec<String> = watched().lock().map(|s| s.iter().cloned().collect()).unwrap_or_default();
+                for id in ids {
+                    let key = format!(r#""Id":"{id}""#);
+                    let mut from = 0;
+                    while let Some(at) = text[from..].find(&key).map(|i| i + from) {
+                        let rest = &text[at + key.len()..];
+                        // A single item runs to its end; in a list an item ends where the next one (same id letter) starts.
+                        let end = if text.starts_with(r#"{"Id":""#) { rest.len() } else { rest.match_indices(r#",{"Id":""#).find(|(i, _)| rest[i + 8..].starts_with(&id[..1])).map_or(rest.len(), |(i, _)| i) };
+                        if let Some(f) = rest[..end].find(r#""Played":false"#) {
+                            let pos = at + key.len() + f;
+                            text.replace_range(pos..pos + r#""Played":false"#.len(), r#""Played":true"#);
+                        }
+                        from = at + key.len();
+                    }
+                }
+                Reply(reply.0, reply.1, text.into_bytes())
+            }
+            Err(e) => Reply(reply.0, reply.1, e.into_bytes()),
+        }
+    } else {
+        reply
+    };
+    if !(on("SWIFTLY_FIXTURE_LONG_TITLE") || on("SWIFTLY_FIXTURE_PLAIN_CHAPTERS"))
+        || reply.1 != "application/json"
+    {
+        return reply;
+    }
+    let Ok(mut text) = String::from_utf8(reply.2) else {
+        return Reply(500, "text/plain", Vec::new());
+    };
+    if on("SWIFTLY_FIXTURE_LONG_TITLE") {
+        text = text.replace(
+            r#""Name":"Nordlicht""#,
+            r#""Name":"Nordlicht – Eine sehr lange Geschichte über das Licht im hohen Norden und alles, was dazugehört""#,
+        );
+    }
+    if on("SWIFTLY_FIXTURE_PLAIN_CHAPTERS") {
+        for (from, to) in [
+            ("Anfang", "Chapter 1"),
+            ("Mitte", "Chapter 2"),
+            ("Ende", "Chapter 3"),
+        ] {
+            text = text.replace(
+                &format!(r#"{{"Name":"{from}","StartPositionTicks""#),
+                &format!(r#"{{"Name":"{to}","StartPositionTicks""#),
+            );
+        }
+    }
+    Reply(reply.0, reply.1, text.into_bytes())
+}
+
+fn route_plain(method: &str, target: &str, body: &str) -> Reply {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let path = path.trim_end_matches('/');
     let has = |k: &str| query.split('&').any(|p| p.split('=').next() == Some(k));
@@ -973,6 +1055,10 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     };
     if let Ok(mut seen) = SEEN.lock() {
         seen.push(target.to_owned());
+    }
+    // The opt-in Live TV mode (`--livetv`, `fixture_livetv.rs`): channels, guide and tuner of a fake Jellyfin and Plex.
+    if let Some(reply) = crate::fixture_livetv::answer(method, target, body) {
+        return reply;
     }
     // The opt-in refusing toggles (`SWIFTLY_FIXTURE_REFUSE_TOGGLES`): favourite and played calls of chosen items fail.
     if let Ok(ids) = std::env::var("SWIFTLY_FIXTURE_REFUSE_TOGGLES")
@@ -1009,7 +1095,7 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         return reply;
     }
     // plex.tv itself (pins, Home users, resources) for the sign-in runs of the desktop app.
-    if let Some(reply) = crate::fixture_plex::account(method, path) {
+    if let Some(reply) = crate::fixture_plex::account(method, path, query) {
         return reply;
     }
     // plex.tv's watchlist (discover and metadata provider hosts) and its "down" switch.
@@ -1032,6 +1118,11 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     // The Plex part files play the same test clip.
     if path.starts_with("/library/parts/") {
         return Reply(200, "video/mp4", CLIP.to_vec());
+    }
+    if crate::fixture_emby_prefs::handles(path) {
+        if let Some(r) = crate::fixture_emby_prefs::answer(method, path, body) {
+            return r;
+        }
     }
     if crate::fixture_seerr::handles(path) {
         return match crate::fixture_seerr::answer(method, path, query, body) {
@@ -1066,20 +1157,36 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         }
         (_, "/fixture/seen") => json(format!("[{}]", SEEN.lock().map(|r| r.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(",")).unwrap_or_default())),
         // Emby has these two WITHOUT `Users/{id}` (emby_endpoint_allow_list.rs); they must not fall into the `Items/<id>` 404.
+        (_, "/Genres") => json(list(&[
+            r#"{"Id":"gen1","Name":"Drama","Type":"Genre"}"#.to_owned(),
+            r#"{"Id":"gen2","Name":"Krimi","Type":"Genre"}"#.to_owned(),
+            r#"{"Id":"gen3","Name":"Komödie","Type":"Genre"}"#.to_owned(),
+        ])),
         (_, "/Items/Filters") => json(r#"{"Years":[],"Genres":[],"Tags":[],"OfficialRatings":[]}"#.into()),
         (_, "/Items/Counts") => json(r#"{"MovieCount":0,"SeriesCount":0,"EpisodeCount":0,"SongCount":0,"AlbumCount":0,"ItemCount":0}"#.into()),
         (_, "/System/Info/Public") => json(format!(r#"{{"ServerName":"Fixture","Version":"10.10.0","Id":"{}","ProductName":"{}"}}"#, server_id(), std::env::var("SWIFTLY_FIXTURE_PRODUCT").unwrap_or_else(|_| "Jellyfin Server".into()))),
         ("POST", "/Users/AuthenticateByName") => {
-            let user = if crate::fixture_big::enabled() { crate::fixture_big::ACCOUNTS.iter().find(|n| body.contains(&format!(r#""Username":"{n}""#))) } else { body.contains(r#""Username":"demo""#).then_some(&"demo") };
+            let user = if crate::fixture_big::enabled() { crate::fixture_big::ACCOUNTS.iter().find(|n| body.contains(&format!(r#""Username":"{n}""#))) } else if std::env::var_os("SWIFTLY_FIXTURE_TWO_USERS").is_some() && body.contains(r#""Username":"Mara""#) { Some(&"Mara") } else { body.contains(r#""Username":"demo""#).then_some(&"demo") };
             let ok = user.is_some() && (body.contains(r#""Pw":"demo""#) || body.contains(r#""Pw":"""#));
             if let (true, Some(name)) = (ok, user) { json(auth_result(name)) } else { Reply(401, "text/plain", b"bad".to_vec()) }
         }
         (_, "/QuickConnect/Enabled") => json("true".into()),
         ("POST", "/QuickConnect/Authorize") => json(if param("code").as_deref() == Some("000000") { "false".into() } else { "true".into() }),
         ("POST", "/Sessions/Logout") => Reply(204, "text/plain", Vec::new()),
-        ("POST", "/QuickConnect/Initiate") => json(r#"{"Secret":"quick-secret","Code":"123456","Authenticated":false}"#.into()),
-        (_, "/QuickConnect/Connect") => json(r#"{"Secret":"quick-secret","Code":"123456","Authenticated":true}"#.into()),
+        ("POST", "/QuickConnect/Initiate") => {
+            *quick_started().lock().unwrap() = Some(std::time::Instant::now());
+            json(r#"{"Secret":"quick-secret","Code":"123456","Authenticated":false}"#.into())
+        }
+        // `SWIFTLY_FIXTURE_QC_SECONDS=n`: the code is approved n seconds after it was issued (default at once), so a
+        // proof run can hold the code page on screen.
+        (_, "/QuickConnect/Connect") => {
+            let wait = std::env::var("SWIFTLY_FIXTURE_QC_SECONDS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let late = quick_started().lock().unwrap().is_some_and(|t| t.elapsed().as_secs() < wait);
+            json(format!(r#"{{"Secret":"quick-secret","Code":"123456","Authenticated":{}}}"#, !late))
+        }
         ("POST", "/Users/AuthenticateWithQuickConnect") => json(auth_result("demo")),
+        // `SWIFTLY_FIXTURE_TWO_USERS=1`: a second person, so "Wer schaut?" has a list to show.
+        (_, "/Users/Public") if std::env::var_os("SWIFTLY_FIXTURE_TWO_USERS").is_some() => json(r#"[{"Id":"u1","Name":"demo"},{"Id":"u2","Name":"anna"},{"Id":"u3","Name":"Mara"}]"#.into()),
         (_, "/Users/Public") => json(r#"[{"Id":"u1","Name":"demo"}]"#.into()),
         (_, p) if p.ends_with("/UserViews") || p.ends_with("/Views") => json(list(&[
             r#"{"Id":"lib-movies","Name":"Filme","Type":"CollectionFolder","CollectionType":"movies"}"#.into(),
@@ -1112,6 +1219,7 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         }
         // `SWIFTLY_FIXTURE_STREAM_FAIL=<id>,..` answers the stream of those titles with an error at once; `SWIFTLY_FIXTURE_STREAM_STALL=<id>,..`
         // holds it for 45 s first (a start slower than the player's start timeout). For the failed-start proof.
+        (_, p) if crate::fixture_multitrack::answer(p).is_some() => crate::fixture_multitrack::answer(p).unwrap_or_else(|| Reply(404, "text/plain", Vec::new())),
         (_, p) if p.contains("/Videos/") && (p.ends_with("/stream") || p.contains("/stream.")) => {
             let listed = |var: &str| std::env::var(var).is_ok_and(|v| v.split(',').any(|id| !id.is_empty() && p.contains(&format!("/Videos/{id}/"))));
             if listed("SWIFTLY_FIXTURE_STREAM_STALL") {
@@ -1139,6 +1247,8 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
         (_, "/Videos/g1/Trickplay/320/tiles.m3u8") => extras_trickplay_playlist(),
         (_, "/Videos/g1/Trickplay/320/0.jpg") => Reply(200, "image/jpeg", extras_trickplay_sheet()),
         (_, p) if p.starts_with("/Videos/g1/Trickplay/") => Reply(404, "text/plain", b"no such sheet".to_vec()),
+        // Every other film carries one German SRT whose two lines stay up for most of the 12 s clip (real-app subtitle looks).
+        (_, p) if p.starts_with("/Videos/") && !p.starts_with("/Videos/g1/") && p.contains("/Subtitles/2/") => Reply(200, "application/x-subrip", b"1\n00:00:00,500 --> 00:00:11,500\nH\xc3\xb6rst du das auch?\nDa hinten am See.\n".to_vec()),
         (_, p) if p.starts_with("/Videos/g1/") && p.contains("/Subtitles/") && (p.ends_with("/Stream.srt") || p.ends_with("/Stream.vtt")) => extras_subtitle(p),
         ("POST", p) if p.contains("/RemoteSearch/Subtitles/") => {
             SUBTITLE_ADDED.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1160,6 +1270,13 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
             Reply(204, "text/plain", Vec::new())
         }
         (_, "/MediaSegments") => Reply(404, "text/plain", Vec::new()),
+        // The series' episodes (`e1`, `e2` ...) carry an outro in the last 4 s of the 12 s clip too, so the next-episode card
+        // and the automatic jump can be seen on every episode (point 126).
+        // `SWIFTLY_FIXTURE_OUTRO_TO_END` set: the episodes' outro starts at 20 s and runs to the end of the clip, so "Nächste Folge" is the
+        // offer from 20 s on (with `SWIFTLY_FIXTURE_LONG_CLIP` the clip is 120 s: time to watch the button come and go).
+        (_, p) if std::env::var_os("SWIFTLY_FIXTURE_OUTRO_TO_END").is_some() && p.strip_prefix("/MediaSegments/").map(|r| r.strip_prefix("re").or(r.strip_prefix("e")).unwrap_or("")).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())) => json(format!(
+            r#"{{"Items":[{{"Type":"Intro","StartTicks":20000000,"EndTicks":50000000}},{{"Type":"Outro","StartTicks":200000000,"EndTicks":{}}}],"TotalRecordCount":2}}"#, clip_ticks())),
+        (_, p) if p.strip_prefix("/MediaSegments/e").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())) => json(r#"{"Items":[{"Type":"Intro","StartTicks":20000000,"EndTicks":50000000},{"Type":"Outro","StartTicks":80000000,"EndTicks":120000000}],"TotalRecordCount":2}"#.into()),
         (_, p) if p.starts_with("/MediaSegments/") => json(r#"{"Items":[{"Type":"Intro","StartTicks":20000000,"EndTicks":50000000}],"TotalRecordCount":1}"#.into()),
         (_, "/fixture/reportlog") => json(format!("[{}]", REPORT_LOG.lock().map(|r| r.join(",")).unwrap_or_default())),
         (_, "/fixture/reports") => json(format!("[{}]", REPORTS.lock().map(|r| r.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(",")).unwrap_or_default())),
@@ -1207,6 +1324,9 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
             let ids = param("Ids").or_else(|| param("ids")).unwrap_or_default().replace("%2C", ",").replace("%2c", ",");
             json(list(&ids.split(',').filter_map(find).collect::<Vec<_>>()))
         }
+        // "Extras" finds the film with chapters, an intro, two versions and two audio tracks (player walks).
+        (_, p) if p.ends_with("/Items") && param("searchTerm").is_some_and(|t| t.to_lowercase().contains("extras")) => json(list(&[extras_movie()])),
+        (_, p) if p.ends_with("/Items") && param("searchTerm").is_some_and(|t| crate::fixture_multitrack::matches_search(&t)) => json(list(&[crate::fixture_multitrack::movie()])),
         (_, p) if p.ends_with("/Items") && !has("Ids") && !has("ids") => json(list(&plain_items(param("IncludeItemTypes").as_deref(), param("ParentId").as_deref()))),
         (_, p) if p.rsplit('/').nth(1) == Some("Items") => match find(p.rsplit('/').next().unwrap_or("")) {
             Some(item) => json(item),
@@ -1421,7 +1541,7 @@ fn real_series_listed() -> bool {
 
 fn real_series() -> String {
     format!(
-        r#"{{"Id":"{REAL_SERIES}","Name":"Küstenwache","Type":"Series","ProductionYear":2024,"ChildCount":1,"ProviderIds":{{"Tmdb":"7777"}},"ImageTags":{{"Primary":"prs1"}},"People":[{{"Id":"rp1","Name":"Anna Test","Type":"Actor","Role":"Kommissarin","PrimaryImageTag":"prp1"}}],"UserData":{{"UnplayedItemCount":4,"Played":false}}}}"#
+        r#"{{"Id":"{REAL_SERIES}","Name":"Küstenwache","Type":"Series","ProductionYear":2024,"ChildCount":1,"ProviderIds":{{"Tmdb":"7777"}},"ImageTags":{{"Primary":"prs1"}},"ImageBlurHashes":{{"Primary":{{"prs1":"{HASH_POSTER}"}}}},"People":[{{"Id":"rp1","Name":"Anna Test","Type":"Actor","Role":"Kommissarin","PrimaryImageTag":"prp1"}}],"UserData":{{"UnplayedItemCount":4,"Played":false}}}}"#
     )
 }
 
@@ -1615,6 +1735,10 @@ fn real_children(parent: &str, recursive: bool) -> Option<Vec<String>> {
         REAL_LIB_A => {
             let mut a = real_library_movies("ra");
             a.extend(real_pushed_films());
+            // `SWIFTLY_FIXTURE_EXTRAS_LISTED`: the film with chapters, an intro, two versions and two tracks is listed too (player walks).
+            if std::env::var_os("SWIFTLY_FIXTURE_EXTRAS_LISTED").is_some() {
+                a.push(extras_movie());
+            }
             a.push(real_virtual());
             a
         }
@@ -1673,8 +1797,77 @@ fn real_avatar(size: u32) -> Vec<u8> {
     encode_rgb(size, size, &data)
 }
 
+/// The favourites of the real shapes: a fixed set to start with ("Nordlicht" `ra0` and "Die Brücke" `ra2`), flipped by
+/// `POST`/`DELETE` of `/UserFavoriteItems/{id}` (or the classic `/Users/{u}/FavoriteItems/{id}`), so the next read shows it.
+fn favourites() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(["ra0", "ra2"].iter().map(|s| (*s).to_owned()).collect()))
+}
+
+/// `item` with `UserData.IsFavorite` set from the favourites (the id is the first `"Id"`).
+fn with_favourite(item: &str) -> String {
+    let on = favourites().lock().is_ok_and(|set| set.contains(&item_id(item)));
+    if item.contains(r#""IsFavorite":"#) {
+        return item.replace(r#""IsFavorite":false"#, &format!(r#""IsFavorite":{on}"#)).replace(r#""IsFavorite":true"#, &format!(r#""IsFavorite":{on}"#));
+    }
+    if !on {
+        return item.to_owned();
+    }
+    if item.contains(r#""UserData":{"#) {
+        return item.replacen(r#""UserData":{"#, r#""UserData":{"IsFavorite":true,"#, 1);
+    }
+    match item.rfind('}') {
+        Some(end) => format!(r#"{},"UserData":{{"IsFavorite":true}}}}"#, &item[..end]),
+        None => item.to_owned(),
+    }
+}
+
+/// The films marked watched by a client (`POST`/`DELETE` of `/UserPlayedItems/{id}`): a second device reads them back.
+fn watched() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// `item` with `UserData.Played` true when a client marked it watched.
+fn with_watched(item: &str) -> String {
+    let on = watched().lock().is_ok_and(|set| set.contains(&item_id(item)));
+    if !on {
+        return item.to_owned();
+    }
+    if item.contains(r#""Played":false"#) {
+        return item.replacen(r#""Played":false"#, r#""Played":true"#, 1);
+    }
+    if item.contains(r#""UserData":{"#) && !item.contains(r#""Played":true"#) {
+        return item.replacen(r#""UserData":{"#, r#""UserData":{"Played":true,"#, 1);
+    }
+    item.to_owned()
+}
+
+/// A `POST`/`DELETE` of a watched mark flips it; `None` for every other call.
+fn flip_watched(method: &str, path: &str) -> Option<Reply> {
+    if method != "POST" && method != "DELETE" {
+        return None;
+    }
+    let id = path.rsplit_once("PlayedItems/")?.1.trim_matches('/');
+    let mut set = watched().lock().ok()?;
+    if method == "POST" { set.insert(id.to_owned()); } else { set.remove(id); }
+    Some(json(format!(r#"{{"Played":{},"ItemId":"{id}"}}"#, method == "POST")))
+}
+
+/// A `POST`/`DELETE` of a favourite flips the flag; `None` for every other call.
+fn flip_favourite(method: &str, path: &str) -> Option<Reply> {
+    if method != "POST" && method != "DELETE" {
+        return None;
+    }
+    let id = path.rsplit_once("FavoriteItems/")?.1.trim_matches('/');
+    let mut set = favourites().lock().ok()?;
+    if method == "POST" { set.insert(id.to_owned()); } else { set.remove(id); }
+    Some(json(format!(r#"{{"IsFavorite":{},"ItemId":"{id}"}}"#, method == "POST")))
+}
+
 fn real_json_list(items: &[String]) -> Reply {
-    json(list(items))
+    let flagged: Vec<String> = items.iter().map(|i| with_watched(&with_favourite(i))).collect();
+    json(list(&flagged))
 }
 
 /// The real-shape answers, or `None` to let the plain fixture answer. Only when the mode is on.
@@ -1696,6 +1889,12 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let types = param("IncludeItemTypes");
     let recursive = param("Recursive").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    if path.contains("FavoriteItems/") && let Some(reply) = flip_favourite(method, path) {
+        return Some(reply);
+    }
+    if path.contains("PlayedItems/") && let Some(reply) = flip_watched(method, path) {
+        return Some(reply);
+    }
     match segs.as_slice() {
         ["Users", "Public"] if method == "GET" => Some(json(format!("[{}]", real_user()))),
         ["Users"] if method == "GET" => Some(json(format!("[{}]", real_user()))),
@@ -1778,7 +1977,7 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 of_types(items, types.as_deref()).join(",")
             )))
         }
-        [.., "Items", id] if method == "GET" && real_find(id).is_some() => real_find(id).map(json),
+        [.., "Items", id] if method == "GET" && real_find(id).is_some() => real_find(id).map(|i| json(with_watched(&with_favourite(&i)))),
         [.., "Items"] => {
             let ids = param("Ids").or_else(|| param("ids"));
             let plain = types
@@ -1798,13 +1997,23 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 let items = items.into_iter().flatten().collect();
                 return Some(real_json_list(&of_types(items, types.as_deref())));
             }
-            if let Some(items) = param("ParentId").and_then(|p| real_children(&p, recursive)) {
+            if let Some(mut items) = param("ParentId").and_then(|p| real_children(&p, recursive)) {
+                // A real server leaves placeholders (`LocationType: Virtual`) out of the list and its total when asked
+                // `IsVirtualItem=false`; the count above the tiles read 6 for 5 tiles without this.
+                if param("IsVirtualItem").as_deref() == Some("false") {
+                    items.retain(|i| !i.contains(r#""LocationType":"Virtual""#));
+                }
                 // Nothing in a collection is a favourite or half watched: those filters leave it empty.
                 let narrowed = param("Filters")
                     .is_some_and(|f| f.contains("IsFavorite") || f.contains("IsResumable"));
                 let boxed = param("ParentId").is_some_and(|p| real_box_members(&p).is_some());
                 if narrowed && boxed {
                     return Some(real_json_list(&[]));
+                }
+                if param("Filters").is_some_and(|f| f.contains("IsFavorite")) {
+                    let set = favourites().lock().map(|s| s.clone()).unwrap_or_default();
+                    items.retain(|i| set.contains(&item_id(i)));
+                    return Some(real_json_list(&of_types(items, types.as_deref())));
                 }
                 // `Filters=IsResumable` inside a library: only what the library's Continue Watching list holds.
                 if param("Filters").is_some_and(|f| f.contains("IsResumable")) {
@@ -1823,9 +2032,16 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
             if param("SortBy").is_some_and(|s| s.starts_with("DateCreated")) {
                 let mut items = real_episodes_newest_first();
                 items.extend(real_library_movies("ra"));
+                if std::env::var_os("SWIFTLY_FIXTURE_EXTRAS_LISTED").is_some() {
+                    items.push(extras_movie());
+                }
                 items.extend(real_pushed_films());
                 items.extend(real_library_movies("rb"));
                 items.extend(real_home());
+                if param("Filters").is_some_and(|f| f.contains("IsFavorite")) {
+                    let set = favourites().lock().map(|s| s.clone()).unwrap_or_default();
+                    items.retain(|i| set.contains(&item_id(i)));
+                }
                 return Some(real_json_list(&of_types(items, types.as_deref())));
             }
             // The whole catalogue: both libraries' films (so a film shows twice), the home videos, the
@@ -1833,6 +2049,9 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
             let mut items = real_library_movies("ra");
             items.extend(real_pushed_films());
             items.push(real_virtual());
+            if std::env::var_os("SWIFTLY_FIXTURE_EXTRAS_LISTED").is_some() {
+                items.push(extras_movie());
+            }
             items.extend(real_library_movies("rb"));
             items.extend(real_home());
             if real_series_listed() {
@@ -1844,7 +2063,15 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
             }
             // A search answers with what carries the word in its name, as a server does (a word nothing carries, like the
             // Seerr search cases' "zzzz", finds nothing); without the term the whole catalogue stays.
-            let items = named(items, param("searchTerm").as_deref());
+            // The film with chapters, an intro, two versions and two tracks answers a search for "extras" (player walks).
+            if param("searchTerm").is_some_and(|t| t.to_lowercase().contains("extras")) {
+                items.push(extras_movie());
+            }
+            let mut items = named(items, param("searchTerm").as_deref());
+            if param("Filters").is_some_and(|f| f.contains("IsFavorite")) {
+                let set = favourites().lock().map(|s| s.clone()).unwrap_or_default();
+                items.retain(|i| set.contains(&item_id(i)));
+            }
             Some(real_json_list(&of_types(items, types.as_deref())))
         }
         _ => None,
@@ -1922,6 +2149,7 @@ fn serve(mut stream: TcpStream) {
         let mut ws_key = None;
         let mut device = String::new();
         let mut authorization = String::new();
+        let mut container = String::new();
         loop {
             let mut h = String::new();
             if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
@@ -1943,6 +2171,15 @@ fn serve(mut stream: TcpStream) {
                 device = rest.split('"').next().unwrap_or("").to_owned();
                 authorization = h.clone();
             }
+            // Live TV mode: Plex pages the guide grid with these headers; the routes read them as query values.
+            for (head, key) in [
+                ("x-plex-container-start:", "X-Plex-Container-Start"),
+                ("x-plex-container-size:", "X-Plex-Container-Size"),
+            ] {
+                if let Some(v) = lower.strip_prefix(head) {
+                    container.push_str(&format!("&{key}={}", v.trim()));
+                }
+            }
             if let Some(v) = lower.strip_prefix("range:") {
                 range = v
                     .trim()
@@ -1958,6 +2195,12 @@ fn serve(mut stream: TcpStream) {
         if reader.read_exact(&mut body).is_err() {
             return;
         }
+        let target = if crate::fixture_livetv::enabled() && !container.is_empty() {
+            let glue = if target.contains('?') { "" } else { "?" };
+            format!("{target}{glue}{container}")
+        } else {
+            target
+        };
         if let (Some(key), true) = (&ws_key, target.starts_with("/socket")) {
             let socket_device = target
                 .split_once("deviceId=")
@@ -2063,9 +2306,10 @@ const SLOW_CHUNK: usize = 16 * 1024;
 
 /// Runs the server until the process is stopped. Prints `listening on http://127.0.0.1:PORT` once ready.
 /// Flags (env in brackets): `--big` [SWIFTLY_FIXTURE_BIG] (300 movies, 40 series, genres, four accounts), `--port N`, `--mode a,b` [SWIFTLY_FIXTURE_MODE], `--latency-ms N` [SWIFTLY_FIXTURE_LATENCY_MS],
-/// `--flaky-every N` [SWIFTLY_FIXTURE_FLAKY_EVERY], `--expire-after N` [SWIFTLY_FIXTURE_EXPIRE_AFTER].
+/// `--flaky-every N` [SWIFTLY_FIXTURE_FLAKY_EVERY], `--expire-after N` [SWIFTLY_FIXTURE_EXPIRE_AFTER], `--livetv` (Live TV channels,
+/// guide and tuner; scenarios in [SWIFTLY_FIXTURE_LIVETV]=busy|busy-lag|dead|slow, see `fixture_livetv.rs`).
 pub fn run(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: cargo xtask fixture-server [--port N] [--real-shapes] [--extreme] [--admin] [--mode empty|long|huge|i18n|sessions|slow|offline-flaky|auth-expire[,..]] [--latency-ms N] [--flaky-every N] [--expire-after N]";
+    const USAGE: &str = "usage: cargo xtask fixture-server [--port N] [--real-shapes] [--extreme] [--admin] [--livetv] [--mode empty|long|huge|i18n|sessions|slow|offline-flaky|auth-expire[,..]] [--latency-ms N] [--flaky-every N] [--expire-after N]";
     let env_num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
     let (mut port, mut modes) = (
         0_u16,
@@ -2094,6 +2338,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             crate::fixture_admin::enable();
             continue;
         }
+        if flag == "--livetv" {
+            crate::fixture_livetv::enable();
+            continue;
+        }
         if flag == "--slow-downloads" {
             SLOW_DOWNLOADS.store(true, std::sync::atomic::Ordering::Relaxed);
             continue;
@@ -2109,6 +2357,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ => return Err(USAGE.into()),
         }
     }
+    crate::fixture_livetv::validate_env()?;
     crate::fixture_modes::set_global(crate::fixture_modes::Config::parse(
         &modes, latency, flaky, expire,
     )?);
@@ -2434,6 +2683,37 @@ mod tests {
     }
 
     #[test]
+    fn the_multitrack_film_has_a_real_mkv_and_shifted_stream_indexes() {
+        let reply = get("/Users/u1/Items/g2");
+        let item = text(&reply);
+        for part in [
+            r#""Name":"Mehrspur-Film""#,
+            r#""Container":"mkv""#,
+            r#""Type":"Audio","Codec":"aac","Channels":1,"Index":1,"Language":"eng""#,
+            r#""Type":"Audio","Codec":"aac","Channels":1,"Index":2,"Language":"deu""#,
+            r#""Type":"Subtitle","Codec":"subrip","Index":3"#,
+            r#""IsExternal":true,"IsTextSubtitleStream":true,"SupportsExternalStream":true,"DeliveryMethod":"External","DeliveryUrl":"/Videos/g2/src-g2/Subtitles/4/0/Stream.srt""#,
+        ] {
+            assert!(item.contains(part), "missing {part}");
+        }
+        let reply = route("POST", "/Items/g2/PlaybackInfo", "{}");
+        let info = text(&reply);
+        assert!(info.contains(r#""Index":4"#) && info.contains("src-g2"));
+        let Reply(status, kind, body) = get("/Videos/g2/stream?static=true");
+        assert_eq!((status, kind), (200, "video/x-matroska"));
+        assert!(body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]), "an EBML header");
+        let reply = get("/Videos/g2/src-g2/Subtitles/4/0/Stream.srt");
+        assert!(text(&reply).contains("Extern"));
+        let reply = get("/Users/u1/Items?searchTerm=Mehrspur&Recursive=true");
+        let found = text(&reply);
+        assert!(found.starts_with(r#"{"Items":[{"Id":"g2""#), "{found}");
+        for list in ["/Users/u1/Items", "/Users/u1/Items/Latest", "/UserItems/Resume"] {
+            let reply = get(list);
+            assert!(!text(&reply).contains(r#""Id":"g2""#), "{list} lists g2");
+        }
+    }
+
+    #[test]
     fn extras_movie_is_reachable_but_in_no_list() {
         let Reply(status, _, body) = get("/Users/u1/Items/g1");
         assert_eq!(status, 200);
@@ -2609,6 +2889,11 @@ mod tests {
             "{entries}"
         );
         assert!(real_get("/Users/u1/Items/rc2").contains("Zwei Filme"));
+        // The fixed favourites ("Nordlicht", "Die Brücke") are the only ones the favourite filter lists, and carry the flag.
+        let fav = real_get("/Users/u1/Items?ParentId=rl-movies-a&Filters=IsFavorite");
+        assert_eq!(ids_of(&fav), ["ra0", "ra2"], "{fav}");
+        assert!(real_get("/Users/u1/Items/ra0").contains(r#""IsFavorite":true"#));
+        assert!(!real_get("/Users/u1/Items/ra1").contains(r#""IsFavorite":true"#));
         // A collection has no favourites: that filter leaves it empty, while the plain list stays full.
         assert!(ids_of(&real_get("/Users/u1/Items?ParentId=rc1&Filters=IsFavorite")).is_empty());
     }
@@ -3120,4 +3405,10 @@ mod tests {
         assert!(corner[2] > corner[0] + 60, "{corner:?}");
         assert_eq!(real(|| get("/UserImage?userId=u1")).0, 200);
     }
+}
+
+/// When the last Quick Connect code was issued (see `SWIFTLY_FIXTURE_QC_SECONDS`).
+fn quick_started() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
+    static STARTED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    &STARTED
 }

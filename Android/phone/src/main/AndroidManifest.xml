@@ -152,6 +152,14 @@
         </activity-alias>
         <!-- Within the app's task: the player lies on top and fades out on close.
                      For the small window Android moves it into its own task by itself. -->
+        <!-- Live TV player: its own activity so the system can shrink it into the small window. -->
+        <activity
+            android:name=".LivePlayerActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|uiMode|fontScale|density|locale|layoutDirection" />
         <activity
             android:name=".PlayerActivity"
             android:exported="false"

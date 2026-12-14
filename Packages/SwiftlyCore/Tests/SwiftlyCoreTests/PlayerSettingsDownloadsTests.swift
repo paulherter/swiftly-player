@@ -24,6 +24,7 @@ final class ScriptedPlayerEngine: PlayerEngine {
     func place(rect: PlayerRect) { log("place") }
     func stop(resetDisplay: Bool) { log("stop \(resetDisplay)") }
     func pip(command: PlayerPip) { log("pip") }
+    func liveEdge() { log("live-edge") }
 }
 
 func playerStart(next: Bool = false, buffer: PlayerBuffer = .normal) -> PlayerStart {
@@ -240,7 +241,7 @@ let playerPrefs = PlayerPrefs(
 
 func settingsFacts() -> SettingsFacts {
     SettingsFacts(
-        platform: .phone, seerr: true, settingsSync: true, downloads: true, server: "", canConvert: true,
+        platform: .phone, seerr: true, settingsSync: true, downloads: true, server: "", serverName: nil, serverVersion: nil, canConvert: true,
         watchersPlugin: false, landscapeLockPossible: true, seerrConnected: false, ownHeaders: 0,
         subtitleLookSummary: "", storedDownloads: 0, storedBytes: 0, accountNextAuto: nil,
         libraries: [])

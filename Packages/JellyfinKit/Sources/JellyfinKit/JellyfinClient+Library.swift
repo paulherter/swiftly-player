@@ -13,20 +13,33 @@ extension JellyfinClient {
         try await itemID(tmdb: tmdb, kind: series ? "Series" : "Movie")
     }
 
-    /// The same for any item kind that carries a TMDB id (`Movie`, `Series`, `Person`, `BoxSet`): the
+    /// The same for any item kind that carries a TMDB id (`Movie`, `Series`, `Person`, `BoxSet`)
     /// search shows a person or collection hit of Seerr only when the own server has it.
-    public func itemID(tmdb: Int, kind: String) async throws -> String? {
+    ///
+    /// **With `title`, the server's own search comes first.** Jellyfin 10.11+ and the Engine ignore
+    /// `AnyProviderIdEquals` and answer with the whole library; at `Limit=200` a title in a larger library was
+    /// then simply missing, and Search opened Seerr's request page for a film the server has.
+    /// The search by name is small and exact; every answer is still checked against the TMDB id itself.
+    public func itemID(tmdb: Int, kind: String, title: String? = nil) async throws -> String? {
+        if let title, !title.trimmingCharacters(in: .whitespaces).isEmpty,
+           let found = try await itemID(tmdb: tmdb, kind: kind, extra: [.init(name: "searchTerm", value: title)], limit: 50) {
+            return found
+        }
+        return try await itemID(tmdb: tmdb, kind: kind,
+                                extra: [.init(name: "AnyProviderIdEquals", value: "tmdb.\(tmdb)")], limit: 200)
+    }
+
+    private func itemID(tmdb: Int, kind: String, extra: [URLQueryItem], limit: Int) async throws -> String? {
         let s = try requireSessionForReporting()
         let req = try rawRequest("Items", method: "GET", query: [
             .init(name: "userId", value: s.userID),
             .init(name: "Recursive", value: "true"),
             .init(name: "IncludeItemTypes", value: kind),
-            .init(name: "AnyProviderIdEquals", value: "tmdb.\(tmdb)"),
             .init(name: "Fields", value: "ProviderIds"),
             .init(name: "EnableImages", value: "false"),
             .init(name: "EnableUserData", value: "false"),
-            .init(name: "Limit", value: "200"),
-        ])
+            .init(name: "Limit", value: String(limit)),
+        ] + extra)
         let data = try await answer(for: req)
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = root["Items"] as? [[String: Any]] else { return nil }

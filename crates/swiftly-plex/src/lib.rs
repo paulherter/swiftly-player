@@ -24,6 +24,7 @@ mod decision;
 mod features;
 pub mod fixture;
 mod identity;
+pub mod livetv;
 mod loose;
 mod mapping;
 mod media_server;

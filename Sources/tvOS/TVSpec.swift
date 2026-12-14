@@ -3,8 +3,18 @@ import CoreGraphics
 
 /// The TV measures, shared with Android TV (dp = pt / 2).
 enum TVSpec {
-    static let edgePage: CGFloat = 80
+    static let edgePage: CGFloat = 90
+    /// Multiplier for the shared parts' type on TV pages (phone sizes are 15 pt body; 10 ft away needs about 1.7x).
+    static let typeScale: CGFloat = 1.7
     static let edgeTop: CGFloat = 60
+    /// The big symbol of a full-page status (server not reachable).
+    static let statusGlyph: CGFloat = 88
+    /// Glyph of the capsules under a title (Merken, Gesehen, Mehr) and of the play capsule.
+    static let actionGlyph: CGFloat = 30
+    /// A title page's name, Apple TV app size.
+    static let detailTitle: CGFloat = 72
+    /// Smallest text on a shared page at 3 m (A.13: meta >= 23, body ~29).
+    static let textFloor: CGFloat = 29
     static let stripHeight: CGFloat = 68
     static let rowsHeight: CGFloat = 84
     static let corner: CGFloat = 16
@@ -40,8 +50,11 @@ enum TVSpec {
     static let toggleKnob: CGFloat = 40
     static let toggleInset: CGFloat = 5
     static let hairline: CGFloat = 2
+    static let focusRim: CGFloat = 2
+    static let tileCaptionDrop: CGFloat = 16
     static let formWidth: CGFloat = 760
     static let messageWidth: CGFloat = 900
+    static let wideWidth: CGFloat = 1280
     static let noticeSymbol: CGFloat = 88
     static let noticeGap: CGFloat = 20
     static let serverFieldTop: CGFloat = 28
@@ -137,13 +150,19 @@ enum TVSpec {
     static let focusMagnifierSmall: CGFloat = 1.1
     static let focusMagnifier: CGFloat = 1.06
     static let focusMagnifierWide: CGFloat = 1.03
+    static let focusMagnifierTile: CGFloat = 1.1
+    static let tileTiltDegrees: CGFloat = 4.5
     static let pressScale: CGFloat = 0.97
     static let valueDimmedAlpha: CGFloat = 0.5
 
     static let focusAreaOpacity: Double = 0.12
+    static let focusRimTopOpacity: Double = 0.55
+    static let focusRimBottomOpacity: Double = 0.12
+    static let tileSheenOpacity: Double = 0.22
     static let hiddenFieldOpacity: Double = 0.02
     static let sectionSelectedOpacity: Double = 0.15
     static let sectionSelectedFocusedOpacity: Double = 0.26
+    static let settingsColumnRestingOpacity: Double = 0.5
     static let pickerDimIdleOpacity: Double = 0.35
     static let pickerDimWaitingOpacity: Double = 0.6
     static let toggleTrackOffOpacity: Double = 0.16

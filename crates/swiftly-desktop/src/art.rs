@@ -1,4 +1,5 @@
 //! Made-up content of the G1 demo: German titles and generated gradient posters and heroes.
+//! l10n:demo-file (made-up demo content, never shown by the real app).
 
 /// Real German film and series titles (some localised foreign ones), umlauts and long ones included.
 pub const TITLES: [&str; 48] = [

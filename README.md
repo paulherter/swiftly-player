@@ -381,6 +381,18 @@ it into a platform, and say how you tested it.
 [CONTRIBUTING.md](CONTRIBUTING.md) has the layout of the repository and the
 rules for changes.
 
+Pull requests are merged as they are, so your commits and your name stay in the
+history. `main` always has the code of the newest beta: every TestFlight build
+lands here as its own commit, tagged `vX.Y.Z-beta.N`.
+
+<br>
+
+## Translations
+
+The apps follow the language of your system and fall back to English. All texts
+are plain JSON files in `translations/`, so you can fix a text or add a language
+without touching code. See [CONTRIBUTING.md](CONTRIBUTING.md#translations).
+
 <br>
 
 ## Documentation
@@ -451,6 +463,8 @@ Player" (formerly "Swiftly for Jellyfin"), the wordmark and the app icon remain 
 them (MPL-2.0 section 2.3). A version you change and ship needs its own name,
 icon and look, and must not be presented as Swiftly Player or as made by its
 author.
+
+See [TRADEMARKS.md](TRADEMARKS.md) for the trademark notice.
 
 Playback uses
 [AetherEngine](https://github.com/superuser404notfound/AetherEngine)

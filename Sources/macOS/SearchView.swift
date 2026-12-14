@@ -1,6 +1,8 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// Search. No `.searchable`: on the Mac it brings its own bar, corners and
 /// material. Same field as the sign-in screen, just wider.
@@ -38,7 +40,7 @@ struct SearchView: View {
     @State private var disrupted = false
     /// A request is running: show the grid placeholder instead of a spinner.
     @State private var loads = false
-    @FocusState private var inField: Bool
+    @State private var box = MacSearchBox.shared
 
     /// **Recent searches.** Stored on the device, not on the server: the list is a
     /// convenience, not part of the account.
@@ -65,23 +67,11 @@ struct SearchView: View {
     /// card made a convenience look like a settings group.
     private var recent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                category("Zuletzt gesucht")
-                Spacer(minLength: 8)
-                Button { historySet("") } label: {
-                    Text("Löschen")
-                        .growing(13, .medium)
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(Theme.PressButton())
-            }
-            .padding(.top, 26)
+            RecentSearchesHeader(title: { category("Zuletzt gesucht") }, clear: { historySet("") })
 
             ForEach(Array(last.enumerated()), id: \.offset) { spot, word in
                 Button { term = word } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
                         Image(icon: "clock.arrow.circlepath")
                             .font(Theme.body)
                             .foregroundStyle(Theme.font)
@@ -98,7 +88,7 @@ struct SearchView: View {
                 }
                 .buttonStyle(Theme.PressRow())
                 if spot < last.count - 1 {
-                    SheetLine().padding(.leading, 32)
+                    SwiftlySheetLine().padding(.leading, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
                 }
             }
         }
@@ -130,12 +120,12 @@ struct SearchView: View {
                 .font(Theme.section)
                 .tracking(-0.2)
                 .foregroundStyle(Theme.font)
-                .padding(.top, 30)
-                .padding(.bottom, 12)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
+                .padding(.bottom, SwiftlyTokens.Spacing.md)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                 ForEach(entries, id: \.id) { entryRecord in
                     Button { navigator.openIt(.title(entryRecord), in: section) } label: {
-                        SearchPoster(model: model, entry: entryRecord, look: looks[entryRecord.id])
+                        SwiftlyTile(searchModel: model, entry: entryRecord, look: looks[entryRecord.id])
                     }
                     .buttonStyle(Theme.PressButton())
                     .tileMenu(entryRecord, model: model)
@@ -153,7 +143,7 @@ struct SearchView: View {
     }
 
     private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: 120, maximum: 120), spacing: 16, alignment: .topLeading)]
+        [GridItem(.adaptive(minimum: 120, maximum: 120), spacing: SwiftlyTokens.Spacing.lg, alignment: .topLeading)]
     }
 
     /// The Seerr tiles keep the shared tile size.
@@ -162,50 +152,6 @@ struct SearchView: View {
                   spacing: Theme.tileSpacing, alignment: .topLeading)]
     }
 
-    /// The field: 520 x 40, radius 12, surface fill; focus = 3 pt accent ring at 35 % plus a
-    /// 1 pt accent edge.
-    private var field: some View {
-        HStack(spacing: 10) {
-            Image(icon: "magnifyingglass", size: 16)
-                .font(.app(size: 16))
-                .foregroundStyle(Theme.fontVeryQuiet)
-                .accessibilityHidden(true)
-            TextField("", text: $term,
-                      prompt: Text("Titel, Serie, Person").foregroundColor(Theme.fontVeryQuiet))
-                .textFieldStyle(.plain)
-                .font(.app(size: 15))
-                .foregroundStyle(Theme.font)
-                .focused($inField)
-                .onSubmit { historySet(SearchHistory.remember(term, in: lastRaw)) }
-            if !term.isEmpty {
-                Button { term = ""; inField = true } label: {
-                    Image(icon: "xmark.circle.fill", size: 16)
-                        .font(.app(size: 16))
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Löschen"))
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .frame(maxWidth: 520)
-        .background(Theme.area, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .background {
-            if inField {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Theme.accent.opacity(0.35), lineWidth: 6)
-            }
-        }
-        .overlay {
-            if inField {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Theme.accent, lineWidth: 1)
-            }
-        }
-        .animation(Theme.timeFloat, value: inField)
-    }
 
     // MARK: Seerr part of the results
 
@@ -225,7 +171,7 @@ struct SearchView: View {
     private var ownPeopleAndCollections: some View {
         let people = seerr.ownPeople
         if !people.isEmpty {
-            category(verbatim: seerr.groupTitle(.people)).padding(.top, 30).padding(.bottom, 12)
+            category(verbatim: seerr.groupTitle(.people)).padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm).padding(.bottom, SwiftlyTokens.Spacing.md)
             PagingRail(margin: 0, widthJePiece: 84 + 18, imageHeight: 84) {
                 ForEach(people, id: \.card.id) { pair in
                     Button { navigator.openIt(.person(pair.person, origin: nil), in: section) } label: {
@@ -237,11 +183,11 @@ struct SearchView: View {
         }
         let collections = seerr.ownCollections
         if !collections.isEmpty {
-            category(verbatim: seerr.groupTitle(.collections)).padding(.top, 30).padding(.bottom, 12)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+            category(verbatim: seerr.groupTitle(.collections)).padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm).padding(.bottom, SwiftlyTokens.Spacing.md)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                 ForEach(collections, id: \.id) { item in
                     Button { navigator.openIt(.title(item), in: section) } label: {
-                        SearchPoster(model: model, entry: item, look: nil)
+                        SwiftlyTile(searchModel: model, entry: item, look: nil)
                     }
                     .buttonStyle(Theme.PressButton())
                 }
@@ -251,26 +197,23 @@ struct SearchView: View {
 
     /// **One calm box, one way out.** The library results are fine, so the box says so; the button asks Seerr again.
     private var offlineBox: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Seerr antwortet gerade nicht. Deine Bibliothek läuft normal.")
-                .font(Theme.body)
-                .foregroundStyle(Theme.fontQuiet)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 13).padding(.horizontal, 14)
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
+            // The iPad's state line (one part, glyph and text on one left edge).
+            SwiftlyNotice(line: String(localized: "Seerr antwortet gerade nicht. Deine Bibliothek läuft normal."),
+                          glyph: Image(icon: "wifi.slash", size: 15))
+                .appParts()
                 .frame(maxWidth: Theme.formWidth, alignment: .leading)
-                .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
             Button("Erneut versuchen") { stillInTimes() }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(.secondary())
         }
-        .padding(.top, 30)
+        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                MacPageTitle(text: "Suche", bottom: 16)
-
-                field
+                // No title and no field of its own (iPad element-18): the live field stands in the window's top row
+                // (`MacTopSearchField`), where the other root pages have theirs.
 
                 // With nothing in the field: where the user left off. A click searches it again.
                 if term.isEmpty {
@@ -284,7 +227,7 @@ struct SearchView: View {
                     // **No spinner.** The grid is already shown in its final shape and is cross-faded
                     // as soon as the results arrive, as on iPhone and TV.
                     GridPlaceholder(columns: 6, rails: 2)
-                        .padding(.top, 24)
+                        .padding(.top, SwiftlyTokens.Spacing.xl)
                         .transition(.opacity)
                         .allowsHitTesting(false)
                 } else if !hit.isEmpty {
@@ -300,22 +243,22 @@ struct SearchView: View {
                     // Same text as in the library, including the server address: one cause, one
                     // diagnosis.
                     let words = model.rustScreens.searchTrouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
-                    EmptyState(
-                        symbol: "externaldrive.badge.xmark",
-                        headerLine: words.title,
+                    SwiftlyStatusPage(
+                        .offline, symbol: "externaldrive.badge.xmark",
+                        title: words.title,
                         text: words.text,
-                        primaryButton: ("Erneut versuchen", { stillInTimes() }))
-                        .padding(.top, 120)
+                        primary: ("Erneut versuchen", { stillInTimes() }))
+                        .padding(.top, SwiftlyTokens.Size.desktopHeaderGapWide)
                 } else if searched, !term.isEmpty, !seerrShows {
                     // **Both empty, not just the library.** With `hit.isEmpty` here, this branch
                     // would win as soon as the own server has nothing, and the Seerr block below would
                     // never be reached, which is exactly the case the integration exists for.
                     // Wording and symbol match iPhone: the search says what it found nothing for, and
                     // the second sentence softens it.
-                    EmptyState(symbol: "magnifyingglass",
-                                headerLine: "Nichts gefunden zu \u{201E}\(searchedHandle)\u{201C}",
+                    SwiftlyStatusPage(symbol: "magnifyingglass",
+                                title: "Nichts gefunden zu \u{201E}\(searchedHandle)\u{201C}",
                                 text: nothingText)
-                        .padding(.top, 120)
+                        .padding(.top, SwiftlyTokens.Size.desktopHeaderGapWide)
                     if seerr.offline { offlineBox }
                 }
 
@@ -333,23 +276,23 @@ struct SearchView: View {
                     }
                     .padding(.top, hit.isEmpty ? 30 : 40)
 
-                    LazyVGrid(columns: seerrColumns, alignment: .leading, spacing: 20) {
+                    LazyVGrid(columns: seerrColumns, alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                         ForEach(outside) { card in
                             Button { navigator.openIt(.seerrTitle(card.route), in: section) } label: {
-                                SeerrTile(card: card, width: Theme.tileWidth)
+                                SwiftlyTile(card: card, width: Theme.tileWidth)
                             }
                             .buttonStyle(Theme.PressButton())
                         }
                     }
-                    .padding(.top, 18)
+                    .padding(.top, SwiftlyTokens.Spacing.lg)
                 }
             }
             .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.top, Theme.rootContentTop)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
-        // The look's glow, the same on every main page; goes up with the content.
-        .lookGlow()
+        // The look's glow, the same on every main page; without a look it takes Start's first picture, as on iPad.
+        .lookGlow(image: StartGlow.image)
         .scrollIndicators(.never)
         // ‹ › and, once scrolled, the page name, as on every main page.
         .overlay(alignment: .top) {
@@ -370,7 +313,10 @@ struct SearchView: View {
         // background to the left it showed as a bar. Anything the framework adds unasked
         // has to be switched off just like anything we add ourselves.
         .pagesScroll()
-        .onAppear { inField = true; historyLoad() }
+        .onAppear { box.focusTick += 1; historyLoad(); if box.term.isEmpty { box.term = term } else { term = box.term } }
+        .onChange(of: box.term) { _, new in if term != new { term = new } }
+        .onChange(of: term) { _, new in if box.term != new { box.term = new } }
+        .onChange(of: box.submits) { _, _ in historySet(SearchHistory.remember(term, in: lastRaw)) }
         // The rails of the empty page: read when the page opens and when Seerr is connected or removed.
         .task(id: model.seerr.connected) { await seerr.loadDiscover() }
         .task(id: "\(term)|\(model.listenRefresh)") {
@@ -432,53 +378,7 @@ struct SearchView: View {
             loads = false
         }
         .onReceive(NotificationCenter.default.publisher(for: CommandPost.name)) { post in
-            if CommandPost.receive(post) == .search { inField = true }
+            if CommandPost.receive(post) == .search { box.focusTick += 1 }
         }
-    }
-}
-
-/// A search hit: poster 120 x 180 radius 10, title 14/600, year 12 in the quiet tone.
-private struct SearchPoster: View {
-    let model: AppModel
-    let entry: Item
-    /// The core's wording of this tile; `nil` keeps the Swift one.
-    var look: RustTileLook? = nil
-    @State private var hovers = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ImageArea(image: look?.image ?? model.imageURL(for: entry, portrait: true),
-                      width: 120, height: 180,
-                      progress: entry.userData?.playedPercentage.map { $0 / 100 },
-                      symbolText: entry.tileCharacter)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(alignment: .topTrailing) {
-                    if let mark = DisplayRules.tileMark(
-                        art: entry.type,
-                        seasons: entry.childCount,
-                        watched: entry.userData?.played,
-                        openEpisodes: entry.userData?.unplayedItemCount) {
-                        TileBadge(mark: mark)
-                    }
-                }
-                .scaleEffect(hovers ? 1.04 : 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: look?.title ?? entry.name)
-                    .font(.app(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.font)
-                    .lineLimit(1)
-                let info = look != nil ? (look?.subtitle ?? "") : entry.hitInfo
-                if !info.isEmpty {
-                    Text(verbatim: info)
-                        .font(.app(size: 12))
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(width: 120, alignment: .leading)
-        .onHover { hovers = $0 }
-        .animation(Theme.timeFloat, value: hovers)
-        .accessibilityElement(children: .combine)
     }
 }

@@ -56,6 +56,20 @@ struct TrickplayTests {
         #expect(a.of(source: "b") != nil)
     }
 
+    @Test("Mehrere Versionen: Schreibweise der Quelle egal, leere Quelle fällt auf den Titel zurück")
+    func versionsFallBack() throws {
+        let d = """
+        { "Trickplay": {
+            "aaaa1111aaaa1111aaaa1111aaaa1111": { "320": { "Width": 320, "Height": 180, "TileWidth": 10,
+                "TileHeight": 10, "ThumbnailCount": 5, "Interval": 1000 } },
+            "bbbb2222bbbb2222bbbb2222bbbb2222": {} } }
+        """.data(using: .utf8)!
+        let a = try JSONDecoder().decode(TrickplayResponse.self, from: d)
+        #expect(a.of(source: "AAAA1111-AAAA-1111-AAAA-1111AAAA1111")?.width == 320)
+        #expect(a.of(source: "bbbb2222bbbb2222bbbb2222bbbb2222", item: "aaaa1111aaaa1111aaaa1111aaaa1111")?.width == 320)
+        #expect(a.of(source: "cccc") == nil)
+    }
+
     @Test("Kachel: Blatt und Platz im Raster")
     func tile() {
         // 0 s → first image, first sheet, top left.

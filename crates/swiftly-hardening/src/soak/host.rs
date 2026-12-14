@@ -228,6 +228,7 @@ impl HttpClient for SoakHttp {
                 NetMethod::Post => Method::Post,
                 NetMethod::Put => Method::Put,
                 NetMethod::Delete => Method::Delete,
+                NetMethod::Patch => Method::Patch,
             },
             url,
         );

@@ -217,6 +217,7 @@ mod tests {
             locale: swiftly_l10n::Locale::parse("de"),
             device_name: "Test".into(),
             client_version: "0.0.0".into(),
+            zone: crate::host::utc_zone(),
             cache: None,
         }
     }

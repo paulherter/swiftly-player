@@ -33,12 +33,39 @@ public final class PlayerMenusModel {
         self.perform = perform
     }
 
+    /// What the last read was built from, and its pages.
+    private struct Built {
+        let transport: PlayerTransport
+        let controls: PlayerControls
+        let tracks: PlayerTracks
+        let inputs: PlayerMenusInputs
+        let revision: Int
+        let menus: PlayerMenus
+    }
+    @ObservationIgnored private var built: Built?
+
     /// Every level, built by the core from the player and the host's inputs.
+    ///
+    /// **Decoded once per state, not per read.** Every body pass of a menu view read this, and each read crossed into the core
+    /// and decoded every page of every menu (10.12.: on each open and close, inside the frames that hitched). The pages
+    /// only change with the player's parts, the host's inputs or `refresh()`; the transport's clock (position, the
+    /// subtitle line on screen) moves several times a second and changes no menu, so it is left out of the key.
     public var menus: PlayerMenus {
         // Reading the parts registers this view with the player's changes.
-        _ = (player.transport, player.controls, player.tracks)
+        var transport = player.transport
+        let (controls, tracks) = (player.controls, player.tracks)
         _ = revision
-        return player.menus(inputs())
+        transport.position = 0
+        transport.subtitle = nil
+        transport.leap = nil
+        let inputs = inputs()
+        if let built, built.revision == revision, built.inputs == inputs, built.controls == controls, built.tracks == tracks,
+           built.transport == transport {
+            return built.menus
+        }
+        let menus = player.menus(inputs)
+        built = Built(transport: transport, controls: controls, tracks: tracks, inputs: inputs, revision: revision, menus: menus)
+        return menus
     }
 
     /// The open level, `nil` when no sheet shows.
@@ -53,6 +80,8 @@ public final class PlayerMenusModel {
     public func close() { path = [] }
 
     public func press(_ action: PlayerMenuAction) {
+        // A press can change what the core shows (a choice, a look) before the player's parts report it.
+        built = nil
         guard let rest = player.pressMenu(action) else { return }
         switch rest {
         case let .open(level):

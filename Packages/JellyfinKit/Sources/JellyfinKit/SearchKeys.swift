@@ -7,7 +7,8 @@ import Foundation
 /// layout and the rules for what a press does live here, once, so both TVs type the same way.
 ///
 /// Alphabetical, not QWERTZ: with a directional pad you look for a letter, you do not touch-type.
-/// The umlauts fill the fifth row exactly (26 + 4 = 30).
+/// The letters follow the app language (twin of `swiftly_rules::search_keys::keys_for`): A-Z, German
+/// adds the umlauts and the sharp s, Russian is Cyrillic with Yo; every set ends with 0-9 and "-".
 public enum SearchKeys {
     public static let columns = 6
 
@@ -21,20 +22,30 @@ public enum SearchKeys {
         public var id: String { kind == .letter ? character : kind.rawValue }
     }
 
-    private static let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜß1234567890-").map(String.init)
+    /// The letter keys of an app language ("de", "ru"; anything else gets English).
+    public static func letters(language: String) -> [String] {
+        let base: String
+        switch language.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? "" {
+        case "de": base = "ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜß"
+        case "ru": base = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+        default: base = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        }
+        return Array(base + "1234567890-").map(String.init)
+    }
 
-    /// The rows from top to bottom. Without speech input the delete key takes all six columns.
-    public static func rows(speech: Bool) -> [[Key]] {
+    /// The rows from top to bottom: letters in rows of six, the space key after the last letter (alone in
+    /// its row when that one is full). Without speech input the delete key takes all six columns.
+    public static func rows(speech: Bool, language: String = "en") -> [[Key]] {
+        let letters = letters(language: language)
         var rows: [[Key]] = []
         var i = 0
-        while i + columns <= 30 {
-            rows.append(letters[i..<i + columns].map { Key(kind: .letter, character: $0, span: 1) })
-            i += columns
+        while i < letters.count {
+            let end = min(i + columns, letters.count)
+            rows.append(letters[i..<end].map { Key(kind: .letter, character: $0, span: 1) })
+            i = end
         }
-        // "1 2 3 4 5 6" and then "7 8 9 0 - space"
-        rows.append(letters[30..<36].map { Key(kind: .letter, character: $0, span: 1) })
-        rows.append(letters[36..<41].map { Key(kind: .letter, character: $0, span: 1) }
-                    + [Key(kind: .space, character: "", span: 1)])
+        let space = Key(kind: .space, character: "", span: 1)
+        if let last = rows.last, last.count < columns { rows[rows.count - 1].append(space) } else { rows.append([space]) }
         rows.append(speech
             ? [Key(kind: .delete, character: "", span: 3), Key(kind: .speak, character: "", span: 3)]
             : [Key(kind: .delete, character: "", span: columns)])

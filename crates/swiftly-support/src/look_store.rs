@@ -65,6 +65,11 @@ impl<S: KeyValueStore> LookStore<S> {
         let before = self.state.saved().clone();
         let owned_before = self.state.owned().clone();
         let result = body(&mut self.state);
+        // Into a season's look from an ordinary one: remember the ordinary one for the way back.
+        if self.state.saved().look().availability.is_some() && before.look().availability.is_none() {
+            self.store
+                .set(storage_key::BEFORE_SEASON, Value::Data(before.encoded()))?;
+        }
         if *self.state.saved() != before {
             self.store.set(
                 storage_key::SELECTION,
@@ -113,6 +118,35 @@ impl<S: KeyValueStore> LookStore<S> {
     /// "Grab it".
     pub fn claim(&mut self, look: &Look) -> Result<Option<LookSelection>, StoreError> {
         self.change(|s| s.claim(look))
+    }
+
+    /// **The season is over: back to the look worn before it**, quietly, on the next start after
+    /// the window (looks list round 3: „beim nächsten Start danach wechselt die App leise zurück
+    /// auf den Look davor“). The look picked before the seasonal one when it may still be worn,
+    /// otherwise the original. Returns whether it switched (the host then sets the app icon).
+    pub fn end_season(&mut self, now: Timestamp, calendar: Calendar) -> Result<bool, StoreError> {
+        let worn = self.state.saved().look();
+        let Some(season) = worn.availability else {
+            return Ok(false);
+        };
+        if season.is_active(now, calendar) {
+            return Ok(false);
+        }
+        let before = self
+            .store
+            .get_data(storage_key::BEFORE_SEASON)
+            .map(|d| LookSelection::decoded(Some(&d)))
+            .filter(|b| b.look().availability.is_none());
+        self.change(|s| {
+            if let Some(before) = before {
+                if s.choose(before) {
+                    return;
+                }
+            }
+            s.choose(LookSelection::original());
+        })?;
+        self.store.remove(storage_key::BEFORE_SEASON)?;
+        Ok(true)
     }
 
     /// Back to a fresh install: state, the gift offers and the effects switch (`reset()`,
@@ -171,11 +205,12 @@ impl<S: KeyValueStore> LookStore<S> {
     }
 
     /// The looks this person can pick from right now: the original, gifts picked up or in
-    /// their window (`freeLooks`).
+    /// their window (`freeLooks`); a seasonal one only in its season (`listed`).
     pub fn free_looks(&self, now: Timestamp, calendar: Calendar) -> Vec<Look> {
         Look::free()
             .into_iter()
             .filter(|l| LookGift::is_available(l, self.state.owned(), now, calendar))
+            .filter(|l| self.listed(l, now, calendar))
             .collect()
     }
 
@@ -184,7 +219,16 @@ impl<S: KeyValueStore> LookStore<S> {
         Look::ALL
             .into_iter()
             .filter(|l| !l.is_gift || LookGift::is_available(l, self.state.owned(), now, calendar))
+            .filter(|l| self.listed(l, now, calendar))
             .collect()
+    }
+
+    /// **A seasonal look leaves the lists after its season**, also when it was picked up: owning it
+    /// used to keep it offered all year. The look worn right now stays listed, so the picker never shows a
+    /// choice without its tile; the next pick moves away from it for good.
+    fn listed(&self, look: &Look, now: Timestamp, calendar: Calendar) -> bool {
+        look.availability.is_none_or(|s| s.is_active(now, calendar))
+            || self.state.saved().look_id == look.id
     }
 }
 

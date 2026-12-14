@@ -5,21 +5,21 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use swiftly_support::gift::{
-    BatBlock, EffectContext, EffectPage, LookEffects, LookGift, LookProfileEntry,
+    BatBlock, EffectContext, EffectPage, LookEffects, LookGift, LookProfileEntry, SeasonEffect,
 };
 use swiftly_support::look::{Look, LookAccent, LookColor, LookSelection};
 use swiftly_support::look_store::{IconStep, LookStore, dock_icon_name, look_icon_step};
-use swiftly_support::subtitle::{Colour, Engine, Outline, Position, Size, SubtitleLook};
+use swiftly_support::subtitle::{BoxOpacity, Colour, Engine, Outline, Position, Size, SubtitleLook};
 use swiftly_support::support::{
     PromptContext, Source, SupportPlatform, SupportPrompt, SupportStatus, SupportStore,
     SupportUsage, WatchTimeCounter, WatchTimeFeed,
 };
 use swiftly_support::try_on::KeepResult;
-use swiftly_support::{Calendar, SupportPromptHistory};
+use swiftly_support::Calendar;
 
 use crate::error::CoreError;
-use crate::settings::TypedStore;
 use crate::stores::KeyValueStore;
+use crate::typed_store::TypedStore;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -218,6 +218,15 @@ pub fn look_season_active(look_id: String, now: f64, utc_offset: i64) -> bool {
 #[uniffi::export]
 pub fn look_gift_offer_id(look_id: String, now: f64, utc_offset: i64) -> Option<String> {
     LookGift::offer_id(&Look::with_id(&look_id), now, Calendar::fixed(utc_offset))
+}
+
+/// The moving extra of a seasonal look on Start: `bats` (Halloween), `snow` (Winter), `None` for every other look.
+#[uniffi::export]
+pub fn look_season_effect(look_id: String) -> Option<String> {
+    LookEffects::kind(&Look::with_id(&look_id)).map(|k| match k {
+        SeasonEffect::Bats => "bats".to_owned(),
+        SeasonEffect::Snow => "snow".to_owned(),
+    })
 }
 
 /// Where the bats and details are asked for.
@@ -558,6 +567,14 @@ impl LookModel {
             .collect()
     }
 
+    /// The season of the worn look is over: back to the look worn before it (or the original).
+    /// Call once at start; `true` when it switched, so the host sets the app icon.
+    pub fn end_season(&self, now: f64, utc_offset: i64) -> Result<bool, CoreError> {
+        lock(&self.inner)
+            .end_season(now, Calendar::fixed(utc_offset))
+            .map_err(failed)
+    }
+
     /// Ids of every look the picker shows, the locked ones too.
     pub fn picker_looks(&self, now: f64, utc_offset: i64) -> Vec<String> {
         lock(&self.inner)
@@ -605,6 +622,17 @@ pub enum SubtitleOutline {
     Normal,
 }
 
+/// How dark the box behind the text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SubtitleBoxOpacity {
+    /// Light.
+    Light,
+    /// Medium.
+    Medium,
+    /// Strong.
+    Strong,
+}
+
 /// Position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum SubtitlePosition {
@@ -619,6 +647,8 @@ pub enum SubtitlePosition {
 pub struct SubtitleLookInfo {
     /// Box behind the text.
     pub background: bool,
+    /// How dark the box is.
+    pub box_opacity: SubtitleBoxOpacity,
     /// Text colour.
     pub colour: SubtitleColour,
     /// ASS and SSA are drawn by their own file.
@@ -645,6 +675,11 @@ pub struct SubtitleOption {
 pub(crate) fn subtitle_of(l: &SubtitleLookInfo) -> SubtitleLook {
     SubtitleLook {
         background: l.background,
+        box_opacity: match l.box_opacity {
+            SubtitleBoxOpacity::Light => BoxOpacity::Light,
+            SubtitleBoxOpacity::Medium => BoxOpacity::Medium,
+            SubtitleBoxOpacity::Strong => BoxOpacity::Strong,
+        },
         colour: match l.colour {
             SubtitleColour::White => Colour::White,
             SubtitleColour::Yellow => Colour::Yellow,
@@ -673,6 +708,11 @@ pub(crate) fn subtitle_of(l: &SubtitleLookInfo) -> SubtitleLook {
 pub(crate) fn subtitle_info(l: &SubtitleLook) -> SubtitleLookInfo {
     SubtitleLookInfo {
         background: l.background,
+        box_opacity: match l.box_opacity {
+            BoxOpacity::Light => SubtitleBoxOpacity::Light,
+            BoxOpacity::Medium => SubtitleBoxOpacity::Medium,
+            BoxOpacity::Strong => SubtitleBoxOpacity::Strong,
+        },
         colour: match l.colour {
             Colour::White => SubtitleColour::White,
             Colour::Yellow => SubtitleColour::Yellow,
@@ -831,10 +871,8 @@ pub struct SupportStatusInfo {
 pub struct SupportDecision {
     /// The "Support Swiftly" entry in Settings and About.
     pub shows_heart: bool,
-    /// The card at the end of the home page.
+    /// The rare, closable notice at the top of the home page.
     pub shows_card: bool,
-    /// The one-time thank-you sheet.
-    pub shows_sheet: bool,
 }
 
 /// Support state over the host's store: status, usage, prompt history, watch time.
@@ -902,6 +940,11 @@ impl SupportModel {
         lock(&self.counter).watched_hours()
     }
 
+    /// How many times the app was started on this device (the support welcome sheet waits for the 10th).
+    pub fn launch_count(&self) -> u32 {
+        self.store.launch_count()
+    }
+
     /// Notes a start of the app.
     pub fn record_launch(&self, now: f64) -> Result<(), CoreError> {
         self.store.record_launch(now).map_err(failed)
@@ -921,24 +964,10 @@ impl SupportModel {
         self.store.save(&mut c).map_err(failed)
     }
 
-    /// The card was snoozed.
-    pub fn snooze_card(&self, now: f64) -> Result<(), CoreError> {
+    /// The notice at the top of Home appeared: the next one comes no earlier than 60 days later.
+    pub fn record_notice_shown(&self, now: f64) -> Result<(), CoreError> {
         let mut h = self.store.prompt_history();
-        h.snooze_card(now);
-        self.store.set_prompt_history(&h).map_err(failed)
-    }
-
-    /// The card was dismissed for good.
-    pub fn dismiss_card(&self) -> Result<(), CoreError> {
-        let mut h: SupportPromptHistory = self.store.prompt_history();
-        h.dismiss_card();
-        self.store.set_prompt_history(&h).map_err(failed)
-    }
-
-    /// The thank-you sheet was shown.
-    pub fn record_sheet_shown(&self, now: f64) -> Result<(), CoreError> {
-        let mut h = self.store.prompt_history();
-        h.record_sheet_shown(now);
+        h.record_notice_shown(now);
         self.store.set_prompt_history(&h).map_err(failed)
     }
 
@@ -971,7 +1000,6 @@ impl SupportModel {
         SupportDecision {
             shows_heart: d.shows_heart,
             shows_card: d.shows_card,
-            shows_sheet: d.shows_sheet,
         }
     }
 }
@@ -1167,13 +1195,13 @@ mod tests {
     }
 
     #[test]
-    fn support_prompt_waits_for_two_hours_and_a_quiet_minute() {
+    fn support_notice_waits_for_fourteen_days_and_a_quiet_minute() {
         let m = SupportModel::build(kv());
         assert!(!m.status().supporter);
         let t0 = 1_800_000_000.0;
         m.record_launch(t0).unwrap();
         let early = m.decide(t0 + 10.0, false, 10.0, SupportPlatformKind::IPhone, 0);
-        assert!(early.shows_heart && !early.shows_card && !early.shows_sheet);
+        assert!(early.shows_heart && !early.shows_card);
         m.set_status(SupportStatusInfo {
             supporter: true,
             source: Some("key".into()),
@@ -1186,7 +1214,29 @@ mod tests {
         m.playback_progress(true, t0 + 20.0).unwrap();
         m.playback_stopped(t0 + 25.0).unwrap();
         assert_eq!(m.watched_hours(), 0);
-        m.dismiss_card().unwrap();
+    }
+
+    #[test]
+    fn support_notice_is_shown_once_then_rests_for_sixty_days() {
+        let m = SupportModel::build(kv());
+        let t0 = 1_800_000_000.0;
+        let day = 86_400.0;
+        m.record_launch(t0).unwrap();
+        let ask = |days: f64| {
+            m.decide(t0 + days * day, false, 120.0, SupportPlatformKind::IPhone, 0)
+                .shows_card
+        };
+        assert!(!ask(13.9));
+        assert!(ask(14.0));
+        m.record_notice_shown(t0 + 14.0 * day).unwrap();
+        assert!(!ask(15.0));
+        assert!(!ask(73.9));
+        assert!(ask(74.0));
+        // Never while a video plays.
+        assert!(
+            !m.decide(t0 + 74.0 * day, true, 120.0, SupportPlatformKind::IPhone, 0)
+                .shows_card
+        );
     }
 
     #[test]

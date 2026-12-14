@@ -17,6 +17,19 @@ final class OnScreenTiles {
     var ids: Set<String> = []
     /// A top-letter update is already scheduled (see macOS `LibraryView.updateTopLetter`).
     var letterPending = false
+
+    /// Runs `update` once for a burst of appear/disappear calls: the first call schedules it for the end of the
+    /// current main-queue turn, the rest of the burst (every tile of a row passed) find it pending and return.
+    @MainActor func coalesce(_ update: @escaping @MainActor () -> Void) {
+        guard !letterPending else { return }
+        letterPending = true
+        DispatchQueue.main.async { [self] in
+            MainActor.assumeIsolated {
+                letterPending = false
+                update()
+            }
+        }
+    }
 }
 
 extension ScrollJump {

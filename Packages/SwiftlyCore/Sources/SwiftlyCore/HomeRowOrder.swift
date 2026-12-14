@@ -11,6 +11,8 @@ public enum HomeRowOrder {
     public static let seerrArrival = "seerr:arrival"
     /// The id of the Seerr "Meine Anfragen" section; a row only while Seerr is connected.
     public static let seerrRequests = "seerr:requests"
+    /// The id of the Live TV row ("Läuft gerade"); a row only while Live TV is on as a feature (page "Funktionen").
+    public static let live = "live:now"
 
     /// The library id of a row id, or `nil` for a fixed row.
     public static func library(of row: String) -> String? {
@@ -33,10 +35,10 @@ public enum HomeRowOrder {
     /// earlier order of the fixed rows (`fallbackFixed`, raw values) comes first, then the libraries.
     public static func effective(
         stored: [String], fallbackFixed: [String], disconnected: Bool, libraries: [HomeLibraryChoice], seerr: Bool,
-        form: HomeForm = deviceForm
+        form: HomeForm = deviceForm, live: Bool = false
     ) -> [String] {
-        homeRowOrder(stored: stored.isEmpty ? fallbackFixed : stored, disconnected: disconnected, libraries: libraries,
-                     seerr: seerr, form: form)
+        homeRowOrderWithLive(stored: stored.isEmpty ? fallbackFixed : stored, disconnected: disconnected,
+                             libraries: libraries, seerr: seerr, form: form, live: live)
     }
 
     /// A SwiftUI `onMove` (`source`, `destination` = insertion index in the list before the move) applied to

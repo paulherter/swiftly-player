@@ -1,6 +1,8 @@
 import JellyfinKit
 import enum SwiftlyCore.Trouble
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// **All titles of a genre**, from the chips on the home page.
 ///
@@ -48,10 +50,10 @@ struct GenreView: View {
                 // **`nil` means failed, `[]` means empty.** `model.title` returns both
                 // separately, and `?? []` used to be here, discarding the difference, so a
                 // network error became the statement "there is nothing in this genre".
-                EmptyState.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
+                SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { Task { await fetch() } })
             } else if !loads, items.isEmpty {
-                EmptyState(symbol: "tag",
-                            headerLine: "Nichts in diesem Genre",
+                SwiftlyStatusPage(symbol: "tag",
+                            title: "Nichts in diesem Genre",
                             text: "In diesem Genre gibt es auf deinem Server gerade keine Filme und Serien.")
             }
         }
@@ -134,16 +136,17 @@ struct GenreView: View {
             if items.isEmpty, loads {
                 GridPlaceholder(columns: columns)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 8)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
                                      count: columns),
                       alignment: .leading, spacing: Theme.gridRowGap) {
                 ForEach(items) { item in
-                    NavigationLink(value: item) {
-                        PosterTile(model: model, item: item, width: nil)
+                    TitleLink(item) {
+                        SwiftlyTile(model: model, item: item, width: nil)
                     }
                     .buttonStyle(Theme.PressButton())
+                    .swiftlyZoomSource(id: item.id)
                     .tileMenu(item, model: model)
                     .onAppear {
                         guard ListRules.postLoadSection(item.id, in: items, columns: columns)
@@ -153,8 +156,8 @@ struct GenreView: View {
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 8)
-            .padding(.bottom, 40)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
+            .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
         }
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) {
@@ -166,6 +169,8 @@ struct GenreView: View {
         // The header sits as a safe-area inset, not as an overlay; the reasoning is in
         // `MainView`. In short: its top inset otherwise came from a measurement of its
         // own that feeds back into the same area.
+        // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
+        .swiftlyTopEdgeIsOurs()
         .safeAreaInset(edge: .top, spacing: 0) { header }
     }
 }

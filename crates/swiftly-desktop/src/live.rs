@@ -115,7 +115,7 @@ pub(crate) fn tls_options(settings: &JsonFileStore) -> TlsOptions {
     }
 }
 
-fn new_device_id() -> String {
+pub(crate) fn new_device_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut out = String::new();
     for _ in 0..2 {
@@ -154,7 +154,7 @@ pub fn apply_tile_image_sizes() {
 }
 
 impl Core {
-    fn rt(&self) -> &tokio::runtime::Runtime {
+    pub(crate) fn rt(&self) -> &tokio::runtime::Runtime {
         match self.rt.as_ref() {
             Some(rt) => rt,
             // Only `drop` takes the runtime out, and nothing runs after it.
@@ -178,12 +178,15 @@ impl Core {
         let dir = config_dir();
         let _ = std::fs::create_dir_all(&dir);
         // A damaged settings file is set aside and the app starts with defaults (accounts live in the secret store).
+        // The device's time zone for the guide, once at start.
+        crate::live_tv::install_time_zone();
         let (settings, recovered) = JsonFileStore::open_or_recover(dir.join("settings.json"))
             .map_err(|e| format!("settings: {e}"))?;
         if let Some(r) = recovered {
             crate::crash::note_error("settings recovered", &r.line());
         }
         let settings = Arc::new(settings);
+        crate::desk::set_ui_percent(crate::settings_run::ui_percent(&*settings));
         // The core's own switches (empty series, delete lock) count from the first list on, not from the settings page.
         swiftly_vm::apply_stored_settings(&swiftly_settings::Settings::new(
             crate::settings_screen::Mem::shared(
@@ -239,6 +242,7 @@ impl Core {
             client_version: env!("CARGO_PKG_VERSION").into(),
             // The stored lists, titles and series structures (as the other hosts keep them): a page opens complete from the
             // tile it was opened from. Scripted runs keep the plain, cache-less core their tests are written for.
+            zone: swiftly_vm::system_zone(),
             cache: if mock_is_none {
                 swiftly_vm::ViewCache::open_in(Some(&cache_dir()), |why| {
                     eprintln!("swiftly-desktop: {why}")
@@ -368,6 +372,19 @@ impl Core {
         })
     }
 
+    /// The user said "Verbinden" to plain http on a public host: remember it for that host (`StoreInsecure`).
+    pub(crate) fn store_insecure_host(&self, host: &str) {
+        let raw = swiftly_vm::choice_put(
+            &insecure_store(&self.settings),
+            &format!("http://{host}"),
+            swiftly_net::InsecureChoice::Allow,
+        );
+        let _ = self.settings.set(
+            swiftly_settings::keys::UNSICHERE_SERVER.name,
+            Value::Str(raw),
+        );
+    }
+
     pub(crate) fn client(
         &self,
         base: &str,
@@ -382,7 +399,7 @@ impl Core {
         JellyfinClient::new(Shared(Arc::clone(&self.net)), base, cfg)
     }
 
-    fn store_session(&self, session: swiftly_jellyfin::Session) {
+    pub(crate) fn store_session(&self, session: swiftly_jellyfin::Session) {
         self.store_account(Account::new(session));
     }
 
@@ -497,7 +514,7 @@ fn insecure_store(settings: &JsonFileStore) -> String {
     }
 }
 
-fn put_headers(core: &Core, headers: &[OwnHeader], address: &str) {
+pub(crate) fn put_headers(core: &Core, headers: &[OwnHeader], address: &str) {
     if let Ok(url) = swiftly_net::Url::parse(address) {
         OwnHeaders::set_down(headers, &url);
         let _ = core
@@ -507,6 +524,9 @@ fn put_headers(core: &Core, headers: &[OwnHeader], address: &str) {
 }
 
 impl SignInBackend for Backend {
+    fn flow_core(&self) -> Option<Arc<Core>> {
+        Some(Arc::clone(&self.core))
+    }
     fn take_insecure(&self) -> Option<swiftly_vm::InsecurePrompt> {
         self.state
             .lock()
@@ -1204,7 +1224,7 @@ mod say_tests {
         assert_eq!(say(&http(500)), "Der Server hat einen Fehler gemeldet.");
         assert!(
             say(&ErrorKind::TwoFactor)
-                .starts_with("Dein Server will eine Zwei-Faktor-Bestätigung.")
+                .starts_with("Dein Server verlangt eine Zwei-Faktor-Bestätigung.")
         );
         assert_eq!(
             say(&ErrorKind::InvalidServerUrl),

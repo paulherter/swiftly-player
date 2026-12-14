@@ -16,6 +16,7 @@ reqwest = ["swiftly-net/reqwest"]
 swiftly-net = { path = "../swiftly-net", default-features = false }
 swiftly-model = { path = "../swiftly-model" }
 swiftly-rules = { path = "../swiftly-rules" }
+swiftly-livetv = { path = "../swiftly-livetv" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"

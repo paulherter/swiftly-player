@@ -56,6 +56,11 @@ impl LegacyDetail {
     pub async fn episodes(&self, series: String, season: String) -> Result<String, CoreError> {
         Ok(self.inner.episodes(&series, &season).await?)
     }
+    /// `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn player_episodes(&self, series: String, season: String) -> Result<String, CoreError> {
+        Ok(self.inner.player_episodes(&series, &season).await?)
+    }
     /// `Kern.titleField`: similar titles and extras.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn title_field(&self, id: String) -> Result<String, CoreError> {

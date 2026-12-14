@@ -8,6 +8,11 @@ plugins {
 // **Signing for the Play Store.** The key lives outside all repos (`~/.swiftly-android/swiftly-upload.jks`),
 // the password **in the macOS keychain** (entry `swiftly-android-signatur`), never in a file or the
 // repo. The keychain is queried only for release builds; debug builds never need either.
+fun swiftlyBuildNumber(): Int {
+    val yml = file("../../project.yml")
+    if (!yml.exists()) return 1
+    return Regex("""^\s*CURRENT_PROJECT_VERSION:\s*"?(\d+)"?""", RegexOption.MULTILINE).find(yml.readText())?.groupValues?.get(1)?.toInt() ?: 1
+}
 val uploadKey = file(System.getProperty("user.home") + "/.swiftly-android/swiftly-upload.jks")
 val releaseBuild = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 val signingPassword: String? = if (releaseBuild && uploadKey.exists()) runCatching {
@@ -64,8 +69,12 @@ android {
         applicationId = "de.paulherter.swiftly"
         minSdk = 28
         targetSdk = 36
+        // `versionCode` only rises (Google Play) and is never shown; bump it with `Werkzeuge/bump-version.sh`.
         versionCode = 47
-        versionName = "1.1.1.1"
+        versionName = "1.1.2"
+        // The number people see: "Build N" = CURRENT_PROJECT_VERSION in project.yml, which restarts at 1 for every new
+        // version (same as the Apple apps and the desktop apps).
+        buildConfigField("int", "BUILD_NUMBER", swiftlyBuildNumber().toString())
         // **Switch-to-Play-Store build for the current beta testers** (`-PbetaRedirect=true`, never set
         // permanently): the app shows only a notice page (`BetaRedirectPage`). Off by default.
         buildConfigField("boolean", "BETA_REDIRECT", (findProperty("betaRedirect") == "true").toString())

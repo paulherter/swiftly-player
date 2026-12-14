@@ -1,5 +1,6 @@
 import Foundation
 import JellyfinKit
+import SwiftlyDesign
 import Observation
 import SwiftUI
 import SwiftlyCore
@@ -44,7 +45,7 @@ final class SettingsRowsFeed {
 
     private static var blank: SwiftlyCore.SettingsFacts {
         SwiftlyCore.SettingsFacts(
-            platform: platform, seerr: false, settingsSync: false, downloads: platform != .tv, server: "",
+            platform: platform, seerr: false, settingsSync: false, downloads: platform != .tv, server: "", serverName: nil, serverVersion: nil,
             canConvert: true, watchersPlugin: false, landscapeLockPossible: false,
             seerrConnected: false, ownHeaders: 0, subtitleLookSummary: "", storedDownloads: 0,
             storedBytes: 0, accountNextAuto: nil, libraries: [])
@@ -56,7 +57,7 @@ final class SettingsRowsFeed {
         #elseif os(macOS)
         .desktop
         #else
-        UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone
+        UIDevice.current.userInterfaceIdiom.padLike ? .tablet : .phone
         #endif
     }
 
@@ -72,8 +73,9 @@ final class SettingsRowsFeed {
         let landscape = false
         #endif
         return SwiftlyCore.SettingsFacts(
-            platform: Self.platform, seerr: model.can(.seerr), settingsSync: model.can(.settingsSync),
-            downloads: Self.platform != .tv, server: String((model.session?.serverSuffix ?? "").drop(while: { $0 == "|" })), canConvert: model.convertAllowed,
+            platform: Self.platform, seerr: model.showsSeerrSettings, settingsSync: model.can(.settingsSync),
+            downloads: Self.platform != .tv, server: String((model.session?.serverSuffix ?? "").drop(while: { $0 == "|" })),
+            serverName: model.serverName, serverVersion: model.serverVersion, canConvert: model.convertAllowed,
             watchersPlugin: model.watchersPluginHere, landscapeLockPossible: landscape,
             seerrConnected: model.seerr.connected,
             ownHeaders: UInt32(model.ownHeaders(for: model.session?.serverURL).count),
@@ -97,6 +99,45 @@ final class SettingsRowsFeed {
             if let hit = section.rows.first(where: { $0.key == key }) { return hit }
         }
         return nil
+    }
+
+    /// The line under the sync switch on "Server und Abgleich" ("Auf deinem Server gespeichert. Zuletzt abgeglichen: ..."),
+    /// read from the core's tree page; the core decides the text from the stored sync state.
+    func syncFooter(_ model: AppModel) -> String? {
+        core.page(.serverSync, input: treeInput(model))?.sections.first { $0.titleKey == "Abgleich" }?.footer
+    }
+
+    private func treeInput(_ model: AppModel) -> SwiftlyCore.SettingsTreeInput {
+        let session = model.session
+        let kind: SwiftlyCore.ServerKind = switch session?.kind { case .plex: .plex; case .emby: .emby; default: .jellyfin }
+        _ = model.settingsSync.on // re-read when the switch moves
+        let facts = SwiftlyCore.SettingsAppFactsNow(
+            kind: kind, liveTv: model.liveTvOffered, look: .noLook, accountName: session?.userName ?? "",
+            isAdministrator: false, hub: nil, downloadsRunning: 0,
+            version: VersionNumber.outBundle, supporter: false, cloudAvailable: kind == .plex,
+            addable: SwiftlyCore.SettingsAddable(loaded: false, offline: false, libraries: [], genres: [], collections: []),
+            seerr: nil, diskTotalBytes: 0, severalServers: false)
+        return AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
+    }
+
+    /// The value the core shows beside a link of the profile page ("Original" beside "Wiedergabe"), by row key.
+    func profileLinkValue(_ key: String, _ model: AppModel) -> String? {
+        for section in core.page(.profile, input: treeInput(model))?.sections ?? [] {
+            for row in section.rows where row.key == key {
+                if case let .link(_, value, _) = row.control { return value }
+            }
+        }
+        return nil
+    }
+
+    /// The rows of one core tree page by key (the design's titles, second lines and choices), for pages that keep their own
+    /// layout but must show what the tree says. Writes still go through `binding` / `choose` (the same keys).
+    func treeRows(_ page: SwiftlyCore.PageId, _ model: AppModel) -> [String: SwiftlyCore.SettingsTreeRow] {
+        var out: [String: SwiftlyCore.SettingsTreeRow] = [:]
+        for section in core.page(page, input: treeInput(model))?.sections ?? [] {
+            for row in section.rows { out[row.key] = row }
+        }
+        return out
     }
 
     func section(_ titleKey: String) -> SwiftlyCore.SettingsSection? {
@@ -212,6 +253,23 @@ final class SettingsRowsFeed {
         adopt()
     }
 
+    /// "Verbindung prüfen": the core runs the check (state, effect, result text); the shell only asks the server.
+    func checkServer(_ model: AppModel) {
+        app = model
+        try? core.action("verbindungPruefen")
+        for effect in core.takeEffects() {
+            if case .checkServer = effect {
+                Task { @MainActor in
+                    let info = try? await model.client?.checkReachability()
+                    try? self.core.serverChecked(reachable: info != nil, name: info?.serverName, version: info?.version)
+                }
+            }
+        }
+    }
+
+    /// Re-reads what a reset or home edit of the core wrote into the model's in-memory copies.
+    func adoptNow(_ model: AppModel) { app = model; adopt() }
+
     // MARK: Both directions
 
     private func outsideChange() {
@@ -247,6 +305,7 @@ final class SettingsRowsFeed {
         put(\.bitratesLimit, int("bitratenGrenze" + k) ?? int("bitratenGrenze") ?? 0)
         put(\.landscapeFixed, bool("querformatFest") ?? true)
         put(\.progressOnTiles, bool("fortschritt") ?? true)
+        put(\.collectionsLandscape, bool("sammlungenQuer") ?? false)
         put(\.watchlistShown, bool("merklisteAn") ?? true)
         put(\.alphabetShown, bool("alphabetAn") ?? true)
         put(\.watchersShown, bool("gesehenVonAn") ?? true)
@@ -256,9 +315,18 @@ final class SettingsRowsFeed {
         if let own = bool("naechsteAuto"), app.nextAutomatic != own { app.nextAutomatic = own }
         put(\.newAccessDisconnected, bool("neuGetrennt") ?? true)
         put(\.genreChips, bool("genreChips") ?? false)
+        put(\.liveTvOn, app.liveTvOffered && (bool("liveAktiv") ?? true))
         put(\.bufferLevel, text("pufferstufe").flatMap(JellyfinKit.BufferLevel.init(rawValue:)) ?? .normal)
         put(\.backSeconds, int("zurueckSek") ?? 10)
-        put(\.forwardSeconds, int("vorSek") ?? 30)
+        put(\.forwardSeconds, int("vorSek") ?? 10)
+        let d = UserDefaults.standard
+        put(\.startOrder, d.stringArray(forKey: "startReihenfolge" + k) ?? [])
+        put(\.startGenres, d.stringArray(forKey: "startGenres") ?? [])
+        put(\.startLibraries, StartLibraries.read(d.data(forKey: "startBibliotheken" + k)))
+        put(\.startRails, StartRailsEpisode.applicable(stored: d.stringArray(forKey: "startReihen") ?? []))
+        put(\.startOut, Set((d.stringArray(forKey: "startAus") ?? []).compactMap(StartRail.init(rawValue:))))
+        let look = SubtitleLook.read(d.data(forKey: "utAussehen"))
+        if app.subtitleLook.encoded() != look.encoded() { app.subtitleLook = look }
         put(\.downloadsAn, bool("downloadsAn") ?? false)
         put(\.onlyOverWLAN, bool("nurUeberWLAN") ?? true)
         if let sync = bool("einstellungenSync"), app.settingsSync.on != sync { app.settingsSync.on = sync }
@@ -272,13 +340,15 @@ final class SettingsRowsFeed {
     static let symbols: [String: String] = [
         "bibliotheken": "rectangle.stack",        "immerDirectPlay": "play", "bitratenGrenze": "speedometer", "tonSprache": "speaker.wave.2",
         "utSprache": "captions.bubble", "utAuto": "text.alignleft", "utAussehen": "textformat.size",
-        "naechsteAuto": "forward.end", "introAbspannAuto": "forward",
+        "naechsteAuto": "forward.end", "introAbspannAuto": "forward", "naechsteKnopfAus": "eye.slash",
         "naechsteWiederschauen": "arrow.counterclockwise", "naechsteMaxTage": "calendar", "zurueckSek": "gobackward",
         "vorSek": "goforward", "querformatFest": "rectangle.on.rectangle",
         "technikschild": "waveform.badge.magnifyingglass", "endzeitImPlayer": "clock",
         "fortschritt": "chart.bar", "merklisteAn": "bookmark", "gesehenVonAn": "eye",
         "alphabetAn": "textformat.abc", "titelAlsLogo": "textformat",
-        "leereSerienAusblenden": "rectangle.stack.badge.minus",
+        "leereSerienAusblenden": "rectangle.stack.badge.minus", "fehlendeFolgenAn": "rectangle.dashed",
+        "folgenbildInListen": "photo",
+        "sammlungenQuer": "rectangle.landscape.rotate",
         "downloadsAn": "arrow.down.circle", "nurUeberWLAN": "wifi",
         "naechsteFolgeLaden": "play.square.stack", "downloadsSpeicher": "internaldrive",
         "eigeneHeader": "key", "seerr": "sparkle.magnifyingglass",

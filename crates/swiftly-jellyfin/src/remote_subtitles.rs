@@ -9,7 +9,6 @@ use swiftly_model::Lenient;
 use swiftly_net::{ErrorKind, HttpTransport, Method};
 
 use crate::client::{JellyfinClient, Query};
-use crate::session::ServerKind;
 
 /// One subtitle a provider offers (`RemoteSubtitleInfo`).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -89,7 +88,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// Does the server have a plugin that looks like a subtitle provider (active, "subtitle" in its name)?
     /// `None` when the server does not tell (Emby, an answer that is not a plugin list, no right to ask).
     pub async fn subtitle_provider_known(&self) -> Option<bool> {
-        if self.server_kind() != ServerKind::Jellyfin {
+        if !self.server_kind().is_jellyfin_wire() {
             return None;
         }
         let req = self.get("Plugins", &Query::new()).ok()?;

@@ -47,7 +47,7 @@ pub fn legacy_support_record_launch(usage: String, now_ms: i64) -> String {
     text(&s, storage_key::USAGE)
 }
 
-/// `Kern.supportDecide`: `{"showsHeart","showsCard","showsSheet","watchedHours","isSupporter"}`.
+/// `Kern.supportDecide`: `{"showsHeart","showsCard","watchedHours","isSupporter"}`.
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
 pub fn legacy_support_decide(
@@ -77,21 +77,19 @@ pub fn legacy_support_decide(
     };
     let d = SupportPrompt::decide(&context, Calendar::fixed(utc_offset));
     json!({
-        "showsHeart": d.shows_heart, "showsCard": d.shows_card, "showsSheet": d.shows_sheet,
+        "showsHeart": d.shows_heart, "showsCard": d.shows_card,
         "watchedHours": WatchTimeCounter::new(us.watched_seconds).watched_hours(), "isSupporter": st.is_supporter(),
     })
     .to_string()
 }
 
-/// `Kern.supportHistoryAfter`: `snooze`, `dismiss`, `sheetShown`; anything else returns the stored record's form.
+/// `Kern.supportHistoryAfter`: `shown` (the notice appeared); anything else returns the stored record's form.
 #[uniffi::export]
 pub fn legacy_support_history_after(history: String, answer: String, now_ms: i64) -> String {
     let s = store("", "", &history);
     let mut h = s.prompt_history();
     match answer.as_str() {
-        "snooze" => h.snooze_card(secs(now_ms)),
-        "dismiss" => h.dismiss_card(),
-        "sheetShown" => h.record_sheet_shown(secs(now_ms)),
+        "shown" => h.record_notice_shown(secs(now_ms)),
         _ => {}
     }
     let _ = s.set_prompt_history(&h);

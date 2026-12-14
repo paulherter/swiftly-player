@@ -1,6 +1,8 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 // The Mac's Seerr pages. They draw what the shared flows hand over (`SeerrSearchFlow`, `SeerrTitleFlow`,
 // `SeerrRequestsFlow`, `SeerrAdminFlow`, all in `Sources/Shared/SeerrBridge+*.swift`): every word, state, quota
@@ -21,7 +23,7 @@ struct MacSeerrRails: View {
         if flow.ready, let rails = flow.rails, rails.load == .content {
             VStack(alignment: .leading, spacing: Theme.railsSpacing) {
                 ForEach(rails.rails, id: \.id) { rail in
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                         RailTitle(name: rail.title)
                         PagingRail(margin: 0) {
                             ForEach(rail.tiles) { card in tile(card) }
@@ -29,7 +31,7 @@ struct MacSeerrRails: View {
                     }
                 }
             }
-            .padding(.top, 30)
+            .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
             .transition(.opacity)
         }
     }
@@ -38,7 +40,7 @@ struct MacSeerrRails: View {
     private func tile(_ card: SeerrCard) -> some View {
         if case .title(let item)? = flow.own[card.id] {
             Button { navigator.openIt(.title(item), in: section) } label: {
-                PosterCell(title: item.name, secondLine: item.productionYear.map { "\($0)" },
+                SwiftlyTile(poster: item.name, secondLine: item.productionYear.map { "\($0)" },
                            image: model.imageURL(for: item, portrait: true),
                            progress: nil, mark: nil, symbolText: item.tileCharacter)
             }
@@ -46,7 +48,7 @@ struct MacSeerrRails: View {
             .tileMenu(item, model: model)
         } else {
             Button { navigator.openIt(.seerrTitle(card.route), in: section) } label: {
-                SeerrTile(card: card, width: Theme.tileWidth)
+                SwiftlyTile(card: card, width: Theme.tileWidth)
             }
             .buttonStyle(Theme.PressButton())
         }
@@ -83,7 +85,7 @@ struct SeerrDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 // The header draws over what is below it (as on the library's page).
                 hero.zIndex(1)
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xl) {
                     seasons
                     episodes
                     cast
@@ -96,11 +98,11 @@ struct SeerrDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, DetailPageMetric.left)
-                .padding(.top, 36)
+                .padding(.top, SwiftlyTokens.Desktop.spacePage)
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .background(alignment: .top) { StretchedMood(url: backdropURL, state: headerState) }
-            .environment(\.onImageTint, true)
+            .environment(\.onImageTint, true).environment(\.swiftlyOnImage, true)
             .environment(\.imageColorSource, backdropURL)
         }
         .scrollIndicators(.never)
@@ -149,7 +151,7 @@ struct SeerrDetailView: View {
         } below: {
             // The description is part of the head, in its own place under the buttons, as on the library's page.
             if let overview = info?.overview, !overview.isEmpty {
-                DetailOverview(text: overview).padding(.top, 36)
+                DetailOverview(text: overview).padding(.top, SwiftlyTokens.Desktop.spacePage)
             }
         }
         .detailHeadFrame(state: headerState) {
@@ -160,13 +162,13 @@ struct SeerrDetailView: View {
     /// Rating and the status in its colour: chips of a fixed height, even when empty, so nothing below moves when
     /// the title's answer arrives.
     private var chipRail: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             if let rating = info?.rating, rating > 0 {
-                DetailChip(symbol: "star.fill", text: SwiftlyCore.ratingText(value: rating, language: AppCore.language),
+                AppParts.detailChip(symbol: "star.fill", text: SwiftlyCore.ratingText(value: rating, language: AppCore.language),
                            color: Theme.font, fill: Color.white.opacity(0.08))
             }
             if let badge = info?.badge {
-                DetailChip(symbol: badge.symbol, text: badge.line, color: badge.kind.tint,
+                AppParts.detailChip(symbol: badge.symbol, text: badge.line, color: badge.kind.tint,
                            fill: badge.kind.tint.opacity(0.15))
             }
         }
@@ -183,10 +185,15 @@ struct SeerrDetailView: View {
     @ViewBuilder
     private var action: some View {
         if let info, info.primary.kind == .request || info.primary.kind == .locked {
-            HStack(spacing: 16) {
-                DetailPlayButton(label: info.primary.text, symbol: "plus") {
+            HStack(spacing: SwiftlyTokens.Spacing.lg) {
+                Button {
                     flow?.open(season: nil)
+                } label: {
+                    Text(verbatim: info.primary.text)
                 }
+                .buttonStyle(.play(glyph: Image(icon: "plus", size: 18)))
+                .frame(width: DetailPageMetric.primaryWidth)
+                .accessibilityLabel(info.primary.text)
                 .disabled(!info.primary.enabled)
                 .opacity(info.primary.enabled ? 1 : 0.5)
                 if let quota = flow?.quota {
@@ -202,7 +209,7 @@ struct SeerrDetailView: View {
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: Theme.formWidth, alignment: .leading)
-                .padding(.vertical, 13).padding(.horizontal, 14)
+                .padding(.vertical, SwiftlyTokens.Spacing.md).padding(.horizontal, SwiftlyTokens.Spacing.md)
                 .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
         }
     }
@@ -213,44 +220,49 @@ struct SeerrDetailView: View {
     private var seasons: some View {
         let rows = info?.seasons ?? []
         if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 RailTitle(text: "Staffeln")
                 ForEach(rows) { row in
                     Button {
                         guard row.selectable else { return }
                         flow?.open(season: row.number)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text(verbatim: row.title).font(.app(size: 15, weight: .medium)).foregroundStyle(Theme.font)
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
+                            HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                                Text(verbatim: row.title).font(.swiftly(SwiftlyTokens.TypeScale.labelLink)).foregroundStyle(Theme.font)
+                                    .lineLimit(1).truncationMode(.tail)
                                 if let episodes = row.episodes {
                                     Text(verbatim: "· \(episodes)").font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
+                                        .lineLimit(1).fixedSize().layoutPriority(1)
                                 }
                             }
-                            HStack(spacing: 5) {
-                                Image(icon: row.badge.symbol).font(.app(size: 11))
+                            HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                                Image(icon: row.badge.symbol).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                                 Text(verbatim: row.badge.line.isEmpty ? row.badge.word : row.badge.line).font(Theme.small)
+                                    .lineLimit(1).truncationMode(.tail)
                             }
                             .foregroundStyle(row.badge.kind.tint)
                             if let share = row.badge.progress {
-                                ProgressBar(share: Double(share), round: true).frame(maxWidth: 240)
+                                AppParts.bar(Double(share), round: true).frame(maxWidth: 240)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, SwiftlyTokens.Spacing.sm)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(Theme.PressButton())
                     .accessibilityElement(children: .combine)
                     // A waiting request of this season, for an account that may decide (the core's rule, shared).
                     if let request = SeasonAdmin.waitingRequest(row, model: model) {
-                        HStack(spacing: 8) {
-                            SeasonAdminPill(symbol: "xmark", text: String(localized: "Ablehnen")) { decide(request, approve: false) }
-                            SeasonAdminPill(symbol: "checkmark", text: String(localized: "Freigeben")) { decide(request, approve: true) }
+                        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                            AppParts.chip(String(localized: "Ablehnen"), symbol: "xmark") { decide(request, approve: false) }
+                                .accessibilityLabel(Text("Ablehnen: \(row.title)"))
+                            AppParts.chip(String(localized: "Freigeben"), symbol: "checkmark") { decide(request, approve: true) }
+                                .accessibilityLabel(Text("Freigeben: \(row.title)"))
                         }
                         .opacity(adminBusy == request ? 0.5 : 1)
                         .disabled(adminBusy == request)
-                        .padding(.bottom, 4)
+                        .padding(.bottom, SwiftlyTokens.Spacing.xs)
                     }
                 }
             }
@@ -279,7 +291,7 @@ struct SeerrDetailView: View {
     private var cast: some View {
         let folks = info?.cast ?? []
         if !folks.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 RailTitle(text: "Besetzung")
                 PagingRail(margin: 0, widthJePiece: 84 + 22, imageHeight: 84) {
                     ForEach(Array(folks.prefix(12).enumerated()), id: \.offset) { _, person in
@@ -289,7 +301,7 @@ struct SeerrDetailView: View {
                         } label: {
                             HeaderImage(name: person.name, role: person.role,
                                         image: person.image.flatMap { URL(string: $0) })
-                                .padding(.trailing, 10)
+                                .padding(.trailing, SwiftlyTokens.Spacing.sm)
                         }
                         .buttonStyle(Theme.PressButton())
                     }
@@ -302,12 +314,12 @@ struct SeerrDetailView: View {
     private var similar: some View {
         let other = flow?.similar ?? []
         if !other.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 RailTitle(text: "Ähnliche Titel")
                 PagingRail(margin: 0) {
                     ForEach(other) { card in
                         Button { navigator.openIt(.seerrTitle(card.route), in: section) } label: {
-                            SeerrTile(card: card, width: Theme.tileWidth)
+                            SwiftlyTile(card: card, width: Theme.tileWidth)
                         }
                         .buttonStyle(Theme.PressButton())
                     }
@@ -331,17 +343,16 @@ struct MacRequestSheet: ViewModifier {
     let flow: SeerrTitleFlow?
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(get: { flow?.sheetOpen ?? false },
-                                           set: { if !$0 { flow?.close() } })) {
+        content.swiftlySheet(opened: Binding(get: { flow?.sheetOpen ?? false },
+                                             set: { if !$0 { flow?.close() } })) {
             if let flow {
-                MacRequestSheetContent(flow: flow)
-                    .presentationBackground(Theme.area)
+                MacRequestPane(flow: flow)
             }
         }
     }
 }
 
-private struct MacRequestSheetContent: View {
+private struct MacRequestPane: View {
     let flow: SeerrTitleFlow
 
     private static let rowHeight: CGFloat = 44
@@ -356,21 +367,25 @@ private struct MacRequestSheetContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: sheet.title)
-                .font(.app(size: 20, weight: .semibold))
+                .font(.swiftly(SwiftlyTokens.TypeScale.headingRail))
                 .tracking(-0.3)
                 .foregroundStyle(Theme.font)
                 .lineLimit(2)
                 .padding(.horizontal, Self.side)
-                .padding(.top, 24)
-                .padding(.bottom, sheet.rows.isEmpty ? 6 : 12)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
+                .padding(.bottom, sheet.rows.isEmpty ? SwiftlyTokens.Spacing.sm : SwiftlyTokens.Spacing.md)
 
             if !sheet.rows.isEmpty { seasonList }
             if let four = sheet.fourK {
                 adminRow(label: four.label) {
-                    Toggle("", isOn: Binding(get: { sheet.fourK?.on ?? false }, set: { flow.setFourK($0) }))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                    Button { flow.setFourK(!(sheet.fourK?.on ?? false)) } label: {
+                        SwiftlySwitchGlyph(isOn: sheet.fourK?.on ?? false, onFill: Theme.accent, size: .mac)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(Theme.PressRow())
+                    .accessibilityRepresentation {
+                        Toggle(four.label, isOn: Binding(get: { sheet.fourK?.on ?? false }, set: { flow.setFourK($0) }))
+                    }
                 }
             }
             if let quality = sheet.quality {
@@ -381,7 +396,7 @@ private struct MacRequestSheetContent: View {
             }
 
             // The line's space is always there: it fills in without moving the buttons.
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: sheet.quotaLine ?? " ")
                     .font(Theme.secondLine)
                     .foregroundStyle(sheet.quotaWarning ? Theme.warning : Theme.fontVeryQuiet)
@@ -393,22 +408,22 @@ private struct MacRequestSheetContent: View {
                 }
             }
             .padding(.horizontal, Self.side)
-            .padding(.top, 12)
-            .padding(.bottom, 20)
+            .padding(.top, SwiftlyTokens.Spacing.md)
+            .padding(.bottom, SwiftlyTokens.Spacing.page)
 
-            HStack(spacing: 10) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Button { flow.close() } label: { Text("Abbrechen") }
-                    .buttonStyle(SecondaryButtonStyle(area: Theme.raised))
+                    .buttonStyle(.secondary(area: Theme.raised))
                     .keyboardShortcut(.cancelAction)
                 Button { Task { await flow.confirm() } } label: { Text(verbatim: sheet.primary.text) }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(.primary())
                     .disabled(!sheet.primary.enabled)
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, Self.side)
             .padding(.bottom, Self.side)
         }
-        .frame(width: 420)
+        .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -418,7 +433,7 @@ private struct MacRequestSheetContent: View {
         let height = min(CGFloat(sheet.rows.count) * Self.rowHeight + 12, Self.listMax)
         return ScrollView {
             VStack(spacing: 0) { ForEach(sheet.rows) { row in seasonRow(row) } }
-                .padding(.vertical, 6)
+                .padding(.vertical, SwiftlyTokens.Spacing.sm)
         }
         .scrollIndicators(.never)
         .frame(height: height)
@@ -458,16 +473,16 @@ private struct MacRequestSheetContent: View {
     private func choice(_ row: SwiftlyCore.SeerrChoiceRow,
                         pick: @escaping (SwiftlyCore.SeerrChoiceOption) -> Void) -> some View {
         // A reserved row (choices still being read) stands but has no list to open.
-        Menu {
+        SwiftlyPopupMenu {
             ForEach(row.options) { option in
                 Button(option.name) { pick(option) }
             }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: row.label).font(Theme.body).foregroundStyle(Theme.font)
                 Spacer(minLength: 8)
                 Text(verbatim: row.value).font(Theme.secondLine).foregroundStyle(Theme.fontQuiet).lineLimit(1)
-                Image(icon: "chevron.up.chevron.down", size: 11).font(.app(size: 11))
+                Image(icon: "chevron.up.chevron.down", size: 11).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                     .foregroundStyle(Theme.fontVeryQuiet).accessibilityHidden(true)
             }
             .padding(.horizontal, Self.side)
@@ -498,31 +513,37 @@ private struct MacSeasonLine: View {
 
     var body: some View {
         Button(action: perform) {
-            HStack(spacing: 10) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Text(verbatim: row.title).font(Theme.body)
                     .foregroundStyle(row.selectable ? Theme.font : Theme.fontVeryQuiet)
+                    .lineLimit(1).truncationMode(.tail)
                 if let episodes = row.episodes {
                     Text(verbatim: "· \(episodes)").font(Theme.secondLine).foregroundStyle(Theme.fontVeryQuiet)
+                        .lineLimit(1).fixedSize().layoutPriority(1)
                 }
                 Spacer(minLength: 8)
                 if row.selectable {
                     Image(icon: row.selected ? "checkmark.square.fill" : "square", size: 17)
-                        .font(.app(size: 17))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelField))
                         .foregroundStyle(row.selected ? Theme.accent : Theme.fontVeryQuiet)
                         .accessibilityHidden(true)
                 } else {
                     Text(verbatim: row.badge.word.isEmpty ? row.badge.line : row.badge.word)
                         .font(Theme.secondLine).foregroundStyle(Theme.fontVeryQuiet)
+                        .lineLimit(1).fixedSize().layoutPriority(2)
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, SwiftlyTokens.Spacing.xl)
             .frame(maxHeight: .infinity)
-            .background(hovers && row.selectable ? Color.white.opacity(0.05) : .clear)
+            .background(hovers && row.selectable ? Theme.hoverArea : .clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressButton())
         .onHover { hovers = $0 }
-        .accessibilityLabel(Text(verbatim: row.title))
+        .animation(Theme.timeFloat, value: hovers)
+        .disabled(!row.selectable)
+        .accessibilityLabel(Text(verbatim: [row.title, row.episodes, row.selectable ? nil : (row.badge.word.isEmpty ? row.badge.line : row.badge.word)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")))
         .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -530,78 +551,71 @@ private struct MacSeasonLine: View {
 // MARK: - "Meine Anfragen" and the administrator's queue
 
 /// One request: poster, title, who asked and what, its state, and the verbs the core allows for the row.
-private struct MacRequestRow: View {
-    let row: SwiftlyCore.SeerrRequestRow
-    var withAsker = false
-    var withdraw: (() -> Void)?
-    var approve: (() -> Void)?
-    var decline: (() -> Void)?
-    var retry: (() -> Void)?
-    /// A click on the row opens its detail card (a sheet); the verbs below keep their own clicks.
-    var open: (() -> Void)?
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
-                .frame(width: 64, height: 96)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: row.title).growing(15, .semibold).foregroundStyle(Theme.font).lineLimit(2)
-                Text(verbatim: meta).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
-                HStack(spacing: 6) {
-                    Image(icon: row.badge.symbol).font(.app(size: 11, weight: .semibold)).accessibilityHidden(true)
-                    Text(verbatim: row.badge.line).font(Theme.tile).lineLimit(2)
-                }
-                .foregroundStyle(row.badge.kind.tint)
-                if let progress = row.badge.progress {
-                    ProgressBar(share: Double(progress), round: true).frame(maxWidth: 260)
-                }
-                verbs.padding(.top, 4)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+@MainActor
+private func requestRow(_ row: SwiftlyCore.SeerrRequestRow, withAsker: Bool = false, withdraw: (() -> Void)? = nil,
+                        approve: (() -> Void)? = nil, decline: (() -> Void)? = nil, retry: (() -> Void)? = nil,
+                        open: (() -> Void)? = nil) -> some View {
+    let art = row.art == "tv" ? String(localized: "Serie") : String(localized: "Film")
+    let meta = [art, row.detail, withAsker ? row.requestedBy : nil].compactMap { $0 }.joined(separator: " · ")
+    return SwiftlyPosterRow(title: row.title, poster: {
+        Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
+    }, lines: {
+        Text(verbatim: meta).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            Image(icon: row.badge.symbol).font(.swiftly(SwiftlyTokens.TypeScale.labelIndex)).accessibilityHidden(true)
+            Text(verbatim: row.badge.line).font(Theme.tile).lineLimit(2)
         }
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
-        .onTapGesture { open?() }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: Text("Anfrage öffnen")) { open?() }
-    }
-
-    @ViewBuilder private var verbs: some View {
-        if row.work == .working {
-            Text(verbatim: row.workText ?? "").font(Theme.tile).foregroundStyle(Theme.accent)
-        } else {
-            HStack(spacing: 8) {
-                if row.canApprove, let approve { verb("checkmark", "Freigeben", approve) }
-                if row.canDecline, let decline { verb("xmark", "Ablehnen", decline) }
-                if row.canRetry, let retry { verb("arrow.clockwise", "Nochmal", retry) }
-                if row.canWithdraw, let withdraw { verb("arrow.uturn.backward", "Zurückziehen", withdraw) }
-            }
-            if row.work == .failed, let text = row.workText {
-                Text(verbatim: text).font(Theme.small).foregroundStyle(Theme.error)
-            }
+        .foregroundStyle(row.badge.kind.tint)
+        if let progress = row.badge.progress {
+            AppParts.bar(Double(progress), round: true).frame(maxWidth: 260)
         }
-    }
+        requestVerbs(row, withdraw: withdraw, approve: approve, decline: decline, retry: retry)
+            .padding(.top, SwiftlyTokens.Spacing.xs)
+    })
+    .onTapGesture { open?() }
+    .pointerStyle(open == nil ? .default : .link)
+    .accessibilityElement(children: .contain)
+    .accessibilityAction(named: Text("Anfrage öffnen")) { open?() }
+}
 
-    private func verb(_ symbol: String, _ text: LocalizedStringKey, _ perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            HStack(spacing: 5) {
-                Image(icon: symbol).font(.app(size: 11, weight: .semibold))
-                Text(text).font(Theme.tile)
-            }
-            .foregroundStyle(Theme.font)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Theme.area, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(Theme.PressButton())
-    }
-
-    private var meta: String {
-        let art = row.art == "tv" ? String(localized: "Serie") : String(localized: "Film")
-        return [art, row.detail, withAsker ? row.requestedBy : nil].compactMap { $0 }.joined(separator: " · ")
+/// Rows at their final size while the first answer is on its way, so the list does not push the page when it arrives.
+@MainActor
+private var requestRowPlaceholders: some View {
+    ForEach(0..<3, id: \.self) { _ in
+        SwiftlyPosterRow(title: " ", poster: {
+            RoundedRectangle(cornerRadius: Theme.cornerTile).fill(Theme.area)
+        }, lines: {
+            Text(verbatim: " ").font(Theme.small)
+            Text(verbatim: " ").font(Theme.tile)
+        })
+        .accessibilityHidden(true)
     }
 }
+
+@MainActor @ViewBuilder
+private func requestVerbs(_ row: SwiftlyCore.SeerrRequestRow, withdraw: (() -> Void)?, approve: (() -> Void)?,
+                     decline: (() -> Void)?, retry: (() -> Void)?) -> some View {
+    if row.work == .working {
+        Text(verbatim: row.workText ?? "").font(Theme.tile).foregroundStyle(Theme.accent)
+    } else {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            if row.canApprove, let approve { requestVerb("checkmark", "Freigeben", approve) }
+            if row.canDecline, let decline { requestVerb("xmark", "Ablehnen", decline) }
+            if row.canRetry, let retry { requestVerb("arrow.clockwise", "Nochmal", retry) }
+            if row.canWithdraw, let withdraw { requestVerb("arrow.uturn.backward", "Zurückziehen", withdraw) }
+        }
+        if row.work == .failed, let text = row.workText {
+            Text(verbatim: text).font(Theme.small).foregroundStyle(Theme.error)
+        }
+    }
+}
+
+@MainActor
+/// A verb of a request row: the iPad's chip (`AppParts.chip`), not a button of its own.
+private func requestVerb(_ symbol: String, _ text: String.LocalizationValue, _ perform: @escaping () -> Void) -> some View {
+    AppParts.chip(String(localized: text), symbol: symbol, action: perform)
+}
+
 
 /// The request detail card as a native sheet (Esc closes it): the shared `RequestDetailView`, 480 pt wide.
 private struct RequestIdentity: Identifiable { let id: Int64 }
@@ -612,7 +626,7 @@ private extension View {
         sheet(item: Binding(get: { opened.wrappedValue.map(RequestIdentity.init) },
                             set: { opened.wrappedValue = $0?.id })) { item in
             RequestDetailView(model: model, flow: flow, id: item.id, changed: changed)
-                .frame(width: 480, height: 640)
+                .frame(minWidth: 380, idealWidth: 480, maxWidth: 480, minHeight: 360, idealHeight: 640, maxHeight: 640)
                 .background(Theme.area)
                 .presentationBackground(Theme.area)
         }
@@ -625,20 +639,12 @@ private struct MacRequestPills: View {
     let select: (SwiftlyCore.RequestPill) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        SwiftlyFlowLayout {
             ForEach(pills, id: \.pill) { pill in
-                Button { withAnimation(Theme.reveal) { select(pill.pill) } } label: {
-                    Text(verbatim: "\(pill.title) \(pill.count)")
-                        .font(Theme.tile)
-                        .foregroundStyle(pill.selected ? Theme.reason : Theme.font)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(pill.selected ? Theme.font : Theme.area, in: Capsule())
-                        .contentShape(Capsule())
+                AppParts.chip("\(pill.title) \(pill.count.formatted())", selected: pill.selected) {
+                    withAnimation(Theme.reveal) { select(pill.pill) }
                 }
-                .buttonStyle(Theme.PressButton())
-                .accessibilityAddTraits(pill.selected ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
     }
 }
@@ -678,23 +684,23 @@ struct MacRequestsContent: View {
                 MacRequestPills(pills: info.pills) { flow.select($0) }
                 if let quota = info.quotaSummary {
                     Text(verbatim: quota).font(Theme.secondLine).foregroundStyle(Theme.fontVeryQuiet)
-                        .padding(.top, 10)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
                 }
+                if info.rows.isEmpty && info.load == .loading { requestRowPlaceholders }
                 ForEach(info.rows) { row in
-                    MacRequestRow(row: row, withdraw: { Task { await flow.withdraw(row.id) } }, open: { opened = row.id })
-                        .transition(.opacity)
+                    requestRow(row, withdraw: { Task { await flow.withdraw(row.id) } }, open: { opened = row.id })
                 }
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
             }
             .animation(Theme.reveal, value: info.rows.map(\.id))
         } else if flow.settled {
             if let error = flow.info?.error, flow.info?.load == .offline || flow.info?.load == .failed {
-                EmptyState(symbol: "wifi.slash", headerLine: "Seerr antwortet gerade nicht",
+                SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
                            text: LocalizedStringKey(error),
-                           quietButton: ("Erneut versuchen", { Task { await flow.load(model) } }))
+                           quiet: ("Erneut versuchen", { Task { await flow.load(model) } }))
                     .frame(minHeight: 360)
             } else {
-                EmptyState(symbol: "tray", headerLine: "Noch nichts angefragt",
+                SwiftlyStatusPage(symbol: "tray", title: "Noch nichts angefragt",
                            text: "Was du bei Seerr anfragst, steht hier mit seinem Stand.")
                     .frame(minHeight: 360)
             }
@@ -719,10 +725,9 @@ struct MacAdminContent: View {
             .requestDetailSheet($opened, model: model, flow: flow) {}
             .task { await MacRequestsContent.openForProof($opened) }
         // **"Ablehnen" asks once.** Seerr takes no reason with a decline, so the dialog says what the person sees.
-        .confirmationDialog(
+        .swiftlyActionList(
             Text("\"\(declining?.title ?? "")\" ablehnen?"),
-            isPresented: Binding(get: { declining != nil }, set: { if !$0 { declining = nil } }),
-            titleVisibility: .visible
+            isPresented: Binding(get: { declining != nil }, set: { if !$0 { declining = nil } })
         ) {
             Button("Ablehnen", role: .destructive) {
                 if let row = declining { Task { await flow.decline(row.id) } }
@@ -736,26 +741,26 @@ struct MacAdminContent: View {
 
     @ViewBuilder private var content: some View {
         if flow.settled, !flow.connected || flow.tabs.isEmpty {
-            EmptyState(symbol: "tray", headerLine: "Nichts zu verwalten",
+            SwiftlyStatusPage(symbol: "tray", title: "Nichts zu verwalten",
                        text: "Hier erscheint, worüber du bei Seerr entscheidest.")
                 .frame(minHeight: 360)
         } else if let info = flow.queue {
             VStack(alignment: .leading, spacing: 0) {
                 MacRequestPills(pills: info.pills) { flow.selectPill($0) }
-                if info.rows.isEmpty {
-                    EmptyState(symbol: "checkmark.circle", headerLine: "Nichts zu entscheiden",
+                if info.rows.isEmpty && info.load == .loading { requestRowPlaceholders }
+                else if info.rows.isEmpty {
+                    SwiftlyStatusPage(symbol: "checkmark.circle", title: "Nichts zu entscheiden",
                                text: "Neue Anfragen erscheinen hier.")
                         .frame(minHeight: 300)
                 }
                 ForEach(info.rows) { row in
-                    MacRequestRow(row: row, withAsker: true,
+                    requestRow(row, withAsker: true,
                                   approve: { Task { await flow.approve(row.id) } },
                                   decline: { declining = row },
                                   retry: { Task { await flow.retry(row.id) } },
                                   open: { opened = row.id })
-                        .transition(.opacity)
                 }
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
             }
             .animation(Theme.reveal, value: info.rows.map(\.id))
         }
@@ -778,23 +783,31 @@ struct MacManagementEntry: View {
         // A `VStack` and not a `Group`: without an entry the content is empty, and a modifier on an empty `Group` has no
         // view to appear with, so its `.task` never ran and the row never came.
         VStack(spacing: 0) {
-            if let entry = flow.entry, !MacManagementPage.drawn(entry.sections.map { "\($0.kind)" }).isEmpty {
-                RowsGroup {
+            // A stored entry has no sections yet: the page resolves them; a loaded entry without a drawn section gets no row.
+            if flow.shown(model.session) == nil && !flow.answered {
+                // Keeps the row's final height until the first answer, so nothing below moves when it arrives.
+                SettingGroup {
+                    SwiftlyRow(.navigation, symbol: "arrow.down.circle", title: Text(verbatim: " "))
+                }
+                .padding(.top, SwiftlyTokens.Spacing.lg)
+                .hidden()
+                .accessibilityHidden(true)
+            } else if let entry = flow.shown(model.session), entry.sections.isEmpty || !MacManagementPage.drawn(entry.sections.map { "\($0.kind)" }).isEmpty {
+                SettingGroup {
                     Button { navigator.openIt(.management(ManagementHubRoute(entry)), in: section) } label: {
-                        ValuesRow(symbol: entry.kind == .admin ? "speedometer" : "arrow.down.circle",
+                        SwiftlyRow(.navigation, symbol: entry.kind == .admin ? "speedometer" : "arrow.down.circle",
                                   title: Text(verbatim: entry.title),
                                   under: entry.under.map { Text(verbatim: $0) },
-                                  value: entry.kind == .admin && entry.count > 0 ? "\(entry.count)" : nil,
-                                  arrow: true, hoverable: true)
+                                  value: entry.kind == .admin && entry.count > 0 ? "\(entry.count)" : nil)
                     }
                     .buttonStyle(Theme.PressRow())
                     .accessibilityIdentifier("profile-management")
                 }
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
                 .transition(.opacity)
             }
         }
-        .animation(Theme.reveal, value: flow.entry)
+        .animation(Theme.reveal, value: flow.shown(model.session))
         // Again when Seerr connects or its session turns valid, so the row comes when the answer does.
         .task(id: "\(model.seerr.connected)-\(model.seerr.carries)") { await flow.load(model) }
     }
@@ -808,6 +821,15 @@ struct MacManagementPage: View {
     let back: () -> Void
 
     @State private var selected = 0
+    /// A route from the stored row has no sections yet; the page asks itself (`ManagementHubResolution`).
+    @State private var resolution: ManagementHubResolution
+
+    init(model: AppModel, route: ManagementHubRoute, back: @escaping () -> Void) {
+        self.model = model
+        self.route = route
+        self.back = back
+        _resolution = State(initialValue: ManagementHubResolution(route))
+    }
     #if DEBUG
     /// `-SwiftlyOpenManagementTab <kind>`: which tab the page opens on (running-app proofs).
     private static var debugTab: String? {
@@ -818,7 +840,9 @@ struct MacManagementPage: View {
 
     static func drawn(_ kinds: [String]) -> [String] { kinds.filter { ["requests", "issues", "server"].contains($0) } }
 
-    private var sections: [ManagementHubRoute.Section] { route.sections.filter { Self.drawn([$0.kind]).count == 1 } }
+    private var current: ManagementHubRoute { resolution.route(fallback: route) }
+
+    private var sections: [ManagementHubRoute.Section] { current.sections.filter { Self.drawn([$0.kind]).count == 1 } }
 
     private var section: ManagementHubRoute.Section? {
         sections.indices.contains(selected) ? sections[selected] : sections.first
@@ -827,24 +851,18 @@ struct MacManagementPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                SubpageHeader(name: route.title, back: back)
+                SubpageHeader(name: current.title, back: back)
                 if sections.count > 1 {
-                    HStack(spacing: 8) {
-                        ForEach(Array(sections.enumerated()), id: \.offset) { index, item in
-                            Button { withAnimation(Theme.reveal) { selected = index } } label: {
-                                Text(verbatim: item.count > 0 ? "\(item.title) \(item.count)" : item.title)
-                                    .font(Theme.tile)
-                                    .foregroundStyle(index == selected ? Theme.reason : Theme.font)
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(index == selected ? Theme.font : Theme.area, in: Capsule())
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(Theme.PressButton())
-                            .accessibilityAddTraits(index == selected ? .isSelected : [])
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.top, 18)
+                    // The iPad's tab row (`PageTab` → the package's `SwiftlyPageTabs`): words with the accent line, not pills.
+                    SwiftlyPageTabs(items: sections.map { Text(verbatim: $0.count > 0 ? "\($0.title) \($0.count)" : $0.title) },
+                                    selected: $selected)
+                        .environment(\.swiftlyTypeface, .app)
+                        .padding(.top, SwiftlyTokens.Spacing.lg)
+                }
+                if resolution.isLoading {
+                    SwiftlySpinner()
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                        .accessibilityHidden(true)
                 }
                 Group {
                     if let section {
@@ -858,45 +876,25 @@ struct MacManagementPage: View {
                     }
                 }
                 .id(section?.kind)
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
             }
             .frame(maxWidth: Theme.readWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
         .accessibilityIdentifier("management-hub")
+        .task {
+            guard resolution.isLoading else { return }
+            if let ready = await ManagementHubResolution.load(model) { resolution = .ready(ready) } else { back() }
+        }
         #if DEBUG
         .onAppear {
             if let kind = Self.debugTab, let i = sections.firstIndex(where: { $0.kind == kind }) { selected = i }
         }
         #endif
-    }
-}
-
-/// The iPhone's `ValuePill` for the Mac: a capsule with a symbol and a word, a lighter fill under the pointer.
-private struct SeasonAdminPill: View {
-    let symbol: String
-    let text: String
-    let perform: () -> Void
-    @State private var hovers = false
-
-    var body: some View {
-        Button(action: perform) {
-            HStack(spacing: 6) {
-                Image(icon: symbol, size: 11).font(.app(size: 11, weight: .medium)).accessibilityHidden(true)
-                Text(verbatim: text).font(.app(size: 13, weight: .medium))
-            }
-            .foregroundStyle(Theme.font)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 30)
-            .background(hovers ? Theme.raised : Theme.area, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(Theme.PressButton())
-        .onHover { hovers = $0 }
     }
 }

@@ -2,7 +2,7 @@
 //! `startRails`, `startGenres`, `HomeRowOrder`): one combined order of fixed rows and library rows, the libraries
 //! chosen per server, the genres chosen once.
 
-use swiftly_library::start_libraries::{StartLibraries, StartLibrary};
+use swiftly_library::start_libraries::{StartLibraries, StartLibrary, normalized_id};
 use swiftly_library::start_order::library_row_id;
 use swiftly_library::{HomeForm, SeerrSection, StartOrder, StartRail};
 use swiftly_settings::{KeyValueStore, Settings, StoreError, keys};
@@ -21,6 +21,12 @@ pub enum HomeRowKind {
     Seerr {
         /// The section.
         section: SeerrSection,
+        /// Shown on the Start page.
+        on: bool,
+    },
+    /// "Läuft gerade" (Live TV): a row only while Live TV is on as a feature; its switch (`startLive`) hides it from
+    /// the Start page.
+    Live {
         /// Shown on the Start page.
         on: bool,
     },
@@ -70,12 +76,13 @@ pub fn order<S: KeyValueStore>(
     // Empty: the old order of the fixed rows (`HomeRowOrder.effective`), see `migrate_order`.
     let stored =
         StartOrder::carried_over(&stored, &settings.get(&keys::START_REIHEN)).unwrap_or(stored);
-    StartOrder::applicable_for(
+    StartOrder::applicable_with_live(
         &stored,
         settings.get(&keys::NEU_GETRENNT),
         &libraries(settings, server),
         seerr,
         form,
+        crate::features::Features::read(settings).is_on(crate::features::Feature::LiveTv),
     )
 }
 
@@ -111,6 +118,17 @@ pub fn view<S: KeyValueStore>(
     seerr: bool,
     form: HomeForm,
 ) -> HomeView {
+    view_with_libraries(settings, server, seerr, form, &[])
+}
+
+/// [`view`] with the current runtime selections resolved by `HomeLoader`.
+pub fn view_with_libraries<S: KeyValueStore>(
+    settings: &Settings<S>,
+    server: &str,
+    seerr: bool,
+    form: HomeForm,
+    resolved: &[StartLibrary],
+) -> HomeView {
     let off = settings.get(&keys::START_AUS);
     let libs = libraries(settings, server);
     let rows = order(settings, server, seerr, form)
@@ -121,6 +139,10 @@ pub fn view<S: KeyValueStore>(
                     section,
                     on: seerr_on(settings, section),
                 }
+            } else if id == swiftly_library::start_order::LIVE_ROW {
+                HomeRowKind::Live {
+                    on: settings.get(&keys::START_LIVE),
+                }
             } else if let Some(rail) = StartRail::from_raw(&id) {
                 HomeRowKind::Fixed {
                     rail,
@@ -128,9 +150,13 @@ pub fn view<S: KeyValueStore>(
                 }
             } else {
                 let lib = libs.iter().find(|l| library_row_id(l) == id)?;
+                let current = resolved
+                    .iter()
+                    .find(|current| normalized_id(&current.id) == normalized_id(&lib.id))
+                    .filter(|current| !current.name.is_empty());
                 HomeRowKind::Library {
                     id: lib.id.clone(),
-                    name: lib.name.clone(),
+                    name: current.map_or_else(|| lib.name.clone(), |current| current.name.clone()),
                     collection: lib.collection,
                 }
             };
@@ -370,6 +396,50 @@ mod tests {
     }
 
     #[test]
+    fn selected_rows_use_resolved_names_but_keep_stable_ids() {
+        let s = settings();
+        add_library(&s, "srv", StartLibrary::new("L1", "Kino alt", false)).unwrap();
+        add_library(&s, "srv", StartLibrary::new("C1", "Marvel alt", true)).unwrap();
+        let resolved = [
+            StartLibrary::new("c1", "Marvel aktuell", true),
+            StartLibrary::new("l1", "Kino aktuell", false),
+        ];
+        let rows = view_with_libraries(&s, "srv", false, HomeForm::Handheld, &resolved).rows;
+        let libraries: Vec<_> = rows
+            .into_iter()
+            .filter_map(|row| match row.kind {
+                HomeRowKind::Library {
+                    id,
+                    name,
+                    collection,
+                } => Some((row.id, id, name, collection)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            libraries,
+            [
+                (
+                    "library:L1".to_string(),
+                    "L1".to_string(),
+                    "Kino aktuell".to_string(),
+                    false,
+                ),
+                (
+                    "library:C1".to_string(),
+                    "C1".to_string(),
+                    "Marvel aktuell".to_string(),
+                    true,
+                ),
+            ]
+        );
+        remove_library(&s, "srv", "L1").unwrap();
+        let rows = view_with_libraries(&s, "srv", false, HomeForm::Handheld, &resolved).rows;
+        assert!(rows.iter().all(|row| row.id != "library:L1"));
+        assert!(rows.iter().any(|row| row.id == "library:C1"));
+    }
+
+    #[test]
     fn a_fixed_row_dropped_below_a_library_updates_the_fixed_list() {
         let s = settings();
         add_library(&s, "srv", StartLibrary::new("L1", "Kino", false)).unwrap();
@@ -435,8 +505,12 @@ mod tests {
         let s = settings();
         assert_eq!(seerr_row(&s, SeerrSection::Arrival), Some(true));
         assert_eq!(seerr_row(&s, SeerrSection::Requests), Some(false));
-        // Both lead the list until the user places them.
-        assert_eq!(&ids(&s, true)[..2], ["seerr:arrival", "seerr:requests"]);
+        // The arrival cards stand on the very top, "Meine
+        // Anfragen" behind Continue watching and Next episode, until the user places them.
+        assert_eq!(
+            &ids(&s, true)[..4],
+            ["seerr:arrival", "weiterschauen", "naechsteFolge", "seerr:requests"]
+        );
         s.set(&keys::SEERR_REQUESTS_RAIL, true).unwrap();
         assert_eq!(seerr_row(&s, SeerrSection::Requests), Some(true));
     }
@@ -463,7 +537,8 @@ mod tests {
             seerr_ids(HomeForm::Handheld),
             ["seerr:arrival", "seerr:requests"]
         );
-        assert_eq!(seerr_ids(HomeForm::Desktop), ["seerr:requests"]);
+        // The desktop shows the arrival cards too.
+        assert_eq!(seerr_ids(HomeForm::Desktop), ["seerr:arrival", "seerr:requests"]);
         assert!(seerr_ids(HomeForm::Tv).is_empty());
     }
 
@@ -499,7 +574,7 @@ mod tests {
         );
         // Without Seerr the stored place is dropped from the view but the other rows keep their order.
         assert!(ids(&s, false).iter().all(|i| !i.starts_with("seerr:")));
-        // Another server has its own order.
+        // Another server has its own order (the arrival cards on top there).
         assert_eq!(
             &view(&s, "other", true, HomeForm::Handheld).rows[0].id,
             "seerr:arrival"

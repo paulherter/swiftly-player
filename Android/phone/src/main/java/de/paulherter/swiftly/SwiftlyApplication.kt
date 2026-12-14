@@ -458,6 +458,14 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
      */
     override fun newImageLoader(context: coil3.PlatformContext): coil3.ImageLoader =
         coil3.ImageLoader.Builder(context).crossfade(280)
+            .apply {
+                // Devices with little memory (1 GB Android TV boxes): a smaller picture memory, so
+                // a series page with many episode stills cannot run the app out of memory.
+                val lowRam = (context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+                if (lowRam) {
+                    memoryCache { coil3.memory.MemoryCache.Builder().maxSizePercent(context, 0.1).build() }
+                }
+            }
             // Custom server headers on every image request; without entries the request is unchanged.
             .components {
                 add(coil3.network.okhttp.OkHttpNetworkFetcherFactory(callFactory = {
@@ -495,6 +503,12 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // Debug builds only, before the core exists: hosts the core treats as public although they are local (a `test-hooks` core
+        // reads SWIFTLY_TEST_PUBLIC_HOSTS once, when it is created). Written by the test script: `adb shell "echo 192.168.1.5 > /data/local/tmp/swiftly-public-hosts"`.
+        if (BuildConfig.DEBUG) runCatching {
+            java.io.File("/data/local/tmp/swiftly-public-hosts").takeIf { it.canRead() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) }
+        }
         store = Store(this)
         settings = Settings(store)
         settings.serverKey = { activeServer().orEmpty().lowercase().trimEnd('/') }
@@ -510,6 +524,9 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
             override fun onActivityDestroyed(activity: android.app.Activity) {}
         })
         Texts.load(this)
+        // The core's own texts (Seerr errors, sign-in, library names) speak the app's language, not its German keys (A21).
+        de.paulherter.swiftly.rustcore.setAppLanguage(Texts.language)
+        CrashReport.install(this)
         // Beta redirect build: nothing else starts (no core, no billing, no network).
         if (BuildConfig.BETA_REDIRECT) return
         // Before the core's first request: custom certificate authorities for URLSession and VLC too.
@@ -538,9 +555,23 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         run.launch { while (true) { kotlinx.coroutines.delay(60_000); support.watchSave(force = false) } }
     }
 
+    /** Mobile data only when the active network is cellular and neither Wi-Fi nor Ethernet. */
+    private fun networkKind(): de.paulherter.swiftly.rustcore.RuleNetworkKind {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val c = runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        val mobile = c != null && c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+            !c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+        return if (mobile) de.paulherter.swiftly.rustcore.RuleNetworkKind.MOBILE else de.paulherter.swiftly.rustcore.RuleNetworkKind.WIFI
+    }
+
     /** Direct Play, bitrate and the subtitle look's file switch to the facade, at startup, on every change and before each start. */
     fun qualityReport() {
-        rk.playbackSelection(settings.alwaysDirectPlay, settings.bitratesLimit.toLong())
+        // The core picks the limit of the current network; the facade takes Mbit/s, 0 = unlimited.
+        val bits = de.paulherter.swiftly.rustcore.maxBitrate(
+            networkKind(), settings.alwaysDirectPlay, settings.bitratesLimit.toLong(), settings.bitratesLimitMobile.toLong(),
+        )
+        rk.playbackSelection(settings.alwaysDirectPlay, if (bits >= 1_000_000_000L) 0L else bits / 1_000_000L)
         rk.subtitleLookReport(settings.subtitleLook)
     }
 
@@ -633,7 +664,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         val address = activeServer().orEmpty()
         val proceed = rest.takeIf { it.isNotEmpty() }?.let { KernRules.bundleActive(it) }
             ?.let { runCatching { org.json.JSONObject(it).optString("userName") }.getOrNull() }
-        val sentence = if (proceed.isNullOrEmpty()) de.paulherter.swiftly.shared.translated("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.")
+        val sentence = if (proceed.isNullOrEmpty()) de.paulherter.swiftly.shared.translated("Die Anmeldung gilt nicht mehr.")
                    else de.paulherter.swiftly.shared.translated("Die Anmeldung von %@ gilt nicht mehr. Jetzt angemeldet als %@.", name, proceed)
         AppLog.writeOut("Anmeldung widerrufen, abgemeldet (weiteres Konto: ${!proceed.isNullOrEmpty()})")
         // The last account of this server: the core remembers it as "needs sign-in", so the next start (and this one) opens the accounts page.
@@ -793,6 +824,8 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         playbackPreSwitchEnd()
         // The stored account password for Seerr goes with the account.
         seerrPasswordSource()?.forget()
+        // The stored Home preview of this account goes with it (`HomeStore::delete`).
+        StartPreview.delete(this)
         runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { rk.signOff().await() } }
         rk.sessionClear()
         val bundle = store.accounts
@@ -843,7 +876,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         val BuildConfigVersion: String = BuildConfig.VERSION_NAME
         /** `Version.row` on iOS. */
         val VersionRow: String =
-            "Swiftly Player ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+            "Swiftly Player ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_NUMBER})"
         /** Same key as in `UserDefaults` on iOS. */
         const val PendingReports = "nachmeldungen"
         const val MESSAGE_RIGHT_ASKED = "meldungsrechtGefragt"

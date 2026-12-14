@@ -10,6 +10,7 @@ pub mod curve;
 pub mod profile;
 pub mod scroll;
 pub mod spring;
+pub mod swift_tokens;
 pub mod tuning;
 
 pub use blend::Blend;

@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 
 /// **"Advanced" on the TV**: custom headers for a service in front of the server (issue
@@ -8,38 +9,49 @@ import SwiftUI
 struct TVAdvanced: View {
     @Binding var rows: [HeaderRow]
     var expanded = false
+    /// The sign-in page's look (design LG-03): a centred quiet link in the accent colour and its own wording.
+    var quiet = false
+    /// The core's intro text of "Erweitert" (`LoginFlowState.headersIntro`); the built-in wording is the fallback.
+    var intro: String?
 
     @State private var opened = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: quiet ? .center : .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
             if !expanded {
                 Button {
                     withAnimation(Theme.reveal) { opened.toggle() }
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                         Text("Erweitert")
                         Image(icon: opened ? "chevron.down" : "chevron.right")
                             .accessibilityHidden(true)
                     }
                 }
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(QuietOrThemed(quiet: quiet))
             }
             if opened || expanded { content }
         }
         .onAppear { if !rows.isEmpty { opened = true } }
     }
 
+    private struct QuietOrThemed: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+        let quiet: Bool
+        @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+            if quiet { TVQuietLinkStyle().makeBody(configuration: configuration) } else { SwiftlyButtonStyle.tv().makeBody(configuration: configuration) }
+        }
+    }
+
     private var content: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse.")
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
+            Text(verbatim: intro ?? String(localized: quiet ? "Nur nötig, wenn vor deinem Server noch ein Dienst sitzt, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse." : "Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."))
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach($rows) { $row in
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                         InputField(placeholder: "Header-Name", text: $row.name)
                         InputField(placeholder: "Wert", text: $row.value, safe: true)
                         Button {
@@ -47,7 +59,7 @@ struct TVAdvanced: View {
                         } label: {
                             Image(icon: "minus")
                         }
-                        .buttonStyle(ThemedButtonStyle(onlySymbol: true))
+                        .buttonStyle(.tv(onlySymbol: true))
                         .accessibilityLabel(Text("Entfernen"))
                     }
                     if row.locked {
@@ -61,13 +73,13 @@ struct TVAdvanced: View {
             Button {
                 rows.append(HeaderRow())
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Image(icon: "plus")
                         .accessibilityHidden(true)
                     Text("Header hinzufügen")
                 }
             }
-            .buttonStyle(ThemedButtonStyle())
+            .buttonStyle(.tv())
         }
     }
 }
@@ -91,8 +103,8 @@ struct TVOwnHeadersPage: View {
                         .font(Theme.titleLarge)
                         .foregroundStyle(Theme.font)
                     TVAdvanced(rows: $rows, expanded: true)
-                        .padding(.top, 44)
-                    HStack(spacing: 20) {
+                        .padding(.top, SwiftlyTokens.TV.Spacing.xl)
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                         if rows.headers != secured {
                             Button("Sichern") {
                                 guard let server else { return }
@@ -100,16 +112,16 @@ struct TVOwnHeadersPage: View {
                                 secured = model.ownHeaders(for: server)
                                 close()
                             }
-                            .buttonStyle(ThemedButtonStyle())
+                            .buttonStyle(.tv())
                         }
                         Button(rows.headers != secured ? "Abbrechen" : "Fertig", action: close)
-                            .buttonStyle(ThemedButtonStyle())
+                            .buttonStyle(.tv())
                     }
-                    .padding(.top, 44)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.xl)
                 }
                 .frame(width: 900, alignment: .leading)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 80)
+                .padding(.vertical, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
             }
         }
         .onAppear {

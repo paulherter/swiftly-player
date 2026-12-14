@@ -395,12 +395,10 @@ pub fn more_menu_for(language: &str, facts: &MoreFacts) -> Vec<MenuEntry> {
 
 /// The age rating as the proof row shows it: a plain number reads "ab 12"; empty is none.
 pub(crate) fn age_rating_text(text: &TitleText, raw: Option<String>) -> Option<String> {
-    raw.filter(|r| !r.is_empty()).map(|r| {
-        if r.chars().all(|c| c.is_ascii_digit()) {
-            text.with("ab %@", &[swiftly_l10n::Arg::Str(r)])
-        } else {
-            r
-        }
+    use swiftly_rules::info_line::{AgeBadge, age_badge};
+    age_badge(raw.as_deref()).map(|badge| match badge {
+        AgeBadge::FromAge(n) => text.with("ab %@", &[swiftly_l10n::Arg::Str(n)]),
+        AgeBadge::Text(t) => t,
     })
 }
 

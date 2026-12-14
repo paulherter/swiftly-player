@@ -4,6 +4,50 @@ use std::collections::HashSet;
 
 use crate::library_filter::Sorting;
 
+/// A row appears only with at least this many titles; fewer look half empty.
+pub const MIN_TILES: usize = 3;
+/// The home page shows at most this many rows (the live shelf does not count).
+pub const MAX_RAILS: usize = 8;
+/// A server with fewer distinct titles than this shows one row with everything instead of several thin ones.
+pub const SMALL_LIBRARY: usize = 12;
+
+/// Whether a row of `len` titles is shown.
+pub fn rail_shows(len: usize) -> bool {
+    len >= MIN_TILES
+}
+
+/// The id of the one row a small server shows.
+pub const SMALL_RAIL_ID: &str = "mediathek";
+
+/// A small server: all its distinct titles (from the given lists, in order) and the row title key. `None` when there are
+/// none, or [`SMALL_LIBRARY`] or more.
+pub fn small_library(lists: &[&[swiftly_model::Item]]) -> Option<(Vec<swiftly_model::Item>, &'static str)> {
+    let mut seen = HashSet::new();
+    let mut all: Vec<swiftly_model::Item> = Vec::new();
+    for item in lists.iter().flat_map(|l| l.iter()) {
+        if seen.insert(item.id.clone()) {
+            all.push(item.clone());
+        }
+    }
+    if all.is_empty() || all.len() >= SMALL_LIBRARY {
+        return None;
+    }
+    let is = |kinds: &[&str]| {
+        all.iter()
+            .all(|i| i.type_.as_deref().is_some_and(|t| kinds.contains(&t)))
+    };
+    // A mixed small server has no row of its own: "Deine Mediathek" is no category,
+    // the start shows Weiterschauen, Nächste Folge and the latest titles.
+    let key = if is(&["Movie"]) {
+        "Deine Filme"
+    } else if is(&["Series", "Episode", "Season"]) {
+        "Deine Serien"
+    } else {
+        return None;
+    };
+    Some((all, key))
+}
+
 /// A home row (`StartRail`, :10-23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartRail {
@@ -199,6 +243,43 @@ mod tests {
     }
     fn raw(v: &[StartRail]) -> Vec<&'static str> {
         v.iter().map(|r| r.raw_value()).collect()
+    }
+
+    fn item(id: &str, kind: &str) -> swiftly_model::Item {
+        swiftly_model::Item {
+            id: id.into(),
+            type_: Some(kind.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_row_needs_three_titles() {
+        assert!(!rail_shows(0));
+        assert!(!rail_shows(2));
+        assert!(rail_shows(3));
+    }
+
+    #[test]
+    fn a_small_server_is_one_row_with_every_title_once() {
+        let movies = [item("a", "Movie"), item("b", "Movie")];
+        let more = [item("b", "Movie"), item("c", "Movie")];
+        let (all, key) = small_library(&[&movies, &more]).unwrap();
+        assert_eq!(all.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(key, "Deine Filme");
+        let mixed = [item("a", "Movie"), item("s", "Series")];
+        assert!(small_library(&[&mixed]).is_none());
+        let shows = [item("s", "Series")];
+        assert_eq!(small_library(&[&shows]).unwrap().1, "Deine Serien");
+    }
+
+    #[test]
+    fn a_server_from_twelve_titles_or_with_none_is_not_small() {
+        let eleven: Vec<_> = (0..11).map(|n| item(&n.to_string(), "Movie")).collect();
+        assert!(small_library(&[&eleven]).is_some());
+        let twelve: Vec<_> = (0..12).map(|n| item(&n.to_string(), "Movie")).collect();
+        assert!(small_library(&[&twelve]).is_none());
+        assert!(small_library(&[&[]]).is_none());
     }
 
     #[test]

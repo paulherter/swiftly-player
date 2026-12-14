@@ -1,6 +1,7 @@
 import JellyfinKit
 import StoreKit
 import SwiftUI
+import SwiftlyDesign
 
 // **"Support Swiftly" on Apple TV.** Derived from `Sources/Shared/SupportViews.swift`
 // (iPhone leads). The rules from App Review carry over unchanged: nothing is locked,
@@ -13,47 +14,30 @@ import SwiftUI
 
 // MARK: - Settings entries
 
-/// **The first row of the "Swiftly" area**: the heart, the line, "Thank you" for
-/// supporters. Built here because `ActionRow` has no icon or second line.
-struct TVSupportEntryRow: View {
+/// **The first row of the "Swiftly" area**: the heart, the line, "Thank you" for supporters. The settings' own row
+/// (`SwiftlyRow`), like its neighbours: a hand-built row had no font of its own (system type) and grew past the group,
+/// cutting the heart and the arrow off when focused.
+struct TVSupportEntry: View {
     let action: () -> Void
 
     var body: some View {
-        let support = SupportModel.shared
-        Button(action: action) {
-            HStack(spacing: 24) {
-                Image(icon: "heart.fill")
-                    .font(.app(size: 30, weight: .semibold))
-                    .foregroundStyle(support.isSupporter ? Theme.accent : Theme.font)
-                    .frame(width: 40)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(SupportCopy.supportSwiftly.localized)
-                    Text(SupportCopy.sayThanksFreeForAll.localized)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 40)
-                if support.isSupporter {
-                    Text(SupportCopy.thankYou.localized)
-                        .foregroundStyle(Theme.fontQuiet)
-                }
-            }
-        }
-        .buttonStyle(RowsStyle())
+        SwiftlyRow(.navigation, symbol: "heart.fill", title: Text(SupportCopy.supportSwiftly.localized),
+                   under: Text(SupportCopy.sayThanksFreeForAll.localized),
+                   value: SupportModel.shared.isSupporter ? SupportCopy.thankYou.localized : nil, action: action)
     }
 }
 
 /// **App version, with the supporter mark** (accent heart) for supporters.
-struct TVVersionRow: View {
+struct TVVersionEntry: View {
+    @Environment(\.settingsLook) private var look
     var body: some View {
-        HStack(spacing: 24) {
-            Text("Swiftly").font(.app(size: 30, weight: .medium))
+        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+            EntrySymbol(icon: "info.circle")
+            Text("Version").font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
             Spacer(minLength: 40)
             if SupportModel.shared.isSupporter {
                 Image(icon: "heart.fill")
-                    .font(.app(size: 24))
+                    .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.accent)
                     .accessibilityHidden(true)
                 Text(SupportCopy.supporterBadge.localized)
@@ -63,7 +47,7 @@ struct TVVersionRow: View {
             Text(Version.row).font(Theme.button).foregroundStyle(Theme.fontQuiet)
         }
         .foregroundStyle(Theme.font)
-        .padding(.horizontal, 26)
+        .padding(.horizontal, look ? 0 : 26)
         .frame(height: Theme.rowsHeight)
         .accessibilityElement(children: .combine)
     }
@@ -89,50 +73,12 @@ struct TVSupporterAvatarBadge: ViewModifier {
     }
 }
 
-// MARK: - Card
-
-/// **The quiet card at the end of the home page.** No pop-up. Three plain buttons:
-/// the TV has no context menu habit, so "Don't show again" sits beside the others.
-struct TVSupportCard: View {
-    var body: some View {
-        let support = SupportModel.shared
-        VStack(alignment: .leading, spacing: 0) {
-            Text(String(format: SupportCopy.cardWatchedHours.localized, support.watchedHours))
-                .font(Theme.rail)
-                .foregroundStyle(Theme.font)
-            Text(SupportCopy.cardAsk.localized)
-                .font(Theme.body)
-                .foregroundStyle(Theme.fontQuiet)
-                .padding(.top, 8)
-            HStack(spacing: 24) {
-                Button(SupportCopy.cardSupport.localized) { support.open() }
-                    .buttonStyle(ThemedButtonStyle())
-                Button(SupportCopy.notNow.localized) {
-                    withAnimation(Theme.reveal) { support.snoozeCard() }
-                }
-                .buttonStyle(ThemedButtonStyle())
-                Button(SupportCopy.dontShowAgain.localized) {
-                    withAnimation(Theme.reveal) { support.dismissCard() }
-                }
-                .buttonStyle(ThemedButtonStyle())
-            }
-            .padding(.top, 32)
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.groupsArea,
-                    in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        .focusSection()
-    }
-}
-
 // MARK: - Presenting
 
 extension View {
     /// **The one place the support page hangs on `presented`**, at the root. Settings
-    /// uses its own local flag, so two covers never share one binding. Also decides
-    /// when to ask: a minute after launch, after the player closes, on return. On the
-    /// TV only the card ever appears, never the page by itself.
+    /// uses its own local flag, so two covers never share one binding. On the TV nothing asks
+    /// by itself: the page opens only from Settings.
     func tvSupportPresentation(model: AppModel) -> some View {
         modifier(TVSupportPresentation(model: model))
     }
@@ -140,7 +86,6 @@ extension View {
 
 private struct TVSupportPresentation: ViewModifier {
     let model: AppModel
-    @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
         @Bindable var support = SupportModel.shared
@@ -148,26 +93,11 @@ private struct TVSupportPresentation: ViewModifier {
         let shown = Binding(get: { support.presented && GiftFlow.shared.stage == nil },
                             set: { if !$0 { support.presented = false } })
         content
-            .fullScreenCover(isPresented: shown, onDismiss: {
+            .fullScreenCover(isPresented: shown, onDismiss: {  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
                 support.closed()
                 SupportFlow.shared.sheetClosed()
             }) {
                 TVSupportPage(model: model)
             }
-            .task {
-                try? await Task.sleep(for: .seconds(SupportPrompt.quietAfterLaunch + 1))
-                ask()
-            }
-            .onChange(of: model.playerOpen) { _, open in
-                if !open { ask() }
-            }
-            .onChange(of: phase) { _, new in
-                if new == .active { ask() }
-            }
-    }
-
-    private func ask() {
-        guard model.phase == .ready else { return }
-        SupportModel.shared.evaluate(isPlaying: model.playerOpen, sheetAllowed: false)
     }
 }

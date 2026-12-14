@@ -15,6 +15,7 @@ reqwest = ["swiftly-net/reqwest"]
 [dependencies]
 swiftly-net = { path = "../swiftly-net", default-features = false }
 swiftly-model = { path = "../swiftly-model" }
+swiftly-livetv = { path = "../swiftly-livetv" }
 swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
 swiftly-playback = { path = "../swiftly-playback" }
 swiftly-library = { path = "../swiftly-library" }

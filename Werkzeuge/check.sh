@@ -26,6 +26,19 @@ green=$'\033[32m'; red=$'\033[31m'; yellow=$'\033[33m'; reset=$'\033[0m'
 
 report() { printf '%-34s %s\n' "$1" "$2"; }
 
+# **Swiftly Music draws no system menus, dialogs or glass** (iOS 26+ renders them as Liquid Glass; other platforms have none):
+# `Werkzeuge/music-glass-check.sh` fails on .contextMenu, Menu, confirmationDialog, .alert, .glassEffect and friends under Sources/Music.
+if glass=$(Werkzeuge/music-glass-check.sh 2>&1); then :; else
+    report "Music ohne Liquid Glass" "${red}SYSTEMMENUE GEFUNDEN${reset}"; echo "$glass" | cut -c1-170 | sed 's/^/      /'; error=1
+fi
+
+# **Cover, card and box shadows are `.softShadow(corner:)`** (`Sources/Shared/SoftShadow.swift`: one pre-blurred 9-slice image). A raw
+# `.shadow(` on a scrolling or scaling layer is an offscreen blur the render server redoes every frame. The sheet's own layers
+# (`Sources/Music/iOS/NowPlaying/`) are left out; a line that must keep a raw shadow carries `token-lint: allow <why>`.
+if rawShadow=$(grep -rnE --include='*.swift' '\.shadow\(' Sources/Music | grep -v '^Sources/Music/iOS/NowPlaying/' | grep -v 'token-lint: allow' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*///?' || true) && [ -n "$rawShadow" ]; then
+    report "Music: weiche Schatten" "${red}ROHER .shadow( GEFUNDEN${reset}"; echo "$rawShadow" | cut -c1-170 | sed 's/^/      /'; error=1
+fi
+
 # One picture view for every Apple platform: `Picture` and `BlurFill` live in `Sources/Shared/Picture.swift` only
 # (tvOS used to carry its own copy of `Picture`, so its detail pages never got the tile picture or the BlurHash).
 if copies=$(git grep -n -E "^(struct|final class|class) (Picture|BlurFill)\b" -- 'Sources/*.swift' ':!Sources/Shared/Picture.swift' 2>/dev/null | head -3) && [ -n "$copies" ]; then
@@ -35,6 +48,11 @@ fi
 # JNA below 5.18.1 kills the Android app at launch (field sort race, jna#1686): the pin in Android/rustcore must stay >= 5.18.1.
 if jnaGuard=$(python3 Werkzeuge/jna-version-guard.py 2>&1); then :; else
     report "JNA-Version (Android)" "${red}ZU ALT${reset}"; echo "$jnaGuard" | sed 's/^/      /'; error=1
+fi
+
+# One integration-test binary per crate: no top-level crates/*/tests/*.rs, every tests/it/ file is a `mod` of its main.rs.
+if modsGuard=$(python3 Werkzeuge/check-test-mods.py 2>&1); then :; else
+    report "Testbinaere (tests/it)" "${red}FALSCH${reset}"; echo "$modsGuard" | sed 's/^/      /'; error=1
 fi
 
 # Every TV text field is `TvField` (TvStyle.kt): it keeps the system keyboard closed until OK and lets the arrows leave the
@@ -61,6 +79,42 @@ PY
     report "tvOS ohne Fokusrand" "${red}FOKUS-RING GEFUNDEN${reset}"; echo "$rings" | sed 's/^/      /' | head -8; error=1
 else
     report "tvOS ohne Fokusrand" "${green}ok${reset}"
+fi
+
+# Component lint: a screen uses the catalogue's header, search field, menu, sheet and the one player (PlayerScreen in a
+# mode) instead of declaring its own; no raw colours, radii or font sizes outside the token files. Baseline only shrinks.
+if lintOut=$(Werkzeuge/lint-frame.sh 2>&1); then
+    report "Rahmen+Bausteine (lint-frame)" "${green}ok${reset}"
+else
+    report "Rahmen+Bausteine (lint-frame)" "${red}EIGENER BAUSTEIN${reset}"; echo "$lintOut" | sed 's/^/      /' | head -12; error=1
+fi
+
+# The blur at the top of a page is one shared part (SwiftlyTopVeil) and only the page frames place it; no page draws its own.
+if topVeil=$(python3 -I Werkzeuge/check-top-veil.py 2>&1); then
+    report "Oberer Blur: ein Bauteil" "${green}ok${reset}"
+else
+    report "Oberer Blur: ein Bauteil" "${red}EIGENER BLUR${reset}"; echo "$topVeil" | sed 's/^/      /' | head -8; error=1
+fi
+
+# One way back per subpage: our header only, Apple's bar hidden (a system bar adds a second, glass back button).
+if oneBack=$(Werkzeuge/check-one-back-button.sh 2>&1); then
+    report "Ein Zurueck-Knopf" "${green}ok${reset}"
+else
+    report "Ein Zurueck-Knopf" "${red}ZWEITER ZURUECK-KNOPF${reset}"; echo "$oneBack" | sed 's/^/      /' | head -8; error=1
+fi
+
+# Plain-style buttons whose label has a Spacer need `.contentShape(Rectangle())`, else the empty part of the row is dead.
+if plainHits=$(Werkzeuge/check-plain-button-hit-area.sh 2>&1); then
+    report "Plain-Knoepfe: ganze Zeile" "${green}ok${reset}"
+else
+    report "Plain-Knoepfe: ganze Zeile" "${red}contentShape FEHLT${reset}"; echo "$plainHits" | sed 's/^/      /' | head -8; error=1
+fi
+
+# Callbacks the system calls off the main thread need `@Sendable`, else Swift 6 traps on entry in a @MainActor type (Plex sign-in crash).
+if cbHits=$(Werkzeuge/check-mainactor-callbacks.sh 2>&1); then
+    report "Callbacks ohne Main-Actor-Falle" "${green}ok${reset}"
+else
+    report "Callbacks ohne Main-Actor-Falle" "${red}@Sendable FEHLT${reset}"; echo "$cbHits" | sed 's/^/      /' | head -8; error=1
 fi
 
 # **Every rounded rectangle has smoothed corners** (handwriting decision, 19.11.). SwiftUI shapes are `.continuous` by default,
@@ -219,6 +273,7 @@ if [ "$fast" = false ]; then
     # error lines appear right below.
     log=$(mktemp -t pruefen)
     for target in Swiftly-iOS:"generic/platform=iOS Simulator" \
+                SwiftlyMusic-iOS:"generic/platform=iOS Simulator" \
                 Swiftly-tvOS:"generic/platform=tvOS Simulator" \
                 Swiftly-macOS:"platform=macOS"; do
         name=${target%%:*}; destination=${target#*:}
@@ -322,6 +377,10 @@ echo
 
 echo "── Home-Reihen: Bilder des Kerns ──────────────────────"
 python3 -I "$(dirname "$0")/lint-rail-looks.py" || error=1
+# A catalog key passed as a String and shown with Text(param) stays German in every language (1.1.1.1 search).
+python3 -I "$(dirname "$0")/lint-untranslated-labels.py" >/dev/null || { python3 -I "$(dirname "$0")/lint-untranslated-labels.py" | tail -5; error=1; }
+# Compose never translates: a catalog key straight into Text()/a button/contentDescription stays German (Android twin).
+python3 -I "$(dirname "$0")/lint-android-literals.py" >/dev/null || { python3 -I "$(dirname "$0")/lint-android-literals.py" | tail -5; error=1; }
 echo
 
 echo "── Async-Exporte des Kerns ────────────────────────────"
@@ -335,6 +394,11 @@ echo "── Gespeicherte Schluessel ──────────────�
 # stored data. See the script for what it compares.
 python3 "$(dirname "$0")/codable-keys-check.py" || error=1
 bash "$(dirname "$0")/page-arrival-check.sh" || error=1
+# A show-password switch must not swap SecureField for TextField (iOS "Save password?" sheet).
+python3 "$(dirname "$0")/secure-field-swap-check.py" || error=1
+# Android sign-in fields need autofill hints (a secret field without FieldContent.Password fails).
+python3 "$(dirname "$0")/autofill-hints-check.py" || error=1
+python3 "$(dirname "$0")/tile-image-check.py" || error=1
 echo
 
 # **The license list has one source** (`LICENSES/components.json`); the readable

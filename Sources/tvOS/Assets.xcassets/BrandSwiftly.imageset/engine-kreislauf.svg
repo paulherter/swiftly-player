@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Swiftly Engine">
+  <!-- Swiftly Engine, logo B "Kreislauf" (chosen 02.12.). Tile #17181B like the shipped icons, mark = accent.selection. -->
+  <rect width="1024" height="1024" rx="230" fill="#17181B"/>
+  <g fill="none" stroke="#50D5DA" stroke-width="100" stroke-linecap="round"><path d="M730.6 473.5 A222 222 0 0 1 369.3 682.1"/><path d="M293.4 550.5 A222 222 0 0 1 654.7 341.9"/></g>
+  <circle cx="512" cy="512" r="84" fill="#50D5DA"/>
+</svg>

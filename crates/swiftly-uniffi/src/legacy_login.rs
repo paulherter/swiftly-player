@@ -98,7 +98,7 @@ impl LegacyLogin {
     > {
         let t = self
             .target(new_server)
-            .filter(|t| t.kind == ServerKind::Jellyfin)?;
+            .filter(|t| t.kind.is_jellyfin_wire())?;
         match self.accounts.raw_client(&t.url, t.kind) {
             Ok(ServerClient::Jellyfin(c)) => Some(c),
             _ => None,
@@ -127,7 +127,12 @@ impl LegacyLogin {
                 OwnHeaders::set_down(&cleaned, u);
             }
             let answer = match self.accounts.raw_client(&candidate, ServerKind::Jellyfin) {
-                Ok(c) => c.check_reachability().await,
+                // An Engine answers the old public info as "Jellyfin Server 10.x"; its own answer gives its name and version.
+                Ok(c) => c.detect().await.map(|d| {
+                    self.accounts
+                        .note_engine(&candidate, matches!(d, swiftly_jellyfin::Detected::Engine(_)));
+                    d.public_info()
+                }),
                 Err(e) => Err(e),
             };
             match answer {
@@ -158,6 +163,9 @@ impl LegacyLogin {
                         OwnHeaders::set_down(&b, u);
                     }
                     // The reason of the first attempt is the one that is shown.
+                    if last.is_none() {
+                        self.accounts.note_failure(&e);
+                    }
                     last.get_or_insert_with(|| CoreError::Failed {
                         message: swiftly_vm::connection_error_text(
                             self.accounts.translator(),
@@ -516,6 +524,16 @@ impl LegacyLogin {
             h.onboarding = None;
             h.quick = None;
         });
+    }
+
+    /// The HTTP status of the last failed call of this login (one read): 401 is a wrong password.
+    pub fn take_failed_status(&self) -> Option<u16> {
+        self.accounts.take_failed_status()
+    }
+
+    /// The typed reason of the last failed address check (one read): no listener, unreachable or a certificate cause.
+    pub fn take_failed_error(&self) -> Option<crate::login_flow::LoginFlowError> {
+        self.accounts.take_failed_error()
     }
 
     /// `Kern.onboardingSignIn`: the session as JSON; it becomes active only through `sessionSet`.

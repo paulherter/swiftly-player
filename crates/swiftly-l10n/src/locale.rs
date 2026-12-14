@@ -74,13 +74,12 @@ impl Locale {
         }
     }
 
-    /// The languages to try for a lookup, in order: own language, English, German.
+    /// The languages to try for a lookup, in order: own language, then English. German is never a fallback:
+    /// a language that lacks a key shows the English text (German only when the device language is German).
     pub fn fallback_chain(&self) -> Vec<&str> {
         let mut chain = vec![self.language.as_str()];
-        for l in ["en", Self::SOURCE_LANGUAGE] {
-            if !chain.contains(&l) {
-                chain.push(l);
-            }
+        if self.language != "en" {
+            chain.push("en");
         }
         chain
     }

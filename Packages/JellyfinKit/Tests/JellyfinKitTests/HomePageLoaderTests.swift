@@ -108,6 +108,23 @@ struct HomePageLoaderTests {
         #expect(s.newSeries?.map(\.id) == ["e1", "e2"])
     }
 
+    @Test("Neue Filme enthalten auch bei gemischten Antworten nur Filme")
+    func moviesAllowOnlyMovies() async {
+        let mixed = [film("f1"), Item(id: "collection", name: "Sammlung", type: "BoxSet"),
+                     episode("e1"), Item(id: "series", name: "Serie", type: "Series"),
+                     Item(id: "season", name: "Staffel", type: "Season"),
+                     Item(id: "video", name: "Video", type: "Video"), t("unknown"), film("f2")]
+        let selected = Source(new: ["filme": mixed])
+        let s = await HomeLoader.load(from: selected,
+                                      .init(disconnected: true, filmLibrary: "filme"))
+        #expect(s.newMovies?.map(\.id) == ["f1", "f2"])
+
+        let fallback = Source(new: ["filme": [], "": mixed], typed: ["Movie": []])
+        let f = await HomeLoader.load(from: fallback,
+                                      .init(disconnected: true, filmLibrary: "filme"))
+        #expect(f.newMovies?.map(\.id) == ["f1", "f2"])
+    }
+
     @Test("Mehrere Filmbibliotheken, die erste leer: die naechste mit Neuzugaengen")
     func multipleArt() async {
         let q = Source(new: ["": overAll, "leer": [], "filme2": [film("g")], "serien": [episode("s")]],

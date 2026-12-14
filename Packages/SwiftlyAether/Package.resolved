@@ -1,5 +1,5 @@
 {
-  "originHash" : "aa66ef99cf1a0f70970a0c49f6dd46d3af26acdf967f2f3a72d7160b6078d2c0",
+  "originHash" : "a71e61a655829db168bfecaab8fd9c8f7a05b0f941dad267e5b8186b92370d26",
   "pins" : [
     {
       "identity" : "aetherengine",
@@ -11,12 +11,39 @@
       }
     },
     {
+      "identity" : "dlkit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/johnno1962/DLKit",
+      "state" : {
+        "revision" : "b62413f5676b2957fd8e8bf0d295ed2053b212c7",
+        "version" : "3.6.1"
+      }
+    },
+    {
       "identity" : "ffmpegbuild",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/FFmpegBuild",
       "state" : {
         "revision" : "9282e592b81d9aa1d699dcc70d46cf6b4d66b55f",
         "version" : "3.13.0"
+      }
+    },
+    {
+      "identity" : "fishhook",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/johnno1962/fishhook",
+      "state" : {
+        "revision" : "adc337e921bd1ce6ed2e298156a1316cc2f0bd96",
+        "version" : "1.2.3"
+      }
+    },
+    {
+      "identity" : "injectionlite",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/johnno1962/InjectionLite",
+      "state" : {
+        "revision" : "6deabedc623793c611275bf7ff5be7a1e27b4979",
+        "version" : "3.0.4"
       }
     },
     {
@@ -38,12 +65,30 @@
       }
     },
     {
+      "identity" : "popen",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/johnno1962/Popen",
+      "state" : {
+        "revision" : "8767ec3adf8001959e690a5a2f1cc27fc2331ee0",
+        "version" : "2.2.4"
+      }
+    },
+    {
       "identity" : "smbclient",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kishikawakatsumi/SMBClient",
       "state" : {
         "revision" : "e636c2b2458930770932a36d311ec9d478575b90",
         "version" : "0.3.1"
+      }
+    },
+    {
+      "identity" : "swiftregex5",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/johnno1962/SwiftRegex5",
+      "state" : {
+        "revision" : "84c3fa9a180b2c02e65e9a61287445b0482a5efe",
+        "version" : "6.3.0"
       }
     }
   ],

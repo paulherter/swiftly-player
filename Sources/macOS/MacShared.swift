@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 // "Watch together" on the Mac.
 //
@@ -19,13 +20,13 @@ import SwiftUI
 /// "Movie night · with Anna and Ben" under the title, where year and runtime
 /// usually go. The name carries the accent: being in a group is a state. Verbatim
 /// the iPhone version.
-struct GroupsRow: View {
+struct GroupsEntry: View {
     let name: String
     let withWhom: String
     let size: CGFloat
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: "person.2.fill")
                 .font(.app(size: size + 1))
                 .foregroundStyle(Theme.accent)
@@ -50,7 +51,7 @@ struct GroupsEvent: View {
     let text: String
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: symbol)
                 .font(Theme.listTitle)
                 .foregroundStyle(Theme.accent)
@@ -59,7 +60,7 @@ struct GroupsEvent: View {
                 .foregroundStyle(Theme.font)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         .frame(height: Theme.buttonField)
         .background(Theme.raised, in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.margin, lineWidth: 1))
@@ -78,6 +79,7 @@ struct GroupsEvent: View {
 /// Same place as "Hier weiterschauen"; it *is* that row. If something plays
 /// elsewhere **and** there is a group, a counter sits at the icon and a click opens
 /// the picker with both, instead of two stacked rows pushing the account upward.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct OfferingRow: View {
     let continueWatching: [RemoteSession]
     let groups: [SharedGroup]
@@ -91,13 +93,13 @@ struct OfferingRow: View {
         // **The TV's shape** (`OfferingBadge`, `AbzeichenStil` with
         // `otherDevice`): a capsule in accent at 18 % over `reason`, icon and title in
         // accent, the counter as its own capsule at the end.
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             // **The accent, and the icon makes the difference**: no separate blue for
             // "playing elsewhere".
             Image(icon: symbol)
                 .font(Theme.tile)
                 .frame(width: 20)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
                 title
                     .font(Theme.tileTitleText)
                     .lineLimit(1)
@@ -117,7 +119,7 @@ struct OfferingRow: View {
             }
         }
         .foregroundStyle(Theme.accent)
-        .padding(.leading, 14)
+        .padding(.leading, SwiftlyTokens.Spacing.md)
         .padding(.trailing, count > 1 ? 10 : 14)
         .frame(height: Theme.badgeHeight)
         .background {
@@ -193,7 +195,7 @@ struct SharedPanel: View {
                     case .join: join
                     case .pick: pick
                     }
-                    SheetLine()
+                    SwiftlySheetLine()
                     Button(action: cancel) {
                         Text("Abbrechen")
                             .font(Theme.body)
@@ -242,11 +244,11 @@ struct SharedPanel: View {
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .lineLimit(2)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, SwiftlyTokens.Spacing.lg)
                 Text("Name der Gruppe")
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
                 TextField(text: $name) { Text("Filmabend") }
                     .textFieldStyle(.plain)
                     .font(Theme.body)
@@ -255,21 +257,21 @@ struct SharedPanel: View {
                     // Return in the field opens the group. No `.defaultAction` on the button for it,
                     // otherwise it would fire twice.
                     .onSubmit { open(title) }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.md)
                     .frame(height: Theme.buttonField)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
                 Text("Alle auf deinem Server sehen die Gruppe und können mit einsteigen. Pause und Springen gelten dann für alle.")
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontQuiet)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 14)
-                    .padding(.bottom, 18)
-                PrimaryButton(label: "Gruppe öffnen", symbol: "person.2.fill") { open(title) }
+                    .padding(.top, SwiftlyTokens.Spacing.md)
+                    .padding(.bottom, SwiftlyTokens.Spacing.lg)
+                SwiftlyButton("Gruppe öffnen", symbol: "person.2.fill") { open(title) }
                     .disabled(gemeinsam.works)
                     .opacity(gemeinsam.works ? 0.5 : 1)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 20)
+            .padding(.horizontal, SwiftlyTokens.Spacing.page)
+            .padding(.bottom, SwiftlyTokens.Spacing.page)
         }
     }
 
@@ -292,14 +294,14 @@ struct SharedPanel: View {
                     Text(verbatim: condition)
                         .font(Theme.small)
                         .foregroundStyle(Theme.accent)
-                        .padding(.top, 6)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
                 }
                 Text("Pause und Springen gelten für alle.")
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
-                    .padding(.top, 10)
-                    .padding(.bottom, 18)
-                PrimaryButton(label: "Beitreten", symbol: "person.2.fill") {
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
+                    .padding(.bottom, SwiftlyTokens.Spacing.lg)
+                SwiftlyButton("Beitreten", symbol: "person.2.fill") {
                     guard !gemeinsam.works else { return }
                     Task { await gemeinsam.join(g) }
                 }
@@ -308,8 +310,8 @@ struct SharedPanel: View {
                 .opacity(gemeinsam.works ? 0.5 : 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 20)
+            .padding(.horizontal, SwiftlyTokens.Spacing.page)
+            .padding(.bottom, SwiftlyTokens.Spacing.page)
         }
     }
 
@@ -318,7 +320,7 @@ struct SharedPanel: View {
     @ViewBuilder private var pick: some View {
         PanelCategory(text: Text("Läuft gerade"))
         ForEach(takeover) { s in
-            SheetLine()
+            SwiftlySheetLine()
             SelectionRow(symbol: s.devicesCharacter,
                          title: s.deviceName ?? String(localized: "Gerät"),
                          under: s.titleLine,
@@ -328,7 +330,7 @@ struct SharedPanel: View {
             }
         }
         ForEach(gemeinsam.group == nil ? gemeinsam.offerings : []) { g in
-            SheetLine()
+            SwiftlySheetLine()
             SelectionRow(symbol: "person.2.fill", title: g.name, under: g.who,
                          action: Text("Beitreten")) {
                 Task { await gemeinsam.join(g) }
@@ -360,14 +362,15 @@ private struct PanelCategory: View {
             .foregroundStyle(Theme.font)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.page)
+            .padding(.top, SwiftlyTokens.Spacing.page)
+            .padding(.bottom, SwiftlyTokens.Spacing.md)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
 /// One picker row: icon, what and where, the action on the right.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 private struct SelectionRow: View {
     let symbol: String
     let title: String
@@ -379,12 +382,12 @@ private struct SelectionRow: View {
 
     var body: some View {
         Button(action: perform) {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 Image(icon: symbol)
                     .font(Theme.categoryLarge)
                     .foregroundStyle(Theme.accent)
                     .frame(width: 26)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: title)
                         .font(Theme.listTitle)
                         .foregroundStyle(Theme.font)
@@ -399,7 +402,7 @@ private struct SelectionRow: View {
                     .font(Theme.listTitle)
                     .foregroundStyle(Theme.accent)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, SwiftlyTokens.Spacing.page)
             .frame(minHeight: 58)
             .background(hovers ? Theme.hoverArea : .clear)
             .contentShape(Rectangle())
@@ -420,7 +423,7 @@ struct SharedError: View {
     var body: some View {
         ZStack {
             if let text = gemeinsam.error {
-                HintStrip(text: text)
+                SwiftlyToast(text: text)
                     .contentShape(Capsule())
                     .onTapGesture { gemeinsam.error = nil }
                     .accessibilityAddTraits(.isButton)
@@ -451,7 +454,7 @@ struct ReturnPathStrip: View {
     @State private var hovers = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Text("\(name) verlassen")
                 .font(Theme.body)
                 .foregroundStyle(Theme.font)
@@ -467,8 +470,8 @@ struct ReturnPathStrip: View {
             .onHover { hovers = $0 }
             .animation(Theme.timeFloat, value: hovers)
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 14)
+        .padding(.leading, SwiftlyTokens.Spacing.lg)
+        .padding(.trailing, SwiftlyTokens.Spacing.md)
         .background(Theme.raised, in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.margin, lineWidth: 1))
     }

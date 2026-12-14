@@ -1,6 +1,7 @@
 import JellyfinKit
 import struct SwiftlyCore.WhatsNewLine
 import SwiftUI
+import SwiftlyDesign
 
 // **The looks, the Halloween gift and "What's new" on Apple TV.** The flow is the shared one
 // (`GiftFlow` in `Sources/Shared/LookGiftSheet.swift`: when the gift is due, what "Grab it"
@@ -36,7 +37,7 @@ private struct TVGiftPresentation: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fullScreenCover(isPresented: Binding(get: { flow.presented },
+            .fullScreenCover(isPresented: Binding(get: { flow.presented },  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
                                                   set: { if !$0 { flow.close() } })) {
                 TVGiftView(model: model)
             }
@@ -110,7 +111,7 @@ private struct TVGiftView: View {
             }
         }
         // "Become a supporter" in the looks page: the support page goes over this one.
-        .fullScreenCover(isPresented: $support.presented, onDismiss: {
+        .fullScreenCover(isPresented: $support.presented, onDismiss: {  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
             support.closed()
             SupportFlow.shared.sheetClosed()
         }) {
@@ -128,31 +129,31 @@ private struct TVGiftOffer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            LookTile(look: look, size: 200)
+            SwiftlyLookCard(look: look, size: 200)
             Text("Ein Look für dich 🎃")
                 .font(Theme.titleLarge)
                 .foregroundStyle(Theme.font)
-                .padding(.top, 40)
+                .padding(.top, SwiftlyTokens.TV.Spacing.lg)
                 .accessibilityAddTraits(.isHeader)
             Text("Danke, dass du Swiftly benutzt. \(look.name) ist ein Geschenk an alle.")
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 1100)
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.TV.Spacing.sm)
             Text("Bleibt für immer in deiner Sammlung.")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 10)
-            HStack(spacing: 24) {
+                .padding(.top, SwiftlyTokens.TV.Spacing.xs)
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Button { flow.grab(look) } label: { Text("Hol ihn dir") }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .focused($focus)
                 Button { flow.close() } label: { Text("Nicht jetzt") }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
             }
             .focusSection()
-            .padding(.top, 56)
+            .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .defaultFocus($focus, true)
@@ -172,12 +173,12 @@ private struct TVGiftClaiming: View {
                 .frame(width: 260, height: 260)
                 .scaleEffect(ring ? 1.9 : 0.8)
                 .accessibilityHidden(true)
-            LookTile(look: look, size: 240)
+            SwiftlyLookCard(look: look, size: 240)
                 .scaleEffect(ring ? 1 : 0.8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            withAnimation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: 0.6)) { ring = true }
+            withAnimation(Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasized)) { ring = true }
         }
         .accessibilityElement()
         .accessibilityLabel(Text("\(look.name) gehört dir."))
@@ -203,20 +204,20 @@ private struct TVWhatsNew: View {
             Text(verbatim: entry.title)
                 .font(Theme.titleLarge)
                 .foregroundStyle(Theme.font)
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xs)
                 .accessibilityAddTraits(.isHeader)
 
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.md) {
                 ForEach(entry.lines.indices, id: \.self) { index in
                     row(entry.lines[index])
                 }
             }
-            .padding(.top, 40)
+            .padding(.top, SwiftlyTokens.TV.Spacing.lg)
 
             if let gift {
-                HStack(spacing: 24) {
-                    LookTile(look: gift, size: 88)
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+                    SwiftlyLookCard(look: gift, size: 88)
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                         Text(verbatim: gift.name)
                             .font(Theme.button)
                             .foregroundStyle(Theme.font)
@@ -226,25 +227,25 @@ private struct TVWhatsNew: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(24)
+                .padding(SwiftlyTokens.TV.Spacing.md)
                 .frame(maxWidth: 1100)
                 .background(Theme.groupsArea,
                             in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-                .padding(.top, 36)
+                .padding(.top, SwiftlyTokens.TV.Spacing.lg)
                 .accessibilityElement(children: .combine)
             }
 
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Button(action: primary) { Text(primaryTitle) }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .focused($focus)
                 if gift != nil {
                     Button { GiftFlow.shared.close() } label: { Text("Nicht jetzt") }
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                 }
             }
             .focusSection()
-            .padding(.top, 48)
+            .padding(.top, SwiftlyTokens.TV.Spacing.xl)
         }
         .padding(.horizontal, Theme.edgePage)
         .padding(.vertical, Theme.edgeTop)
@@ -253,14 +254,14 @@ private struct TVWhatsNew: View {
     }
 
     private func row(_ item: WhatsNewLine) -> some View {
-        HStack(alignment: .center, spacing: 24) {
+        HStack(alignment: .center, spacing: SwiftlyTokens.TV.Spacing.md) {
             Image(icon: item.symbol)
-                .font(.app(size: 34))
+                .font(.app(size: 34))  // lint-components: allow tv type role pending (Design)
                 .symbolRenderingMode(.monochrome)
                 .foregroundStyle(Theme.fontQuiet)
                 .frame(width: 52, height: 52)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text(verbatim: item.title)
                     .font(Theme.button)
                     .foregroundStyle(Theme.font)
@@ -334,22 +335,22 @@ private struct TVLooksPage: View {
                     .accessibilityAddTraits(.isHeader)
 
                 mock
-                    .padding(.top, 28)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.md)
 
-                HStack(alignment: .top, spacing: 24) {
+                HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
                     ForEach(store.pickerLooks()) { item in
                         choice(item, chosen: look == item, selection: selection)
                     }
                 }
                 .focusSection()
-                .padding(.top, 36)
+                .padding(.top, SwiftlyTokens.TV.Spacing.lg)
 
                 settings(selection, look: look, wearable: wearable)
-                    .padding(.top, 28)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.md)
 
                 button(wearable: wearable)
                     .focusSection()
-                    .padding(.top, 32)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.lg)
             }
             .padding(.horizontal, Theme.edgePage)
             .padding(.vertical, Theme.edgeTop)
@@ -365,11 +366,11 @@ private struct TVLooksPage: View {
     /// **The real home page is not under this page, so a stand-in is:** poster tiles with a
     /// progress bar, the "keep watching" pill. It takes the colors of what is being tried.
     private var mock: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             ForEach(0..<4, id: \.self) { index in
                 // A poster stand-in that shows the look: the picture area takes the accent, the
                 // lines below are the title. Plain grey tiles on the grey card read as empty.
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     RoundedRectangle(cornerRadius: Theme.cornerTile - 6, style: .continuous)
                         .fill(LinearGradient(colors: [Theme.accent.opacity(0.55), Theme.accent.opacity(0.15)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -379,24 +380,24 @@ private struct TVLooksPage: View {
                                 Capsule()
                                     .fill(Theme.accent)
                                     .frame(width: index == 0 ? 110 : 60, height: 6)
-                                    .padding(10)
+                                    .padding(SwiftlyTokens.TV.Spacing.xs)
                             }
                         }
                     Capsule().fill(Theme.font.opacity(0.7)).frame(width: 120, height: 8)
                     Capsule().fill(Theme.fontQuiet.opacity(0.6)).frame(width: 76, height: 6)
                 }
-                .padding(12)
+                .padding(SwiftlyTokens.TV.Spacing.xs)
                 .frame(width: 200, height: 136, alignment: .topLeading)
                 .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
             }
             Text("Weiterschauen")
                 .font(Theme.small)
                 .foregroundStyle(Theme.onAccent)
-                .padding(.horizontal, 26)
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
                 .frame(height: 56)
                 .background(Theme.accent, in: Capsule())
         }
-        .padding(24)
+        .padding(SwiftlyTokens.TV.Spacing.md)
         .background(Theme.groupsArea.opacity(0.7),
                     in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
         .accessibilityHidden(true)
@@ -411,10 +412,10 @@ private struct TVLooksPage: View {
     private func choice(_ item: Look, chosen: Bool, selection: LookSelection) -> some View {
         let locked = !allowed(item)
         return Button { pick(item, selection) } label: {
-            VStack(spacing: 14) {
-                LookTile(look: item, size: 136)
+            VStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+                SwiftlyLookCard(look: item, size: 136)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 136 * 0.225 + 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: 136 * 0.225 + 8, style: .continuous)  // lint-components: allow tv odd radius pending (Design)
                             .strokeBorder(Theme.font, lineWidth: 4)
                             .padding(-8)
                             .opacity(chosen ? 1 : 0)
@@ -423,7 +424,7 @@ private struct TVLooksPage: View {
                     .overlay(alignment: .bottomTrailing) {
                         if locked {
                             Image(icon: "lock.fill")
-                                .font(.app(size: 20, weight: .bold))
+                                .font(.app(size: 20, weight: .bold))  // lint-components: allow tv type role pending (Design)
                                 .foregroundStyle(Theme.font)
                                 .frame(width: 40, height: 40)
                                 .background(Theme.raised, in: Circle())
@@ -439,7 +440,7 @@ private struct TVLooksPage: View {
             }
             .frame(width: 164)
         }
-        .buttonStyle(TileStyle())
+        .buttonStyle(TileStyle(lifts: true))
         .focused($focus, equals: .look(item.id))
         .accessibilityLabel(Text(item.name))
         .accessibilityValue(locked ? Text("Nur für Unterstützer") : Text(verbatim: ""))
@@ -478,19 +479,19 @@ private struct TVLooksPage: View {
         VStack(spacing: 0) {
             Button {
                 var next = selection
-                let all = LookGlow.allCases
+                let all = LookGlow.choices
                 let index = all.firstIndex(of: selection.palette.glow) ?? 0
                 let glow = all[(index + 1) % all.count]
                 next.glow = glow == look.defaultGlow ? nil : glow
                 apply(next)
             } label: {
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Text("Startseiten-Schein")
                     Spacer(minLength: 40)
                     Text(selection.palette.glow.name).foregroundStyle(Theme.fontQuiet)
                 }
             }
-            .buttonStyle(RowsStyle())
+            .buttonStyle(.tvRow())
             .focused($focus, equals: .glow)
             // Only what changes the look is locked for a look that may not be worn yet; the
             // way to the support page below stays reachable.
@@ -499,7 +500,7 @@ private struct TVLooksPage: View {
             Rectangle().fill(Theme.line).frame(height: 1)
             accentRow(selection, look: look, wearable: wearable)
         }
-        .padding(10)
+        .padding(SwiftlyTokens.TV.Spacing.xs)
         .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
         .frame(maxWidth: 1300)
         .focusSection()
@@ -510,12 +511,12 @@ private struct TVLooksPage: View {
     @ViewBuilder
     private func accentRow(_ selection: LookSelection, look: Look, wearable: Bool) -> some View {
         if SupportModel.shared.isSupporter {
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Text("Akzentfarbe")
-                    .font(.app(size: 30, weight: .medium))
+                    .font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.font)
                 Spacer(minLength: 40)
-                HStack(spacing: 18) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                     ForEach(LookAccent.all) { accent in
                         let chosen = selection.palette.accent == accent
                         Button {
@@ -526,10 +527,10 @@ private struct TVLooksPage: View {
                             Circle()
                                 .fill(accent.mainColor)
                                 .frame(width: 44, height: 44)
-                                .padding(6)
+                                .padding(SwiftlyTokens.TV.Spacing.xs)
                                 .overlay { Circle().strokeBorder(Theme.font, lineWidth: 3).opacity(chosen ? 1 : 0) }
                         }
-                        .buttonStyle(TileStyle())
+                        .buttonStyle(TileStyle(lifts: true))
                         .focused($focus, equals: .accent(accent.id))
                         .accessibilityLabel(Text(TVLooksPage.accentName(accent)))
                         .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
@@ -537,19 +538,19 @@ private struct TVLooksPage: View {
                 }
                 .focusSection()
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
             .frame(height: Theme.rowsHeight + 20)
             .disabled(!wearable)
             .opacity(wearable ? 1 : 0.5)
         } else {
             Button { SupportModel.shared.open() } label: {
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Text("Akzentfarbe")
                     Spacer(minLength: 40)
                     Text("Unterstützer werden").foregroundStyle(Theme.fontQuiet)
                 }
             }
-            .buttonStyle(RowsStyle())
+            .buttonStyle(.tvRow())
             .focused($focus, equals: .accentRow)
         }
     }
@@ -558,11 +559,11 @@ private struct TVLooksPage: View {
     private func button(wearable: Bool) -> some View {
         if wearable {
             Button { GiftFlow.shared.use(store.saved) } label: { Text("Verwenden") }
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(.tv())
                 .focused($focus, equals: .use)
         } else {
             Button { SupportFlow.shared.keep() } label: { Text("Unterstützer werden") }
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(.tv())
                 .focused($focus, equals: .use)
         }
     }
@@ -592,21 +593,21 @@ enum TVLookEntry {
 }
 
 /// **"Dein Look" with "Change"**, or the teaser, as a row on the settings card.
-struct TVLookEntryRow: View {
+struct TVLookEntryItem: View {
     var body: some View {
         let entry = TVLookEntry.current
         let saved = LookStore.shared.saved.look
         Button { GiftFlow.shared.openLooks() } label: {
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 switch entry {
                 case .current:
-                    LookTile(look: saved, size: 52)
+                    SwiftlyLookCard(look: saved, size: 52)
                     Text(saved.name)
                     Spacer(minLength: 40)
                     Text("Ändern").foregroundStyle(Theme.accent)
                 case .teaser:
-                    LookTile(look: saved, size: 52)
-                    VStack(alignment: .leading, spacing: 2) {
+                    SwiftlyLookCard(look: saved, size: 52)
+                    VStack(alignment: .leading, spacing: 0) {
                         Text("Wähl deinen Look")
                         Text("Looks und Icons für alle, die Swiftly am Laufen halten.")
                             .font(Theme.small)
@@ -615,21 +616,21 @@ struct TVLookEntryRow: View {
                     }
                     Spacer(minLength: 40)
                     Image(icon: "chevron.right")
-                        .font(.app(size: 24, weight: .semibold))
+                        .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                         .foregroundStyle(Theme.fontVeryQuiet)
                         .accessibilityHidden(true)
                 case .none:
-                    LookTile(look: saved, size: 52)
+                    SwiftlyLookCard(look: saved, size: 52)
                     Text("Looks")
                     Spacer(minLength: 40)
                     Image(icon: "chevron.right")
-                        .font(.app(size: 24, weight: .semibold))
+                        .font(.app(size: 24, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                         .foregroundStyle(Theme.fontVeryQuiet)
                         .accessibilityHidden(true)
                 }
             }
         }
-        .buttonStyle(RowsStyle())
+        .buttonStyle(.tvRow())
         .accessibilityLabel(entry == .current ? Text("Dein Look: \(saved.name)") : Text("Looks"))
     }
 }

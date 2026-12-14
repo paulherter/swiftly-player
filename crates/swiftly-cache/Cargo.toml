@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 swiftly-library = { path = "../swiftly-library" }
+swiftly-livetv = { path = "../swiftly-livetv" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -16,6 +17,10 @@ workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3"
+
+[[bench]]
+name = "guide_open"
+harness = false
 
 [lints]
 workspace = true

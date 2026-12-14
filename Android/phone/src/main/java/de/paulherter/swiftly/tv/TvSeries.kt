@@ -270,20 +270,20 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     }
                 }
 
-                Column(Modifier.tvSection(a, "folgen").padding(top = TvTheme.railsSpacing - TvTheme.railsPadding).tvInFade(fadeInAlpha)) {
+                Column(Modifier.tvSection(a, "folgen", TvSectionKind.NearHeader).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding).tvInFade(fadeInAlpha)) {
                     Row(Modifier.padding(start = TvTheme.edgePage), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(translated("Folgen"), style = TvTheme.rail, color = Theme.font)
                         val list = series?.seasons.orEmpty()
                         // Always shown, also for one season and before the list is there ("Staffel 1" as fallback): the
                         // button is always a menu and its arrow the core's rule (`SeasonsPart.chevron`), so nothing joins later.
                         if (list.isNotEmpty() || series?.seasonChevron != false) {
-                            TvCapsule(list.firstOrNull { it.id == season }?.name ?: list.firstOrNull()?.name ?: translated("Staffel 1")) {
-                                if (list.isEmpty()) return@TvCapsule
-                                app.sheet.value = SheetRequest(translated("Staffel"), list.map { Choice(it.id, it.name) }, season) { w ->
-                                    season = w; selfSelected = true
-                                    app.episodesCache[w]?.let { episodes = it }
-                                    series?.id?.let { sid -> run.launch { episodesLoad(sid, w) } }
-                                }
+                            val label = list.firstOrNull { it.id == season }?.name ?: list.firstOrNull()?.name ?: translated("Staffel 1")
+                            // The menu opens right below the pill and starts on the current season (as the library's pills do).
+                            if (list.isEmpty()) TvCapsule(label) {}
+                            else TvCapsuleWithPanel(label, null, list.map { Choice(it.id, it.name) }, season.orEmpty()) { w ->
+                                season = w; selfSelected = true
+                                app.episodesCache[w]?.let { episodes = it }
+                                series?.id?.let { sid -> run.launch { episodesLoad(sid, w) } }
                             }
                         }
                     }
@@ -309,7 +309,10 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                                             f.image, true, f.subline,
                                             afterwards = { series?.id?.let { sid -> season?.let { st -> run.launch { episodesLoad(sid, st) } } } }))
                                     } }
-                                    TvEpisodesTile(f, lengthy = lengthy) { de.paulherter.swiftly.playDefault(app, f.id, f.since) }
+                                    TvEpisodesTile(f, lengthy = if (f.missing) null else lengthy) {
+                                        if (f.missing) message = translated("Der Server hat keine Datei zu diesem Titel.")
+                                        else de.paulherter.swiftly.playDefault(app, f.id, f.since)
+                                    }
                                 }
                             }
                         }
@@ -351,7 +354,9 @@ fun TvEpisodesTile(f: Episode, modifier: Modifier = Modifier, lengthy: (() -> Un
         f.runtimeMin?.let { add(translated("%lld Min", it)) }
         f.remainingTime?.let { add(it) }
     }.joinToString(" · ").ifEmpty { null }
+    val recede by animateFloatAsState(if (f.missing) 0.55f else 1f, tween(200), label = "fehlt")
     TvTile(f.image, title, subline, landscape = true, progress = if (f.watched) null else f.progress,
-             mark = if (f.watched) "gesehen" else null, modifier = modifier, lengthy = lengthy,
-             dimmed = f.watched, titleQuiet = f.watched, perform = perform)
+             mark = if (f.watched) "gesehen" else null, modifier = modifier.alpha(recede),
+             missingNote = if (f.missing) translated("Nicht auf dem Server") else null, lengthy = lengthy,
+             dimmed = f.watched || f.missing, titleQuiet = f.watched || f.missing, perform = perform)
 }

@@ -1,0 +1,40 @@
+{
+  "audioIndex": 1,
+  "capabilitiesId": "dfe94fb9d80c74ecdcca2af88e0fa784",
+  "chapters": [],
+  "container": "matroska,webm",
+  "durationMs": 100000,
+  "expiresAt": 1700021700000,
+  "fileId": "00000000000000000000000000001008",
+  "method": "needs_player",
+  "playSessionId": "0f1cfc39085cf1d7442c914b210cb8e3",
+  "reasons": [
+    "container_unsupported",
+    "no_transcoder"
+  ],
+  "segments": [],
+  "startMs": 0,
+  "streams": [
+    {
+      "codec": "h264",
+      "index": 0,
+      "isDefault": true,
+      "kind": "video"
+    },
+    {
+      "codec": "eac3",
+      "index": 1,
+      "isDefault": true,
+      "kind": "audio",
+      "language": "eng"
+    },
+    {
+      "codec": "subrip",
+      "index": 2,
+      "isDefault": false,
+      "kind": "subtitle",
+      "language": "eng"
+    }
+  ],
+  "url": "/swiftly/v1/play/0f1cfc39085cf1d7442c914b210cb8e3/file?sig=fixture-signature"
+}

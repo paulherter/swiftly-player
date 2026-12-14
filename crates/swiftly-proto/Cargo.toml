@@ -1,0 +1,32 @@
+[package]
+name = "swiftly-proto"
+description = "Wire DTOs of the Jellyfin API (strict serde, PascalCase) plus the Swiftly API in module v1"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.99"
+license = "MPL-2.0"
+publish = false
+
+[features]
+# TypeScript bindings for the Swiftly API types in `v1` (ts-rs); no v1 types exist yet.
+ts = ["dep:ts-rs"]
+# OpenAPI schemas (utoipa ToSchema) for the v1 types; the shipped binary turns it on.
+openapi = ["dep:utoipa"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = { version = "12", optional = true }
+utoipa = { version = "5", default-features = false, features = ["macros"], optional = true }
+
+# Same lints as the engine workspace, spelled out so the crate builds on its own (vendoring).
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+clone_on_ref_ptr = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -7,6 +7,7 @@
 //!   trait so `@AppStorage` and the core share values.
 //! - [`sync`]: which keys travel as `swiftly.*` and who wins (ported from `SettingsSync.swift`).
 
+pub mod cloud;
 pub mod extras;
 pub mod key;
 pub mod keys;
@@ -14,6 +15,7 @@ pub mod options;
 mod settings;
 pub mod store;
 pub mod sync;
+pub mod sync_state;
 pub mod value;
 
 pub use key::{Key, KeyInfo, Scope, SettingValue, jellyfin_server, plex_server, server_key};

@@ -345,7 +345,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                              buttonAlpha = fadeInAlpha, modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header),
                              logo = if (app.settings.titleAsLogo) title?.logo else null) {
                     // Mirrors `DetailView.starte`: without a plan it reports instead of silently doing nothing.
-                    TvButton(translated(if (title?.resumeFrom != null) "Fortsetzen" else "Abspielen"), Glyph.Play, Modifier.focusRequester(main),
+                    TvButton(translated(if (de.paulherter.swiftly.KernRules.begun(title?.resumeFrom)) "Fortsetzen" else "Abspielen"), Glyph.Play, Modifier.focusRequester(main),
                             // Long OK or the menu key: only the versions, the default checked. With one version the held OK is swallowed (a no-op),
                             // so only a normal press plays.
                             lengthy = de.paulherter.swiftly.versionMenu(app, title, target.id, title?.resumeFrom) ?: {}) {
@@ -532,7 +532,7 @@ fun TvPerson(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 requestable?.takeIf { it.isNotEmpty() }?.let { list ->
                     TvStrip(translated("Kann angefragt werden"), Modifier.tvSection(a, "anfragbar",
                                if (s?.title.isNullOrEmpty()) TvSectionKind.NearHeader else TvSectionKind.Flush)) {
-                        items(list, key = { it.key }) { t ->
+                        items(list.distinctBy { it.key }, key = { it.key }) { t ->
                             TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f) {
                                 seerrRun.launch { openSeerrCard(app, t, open) }
                             }

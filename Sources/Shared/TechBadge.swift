@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// The tech badge over the running picture: **the info that makes a bug
 /// report usable.**
@@ -93,7 +94,7 @@ struct TechBadge: View {
         return tracks.first { $0.index == playing }
     }
 
-    private var spacing: CGFloat { far ? 7 : 4 }
+    private var spacing: CGFloat { far ? SwiftlyPending.techBadgeGapTV : SwiftlyTokens.Spacing.xs }
 
     var body: some View {
         TruncatedList(spacing: spacing, share: measure ? nil : Self.maxShare) {
@@ -453,34 +454,30 @@ struct TechBadge: View {
 
         let word: String
         let fits: Bool
-        if let target = FrameTick.demanded {
-            // **Exact to the decimal, not rounded.** This used `%.0f`, turning 23.976
-            // into "24 Hz", exactly the mix-up this line is about. The real value is
-            // requested; that the screen reports it as 24 is its rounding, not ours.
-            word = String(localized: "angefordert \(TechDetails.frameRate(target) ?? "?") Hz")
+        switch FrameTick.state {
+        case .ready:
+            // The engine requests the film's rate on every load while matching is on. **Exact to the decimal, not
+            // rounded:** `%.0f` would turn 23.976 into "24 Hz", the mix-up this line is about; that the screen
+            // reports 24 is its rounding, not ours.
+            word = claims.map { String(localized: "angefordert \(TechDetails.frameRate($0) ?? "?") Hz") }
+                ?? String(localized: "ohne Wechsel")
+            // A request is intent; whether the screen now fits the film is the measurement.
+            fits = (measured ?? claims).map {
+                abs(($0 * 2).rounded() - $0 * 2) < 0.5
+                    && Int(($0 * 2).rounded()) % 2 == 0
+                    ? Int($0.rounded()) != 0 && tick % Int($0.rounded()) == 0
+                    : tick % 24 == 0
+            } ?? false
+        case .disabled:
+            word = String(localized: "Anpassung aus")
+            fits = false
+        case .inSwiftlyOut:
+            // Not a defect but a choice, hence not orange.
+            word = String(localized: "in Swiftly aus")
             fits = true
-        } else {
-            switch FrameTick.state {
-            case .ready:
-                word = String(localized: "ohne Wechsel")
-                // Without a switch it only works out if the screen fits anyway.
-                fits = (measured ?? claims).map {
-                    abs(($0 * 2).rounded() - $0 * 2) < 0.5
-                        && Int(($0 * 2).rounded()) % 2 == 0
-                        ? Int($0.rounded()) != 0 && tick % Int($0.rounded()) == 0
-                        : tick % 24 == 0
-                } ?? false
-            case .disabled:
-                word = String(localized: "Anpassung aus")
-                fits = false
-            case .inSwiftlyOut:
-                // Not a defect but a choice, hence not orange.
-                word = String(localized: "in Swiftly aus")
-                fits = true
-            case .unreachable:
-                word = String(localized: "Anzeige stumm")
-                fits = false
-            }
+        case .unreachable:
+            word = String(localized: "Anzeige stumm")
+            fits = false
         }
         return measureRow("\(String(localized: "Takt")) \(rate ?? "?") fps"
                          + " · \(word) · \(String(localized: "Schirm")) \(tick) Hz",
@@ -500,7 +497,7 @@ struct TechBadge: View {
     /// meaning would be a second language.
     @ViewBuilder private func measureRow(_ text: String, conspicuous: Bool) -> some View {
         if conspicuous {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: SwiftlyTokens.Spacing.xs) {
                 Image(icon: "exclamationmark.triangle.fill")
                     .font(Theme.badge)
                 Text(verbatim: text)

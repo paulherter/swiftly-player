@@ -24,8 +24,9 @@ use swiftly_vm::{LoginEffect, LoginIntent, LoginPart, LoginScreen, LoginVm, Serv
 
 use crate::accounts::{AccountsModel, PublicUserInfo, QuickConnectListener, SignedIn, TokioClock};
 use crate::error::CoreError;
-use crate::settings::{Backing, SettingsStore, TypedStore};
+use crate::settings::{Backing, SettingsStore};
 use crate::stores::KeyValueStore;
+use crate::typed_store::TypedStore;
 
 /// A Jellyfin server that answered on the local network.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -759,6 +760,7 @@ mod tests {
             locale: Locale::parse("en"),
             device_name: "test".into(),
             client_version: "1".into(),
+            zone: swiftly_vm::utc_zone(),
             cache: None,
         };
         let accounts = AccountsModel::build(

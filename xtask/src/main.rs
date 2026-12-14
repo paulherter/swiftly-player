@@ -4,6 +4,8 @@
 //! tvOS, tvOS simulator and macOS (arm64), generates the Swift bindings in library mode and
 //! assembles `Packages/SwiftlyCore` with `SwiftlyCoreFFI.xcframework`.
 //!
+//! `--core music` (on `apple` and `swift-bindings`) works on `swiftly-music-uniffi` and `Packages/SwiftlyMusicCore` instead.
+//!
 //! `swift-bindings --check|--write [--release]` generates `Generated.swift` from the host build of `swiftly-uniffi` (runs on Linux) and compares with or writes the committed file.
 //!
 //! `apple-ui [ios|tvos]` builds the Rust UI comparison apps (`ios.rs`, bundle id de.paulherter.swiftly.rustui).
@@ -32,10 +34,13 @@ mod components;
 mod desktop;
 mod fixture_admin;
 mod fixture_big;
+mod fixture_emby_prefs;
 mod fixture_extreme;
 mod fixture_hls;
+mod fixture_livetv;
 mod fixture_media;
 mod fixture_modes;
+mod fixture_multitrack;
 mod fixture_plex;
 mod fixture_push;
 mod fixture_seerr;
@@ -52,9 +57,62 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const CRATE: &str = "swiftly-uniffi";
-const LIB: &str = "libswiftly_uniffi.a";
-const FFI_MODULE: &str = "SwiftlyCoreFFI";
+/// One exported core: the crate with the UniFFI surface, its static library, the generated FFI module and the
+/// Swift package that carries the bindings. `--core <name>` picks it; the Player's is the default.
+struct CoreSpec {
+    name: &'static str,
+    crate_name: &'static str,
+    lib: &'static str,
+    ffi_module: &'static str,
+    /// The Swift package and its module folder: `Packages/<package>/Sources/<package>`.
+    package: &'static str,
+    /// The prefix of the C symbols UniFFI generates (`ffi_<prefix>_rust_future_...`): the crate name.
+    symbol_prefix: &'static str,
+}
+
+const PLAYER: CoreSpec = CoreSpec {
+    name: "player",
+    crate_name: "swiftly-uniffi",
+    lib: "libswiftly_uniffi.a",
+    ffi_module: "SwiftlyCoreFFI",
+    package: "SwiftlyCore",
+    symbol_prefix: "swiftly_uniffi",
+};
+
+const MUSIC: CoreSpec = CoreSpec {
+    name: "music",
+    crate_name: "swiftly-music-uniffi",
+    lib: "libswiftly_music_uniffi.a",
+    ffi_module: "SwiftlyMusicCoreFFI",
+    package: "SwiftlyMusicCore",
+    symbol_prefix: "swiftly_music_uniffi",
+};
+
+impl CoreSpec {
+    /// `Packages/<package>/Sources/<package>/Generated.swift`, relative to the workspace root.
+    fn generated_swift(&self) -> String {
+        format!("Packages/{0}/Sources/{0}/Generated.swift", self.package)
+    }
+}
+
+/// Takes `--core <player|music>` out of `args` (the Player's core when absent).
+fn take_core(args: &[String]) -> Result<(&'static CoreSpec, Vec<String>), Fail> {
+    let mut spec = &PLAYER;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--core" {
+            spec = match it.next().map(String::as_str) {
+                Some("player") => &PLAYER,
+                Some("music") => &MUSIC,
+                other => return Err(format!("--core needs `player` or `music`, got {other:?}")),
+            };
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    Ok((spec, rest))
+}
 
 /// One platform slice of the xcframework.
 struct Slice {
@@ -120,7 +178,7 @@ fn main() -> ExitCode {
         Some("security") => root().and_then(|r| security::run(&r, &args[1..])),
         Some("check-all") => root().and_then(|r| check::check_all(&r, &args[1..])),
         _ => Err(
-            "usage: cargo run -p xtask -- apple [--tvos-build-std <toolchain>] [--debug] [--bindings-only] | apple-ui [ios|tvos] | android [--release] | compare-png <a> <b> | swiftui-parity [--no-render] | android-smoke <tv|phone> [--start-emulator] | windows-smoke [--window] [--hidden] | linux-smoke [--window] | package-desktop | hardening [--quick] [--regen-oracle] [--perf] | security | check-all [--remote] [--start-emulator]"
+            "usage: cargo run -p xtask -- apple [--core music] [--tvos-build-std <toolchain>] [--debug] [--bindings-only] | swift-bindings [--core music] --check|--write [--release] | apple-ui [ios|tvos] | android [--release] | compare-png <a> <b> | swiftui-parity [--no-render] | android-smoke <tv|phone> [--start-emulator] | windows-smoke [--window] [--hidden] | linux-smoke [--window] | package-desktop | hardening [--quick] [--regen-oracle] [--perf] | security | check-all [--remote] [--start-emulator]"
                 .to_owned(),
         ),
     };
@@ -173,8 +231,10 @@ fn generate_swift(root: &Path, lib: &Path, out_dir: &Path) -> Result<(), Fail> {
 }
 
 /// The post-processing every generated `Generated.swift` goes through before it is committed.
-fn patch_generated_swift(text: &str) -> Result<String, Fail> {
-    Ok(patch_foreign_futures(&patch_async_cancellation(text)?))
+fn patch_generated_swift(text: &str, spec: &CoreSpec) -> Result<String, Fail> {
+    Ok(patch_foreign_futures(&patch_async_cancellation(
+        text, spec,
+    )?))
 }
 
 /// `swift-bindings --check|--write [--release]`: generates the Swift bindings from the HOST build of
@@ -182,10 +242,11 @@ fn patch_generated_swift(text: &str) -> Result<String, Fail> {
 /// with (or writes) the committed `Packages/SwiftlyCore/Sources/SwiftlyCore/Generated.swift`. `--check` exits
 /// non-zero when the committed file is stale, so Linux CI can guard what only the Mac checked before.
 fn swift_bindings(args: &[String]) -> Result<(), Fail> {
+    let (spec, args) = take_core(args)?;
     let mut check = false;
     let mut write = false;
     let mut release = false;
-    for arg in args {
+    for arg in &args {
         match arg.as_str() {
             "--check" => check = true,
             "--write" => write = true,
@@ -199,11 +260,16 @@ fn swift_bindings(args: &[String]) -> Result<(), Fail> {
     let root = root()?;
     let profile = if release { "release" } else { "debug" };
     let mut build = Command::new("cargo");
-    build.args(["build", "-q", "-p", CRATE]).current_dir(&root);
+    build
+        .args(["build", "-q", "-p", spec.crate_name])
+        .current_dir(&root);
     if release {
         build.arg("--release");
     }
-    eprintln!("xtask: building {CRATE} for the host ({profile})");
+    eprintln!(
+        "xtask: building {} for the host ({profile})",
+        spec.crate_name
+    );
     run(&mut build)?;
     // Library mode reads the UniFFI metadata from the static library (the same kind the Apple slices use).
     // CI builders set CARGO_TARGET_DIR; fall back to the workspace's own `target`.
@@ -211,7 +277,7 @@ fn swift_bindings(args: &[String]) -> Result<(), Fail> {
         .map(PathBuf::from)
         .map(|d| if d.is_absolute() { d } else { root.join(d) })
         .unwrap_or_else(|| root.join("target"));
-    let lib = target_dir.join(profile).join(LIB);
+    let lib = target_dir.join(profile).join(spec.lib);
     let generated = target_dir.join("uniffi-swift-host");
     let _ = fs::remove_dir_all(&generated);
     fs::create_dir_all(&generated).map_err(|e| e.to_string())?;
@@ -221,29 +287,37 @@ fn swift_bindings(args: &[String]) -> Result<(), Fail> {
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.extension().is_some_and(|e| e == "swift") {
             let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            fresh = Some(patch_generated_swift(&text)?);
+            fresh = Some(patch_generated_swift(&text, spec)?);
         }
     }
     let fresh = fresh.ok_or("uniffi-bindgen wrote no .swift file")?;
-    let target = root.join("Packages/SwiftlyCore/Sources/SwiftlyCore/Generated.swift");
+    let target = root.join(spec.generated_swift());
     if write {
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
         fs::write(&target, fresh).map_err(|e| e.to_string())?;
         eprintln!("xtask: wrote {}", target.display());
         return Ok(());
     }
     let committed = fs::read_to_string(&target).unwrap_or_default();
     if committed != fresh {
-        return Err(
-            "Packages/SwiftlyCore/Sources/SwiftlyCore/Generated.swift is stale: run \
-             `cargo run -p xtask -- swift-bindings --write` and commit it"
-                .into(),
-        );
+        let core = if spec.name == "player" {
+            String::new()
+        } else {
+            format!(" --core {}", spec.name)
+        };
+        return Err(format!(
+            "{} is stale: run `cargo run -p xtask -- swift-bindings{core} --write` and commit it",
+            spec.generated_swift()
+        ));
     }
     eprintln!("xtask: Generated.swift matches a fresh generation");
     Ok(())
 }
 
 fn apple(args: &[String]) -> Result<(), Fail> {
+    let (spec, args) = take_core(args)?;
     let mut build_std: Option<String> = None;
     let mut release = true;
     // Only the macOS arm64 slice and the Swift bindings (`Generated.swift`), no other slice and no xcframework: the
@@ -301,7 +375,7 @@ fn apple(args: &[String]) -> Result<(), Fail> {
         }
         // The C parts (aws-lc) take the SDK's newest version otherwise and the linker warns
         // for every object file; these are the package's minimum versions (Package.swift).
-        cmd.args(["-q", "-p", CRATE, "--target", slice.triple])
+        cmd.args(["-q", "-p", spec.crate_name, "--target", slice.triple])
             .env("MACOSX_DEPLOYMENT_TARGET", "15.0")
             .env("IPHONEOS_DEPLOYMENT_TARGET", "18.0")
             .env("TVOS_DEPLOYMENT_TARGET", "18.0")
@@ -316,11 +390,11 @@ fn apple(args: &[String]) -> Result<(), Fail> {
         root.join("target")
             .join(slice.triple)
             .join(profile)
-            .join(LIB)
+            .join(spec.lib)
     };
 
     // Swift bindings, library mode, from the macOS slice (the metadata is the same in all).
-    let package = root.join("Packages/SwiftlyCore");
+    let package = root.join("Packages").join(spec.package);
     let generated = root.join("target/uniffi-swift");
     let _ = fs::remove_dir_all(&generated);
     fs::create_dir_all(&generated).map_err(|e| e.to_string())?;
@@ -331,13 +405,13 @@ fn apple(args: &[String]) -> Result<(), Fail> {
     generate_swift(&root, &lib(macos), &generated)?;
 
     // Sources/SwiftlyCore gets the Swift file; the headers and the modulemap go into the xcframework.
-    let sources = package.join("Sources/SwiftlyCore");
+    let sources = package.join("Sources").join(spec.package);
     fs::create_dir_all(&sources).map_err(|e| e.to_string())?;
     // In a folder named like the module: Xcode flattens every static xcframework's headers into one
     // `include/`, and two plain `module.modulemap` files there (LibDovi has one) are a build error.
     // Clang finds `<include>/SwiftlyCoreFFI/module.modulemap` by the module name.
     let _ = fs::remove_dir_all(generated.join("headers"));
-    let headers = generated.join("headers").join(FFI_MODULE);
+    let headers = generated.join("headers").join(spec.ffi_module);
     fs::create_dir_all(&headers).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(&generated).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -348,23 +422,25 @@ fn apple(args: &[String]) -> Result<(), Fail> {
             .to_owned();
         if name.ends_with(".swift") {
             let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let patched = patch_generated_swift(&text)?;
+            let patched = patch_generated_swift(&text, spec)?;
             if check_bindings {
                 let committed =
                     fs::read_to_string(sources.join("Generated.swift")).unwrap_or_default();
                 if committed != patched {
-                    return Err(
-                        "Packages/SwiftlyCore/Sources/SwiftlyCore/Generated.swift is stale: run \
-                         `cargo run -p xtask -- apple --bindings-only` and commit it"
-                            .into(),
-                    );
+                    return Err(format!(
+                        "{} is stale: run `cargo run -p xtask -- apple --bindings-only` and commit it",
+                        spec.generated_swift()
+                    ));
                 }
                 eprintln!("xtask: Generated.swift matches a fresh generation");
                 return Ok(());
             }
             fs::write(sources.join("Generated.swift"), patched).map_err(|e| e.to_string())?;
         } else if name.ends_with(".h") {
-            fs::copy(&path, headers.join(&name)).map_err(|e| e.to_string())?;
+            // uniffi-bindgen writes Swift-escaped names (`open`) into the C header; C has no backticks
+            // (Werkzeuge/apple-core-remote.sh does the same with sed). Without this the Mac build stops in the header.
+            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            fs::write(headers.join(&name), strip_swift_escapes(&text)).map_err(|e| e.to_string())?;
         } else if name.ends_with(".modulemap") {
             fs::copy(&path, headers.join("module.modulemap")).map_err(|e| e.to_string())?;
         }
@@ -374,7 +450,7 @@ fn apple(args: &[String]) -> Result<(), Fail> {
         eprintln!("xtask: wrote {}", sources.join("Generated.swift").display());
         return Ok(());
     }
-    let xcframework = package.join(format!("{FFI_MODULE}.xcframework"));
+    let xcframework = package.join(format!("{}.xcframework", spec.ffi_module));
     let _ = fs::remove_dir_all(&xcframework);
     let mut cmd = Command::new("xcodebuild");
     cmd.arg("-create-xcframework");
@@ -386,7 +462,7 @@ fn apple(args: &[String]) -> Result<(), Fail> {
         let library = if slice.name == "macos" {
             // Apple Silicon and Intel, each patched, in one fat library (arm64 alone in a development framework).
             let arm = hide_eh_personality(&lib(slice), "arm64")?;
-            let fat = root.join("target/macos-universal").join(LIB);
+            let fat = root.join("target/macos-universal").join(spec.lib);
             fs::create_dir_all(fat.parent().unwrap_or(&root)).map_err(|e| e.to_string())?;
             if wanted("macos-x86_64") {
                 let intel = hide_eh_personality(&lib(&MACOS_X86), "x86_64")?;
@@ -423,6 +499,28 @@ fn apple(args: &[String]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Removes the backticks around an identifier that ends a declaration (`` `open`; `` becomes `open;`).
+fn strip_swift_escapes(header: &str) -> String {
+    let mut out = String::with_capacity(header.len());
+    for line in header.split_inclusive('\n') {
+        let t = line.trim_end();
+        let fixed = t.strip_suffix("`;").and_then(|rest| {
+            let at = rest.rfind('`')?;
+            let name = &rest[at + 1..];
+            (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                .then(|| format!("{}{};", &rest[..at], name))
+        });
+        match fixed {
+            Some(f) => {
+                out.push_str(&f);
+                out.push_str(&line[t.len()..]);
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
 /// **The Mac link clash with LibDovi.** The macOS app already links LibDovi, a Rust static library with its own
 /// copy of `std`; both copies define `_rust_eh_personality`, and the Mac linker stops with "duplicate symbol"
 /// (iOS and tvOS drop the unused copy and are fine). This returns a patched copy of our macOS library whose
@@ -437,7 +535,7 @@ fn hide_eh_personality(lib: &Path, arch: &str) -> Result<PathBuf, Fail> {
     let dir = lib.with_file_name("macos-link-fix");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let patched = dir.join(LIB);
+    let patched = dir.join(lib.file_name().unwrap_or_default());
     fs::copy(lib, &patched).map_err(|e| e.to_string())?;
     let names = Command::new("ar")
         .arg("t")
@@ -520,8 +618,9 @@ fn hide_eh_personality(lib: &Path, arch: &str) -> Result<PathBuf, Fail> {
 /// function at every call site and throws `CancellationError` instead of completing. Calls
 /// that cannot throw (`try!`) would trap, so every async export must return a `Result`; the
 /// patch refuses to run when one does not.
-fn patch_async_cancellation(source: &str) -> Result<String, Fail> {
-    const FREE_PREFIX: &str = "freeFunc: ffi_swiftly_uniffi_rust_future_free_";
+fn patch_async_cancellation(source: &str, spec: &CoreSpec) -> Result<String, Fail> {
+    let free_prefix = format!("freeFunc: ffi_{}_rust_future_free_", spec.symbol_prefix);
+    let cancel_prefix = format!("ffi_{}_rust_future_cancel_", spec.symbol_prefix);
     const OLD_PARAM: &str = "    freeFunc: (UInt64) -> (),\n    liftFunc:";
     const NEW_PARAM: &str = "    freeFunc: (UInt64) -> (),\n    cancelFunc: @escaping @Sendable (UInt64) -> (),\n    liftFunc:";
     const OLD_LOOP: &str = "    var pollResult: Int8;\n    repeat {\n        pollResult = await withUnsafeContinuation {\n            pollFunc(\n                rustFuture,\n                { handle, pollResult in\n                    uniffiFutureContinuationCallback(handle: handle, pollResult: pollResult)\n                },\n                uniffiContinuationHandleMap.insert(obj: $0)\n            )\n        }\n    } while pollResult != UNIFFI_RUST_FUTURE_POLL_READY\n";
@@ -551,12 +650,10 @@ fn patch_async_cancellation(source: &str) -> Result<String, Fail> {
         .split_inclusive('\n')
     {
         out.push_str(line);
-        if let Some(at) = line.find(FREE_PREFIX) {
+        if let Some(at) = line.find(&free_prefix) {
             let indent = &line[..at];
-            let suffix = line[at + FREE_PREFIX.len()..].trim_end();
-            out.push_str(&format!(
-                "{indent}cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_{suffix}\n"
-            ));
+            let suffix = line[at + free_prefix.len()..].trim_end();
+            out.push_str(&format!("{indent}cancelFunc: {cancel_prefix}{suffix}\n"));
         }
     }
     Ok(out)
@@ -617,7 +714,7 @@ mod tests {
             .join("target")
             .join(triple)
             .join("release")
-            .join(LIB);
+            .join(PLAYER.lib);
         if !lib.exists() {
             swiftly_test_support::skip!(format!(
                 "{} is not built (cargo build --release for the Apple target)",
@@ -660,6 +757,6 @@ mod tests {
     #[test]
     fn async_cancellation_patch_refuses_a_non_throwing_export() {
         let source = "open class Core {\n    try!  await uniffiRustCallAsync(\n}\n";
-        assert!(patch_async_cancellation(source).is_err());
+        assert!(patch_async_cancellation(source, &PLAYER).is_err());
     }
 }

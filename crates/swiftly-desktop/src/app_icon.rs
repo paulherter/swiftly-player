@@ -43,6 +43,18 @@ pub fn shell_icon_rgba(small: bool) -> Option<(Vec<u8>, u32, u32)> {
     }
 }
 
+/// The original wordmark of a server product (rasterized from the brand's own SVG, never redrawn), straight-alpha RGBA.
+pub fn brand_rgba(kind: swiftly_jellyfin::ServerKind) -> Option<(Vec<u8>, u32, u32)> {
+    use swiftly_jellyfin::ServerKind as K;
+    decode(match kind {
+        K::Jellyfin => include_bytes!("../assets/brand/jellyfin.png").as_slice(),
+        K::Plex => include_bytes!("../assets/brand/plex.png").as_slice(),
+        K::Emby => include_bytes!("../assets/brand/emby.png").as_slice(),
+        // No wordmark yet: the login card step brings the Engine mark.
+        K::Swiftly => return None,
+    })
+}
+
 fn decode(png_bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
         .read_info()

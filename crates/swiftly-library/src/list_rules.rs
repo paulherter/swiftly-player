@@ -46,6 +46,23 @@ impl ListRules {
             .collect()
     }
 
+    /// Each title exactly once, also when the same movie or series lives in two libraries under two ids
+    /// (genre rows and grids: "Toy Story 5" twice under Abenteuer). Movies and
+    /// series merge by [`title_key`](Self::title_key); everything else by id. First occurrence wins, order kept.
+    pub fn without_double_titles(items: &[Item]) -> Vec<Item> {
+        let mut ids = HashSet::new();
+        let mut titles = HashSet::new();
+        items
+            .iter()
+            .filter(|i| {
+                let fresh = ids.insert(canon(&i.id).into_owned());
+                let merged = matches!(i.type_.as_deref(), Some("Movie") | Some("Series"));
+                fresh && (!merged || titles.insert(Self::title_key(i)))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// One card per series over "continue watching" and "next episode" (Jellyfin Web shows one entry
     /// per series). An unwatched episode with progress in "continue watching" wins over the next
     /// episode of its series; one already marked watched (leftover progress) yields to it. Movies and episodes without a series id stay.
@@ -76,6 +93,28 @@ impl ListRules {
             .cloned()
             .collect();
         (resume_out, next_out)
+    }
+
+    /// "Continue Watching and Next Up as one row": the resume items first (the server already sorts them by last
+    /// played), then the next episodes whose series is not in the row yet. One card per series (the same rule as
+    /// [`one_card_per_series`](Self::one_card_per_series)), every id once; movies and episodes without a series id stay.
+    pub fn one_row(resume: &[Item], next: &[Item]) -> Vec<Item> {
+        let (resume, next) = Self::one_card_per_series(resume, next);
+        let mut ids = HashSet::new();
+        let mut series = HashSet::new();
+        resume
+            .into_iter()
+            .chain(next)
+            .filter(|i| {
+                if !ids.insert(canon(&i.id).into_owned()) {
+                    return false;
+                }
+                match (i.type_.as_deref(), i.series_id.as_deref()) {
+                    (Some("Episode"), Some(s)) => series.insert(canon(s).into_owned()),
+                    _ => true,
+                }
+            })
+            .collect()
     }
 
     /// One title, one row, even if it lives in two libraries (:40-50); at most `show_item`
@@ -162,15 +201,31 @@ impl ListRules {
         }
     }
 
-    /// The same rule for appending: what is already there is not added again (:100-103).
+    /// The same rule for appending: what is already there is not added again (:100-103). "Already there" is the
+    /// same id or, for a movie or a series, the same work: a page merges the copies of one film in two libraries
+    /// (`items_in_times`), but the other copy can sort onto a later page with its own id, and an id check alone let it
+    /// in (Toy Story 5 twice in a genre). Only a provider id (TMDB, IMDb, TVDB) makes two entries one work;
+    /// a name alone does not. Episodes are compared by id only: their work key is the series.
     pub fn append(new_one: &[Item], existing: &[Item]) -> Vec<Item> {
+        // Only a work with a provider id: two entries that merely share a name (home videos without a year) stay apart.
+        fn work(i: &Item) -> Option<String> {
+            if !matches!(i.type_.as_deref(), Some("Movie" | "Series")) {
+                return None;
+            }
+            let key = ListRules::title_key(i);
+            ["tmdb:", "imdb:", "tvdb:"].iter().any(|p| key.contains(p)).then_some(key)
+        }
         let mut watched: HashSet<String> =
             existing.iter().map(|i| canon(&i.id).into_owned()).collect();
+        let mut works: HashSet<String> = existing.iter().filter_map(work).collect();
         let mut out = existing.to_vec();
         out.extend(
             new_one
                 .iter()
-                .filter(|i| watched.insert(canon(&i.id).into_owned()))
+                .filter(|i| {
+                    watched.insert(canon(&i.id).into_owned())
+                        && work(i).is_none_or(|w| works.insert(w))
+                })
                 .cloned(),
         );
         out
@@ -238,6 +293,27 @@ mod tests {
     }
 
     #[test]
+    fn one_row_puts_resume_first_then_next_for_series_not_present() {
+        let resume = vec![
+            episode("r1", "A", "sa"),
+            film("m1", "Film", None, None),
+            episode("r2", "B", "sb"),
+        ];
+        let next = vec![
+            episode("n1", "A", "sa"),
+            episode("n2", "C", "sc"),
+            episode("n3", "C", "sc"),
+            episode("r1", "A", "sa"),
+        ];
+        assert_eq!(
+            ids(&ListRules::one_row(&resume, &next)),
+            ["r1", "m1", "r2", "n2"]
+        );
+        assert!(ListRules::one_row(&[], &[]).is_empty());
+        assert_eq!(ids(&ListRules::one_row(&[], &next)), ["n1", "n2"]);
+    }
+
+    #[test]
     fn duplicates_drop_out() {
         let list = [
             item("a", "erste"),
@@ -264,6 +340,32 @@ mod tests {
         let new = [item("b", "x"), item("c", "x"), item("c", "x")];
         assert_eq!(ids(&ListRules::append(&new, &present)), ["a", "b", "c"]);
     }
+    #[test]
+    fn the_same_film_from_another_library_on_a_later_page_is_not_added_again() {
+        let ep = |id: &str| Item {
+            type_: Some("Episode".into()),
+            series_name: Some("Serie".into()),
+            ..item(id, "Folge")
+        };
+        // Page 1 holds the copy from "Filme", page 2 the copy from "Filme 4K" (another id, the same work).
+        let page1 = [film("a", "Toy Story 5", Some(2026), Some("1")), ep("e1")];
+        let page2 = [
+            film("b", "Toy Story 5", Some(2026), Some("1")),
+            film("c", "Exit 8", Some(2025), Some("2")),
+            ep("e2"),
+        ];
+        assert_eq!(
+            ids(&ListRules::append(&page2, &page1)),
+            ["a", "e1", "c", "e2"]
+        );
+        // Without a provider id the name alone is no proof: both stay.
+        let video = |id: &str| film(id, "Video", None, None);
+        assert_eq!(
+            ids(&ListRules::append(&[video("v2")], &[video("v1")])),
+            ["v1", "v2"]
+        );
+    }
+
     #[test]
     fn full_in_order_of_slim() {
         let slim = [item("c", "x"), item("a", "x"), item("b", "x")];
@@ -313,6 +415,21 @@ mod tests {
             list = ListRules::append(&page(list.len()), &list);
         }
         assert_eq!(ids(&list), ids(&server));
+    }
+    #[test]
+    fn titles_in_two_libraries_merge_in_genre_rows() {
+        let movie = |id: &str, name: &str| {
+            let mut i = item(id, name);
+            i.type_ = Some("Movie".into());
+            i.production_year = Some(2026);
+            i
+        };
+        let list = vec![movie("a1", "Toy Story 5"), movie("b", "Anderer"), movie("a2", "Toy Story 5"), movie("a1", "Toy Story 5")];
+        assert_eq!(ids(&ListRules::without_double_titles(&list)), ["a1", "b"]);
+        // Two different movies with the same name but another year stay.
+        let mut other = movie("c", "Toy Story 5");
+        other.production_year = Some(1999);
+        assert_eq!(ids(&ListRules::without_double_titles(&[movie("a1", "Toy Story 5"), other])), ["a1", "c"]);
     }
     #[test]
     fn refresh_with_new_title_replaces() {
@@ -387,5 +504,95 @@ mod tests {
     #[test]
     fn folding_ignores_case_and_diacritics() {
         assert_eq!(folded("  Séance\t"), "seance");
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+        use swiftly_model::UserItemData;
+
+        /// (kind 0 movie / 1 episode, series 0..4 or none, played, id 0..12)
+        type Spec = (u8, Option<u8>, bool, u8);
+
+        fn make(spec: &Spec, prefix: &str) -> Item {
+            let (kind, series, played, n) = *spec;
+            let id = format!("{prefix}{n}");
+            let mut it = if kind == 0 {
+                Item::new(&id, "x", Some("Movie"))
+            } else {
+                Item::new(&id, "x", Some("Episode"))
+            };
+            if kind != 0 {
+                it.series_id = series.map(|s| format!("s{s}"));
+            }
+            if played {
+                it.user_data = Some(UserItemData { played: Some(true), ..UserItemData::default() });
+            }
+            it
+        }
+
+        fn specs() -> impl Strategy<Value = Vec<Spec>> {
+            proptest::collection::vec((0u8..2, proptest::option::of(0u8..4), any::<bool>(), 0u8..12), 0..14)
+        }
+
+        proptest! {
+            #[test]
+            fn one_row_has_no_duplicate_series_or_ids(r in specs(), n in specs()) {
+                let resume: Vec<Item> = r.iter().map(|s| make(s, "r")).collect();
+                let next: Vec<Item> = n.iter().map(|s| make(s, "n")).collect();
+                let row = ListRules::one_row(&resume, &next);
+                let mut ids = HashSet::new();
+                let mut series = HashSet::new();
+                for i in &row {
+                    prop_assert!(ids.insert(i.id.clone()), "double id {}", i.id);
+                    if i.type_.as_deref() == Some("Episode") {
+                        if let Some(s) = &i.series_id {
+                            prop_assert!(series.insert(s.clone()), "double series {s}");
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn one_row_keeps_unplayed_resume_in_order_and_next_hidden_stays_hidden(r in specs(), n in specs()) {
+                let resume: Vec<Item> = r.iter().map(|s| make(s, "r")).collect();
+                let next: Vec<Item> = n.iter().map(|s| make(s, "n")).collect();
+                let row = ListRules::one_row(&resume, &next);
+                // The resume part comes first and keeps the order of the input (a subsequence).
+                let row_resume: Vec<&str> = row.iter().filter(|i| i.id.starts_with('r')).map(|i| i.id.as_str()).collect();
+                let first_next = row.iter().position(|i| i.id.starts_with('n')).unwrap_or(row.len());
+                prop_assert!(row[..first_next].iter().all(|i| i.id.starts_with('r')));
+                let mut it = resume.iter().map(|i| i.id.as_str());
+                for id in &row_resume {
+                    prop_assert!(it.any(|x| x == *id), "order broken at {id}");
+                }
+                // An unplayed resume item whose id and series are first in the list is never lost.
+                let mut seen_ids = HashSet::new();
+                let mut seen_series = HashSet::new();
+                for i in resume.iter().filter(|i| i.user_data.is_none()) {
+                    let fresh_id = seen_ids.insert(i.id.clone());
+                    let fresh_series = match (i.type_.as_deref(), i.series_id.as_ref()) {
+                        (Some("Episode"), Some(s)) => seen_series.insert(s.clone()),
+                        _ => true,
+                    };
+                    // A played item of the same series earlier in the list may take the series slot; only check
+                    // lists without played items for the strict rule.
+                    if fresh_id && fresh_series && resume.iter().all(|x| x.user_data.is_none()) {
+                        prop_assert!(row.iter().any(|x| x.id == i.id), "lost {}", i.id);
+                    }
+                }
+                // A next-up episode of a series that has live (unplayed) resume stays out.
+                let live: HashSet<&str> = resume
+                    .iter()
+                    .filter(|i| i.user_data.is_none() && i.type_.as_deref() == Some("Episode"))
+                    .filter_map(|i| i.series_id.as_deref())
+                    .collect();
+                for i in row.iter().filter(|i| i.id.starts_with('n')) {
+                    if let Some(s) = i.series_id.as_deref() {
+                        prop_assert!(!live.contains(s), "hidden next-up {} came back", i.id);
+                    }
+                }
+            }
+        }
     }
 }

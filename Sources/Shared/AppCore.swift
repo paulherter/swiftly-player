@@ -49,6 +49,8 @@ final class AppCore {
     /// The stores are the app's own: same Keychain service and UserDefaults keys as the Swift code
     ///.
     private init() {
+        // The core's own texts (Seerr errors, sign-in, library names) speak the app's language, not its German keys (A21).
+        _ = SwiftlyCore.setAppLanguage(tag: Self.language)
         let platform = AppPlatform(name: AppModel.deviceName)
         raw = SwiftlyCore.Core(
             platform: platform, secrets: KeychainSecretStore(service: ProofIsolation.keychainService()),
@@ -62,6 +64,8 @@ final class AppCore {
         // The server's device list shows the app's own version, as the Swift clients always sent it.
         raw.setClientVersion(version: VersionNumber.outBundle)
         raw.setLanguageNames(names: platform)
+        // The guide ruler, day cuts and programme times count in the device's zone (DST included).
+        raw.setTimeZone(zone: DeviceTimeZone())
         #if os(tvOS)
         // The TV's tiles are larger than a phone's: posters 600 high, wide pictures 900, what its tiles always asked for.
         raw.setTileImageSizes(posterHeight: 600, backdropWidth: 900)
@@ -81,7 +85,7 @@ final class AppCore {
         session.flatMap { SwiftlyCore.AccountRef($0) }
     }
 
-    private func required(_ session: Session?) throws -> SwiftlyCore.AccountRef {
+    fileprivate func required(_ session: Session?) throws -> SwiftlyCore.AccountRef {
         guard let account = account(session) else { throw Unavailable.account }
         return account
     }
@@ -211,6 +215,13 @@ final class AppCore {
 }
 
 /// The host side the core asks for: a device name and a log.
+/// The device's zone for the core: minutes the local clock is ahead of UTC at an instant.
+final class DeviceTimeZone: SwiftlyCore.TimeZoneSource {
+    func offsetMinutes(utcMs: Int64) -> Int32 {
+        Int32(TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(utcMs) / 1000)) / 60)
+    }
+}
+
 final class AppPlatform: SwiftlyCore.Platform, SwiftlyCore.LanguageNames {
     private let logger = Logger(subsystem: "de.paulherter.swiftly", category: "rust-kern")
     private let name: String
@@ -330,4 +341,19 @@ enum ShadowHome {
 }
 #endif
 
+#endif
+
+#if canImport(SwiftlyCore)
+extension AppCore {
+    /// Live TV of the signed-in account: the channel list over the core's `LiveTv`. The device profile and
+    /// bitrate only matter once a channel is tuned into the player.
+    func liveChannels(session: Session?, favourites: [String], hidden: [String])
+        throws -> (live: SwiftlyCore.LiveTv, model: SwiftlyCore.LiveChannelsModel)
+    {
+        let live = try raw.liveTv(
+            account: try required(session), locale: Self.language,
+            maxStreamingBitrate: 0)
+        return (live, SwiftlyCore.LiveChannelsModel(vm: live.channelsVm(localFavourites: favourites, hidden: hidden)))
+    }
+}
 #endif

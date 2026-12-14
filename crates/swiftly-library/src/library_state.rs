@@ -49,6 +49,8 @@ pub enum LibraryCommand {
         run: u64,
         /// The order to ask for.
         sorting: Sorting,
+        /// The direction the user picked (`None`: the order's own).
+        descending: Option<bool>,
         /// The filter (status and narrowing) to ask for.
         filter: ListFilter,
         /// Offset.
@@ -121,6 +123,9 @@ pub struct LibraryState {
     pub load_more_failed: bool,
     /// The sort order. Use [`LibraryState::set_sorting`] so it is remembered.
     pub sorting: Sorting,
+    /// The direction the user picked for this library (`Some(true)`: descending); `None` is the
+    /// direction the order has by itself. Use [`LibraryState::set_descending`] so it is remembered.
+    pub descending: Option<bool>,
     /// The filter. Use [`LibraryState::set_filter`] so it is remembered.
     pub filter: LibraryFilter,
     /// Years and language the list is narrowed to. Use [`LibraryState::set_narrowing`].
@@ -171,6 +176,7 @@ impl LibraryState {
             } else {
                 Sorting::Name
             },
+            descending: None,
             filter: LibraryFilter::All,
             narrowing: Narrowing::default(),
             remember_name: remember_name.map(String::from),
@@ -193,6 +199,11 @@ impl LibraryState {
             {
                 s.sorting = v;
             }
+            s.descending = match store.get(&format!("richtung.{name}")).as_deref() {
+                Some("ab") => Some(true),
+                Some("auf") => Some(false),
+                _ => None,
+            };
             if let Some(v) = store
                 .get(&format!("filter.{name}"))
                 .and_then(|r| LibraryFilter::from_raw(&r))
@@ -206,8 +217,23 @@ impl LibraryState {
 
     /// Sets the order and remembers it per place (`didSet { secure() }`, :64-72).
     pub fn set_sorting(&mut self, sorting: Sorting, store: &dyn KeyValue) {
+        // Another order starts in its own direction.
+        if sorting != self.sorting {
+            self.descending = None;
+        }
         self.sorting = sorting;
         self.secure(store);
+    }
+
+    /// Sets the direction (`None`: the order's own) and remembers it per place.
+    pub fn set_descending(&mut self, descending: Option<bool>, store: &dyn KeyValue) {
+        self.descending = descending;
+        self.secure(store);
+    }
+
+    /// The `SortOrder` a fetch of this list asks the server for.
+    pub fn bearing(&self, source: &ShelfSource) -> &'static str {
+        source.bearing_in(self.sorting, self.descending)
     }
 
     /// Sets the filter and remembers it per place.
@@ -225,6 +251,7 @@ impl LibraryState {
     fn secure(&self, store: &dyn KeyValue) {
         if let Some(name) = &self.remember_name {
             Self::remember(self.sorting, name, store);
+            Self::remember_direction(self.descending, name, store);
             store.set(&format!("filter.{name}"), self.filter.raw_value());
             self.narrowing.write(name, store);
         }
@@ -246,11 +273,26 @@ impl LibraryState {
         store.set(&format!("sortierung.{remember_name}"), sorting.raw_value());
     }
 
+    /// Stores the direction of a place (`""` is the order's own).
+    pub fn remember_direction(descending: Option<bool>, remember_name: &str, store: &dyn KeyValue) {
+        let raw = match descending {
+            Some(true) => "ab",
+            Some(false) => "auf",
+            None => "",
+        };
+        store.set(&format!("richtung.{remember_name}"), raw);
+    }
+
     /// If either changes, reload (`identifier`, :82).
     pub fn identifier(&self) -> String {
         format!(
-            "{}|{}{}",
+            "{}{}|{}{}",
             self.sorting.raw_value(),
+            match self.descending {
+                Some(true) => "-ab",
+                Some(false) => "-auf",
+                None => "",
+            },
             self.filter.raw_value(),
             self.narrowing.id()
         )
@@ -299,6 +341,7 @@ impl LibraryState {
         LibraryCommand::FetchPage {
             run,
             sorting: self.sorting,
+            descending: self.descending,
             filter: self.list_filter(),
             since,
             count,
@@ -914,6 +957,38 @@ mod tests {
             LibraryState::new(Some("tvshows"), &kv).sorting,
             Sorting::Latest
         );
+    }
+
+    #[test]
+    fn direction_defaults_to_the_orders_own_is_remembered_and_goes_into_the_fetch() {
+        let kv = MemoryKeyValue::new();
+        let mut s = LibraryState::new(Some("movies"), &kv);
+        assert_eq!(s.descending, None);
+        assert_eq!(s.bearing(&lib()), "Descending");
+        s.set_descending(Some(false), &kv);
+        assert_eq!(s.bearing(&lib()), "Ascending");
+        assert_eq!(kv.get("richtung.movies").as_deref(), Some("auf"));
+        let again = LibraryState::new(Some("movies"), &kv);
+        assert_eq!(again.descending, Some(false));
+        assert!(matches!(
+            again.page_command(1, 0, 60),
+            LibraryCommand::FetchPage {
+                descending: Some(false),
+                ..
+            }
+        ));
+        assert_ne!(again.identifier(), LibraryState::new(None, &kv).identifier());
+        // Another order starts in its own direction again.
+        let mut s = again;
+        s.set_sorting(Sorting::Rating, &kv);
+        assert_eq!(s.descending, None);
+        assert_eq!(LibraryState::new(Some("movies"), &kv).descending, None);
+        // Name is ascending by itself; descending is asked for explicitly.
+        s.set_sorting(Sorting::Name, &kv);
+        assert_eq!(s.bearing(&lib()), "Ascending");
+        s.set_descending(Some(true), &kv);
+        assert_eq!(s.bearing(&lib()), "Descending");
+        assert_eq!(kv.get("richtung.movies").as_deref(), Some("ab"));
     }
 
     #[test]

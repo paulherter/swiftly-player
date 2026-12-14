@@ -1,31 +1,30 @@
 # swiftly-l10n
 
-Localisation for the Swiftly Rust rebuild. **German wording is the key**, like Swift's `String(localized:)`.
+Localisation for the Swiftly Rust rebuild. **German wording is the key** (a stable ID, English is the default text), like Swift's `String(localized:)`.
 
 ## Catalogue
 
-`src/catalog_data.rs` is generated and committed. Sources:
+`src/catalog_data.rs` is generated and committed. **The source is `translations/` at the repository root**
+(`<lang>/{app,direct,system}.json`, English in `en/` is complete and the fallback); the Apple files
+(`Localizable.xcstrings`, `InfoPlist.xcstrings`, JellyfinKit `.lproj`) are generated from it, never edited.
 
-| Source | Keys per language (de / en / ru) |
-|---|---|
-| `Sources/Shared/Localizable.xcstrings` | 1304 / 1304 / 1304 (20 keys with plural variations) |
-| `Sources/Shared/InfoPlist.xcstrings` | 3 / 3 / 3 (kept apart: `Catalog::info_plist`) |
-| JellyfinKit `*.lproj/Localizable.strings` | 139 / 139 / 139 |
-| JellyfinKit `*.lproj/Localizable.stringsdict` | 4 / 4 / 5 |
-
-Merged: 1074 keys, 1074 per language (935 only in the app, 73 only in the package, 66 in both).
-Merge rule: app first; a plural variation beats a plain string of the same key; differences are listed
-by `--report` and in `NOTES.md`.
+- `app.json` and `direct.json` become the entries; `direct` is emitted behind the `supporter-key` feature.
+- `system.json` becomes `Catalog::info_plist`.
+- `package-keys.txt` lists the keys the JellyfinKit package ships: `"key"<TAB>both` (also an app key) or
+  `<TAB>package` (only the package). It sets `Origin::Both` / `Origin::Package`; every other key is `Origin::App`.
+- `translations/.state/<lang>.json` holds the fingerprint of the English text each translation was made from;
+  `files::stale` lists the keys whose English changed since.
 
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
-cargo run -p swiftly-l10n --bin gen_catalog             # regenerate
-cargo run -p swiftly-l10n --bin gen_catalog -- --check  # CI: fails when the file differs from the sources
-cargo run -p swiftly-l10n --bin gen_catalog -- --report # source conflicts and translation findings
+cargo run -p swiftly-l10n --bin l10n -- generate    # catalog_data.rs, then the Apple files, then the Android tables
+cargo run -p swiftly-l10n --bin l10n -- check       # the gate: gaps, stale, generated files current, code scan (--strict, --json)
+cargo run -p swiftly-l10n --bin l10n -- sync        # import keys Xcode added
+cargo run -p swiftly-l10n --bin l10n -- fill        # AI translation of missing/stale entries (--dry-run, --lang, --mark-fresh)
+cargo run -p swiftly-l10n --bin l10n -- init-state  # count every current translation as fresh
 ```
 
-(`gen_catalog` is a bin rather than a `build.rs` so the generated file is reviewable in diffs and the
-crate builds without the Apple sources present.)
+(`l10n generate` is a bin rather than a `build.rs` so the generated file is reviewable in diffs.)
 
 ## Runtime
 
@@ -38,7 +37,7 @@ ru.plural("%lld Folgen", 22, &[]);                            // "22 эпизо�
 ru.lookup("Unbekannt").resolution;                            // Resolution::Missing, never a panic
 ```
 
-- Fallback chain: language, then English, then German; a key that is not in the catalogue returns the
+- Fallback chain: language, then English (German only when the language is German); a key that is not in the catalogue returns the
   key itself (the German text) and is reported by `lookup` / `try_*`.
 - The plural rule follows the language of the text actually used.
 - Plural rules (CLDR 44, integers): de en nl sv tr and most others (`one`/`other`), fr pt (0 and 1 are

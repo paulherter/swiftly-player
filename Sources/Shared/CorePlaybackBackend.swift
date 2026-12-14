@@ -45,7 +45,7 @@ final class CorePlaybackBackend: PlaybackBackend {
     init(
         host: VLCPlayerView, request: EngineRequest, url: URL, item: Item, plan: PlaybackPlan, app: AppModel,
         startAt: Double, audioIndex: Int?, subtitleIndex: Int, trackTitle: String?,
-        fill: Bool, volume: Int32?, tempo: Float, subtitleDelay: Delay, audioDelay: Delay
+        picture: PlayerPictureMode, volume: Int32?, tempo: Float, subtitleDelay: Delay, audioDelay: Delay
     ) throws {
         guard let session = app.session, let reporter = app.reporterForCore() else {
             throw AppCore.Unavailable.account
@@ -61,7 +61,7 @@ final class CorePlaybackBackend: PlaybackBackend {
         let port = CoreAetherPort(host: host, request: request)
         let driver = PlayerEngineDriver(port: port)
         // What the screen asked for before the engine exists goes to the port, which hands it over at load.
-        port.setFill(fill)
+        port.setPicture(picture)
         if let volume { port.setVolume(UInt8(clamping: max(0, min(100, volume)))) }
         // The speed is not carried from title to title: every title starts at normal speed (the core's rule).
         port.setSubtitleDelay(milliseconds: Int32(subtitleDelay.milliseconds))
@@ -249,6 +249,8 @@ final class CorePlaybackBackend: PlaybackBackend {
         AppLog.writeOut("[Player] Kapitel-Sprung: Zeile \(index + 1) Start \(rows.indices.contains(index) ? rows[index].start : -1) s, läuft nun Kapitel \((now?.index).map { $0 + 1 } ?? 0) ab \(now?.start ?? -1) s")
     }
     func pressOffer() { model.send(.pressOffering) }
+    /// "Erneut versuchen" on a failed title: the core loads again (mid-film at the last good second).
+    func retry() { model.send(.retry) }
     func dismissOffer() { model.send(.dismiss) }
 
     /// Lock screen, Control Center and headphone buttons: every play/pause command is the opposite of what the
@@ -420,7 +422,8 @@ final class CorePlaybackBackend: PlaybackBackend {
     var sleepDeadlineMs: Int64? { model.controls.sleepDeadlineMs }
     func resume() { model.send(.enginePlay) }
     func volume(_ percent: Int) { model.send(.volume(percent: Int32(percent))) }
-    func fill(_ on: Bool) { model.send(.fill(on: on)) }
+    func fill(_ on: Bool) { picture(on ? .fill : .original) }
+    func picture(_ mode: PlayerPictureMode) { model.send(.picture(mode: mode)) }
     func place(in bounds: CGRect) {
         port.place(PlayerRect(x: bounds.origin.x, y: bounds.origin.y, width: bounds.width, height: bounds.height))
     }
@@ -529,4 +532,14 @@ extension VLCPlayerView {
 /// screen's start veil alike. The core's `START_WATCHDOG_SECONDS` (swiftly-playback) is pinned to the same number by a test.
 enum PlayerStartTimeout {
     static let seconds = 30
+}
+
+extension VLCPlayerView {
+    /// The core's retry for the title it plays; nothing on the old way.
+    func coreRetry() { (avEngine as? CorePlaybackBackend)?.retry() }
+}
+
+extension PlayerPhase {
+    /// A stall after the first picture: the loader takes the play/pause spot.
+    var stalls: Bool { if case .waiting = self { true } else { false } }
 }

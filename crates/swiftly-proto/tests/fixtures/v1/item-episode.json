@@ -1,0 +1,24 @@
+{
+  "addedAt": 1000000,
+  "episodeNumber": 1,
+  "files": [
+    {
+      "container": "matroska,webm",
+      "durationMs": 100000,
+      "id": "0000000000000000000000000000100e",
+      "name": "S01E01.mkv",
+      "size": 1000
+    }
+  ],
+  "id": "0000000000000000000000000000100d",
+  "kind": "episode",
+  "libraryId": "00000000000000000000000000001002",
+  "modifiedAt": 1000000,
+  "parentId": "0000000000000000000000000000100c",
+  "rev": 9,
+  "runtimeMs": 100000,
+  "seasonNumber": 1,
+  "sortTitle": "pilot",
+  "title": "Pilot",
+  "year": 2020
+}

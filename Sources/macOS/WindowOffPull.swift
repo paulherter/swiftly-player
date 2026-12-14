@@ -1,3 +1,4 @@
+import SwiftlyDesign
 #if DEBUG
 import AppKit
 import JellyfinKit
@@ -465,9 +466,9 @@ struct BareSame: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(0 ..< 100, id: \.self) { nr in
                     Text(verbatim: "Zeile \(nr + 1)")
-                        .font(.app(size: 15))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.bodyDefault))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 24)
+                        .padding(.horizontal, SwiftlyTokens.Spacing.xl)
                         .frame(height: 46)
                     Divider()
                 }

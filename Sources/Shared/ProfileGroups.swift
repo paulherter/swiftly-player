@@ -1,0 +1,130 @@
+import SwiftUI
+import SwiftlyDesign
+import JellyfinKit
+import SwiftlyCore
+
+/// **The profile's list, one for iPad and Mac.** Funktionen, Einstellungen, the management card and Hilfe, in this order
+/// (element 10). Rows open their page through `ProfileLink`, so each platform decides how a page opens: a push on the
+/// phone, the column beside the list on the iPad, the navigator on the Mac. The account card, the look card and the
+/// version line stay with the page around it.
+struct ProfileGroups<Management: View>: View {
+    let model: AppModel
+    @ViewBuilder var management: Management
+
+    /// The stored pictures' size for the "Bilder" row; `nil` until measured.
+    @State private var pictureBytes: Int64?
+    /// The one switch for requests; the Engine web holds every other request setting.
+    @AppStorage("anfragenAn") private var requestsOn = true
+    private let feed = SettingsRowsFeed.shared
+
+    var body: some View {
+        SettingGroup(title: "Funktionen") { features }
+        SettingGroup(title: "Einstellungen") { settings }
+        management
+        // A normal row in a group like the others (the loose row looked random).
+        SettingGroup {
+            ProfileLink(value: HilfeRoute()) {
+                SwiftlyRow(.navigation, symbol: "lifepreserver", title: Text("Hilfe"))
+            }
+            .buttonStyle(Theme.PressRow())
+        }
+    }
+
+    /// "7 Reihen": how many rows the home page shows.
+    private var railsValue: String? {
+        let shown = model.rowOrder.filter { id in
+            guard let rail = StartRail(rawValue: id) else { return true }
+            return rail.fits(disconnected: model.newAccessDisconnected) && !model.startOut.contains(rail)
+        }
+        return String(localized: "\(shown.count) Reihen")
+    }
+
+    /// "Funktionen": Live TV and Downloads switches, then "Anfragen" when Seerr is offered.
+    @ViewBuilder private var features: some View {
+        if let rows = feed.section("Funktionen")?.rows {
+            ForEach(Array(rows.enumerated()), id: \.element.key) { index, row in
+                if row.key == "liveAktiv" {
+                    // **No dead switch.** A server without Live TV showed the row greyed out with "Kein Live TV" under
+                    // it; a switch nobody can flip is not information, so the row only stands when there is Live TV.
+                    if model.liveTvOffered {
+                        SwiftlyRow(.toggle, symbol: "tv", title: row.titleText, isOn: feed.binding("liveAktiv"))
+                    }
+                } else {
+                    SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol(row.key), title: row.titleText,
+                              isOn: feed.binding(row.key))
+                        .disabled(!row.enabled)
+                }
+            }
+            if model.can(.seerr), model.seerr.requestsEnabled {
+                SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("seerr"), title: Text("Anfragen (Bereich)"), isOn: $requestsOn)
+            }
+        }
+    }
+
+    /// "Einstellungen": five rows with the value on the right, one row style (the settings rows of the package).
+    @ViewBuilder private var settings: some View {
+        link(PresentationRoute(), "house", Text("Startseite"), railsValue)
+        link(PlaybackRoute(), "play", Text("Wiedergabe"), feed.profileLinkValue("wiedergabe", model))
+        link(TilesRoute(), "square.grid.2x2", Text("Aussehen"), nil)
+        SwiftlyRow(.navigation, symbol: "paintpalette", title: Text("Looks"), value: LookStore.shared.palette.look.name,
+                 action: { GiftFlow.shared.openLooksOnHome() })
+        if model.downloadsAn {
+            link(DownloadSettingsRoute(), "arrow.down.circle", Text("Downloads"),
+                 DownloadRules.size(DownloadRules.allocation(model.downloads.entries).bytes))
+        }
+        link(ServerSyncRoute(), "server.rack", Text("Server und Abgleich"), model.serverName)
+        // a row "Bilder: … MB · Leeren". A tap empties the stored posters and backgrounds.
+        SwiftlyRow(.action, symbol: "trash", title: Text("Bilder"),
+                   value: pictureBytes.map { "\(DownloadRules.size($0)) · \(String(localized: "Leeren"))" },
+                   action: {
+                       Task {
+                           await ImageStore.clear()
+                           pictureBytes = await Task.detached(priority: .utility) { ImageStore.bytes() }.value
+                       }
+                   })
+            .task { pictureBytes = await Task.detached(priority: .utility) { ImageStore.bytes() }.value }
+    }
+
+    private func link<R: Hashable>(_ route: R, _ symbol: String, _ title: Text, _ value: String?) -> some View {
+        ProfileLink(value: route) { SwiftlyRow(.navigation, symbol: symbol, title: title, value: value) }
+            .buttonStyle(Theme.PressRow())
+    }
+}
+
+private struct ProfileDriveKey: EnvironmentKey { nonisolated(unsafe) static var defaultValue: ((any Hashable) -> Void)? = nil }
+extension EnvironmentValues {
+    /// Set on the iPad's profile list: a row shows its page in the column beside it instead of pushing it over the list.
+    var profileDrive: ((any Hashable) -> Void)? {
+        get { self[ProfileDriveKey.self] }
+        set { self[ProfileDriveKey.self] = newValue }
+    }
+}
+
+/// A row of the profile that opens a page: a push on the phone, the right column on the iPad, the page the Mac's
+/// navigator pushes (the Mac sets `profileDrive`).
+struct ProfileLink<Value: Hashable, Label: View>: View {
+    let value: Value
+    @ViewBuilder var label: () -> Label
+    @Environment(\.profileDrive) private var drive
+    @Environment(\.profileShown) private var shown
+
+    var body: some View {
+        if let drive {
+            Button(action: { drive(value) }, label: label)
+                // The row whose page stands in the right column is marked, like the sidebar's chosen area. The whole row, cut by the
+                // group's corners (`CardView` clips): rounded at the group's ends, square inside it, and the pointer's
+                // highlight the same row, not a capsule of its own.
+                .background(shown == AnyHashable(value) ? SwiftlyTokens.Colors.surfaceSelected.color : .clear)
+                #if os(iOS)
+                .contentShape(.hoverEffect, Rectangle())
+                #endif
+        } else {
+            NavigationLink(value: value, label: label)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The route whose page the iPad profile's right column shows.
+    @Entry var profileShown: AnyHashable? = nil
+}

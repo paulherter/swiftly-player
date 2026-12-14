@@ -1,0 +1,106 @@
+{
+  "items": [
+    {
+      "id": "01a237dfc65a778ba9c9323ac884c328",
+      "number": "1",
+      "name": "Das Erste",
+      "logoUrl": "/swiftly/v1/images/01a237dfc65a778ba9c9323ac884c328/primary?tag=12439156d8cf4ded",
+      "logoTag": "12439156d8cf4ded",
+      "groups": [
+        "Öffentlich-rechtlich"
+      ],
+      "favorite": false,
+      "now": {
+        "id": "851a31b2516d5a0d9bef2e9b9c4f3166",
+        "channelId": "01a237dfc65a778ba9c9323ac884c328",
+        "title": "Wer weiß denn sowas?",
+        "startMs": 1796230800000,
+        "endMs": 1796233800000,
+        "categories": [
+          "Quiz"
+        ],
+        "kind": "other"
+      },
+      "next": {
+        "id": "d5a765264726559db78d90232baab45a",
+        "channelId": "01a237dfc65a778ba9c9323ac884c328",
+        "title": "Hubert ohne Staller",
+        "subtitle": "Eine fast perfekte Masche",
+        "startMs": 1796233800000,
+        "endMs": 1796237100000,
+        "categories": [
+          "Krimiserie"
+        ],
+        "kind": "series"
+      }
+    },
+    {
+      "id": "01a237dfc65a778ba9c9323be8323ce0",
+      "number": "2",
+      "name": "ZDF",
+      "logoUrl": "/swiftly/v1/images/01a237dfc65a778ba9c9323be8323ce0/primary?tag=cf2d39ae5e41aaa7",
+      "logoTag": "cf2d39ae5e41aaa7",
+      "groups": [
+        "Öffentlich-rechtlich"
+      ],
+      "favorite": false,
+      "now": {
+        "id": "e7183bf9a2905928898252d608cb8dcf",
+        "channelId": "01a237dfc65a778ba9c9323be8323ce0",
+        "title": "Fußball: DFB-Pokal",
+        "subtitle": "Achtelfinale: Bayer 04 Leverkusen – RB Leipzig",
+        "startMs": 1796229600000,
+        "endMs": 1796238900000,
+        "categories": [
+          "DFB-Pokal"
+        ],
+        "kind": "series"
+      },
+      "next": {
+        "id": "894dc0a979d65c2db68e4305ace39029",
+        "channelId": "01a237dfc65a778ba9c9323be8323ce0",
+        "title": "Der Kommissar und der See: In besseren Kreisen",
+        "startMs": 1796238900000,
+        "endMs": 1796244300000,
+        "categories": [
+          "Kriminalfilm"
+        ],
+        "kind": "movie"
+      }
+    },
+    {
+      "id": "01a237dfc65b7714bf37128a6f3634f3",
+      "number": "3",
+      "name": "ZDFneo",
+      "logoUrl": "/swiftly/v1/images/01a237dfc65b7714bf37128a6f3634f3/primary?tag=3b4002c30dc17414",
+      "logoTag": "3b4002c30dc17414",
+      "groups": [
+        "Öffentlich-rechtlich"
+      ],
+      "favorite": false,
+      "now": {
+        "id": "ecfd6f2104465e3bb7a0c87f29cc48c9",
+        "channelId": "01a237dfc65b7714bf37128a6f3634f3",
+        "title": "Bares für Rares",
+        "startMs": 1796232600000,
+        "endMs": 1796235600000,
+        "categories": [
+          "Trödelshow"
+        ],
+        "kind": "other"
+      },
+      "next": {
+        "id": "685d1ac1f9355398b6396c4424971a9d",
+        "channelId": "01a237dfc65b7714bf37128a6f3634f3",
+        "title": "Bares für Rares",
+        "startMs": 1796235600000,
+        "endMs": 1796238900000,
+        "categories": [
+          "Trödelshow"
+        ],
+        "kind": "other"
+      }
+    }
+  ],
+  "total": 19
+}

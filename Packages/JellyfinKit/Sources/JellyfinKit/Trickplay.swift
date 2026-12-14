@@ -106,15 +106,16 @@ public struct TrickplayResponse: Sendable, Decodable {
     }
 
     /// The details for the running source; without an ID the only one available.
-    public func of(source: String?, target: Int = 320) -> Trickplay? {
-        let offering: [Trickplay]?
-        if let source, let matching = sources[source] ?? sources[source.lowercased()] {
-            offering = matching
-        } else if sources.count == 1 {
-            offering = sources.first?.value
-        } else {
-            offering = nil
+    public func of(source: String?, item: String? = nil, target: Int = 320) -> Trickplay? {
+        func key(_ s: String) -> String { s.replacingOccurrences(of: "-", with: "").lowercased() }
+        func find(_ wanted: String) -> [Trickplay]? {
+            sources[wanted] ?? sources.first { key($0.key) == key(wanted) }?.value
         }
+        // A source without usable entries falls back to the title's own entry (several versions).
+        var offering: [Trickplay]? = source.flatMap(find)
+            .flatMap { Trickplay.choose(from: $0, target: target) != nil ? $0 : nil }
+        if offering == nil, let item { offering = find(item) }
+        if offering == nil, sources.count == 1 { offering = sources.first?.value }
         return offering.flatMap { Trickplay.choose(from: $0, target: target) }
     }
 }

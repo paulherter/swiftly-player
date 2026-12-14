@@ -1,5 +1,6 @@
 import CoreGraphics
 import JellyfinKit
+import SwiftlyCore
 import SwiftUI
 
 /// **What the player facade needs from the engine** (Aether). The engine lists the server's
@@ -34,6 +35,8 @@ protocol PlaybackBackend: AnyObject {
     func resume()
     func volume(_ percent: Int)
     func fill(_ on: Bool)
+    /// The picture format: whole picture, zoomed onto the real picture (burnt-in bars cut away) or filling the frame.
+    func picture(_ mode: PlayerPictureMode)
     func place(in bounds: CGRect)
     /// The host's wish for the subtitle lift changed (``VLCPlayerView/subtitleLift``): the engine raises or lowers its subtitles.
     func subtitleLiftChanged(spring: Spring?)

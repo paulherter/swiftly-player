@@ -15,11 +15,19 @@ import SwiftUI
 //
 // Included in the iPhone/iPad and Mac targets.
 
+import SwiftlyDesign
+
 #if os(iOS) || os(macOS)
 extension Animation {
-    /// A design-token motion role as a SwiftUI animation: `curve` is the token's curve name (bezier points come from the
-    /// generated `SwiftlyDesignTokens.Curves`), `duration` its seconds.
+    /// A design-token motion role as a timing curve, for the Mac: `curve` is the token's curve name (bezier points come
+    /// from the generated `SwiftlyDesignTokens.Curves`), `duration` its seconds. iPhone and Apple TV name a
+    /// `SwiftlyMotion` role instead.
     static func token(_ curve: String, _ duration: Double) -> Animation {
+        legacyToken(curve, duration)
+    }
+
+    /// The timing curves of the platforms without the package springs.
+    static func legacyToken(_ curve: String, _ duration: Double) -> Animation {
         typealias C = SwiftlyDesignTokens.Curves
         switch curve {
         case "drawer":
@@ -40,24 +48,27 @@ extension Animation {
 #endif
 
 enum Motion {
+    /// **A named role on this device**: the `SwiftlyMotion` spring on iPhone, iPad and Apple TV, the token's timing curve
+    /// (`mac`) on the Mac. Under Reduce Motion every role is `Theme.fadeReduced`.
+    static func role(_ role: SwiftlyMotion.Role, mac curve: String, _ duration: Double) -> Animation {
+        if Theme.motionReduced { return Theme.fadeReduced }
+        #if os(macOS)
+        return .token(curve, duration)
+        #else
+        return SwiftlyMotion.animation(role)
+        #endif
+    }
+
     /// **A surface from below** (sheet, panel): fast approach, no overshoot. The same as
     /// the app's own sheet (`Theme.sheetMotion`), which takes its numbers from here.
     static var sheet: Animation {
-        #if os(iOS) || os(macOS)
-        Theme.motionReduced ? Theme.fadeReduced : .token(SwiftlyDesignTokens.Layout.motionEmphasizedCurve, SwiftlyDesignTokens.Layout.motionEmphasizedDuration)   // token motion.emphasized
-        #else
-        Theme.motionReduced ? Theme.fadeReduced : .spring(response: 0.35, dampingFraction: 0.86)
-        #endif
+        role(.emphasized, mac: SwiftlyDesignTokens.Layout.motionEmphasizedCurve, SwiftlyDesignTokens.Layout.motionEmphasizedDuration)
     }
 
     /// **Content that changes in place**: a look's colors and glow, a step of the gift,
     /// the thank-you page. Smooth, 0.28 s, no overshoot (`Theme.reveal` is the same).
     static var change: Animation {
-        #if os(iOS) || os(macOS)
-        Theme.motionReduced ? Theme.fadeReduced : .token(SwiftlyDesignTokens.Layout.motionStandardCurve, SwiftlyDesignTokens.Layout.motionStandardDuration)   // token motion.standard
-        #else
-        Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.28)
-        #endif
+        role(.standard, mac: SwiftlyDesignTokens.Layout.motionStandardCurve, SwiftlyDesignTokens.Layout.motionStandardDuration)
     }
 
     /// **A notice opening or closing above rows that are already on screen**: the rows make room in one
@@ -67,23 +78,24 @@ enum Motion {
         Theme.motionReduced ? nil : change
     }
 
+    /// **A notice that appears over the content** (connect notice, arrival banner, playlist toast, undo row): it fades
+    /// in and rises 6 pt, and leaves the same way. One look for all four, so they read as one family.
+    static var notice: AnyTransition { Theme.motionReduced ? .opacity : .opacity.combined(with: .offset(y: 6)) }
+
+    /// The curve a notice comes and goes with (the standard spring, none under Reduce Motion).
+    static var noticeEase: Animation? {
+        Theme.motionReduced ? nil : SwiftlyMotion.standard
+    }
+
     /// **A small selection**: the segments' surface, the ring around a chosen dot.
     static var select: Animation {
-        #if os(iOS) || os(macOS)
-        Theme.motionReduced ? Theme.fadeReduced : .token(SwiftlyDesignTokens.Layout.motionSelectCurve, SwiftlyDesignTokens.Layout.motionSelectDuration)   // token motion.select
-        #else
-        Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.25)
-        #endif
+        role(.select, mac: SwiftlyDesignTokens.Layout.motionSelectCurve, SwiftlyDesignTokens.Layout.motionSelectDuration)
     }
 
     /// **Something that lands**: the picked-up gift's icon, like the profile picture that
     /// settles in the header (spring of about 0.45 s, almost critically damped).
     static var land: Animation {
-        #if os(iOS) || os(macOS)
-        Theme.motionReduced ? Theme.fadeReduced : .token(SwiftlyDesignTokens.Layout.motionEmphasizedLandCurve, SwiftlyDesignTokens.Layout.motionEmphasizedLandDuration)   // token motion.emphasized-land
-        #else
-        Theme.motionReduced ? Theme.fadeReduced : .spring(response: 0.45, dampingFraction: 0.86)
-        #endif
+        role(.emphasizedLand, mac: SwiftlyDesignTokens.Layout.motionEmphasizedLandCurve, SwiftlyDesignTokens.Layout.motionEmphasizedLandDuration)
     }
 
     /// **How long the page takes before a sheet follows it**, in seconds: the profile

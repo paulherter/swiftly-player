@@ -1,17 +1,19 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 // MARK: - Profile row
 
 /// The one Profile row for requests, reports and the server. Shown only when the core lists an entry; every word is
 /// the core's (`profileEntry`), the count mark is what waits for a manager.
-struct ManagementEntryRow: View {
+struct ManagementEntry: View {
     let entry: SwiftlyCore.ProfileEntry
 
     var body: some View {
-        NavigationLink(value: ManagementHubRoute(entry)) {
-            ServerRowShell(symbol: entry.kind == .admin ? "speedometer" : "arrow.down.circle",
+        // A `ProfileLink`, like every other profile row: on the iPad its page opens in the right column.
+        ProfileLink(value: ManagementHubRoute(entry)) {
+            ServerEntry(symbol: entry.kind == .admin ? "speedometer" : "arrow.down.circle",
                            title: entry.title, under: entry.under, count: entry.kind == .admin ? Int(entry.count) : 0,
                            last: true)
         }
@@ -21,8 +23,8 @@ struct ManagementEntryRow: View {
     }
 }
 
-/// One flat row: symbol, title with an optional second line, chevron or nothing. Words are the core's, never looked up.
-private struct ServerRowShell: View {
+/// One flat row: symbol, title with an optional second line, chevron or nothing, on the package row. Words are the core's.
+private struct ServerEntry: View {
     let symbol: String
     let title: String
     var under: String?
@@ -33,33 +35,11 @@ private struct ServerRowShell: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Image(icon: symbol, size: Theme.rowSymbolSize)
-                    .font(.app(size: Theme.rowSymbolSize))
-                    .frame(width: Theme.rowIconWidth)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title)
-                        .font(.app(size: Theme.rowTitleSize, weight: .medium))
-                    if let under {
-                        Text(verbatim: under)
-                            .font(Theme.small)
-                            .foregroundStyle(accent ? Theme.warning : Theme.fontVeryQuiet)
-                    }
-                }
-                Spacer(minLength: 0)
+            SwiftlyRow(accent ? .destructive : (chevron ? .navigation : .action), symbol: symbol,
+                       title: Text(verbatim: title), under: under.map { Text(verbatim: $0) }) {
                 if count > 0 { SeerrCountMark(count: count) }
-                if chevron {
-                    Image(icon: "chevron.right", size: 13)
-                        .font(.app(size: 13, weight: .semibold))
-                        .accessibilityHidden(true)
-                }
             }
-            .foregroundStyle(accent ? Theme.warning : Theme.font)
-            .padding(.horizontal, 16)
-            .padding(.vertical, Theme.rowPadV)
-            .frame(minHeight: Theme.rowHeight)
-            if !last { SheetLine() }
+            if !last { SwiftlySheetLine() }
         }
         .contentShape(Rectangle())
     }
@@ -140,17 +120,17 @@ struct ServerAdminView: View {
     }
 
     private func notice(_ hint: String, retry: Bool) -> some View {
-        VStack(spacing: 18) {
+        VStack(spacing: SwiftlyTokens.Spacing.lg) {
             Text(verbatim: hint)
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
                 .multilineTextAlignment(.center)
             if retry {
-                ValuePill(symbol: "arrow.clockwise", text: String(localized: "Nochmal")) { admin?.send(.retry) }
+                AppParts.chip(String(localized: "Nochmal"), symbol: "arrow.clockwise") { admin?.send(.retry) }
             }
         }
         .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.top, 160)
+        .padding(.top, SwiftlyTokens.Spacing.xl * 6 + SwiftlyTokens.Spacing.lg)
         .frame(maxWidth: .infinity)
     }
 
@@ -163,7 +143,7 @@ struct ServerAdminView: View {
                 ServerGroup(title: page.tasksTitle) {
                     ForEach(Array(page.tasks.enumerated()), id: \.element.id) { i, task in
                         ServerTaskView(task: task) { admin?.send(.askStopTask(id: task.id)) }
-                        if i < page.tasks.count - 1 { SheetLine() }
+                        if i < page.tasks.count - 1 { SwiftlySheetLine() }
                     }
                 }
             }
@@ -179,10 +159,10 @@ struct ServerAdminView: View {
             if let text = page.notice {
                 Footer(Text(verbatim: text))
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 12)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
             }
         }
-        .padding(.bottom, 40)
+        .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         .frame(maxWidth: wide ? Theme.readWidth : .infinity, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -194,19 +174,19 @@ struct ServerAdminView: View {
                 .font(Theme.listTitle)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                 .padding(.vertical, Theme.rowPadV)
             if !page.counts.isEmpty {
-                SheetLine()
+                SwiftlySheetLine()
                 ServerNumbers(entries: page.counts)
             }
             if !page.resolutions.isEmpty {
-                SheetLine()
+                SwiftlySheetLine()
                 ServerNumbers(entries: page.resolutions)
             } else if page.resolutionsLoading {
                 // The counts come after the page itself (#69): a small spinner holds their place.
-                SheetLine()
-                ProgressView()
+                SwiftlySheetLine()
+                SwiftlySpinner()
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityHidden(true)
             }
@@ -218,13 +198,12 @@ struct ServerAdminView: View {
             GroupsTitle(verbatim: page.streamsTitle)
                 .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
                 .padding(.top, Theme.groupTop)
-                .padding(.bottom, 2)
             if page.streams.isEmpty {
                 Text(verbatim: page.streamsEmpty)
                     .font(Theme.body)
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 6)
+                    .padding(.top, SwiftlyTokens.Spacing.xs)
             }
             // **A tap on a card asks about stopping it**, with a message to the viewer: the one thing an administrator
             // does about someone else's stream. Keyed by the core's id (session and title), so the 1 s refresh keeps
@@ -235,7 +214,7 @@ struct ServerAdminView: View {
                 }
                 .buttonStyle(Theme.PressButton())
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.top, 10)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
             }
         }
         .animation(Theme.reveal, value: page.streams.map(\.id))
@@ -245,22 +224,22 @@ struct ServerAdminView: View {
         VStack(spacing: 0) {
             if let load = page.load {
                 if load.cpu != nil || load.memory != nil {
-                    HStack(spacing: 28) {
+                    HStack(spacing: SwiftlyTokens.Spacing.pageWide) {
                         if let cpu = load.cpu { ServerRing(meter: cpu) }
                         if let memory = load.memory { ServerRing(meter: memory) }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 18)
+                    .padding(.vertical, SwiftlyTokens.Spacing.lg)
                 }
                 if let io = load.diskIo {
-                    if load.cpu != nil || load.memory != nil { SheetLine() }
-                    ServerMeterRow(title: io.label, value: io.text, share: nil)
+                    if load.cpu != nil || load.memory != nil { SwiftlySheetLine() }
+                    ServerShareLine(title: io.label, value: io.text, share: nil)
                 }
-                if !page.disks.isEmpty { SheetLine() }
+                if !page.disks.isEmpty { SwiftlySheetLine() }
             }
             ForEach(Array(page.disks.enumerated()), id: \.element.id) { i, disk in
-                ServerMeterRow(title: disk.title, value: disk.freeText, share: disk.freeShare, warn: disk.nearlyFull)
-                if i < page.disks.count - 1 { SheetLine() }
+                ServerShareLine(title: disk.title, value: disk.freeText, share: disk.freeShare, warn: disk.nearlyFull)
+                if i < page.disks.count - 1 { SwiftlySheetLine() }
             }
         }
     }
@@ -271,7 +250,7 @@ struct ServerAdminView: View {
         case .restart: "arrow.clockwise"
         case .logs: "doc.text"
         }
-        let shell = ServerRowShell(
+        let shell = ServerEntry(
             symbol: symbol, title: action.title, under: action.under, accent: action.accent,
             chevron: action.kind == .logs, last: last)
         switch action.kind {
@@ -304,7 +283,6 @@ private struct ServerGroup<Content: View>: View {
             GroupsTitle(verbatim: title)
                 .padding(.horizontal, Theme.margin(wide: wide) - Theme.edgeSpacing)
                 .padding(.top, Theme.groupTop)
-                .padding(.bottom, 2)
             CardView { content() }
         }
     }
@@ -314,15 +292,15 @@ private struct ServerNumbers: View {
     let entries: [SwiftlyCore.ServerNumber]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.sm) {
             ForEach(entries, id: \.label) { entry in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: entry.text)
                         .font(Theme.rail)
                         .monospacedDigit()
                         .foregroundStyle(Theme.font)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.6)
+                        .minimumScaleFactor(0.8)
                     Text(verbatim: entry.label)
                         .font(Theme.small)
                         .foregroundStyle(Theme.fontVeryQuiet)
@@ -331,36 +309,27 @@ private struct ServerNumbers: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         .padding(.vertical, Theme.rowPadV)
         .accessibilityElement(children: .combine)
     }
 }
 
-private struct ServerMeterRow: View {
+private struct ServerShareLine: View {
     let title: String
     let value: String
     let share: Double?
     var warn = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: title)
-                    .font(.app(size: Theme.rowTitleSize, weight: .medium))
-                    .foregroundStyle(Theme.font)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(verbatim: value)
-                    .font(Theme.tile)
-                    .monospacedDigit()
-                    .foregroundStyle(warn ? Theme.warning : Theme.fontQuiet)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            SwiftlyRow(.value, title: Text(verbatim: title), value: Text(verbatim: value))
+            if let share {
+                ServerBar(share: share, tint: warn ? Theme.warning : Theme.accent)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+                    .padding(.bottom, SwiftlyTokens.Spacing.md)
             }
-            if let share { ServerBar(share: share, tint: warn ? Theme.warning : Theme.accent) }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, Theme.rowPadV)
         .accessibilityElement(children: .combine)
     }
 }
@@ -379,7 +348,7 @@ private struct ServerBar: View {
             }
         }
         .frame(height: 4)
-        .animation(.linear(duration: 0.9), value: share)
+        .animation(.linear(duration: 0.9), /* lint-components: allow no linear motion token (refresh glide) */ value: share)
     }
 }
 
@@ -396,7 +365,7 @@ private struct ServerRing: View {
                 .trim(from: 0, to: min(max(meter.share, 0), 1))
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.9), value: meter.share)
+                .animation(.linear(duration: 0.9), /* lint-components: allow no linear motion token (refresh glide) */ value: meter.share)
             VStack(spacing: 0) {
                 Text(verbatim: meter.text)
                     .font(Theme.section)
@@ -418,7 +387,7 @@ private struct ServerTaskView: View {
     let stop: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: task.name)
                     .font(.app(size: Theme.rowTitleSize, weight: .medium))
@@ -429,17 +398,18 @@ private struct ServerTaskView: View {
                 }
                 Button(action: stop) {
                     Image(icon: "xmark.circle", size: 20)
-                        .font(.app(size: 20))
+                        .partFont(SwiftlyTokens.TypeScale.headingRail)
                         .foregroundStyle(Theme.fontQuiet)
                         .frame(width: 44, height: 32)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(Theme.PressText())
+                .buttonStyle(SwiftlyWashPressStyle(.dim))
+                .accessibilityLabel(Text("Aufgabe stoppen"))
                 .accessibilityIdentifier("server-stop-task")
             }
             ServerBar(share: task.progress ?? 0, tint: Theme.accent)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
         .padding(.vertical, Theme.rowPadV)
     }
 }
@@ -459,7 +429,7 @@ private struct ServerStreamView: View {
                 .frame(width: posterWidth)
                 .frame(maxHeight: .infinity)
                 .clipped()
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 heading
                 if !stream.badges.isEmpty { badges }
                 Text(verbatim: stream.deviceLine)
@@ -469,7 +439,7 @@ private struct ServerStreamView: View {
                 Spacer(minLength: 0)
                 progress
             }
-            .padding(12)
+            .padding(SwiftlyTokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         // As tall as the text needs; the poster takes that whole height.
@@ -482,8 +452,8 @@ private struct ServerStreamView: View {
     }
 
     private var heading: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.sm) {
+            VStack(alignment: .leading, spacing: 0) {
                 (Text(verbatim: stream.title).foregroundStyle(Theme.font)
                     + Text(verbatim: stream.addition.map { "  " + $0 } ?? "")
                     .font(Theme.tile).foregroundStyle(Theme.fontVeryQuiet))
@@ -499,7 +469,7 @@ private struct ServerStreamView: View {
     }
 
     private var user: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
             ZStack {
                 Theme.raised
                 Text(verbatim: String(stream.userName.prefix(1)).uppercased())
@@ -519,15 +489,14 @@ private struct ServerStreamView: View {
     }
 
     private var badges: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
             ForEach(Array(stream.badges.enumerated()), id: \.offset) { _, badge in
                 Text(verbatim: badge.text)
                     .font(Theme.small.weight(.semibold))
                     .foregroundStyle(Theme.font)
                     .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Self.tint(badge.kind), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .padding(.horizontal, SwiftlyTokens.Spacing.xs)
+                    .background(Self.tint(badge.kind), in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.coverMini, style: .continuous))
             }
         }
     }
@@ -544,10 +513,10 @@ private struct ServerStreamView: View {
     private var progress: some View {
         // A transcode is the warning colour: it is what loads the server.
         let tone = stream.cautionary ? Theme.warning : Theme.accent
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Image(icon: stream.paused ? "pause.fill" : "play.fill", size: 11)
-                    .font(.app(size: 11))
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelIndex.size))
                     .foregroundStyle(Theme.fontQuiet)
                 Text(verbatim: stream.timeLine)
                     .font(Theme.small)
@@ -556,13 +525,12 @@ private struct ServerStreamView: View {
                     .lineLimit(1)
                     .fixedSize()
                 ServerBar(share: stream.share, tint: Theme.fontQuiet)
-                    .padding(.leading, 4)
+                    .padding(.leading, SwiftlyTokens.Spacing.xs)
             }
             Text(verbatim: stream.deliveryLine)
                 .font(Theme.small.weight(.semibold))
                 .foregroundStyle(tone)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
+                .padding(.horizontal, SwiftlyTokens.Spacing.sm)
                 .background(tone.opacity(0.16), in: Capsule())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -574,6 +542,7 @@ private struct ServerStreamView: View {
 
 /// **The core's question as a sheet** (restart, stop a task, stop a stream). The core decides what is asked and with which
 /// words; the sheet only shows it. "Stop a stream" carries a message to the viewer, started with the core's default.
+// lint-components: allow flow host: draws the package sheet from the core's ask
 private struct ServerAskSheet: View {
     @Binding var opened: Bool
     let ask: SwiftlyCore.ServerAdminAsk
@@ -584,7 +553,7 @@ private struct ServerAskSheet: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) {
+            .swiftlySheet(opened: $opened) {
                 switch ask {
                 case .nothing:
                     EmptyView()
@@ -596,7 +565,7 @@ private struct ServerAskSheet: View {
                     answer(action, symbol: "xmark.circle", id: "stop-task-confirm") { confirm(nil) }
                 case .stopStream(_, let title, let line, let label, _, let action):
                     heading(title, note: line)
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                         Text(verbatim: label)
                             .font(Theme.small)
                             .foregroundStyle(Theme.fontQuiet)
@@ -604,41 +573,41 @@ private struct ServerAskSheet: View {
                             .font(Theme.body)
                             .lineLimit(2...4)
                             .foregroundStyle(Theme.font)
-                            .padding(12)
+                            .padding(SwiftlyTokens.Spacing.md)
                             .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
                             .accessibilityIdentifier("stop-stream-message")
                     }
                     .padding(.horizontal, Theme.edgeSpacing)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, SwiftlyTokens.Spacing.md)
                     answer(action, symbol: "xmark.circle", id: "stop-stream-confirm") { confirm(message) }
                 }
             }
     }
 
     @ViewBuilder private func heading(_ title: String, note: String?) -> some View {
-        SheetCategory(text: Text(verbatim: title))
+        SwiftlySheetTitle(text: Text(verbatim: title))
         if let note {
             Text(verbatim: note)
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontQuiet)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.bottom, 14)
+                .padding(.bottom, SwiftlyTokens.Spacing.md)
         }
     }
 
     @ViewBuilder private func answer(_ title: String, symbol: String, id: String, perform: @escaping () -> Void) -> some View {
-        SheetLine()
+        SwiftlySheetLine()
         Button {
             opened = false
             perform()
         } label: {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 Image(icon: symbol, size: 17)
-                    .font(.app(size: 17))
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelField.size))
                     .frame(width: 20)
                     .accessibilityHidden(true)
-                Text(verbatim: title).font(.app(size: 17))
+                Text(verbatim: title).font(.app(size: SwiftlyTokens.TypeScale.labelField.size))
                 Spacer(minLength: 0)
             }
             .foregroundStyle(Theme.warning)
@@ -648,8 +617,8 @@ private struct ServerAskSheet: View {
         }
         .buttonStyle(Theme.PressRow())
         .accessibilityIdentifier(id)
-        SheetLine()
-        SheetCancel { opened = false }
+        SwiftlySheetLine()
+        SwiftlySheetCancel { opened = false }
     }
 }
 
@@ -721,8 +690,8 @@ struct ServerLogsView: View {
                         .buttonStyle(Theme.PressRow())
                 }
             }
-            .padding(.top, 18)
-            .padding(.bottom, 40)
+            .padding(.top, SwiftlyTokens.Spacing.lg)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .frame(maxWidth: wide ? Theme.readWidth : .infinity)
             .frame(maxWidth: .infinity)
         case .empty(let hint), .failed(let hint):
@@ -731,24 +700,24 @@ struct ServerLogsView: View {
                 .foregroundStyle(Theme.fontQuiet)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.top, 160)
+                .padding(.top, SwiftlyTokens.Spacing.xl * 6 + SwiftlyTokens.Spacing.lg)
                 .frame(maxWidth: .infinity)
         case .text(_, let text):
             Text(verbatim: text)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: SwiftlyTokens.TypeScale.labelIndex.size, design: .monospaced))
                 .foregroundStyle(Theme.fontQuiet)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.top, 18)
-                .padding(.bottom, 40)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
     }
 
     private func fileRow(_ row: SwiftlyCore.ServerLogRow, last: Bool) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: row.name)
                         .font(.app(size: Theme.rowTitleSize, weight: .medium))
                         .lineLimit(1)
@@ -759,15 +728,32 @@ struct ServerLogsView: View {
                 }
                 Spacer(minLength: 0)
                 Image(icon: "chevron.right", size: 13)
-                    .font(.app(size: 13, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TypeScale.captionDefault.size, weight: .semibold))
                     .accessibilityHidden(true)
             }
             .foregroundStyle(Theme.font)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             .padding(.vertical, Theme.rowPadV)
             .frame(minHeight: Theme.rowHeight)
-            if !last { SheetLine() }
+            if !last { SwiftlySheetLine() }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// The management hub behind the Start card "Wartet auf dich": it asks the core for the same entry the profile row uses and
+/// shows the same page (tabs Anfragen / Meldungen / Server); the plain queue only while that answer is still out or empty.
+struct AdminEntryPage: View {
+    let model: AppModel
+    @State private var flow = ManagementEntryFlow()
+    var body: some View {
+        Group {
+            if let entry = flow.entry, !entry.sections.isEmpty {
+                ManagementHubView(model: model, route: ManagementHubRoute(entry))
+            } else {
+                AdminQueueView(model: model)
+            }
+        }
+        .task { await flow.load(model) }
     }
 }

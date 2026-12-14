@@ -1044,10 +1044,8 @@ fn footer(cx: &Cx, icons: &Icons, f: &Fm, s: &SeasonSheet) -> Node {
     });
     let go = if n == 0 {
         swiftly_l10n::tr("Laden").to_owned()
-    } else if n == 1 {
-        "1 Folge laden".to_owned()
     } else {
-        format!("{n} Folgen laden")
+        swiftly_l10n::plural("%lld Folgen laden", n as i64, &[(n as i64).into()])
     };
     let button =
         sheet_button(cx, icons, f, "sel.go", &go, n > 0).padding(ins(0.0, 16.0, 0.0, 16.0));

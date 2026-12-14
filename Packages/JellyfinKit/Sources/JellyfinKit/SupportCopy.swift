@@ -82,17 +82,12 @@ public struct SupportCopy: Sendable, Hashable {
 
     // MARK: Card on the home page
 
-    /// `%lld` is `WatchTimeCounter.watchedHours`; the card only appears from 2 hours on.
-    public static let cardWatchedHours = SupportCopy(de: "Du hast mit Swiftly %lld Stunden geschaut.",
-                                                     en: "You have watched %lld hours with Swiftly.")
-    public static let cardAsk = SupportCopy(de: "Wenn es dir einen Kaffee wert ist, freuen wir uns sehr.",
-                                            en: "If it earns a coffee, we would love that.")
+    /// The notice at the top of Home: says it is free, supporting is a choice.
+    public static let cardAsk = SupportCopy(de: "Swiftly ist kostenlos. Wenn es dir gefällt, kannst du es freiwillig unterstützen.",
+                                            en: "Swiftly is free. If you like it, you can support it, but you don’t have to.")
     public static let cardSupport = SupportCopy(de: "Unterstützen", en: "Support")
-    public static let notNow = SupportCopy(de: "Nicht jetzt", en: "Not now")
-    /// The card names the hours only from here on (it appears from two hours anyway).
-    public static let cardMinimumHours = 2
-
-    public static let dontShowAgain = SupportCopy(de: "Nicht mehr zeigen", en: "Don’t show again")
+    /// The close button of the notice (the same word as on the Seerr notice).
+    public static let close = SupportCopy(de: "Ausblenden", en: "Hide")
 
     // MARK: Supporter state
 
@@ -109,7 +104,7 @@ public struct SupportCopy: Sendable, Hashable {
         tipCoffee, tipCake, tipMovie,
         thanksTitle, thanksBody, giftIconsTitle, giftIconsDetail,
         giftHeartTitle, giftHeartDetail, chooseAppIcon, done,
-        cardWatchedHours, cardAsk, cardSupport, notNow, dontShowAgain,
+        cardAsk, cardSupport, close,
         supporterBadge, thankYou, appIcon, supporterIcons,
     ]
 }

@@ -521,10 +521,10 @@ internal fun ProofRow(loaded: Boolean, planPresent: Boolean, lossless: Boolean, 
         rating?.let { b ->
             ProofMark(Glyph.StarFilled, de.paulherter.swiftly.rustcore.ratingText(b, de.paulherter.swiftly.shared.Texts.language), Theme.fontQuiet, Strength.Semibold)
         }
-        sharing?.takeIf { it.isNotBlank() }?.let {
+        KernRules.ageText(sharing)?.let {
             // `Badge`: 13 medium `schriftLeise` on 15 % of the same colour, 10/4 inside, corner 8.
-            // A bare number is the minimum age: "ab 12" (`String(localized: "ab \(sharing)")`).
-            Text(if (it.all { c -> c.isDigit() }) translated("ab %@", it) else it, style = Theme.tile, color = Theme.fontQuiet,
+            // The core decides whether it reads "ab N" (`rule_age_badge`).
+            Text(it, style = Theme.tile, color = Theme.fontQuiet,
                  modifier = Modifier.clip(smoothRoundedShape(Theme.cornerSmall)).background(Theme.fontQuiet.copy(alpha = 0.15f))
                      .padding(horizontal = 10.dp, vertical = 4.dp))
         }
@@ -550,7 +550,7 @@ private fun PlayButtons(t: Title?, lengthy: (() -> Unit)? = null, play: (Double?
 @Composable
 internal fun DescriptionSlot() {
     Box(Modifier.fillMaxWidth()) {
-        Text("Zeile\nZeile\nZeile", style = Theme.body.copy(lineHeight = 21.sp), color = Color.Transparent)
+        Text(List(3) { "M" }.joinToString("\n"), style = Theme.body.copy(lineHeight = 21.sp), color = Color.Transparent)
         Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             repeat(3) { line ->
                 Box(Modifier.fillMaxWidth().padding(end = if (line == 2) 120.dp else 0.dp).height(12.dp)

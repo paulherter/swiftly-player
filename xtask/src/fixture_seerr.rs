@@ -7,22 +7,22 @@
 //!
 //! * Role: `SWIFTLY_FIXTURE_SEERR_ROLE=user|admin`, or `POST /__seerr/role?admin` / `?user`.
 //! * Sign-in: `POST auth/jellyfin` takes any name and password except the password `falsch` (401); `POST auth/local`
-//!   takes `lena@example.com` / `richtig` (else 403 "Access denied."); `POST auth/plex` takes the token `plex-ok` (else
+//! takes `lena@example.com` / `richtig` (else 403 "Access denied."); `POST auth/plex` takes the token `plex-ok` (else
 //!   403). `POST /__seerr/signin?jellyfin=off&local=off&plex=off` switches a way off (500 "... is disabled", the
-//!   answer of a Seerr in the other mode); `?jellyfin=on` etc. switches it back on; reset turns all on.
+//! answer of a Seerr in the other mode); `?jellyfin=on` etc. switches it back on; reset turns all on.
 //! * `POST /__seerr/reset` rebuilds the world; `GET /__seerr/log` lists every call made (for checks);
 //!   `POST /__seerr/fail?step=jellyfin[&times=N]` makes the next Jellyfin refresh fail (500);
 //!   `POST /__seerr/title-down` makes every title page answer 503 until `POST /__seerr/title-up` (the retry state);
 //!   `POST /__seerr/online` ends the 503 answer of the search term `__off` and of `/__seerr/offline`;
 //!   `POST /__seerr/offline` makes every search answer 503 (library results next to the offline line);
 //!   `POST /__seerr/arrive[?id=N]` adds an approved request of the signed-in account for film 1001, which the library
-//!   already has (the Home banner "<Titel> ist da").
+//! already has (the Home banner "<Titel> ist da").
 //! * Delete: `DELETE media/{id}/file` marks the version gone; `POST /Library/Refresh` (the Jellyfin side)
-//!   then hides it from the `--real-shapes` library. The running fixture server does this by itself
+//! then hides it from the `--real-shapes` library. The running fixture server does this by itself
 //!   ([`follow_deletes`], called by `fixture-server`); the unit tests keep the library whole unless
 //!   `SWIFTLY_FIXTURE_SEERR_DELETE_JELLYFIN=1` is set.
 //! * The old routes of the Android comparisons (Tmdb 603, 1399, 77, 88, person 7) keep their answers; a
-//!   search term that matches nothing of the new world still gets the old list (except `zzzz`).
+//! search term that matches nothing of the new world still gets the old list (except `zzzz`).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -259,6 +259,12 @@ fn season_requests() -> bool {
     std::env::var("SWIFTLY_FIXTURE_SEERR_SEASONS").is_ok_and(|v| v == "1")
 }
 
+/// `SWIFTLY_FIXTURE_SEERR_ARRIVALS=1` adds two requests of the signed-in person whose films are already on the server
+/// ("Sommerregen", "Die Brücke"), so Start shows the arrival banners ("<Titel> ist da"); off by default (the counts stay).
+fn arrival_requests() -> bool {
+    std::env::var("SWIFTLY_FIXTURE_SEERR_ARRIVALS").is_ok_and(|v| v == "1")
+}
+
 fn catalogue() -> Vec<Def> {
     let film = |n: i64| Def {
         tmdb: 1000 + n,
@@ -295,6 +301,8 @@ fn catalogue() -> Vec<Def> {
         movie(2006, "Nordpol", "2023-03-03"),
         movie(2007, "Nordfeuer", "2025-12-12"),
         movie(2008, "Nordhafen", "2026-02-02"),
+        // Not out yet (a date ahead): its badge is the release day ("15. Jan.").
+        movie(2009, "Nordlicht Zwei", "2027-01-15"),
         Def {
             tmdb: 3001,
             art: "tv",
@@ -333,7 +341,7 @@ fn media_id(tmdb: i64) -> i64 {
     match tmdb {
         7777 => 31,
         1000..=1004 => tmdb - 900,
-        2001..=2008 => tmdb - 1800,
+        2001..=2009 => tmdb - 1800,
         3001 => 301,
         other => other,
     }
@@ -418,6 +426,10 @@ impl World {
             req(16, 7777, 1, &[4], 3, 0),
             req(17, 2008, 1, &[], 3, 0),
         ];
+        if arrival_requests() {
+            requests.push(req(21, 1001, 2, &[], 1, 0));
+            requests.push(req(22, 1002, 2, &[], 1, 0));
+        }
         if season_requests() {
             requests.push(req(18, 3003, 2, &[2], 2, 0));
             requests.push(req(19, 3004, 2, &[22], 2, 0));
@@ -1067,6 +1079,11 @@ fn legacy(method: &str, key: &str) -> Out {
         ("GET", "movie/603/recommendations" | "tv/1399/recommendations") => {
             format!(r#"{{"results":[{deleted},{here}]}}"#)
         }
+        // Every other title of the library asks for its similar ones too: one missing title (with the plus), a refused one
+        // and one that is here (the film page's "Ähnliche Titel").
+        ("GET", p) if p.ends_with("/recommendations") || p.ends_with("/similar") => {
+            format!(r#"{{"results":[{matrix},{deleted},{here}]}}"#)
+        }
         _ => return None,
     }))
 }
@@ -1114,10 +1131,10 @@ fn discover(w: &World, rest: &[&str]) -> Out {
     let movies = [1000, 1001, 1002, 2001, 2002, 2003, 2004, 2008];
     let tv = [7777, 3001];
     match rest {
-        ["trending"] => ok(page(cards_of(w, &[7777, 2001, 1000, 2002, 3001, 2004]))),
+        ["trending"] => ok(page(cards_of(w, &[7777, 2009, 2001, 1000, 2002, 3001, 2004]))),
         ["movies"] => ok(page(cards_of(w, &movies))),
         ["tv"] => ok(page(cards_of(w, &tv))),
-        ["movies", "upcoming"] => ok(page(cards_of(w, &[2004, 2008]))),
+        ["movies", "upcoming"] => ok(page(cards_of(w, &[2009, 2004, 2008]))),
         ["tv", "upcoming"] => ok(page(cards_of(w, &[3001]))),
         ["genreslider", _] => ok(r#"[{"id":18,"name":"Drama","backdrops":["/b7777.jpg","/b2001.jpg"]},{"id":80,"name":"Krimi","backdrops":["/b3001.jpg"]}]"#.into()),
         ["movies", ..] | ["keyword", ..] => ok(page(cards_of(w, &movies))),

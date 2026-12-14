@@ -1,10 +1,12 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **"Vom Server löschen"** in the app's own sheet shell. Confirm: one row per version (tick to delete, size
 /// where known). Then the core's steps (Dateien gelöscht, In Seerr entfernt, Jellyfin liest neu ein, Prüfen), each
 /// with its state; a step that hangs says why and "Nochmal versuchen" resumes at that step only.
+// lint-components: allow flow host: draws the package sheet from the core's delete flow
 struct DeleteFlowSheet: View {
     @Binding var opened: Bool
     let flow: SeerrDeleteFlow
@@ -14,7 +16,7 @@ struct DeleteFlowSheet: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) { content }
+            .swiftlySheet(opened: $opened) { content }
     }
 
     @ViewBuilder
@@ -31,9 +33,9 @@ struct DeleteFlowSheet: View {
 
     @ViewBuilder
     private func confirm(_ info: SwiftlyCore.SeerrDeleteInfo) -> some View {
-        SheetCategory(text: Text("Vom Server löschen"))
+        SwiftlySheetTitle(text: Text("Vom Server löschen"))
         Text(verbatim: info.title)
-            .font(.app(size: 15, weight: .semibold))
+            .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
             .foregroundStyle(Theme.font)
             .lineLimit(2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -43,17 +45,18 @@ struct DeleteFlowSheet: View {
             .foregroundStyle(Theme.fontQuiet)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.top, 4)
-            .padding(.bottom, 10)
+            .padding(.top, SwiftlyTokens.Spacing.xs)
+            .padding(.bottom, SwiftlyTokens.Spacing.sm)
         ForEach(info.versions) { version in
             let on = version.chosen
             Button { flow.toggle(version.is4k) } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Image(icon: on ? "checkmark.square.fill" : "square", size: 17)
-                        .font(.app(size: 17))
+                        .font(.app(size: SwiftlyTokens.TypeScale.labelField.size))
                         .foregroundStyle(on ? Theme.accent : Theme.fontVeryQuiet)
                         .accessibilityHidden(true)
-                    Text(verbatim: version.label).font(.app(size: 15)).foregroundStyle(Theme.font)
+                    Text(verbatim: version.label).font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size)).foregroundStyle(Theme.font)
+                        .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
                     if let size = version.size {
                         Text(verbatim: size).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
@@ -68,33 +71,33 @@ struct DeleteFlowSheet: View {
             .accessibilityAddTraits(on ? .isSelected : [])
             .accessibilityIdentifier("delete-version-\(version.label)")
         }
-        SheetLine()
+        SwiftlySheetLine()
         Button {
             Task { await flow.run() }
         } label: {
             Text("Löschen (Titel vom Server)")
-                .font(.app(size: 15, weight: .semibold))
+                .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                 .foregroundStyle(flow.anyChosen ? Theme.warning : Theme.fontVeryQuiet)
                 .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)
         }
         .buttonStyle(Theme.PressRow())
         .disabled(!flow.anyChosen)
         .accessibilityIdentifier("delete-confirm")
-        SheetLine()
-        SheetCancel { opened = false }
+        SwiftlySheetLine()
+        SwiftlySheetCancel { opened = false }
     }
 
     // MARK: Steps
 
     @ViewBuilder
     private func steps(_ info: SwiftlyCore.SeerrDeleteInfo) -> some View {
-        SheetCategory(text: Text(verbatim: info.headline ?? info.title))
+        SwiftlySheetTitle(text: Text(verbatim: info.headline ?? info.title))
         ForEach(info.steps) { step in
-            HStack(spacing: 12) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 mark(step.state)
                     .frame(width: 22, height: 22)
                 Text(verbatim: step.label)
-                    .font(.app(size: 15))
+                    .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size))
                     .foregroundStyle(step.state == .pending ? Theme.fontVeryQuiet : Theme.font)
                 Spacer(minLength: 0)
             }
@@ -112,28 +115,28 @@ struct DeleteFlowSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
-                .padding(.vertical, 10)
+                .padding(.vertical, SwiftlyTokens.Spacing.sm)
                 .accessibilityIdentifier("delete-error")
         }
         if info.phase != .running {
-            SheetLine()
+            SwiftlySheetLine()
             if info.canRetry {
                 Button { Task { await flow.retry() } } label: {
                     Text("Nochmal versuchen")
-                        .font(.app(size: 15, weight: .semibold))
+                        .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                         .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)
                 }
                 .buttonStyle(Theme.PressRow())
                 .accessibilityIdentifier("delete-retry")
-                SheetLine()
+                SwiftlySheetLine()
             }
             Button {
                 opened = false
                 if info.phase == .done { finished() }
             } label: {
                 Text("Schließen")
-                    .font(.app(size: 15, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TypeScale.bodyDefault.size, weight: .semibold))
                     .foregroundStyle(Theme.fontQuiet)
                     .frame(maxWidth: .infinity, minHeight: Theme.rowHeight)
             }
@@ -146,13 +149,13 @@ struct DeleteFlowSheet: View {
     private func mark(_ state: SwiftlyCore.StepState) -> some View {
         switch state {
         case .done:
-            Image(icon: "checkmark.circle.fill", size: 19).font(.app(size: 19)).foregroundStyle(Theme.accent)
+            Image(icon: "checkmark.circle.fill", size: 19).font(.app(size: SwiftlyTokens.TypeScale.labelAccount.size)).foregroundStyle(Theme.accent)
         case .running:
-            ProgressView().controlSize(.small)
+            SwiftlySpinner(diameter: SwiftlyPartsTheme.spinnerSmall)
         case .failed:
-            Image(icon: "exclamationmark.triangle.fill", size: 18).font(.app(size: 18)).foregroundStyle(Theme.warning)
+            Image(icon: "exclamationmark.triangle.fill", size: 18).font(.app(size: SwiftlyTokens.TypeScale.labelAccount.size)).foregroundStyle(Theme.warning)
         case .pending:
-            Image(icon: "circle", size: 17).font(.app(size: 17)).foregroundStyle(Theme.fontVeryQuiet)
+            Image(icon: "circle", size: 17).font(.app(size: SwiftlyTokens.TypeScale.labelField.size)).foregroundStyle(Theme.fontVeryQuiet)
         }
     }
 

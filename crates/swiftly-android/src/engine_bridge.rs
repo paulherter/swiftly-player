@@ -80,5 +80,6 @@ pub extern "system" fn Java_app_swiftly_rustshell_Native_engineLoad(
         software_decode: false,
         buffer_level: BufferLevel::Normal,
         frame_rate_match: true,
+        live: None,
     });
 }

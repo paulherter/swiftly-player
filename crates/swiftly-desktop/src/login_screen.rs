@@ -88,6 +88,8 @@ pub(crate) struct Parts {
     /// The shared editor's display of the field that has the keyboard: caret, selection, composition (a password is
     /// bullets).
     pub(crate) edit: Option<swiftly_text::Display>,
+    /// The core's sign-in flow state when the screen runs over `LoginFlowModel` (desktop).
+    pub(crate) flow: Option<Rc<crate::login_flow::FlowView>>,
 }
 
 impl Parts {
@@ -185,6 +187,29 @@ fn code_fields(cx: &Cx, f: &Fm, code: &str) -> Node {
     }
 }
 
+/// The code boxes inside the countdown ring (desktop design: a 22-radius outline, 3 wide, 16 around the boxes; the track is
+/// the selected fill, the accent part runs down with the core's `QuickConnectDeadline::fraction`). tv has no ring.
+pub(crate) fn code_ring(f: &Fm, code: Node, left: u64) -> Node {
+    if f.form == crate::home::Form::Tv {
+        return code;
+    }
+    let track = Node::rect(swiftly_render::Color::CLEAR, 22.0).paint(swiftly_ui::Paint::Stroke {
+        color: color(color::SURFACE_SELECTED),
+        width: 3.0,
+        radius: 22.0,
+    });
+    let part = Node::rect(swiftly_render::Color::CLEAR, 22.0).paint(swiftly_ui::Paint::TrimStroke {
+        color: color(color::ACCENT_SELECTION),
+        width: 3.0,
+        radius: 22.0,
+        from: 0.0,
+        to: QuickConnectDeadline::fraction(left),
+    });
+    code.padding(ins(16.0, 16.0, 16.0, 16.0))
+        .background(track, Alignment::CENTER)
+        .background(part, Alignment::CENTER)
+}
+
 fn quick_body(cx: &Cx, f: &Fm, p: &Parts) -> Vec<Node> {
     let mut b = vec![
         text(
@@ -215,7 +240,7 @@ fn quick_body(cx: &Cx, f: &Fm, p: &Parts) -> Vec<Node> {
             .padding(ins(40.0, 0.0, 0.0, 0.0)),
         );
     } else {
-        b.push(code_fields(cx, f, &p.code));
+        b.push(code_ring(f, code_fields(cx, f, &p.code), p.left));
         b.push(
             wide(
                 Node::hstack(
@@ -590,7 +615,7 @@ fn accounts_body(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
         body.push(forms::note(cx, f, e, true, false).padding(ins(0.0, 0.0, 12.0, 0.0)));
     }
     body.extend([
-        forms::setting_group(cx, f, "Konten", 18.0, rows),
+        forms::setting_group(cx, f, swiftly_l10n::tr("Konten"), 18.0, rows),
         forms::setting_group(cx, f, swiftly_l10n::tr("Abmelden"), 18.0, outs),
         forms::button(
             cx,
@@ -873,6 +898,40 @@ fn tv_password(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
 }
 
 fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
+    if let Some(v) = &p.flow
+        && crate::home::Form::of(env.idiom) == crate::home::Form::Desktop
+    {
+        let f = Fm {
+            col: forms::fm(env).col.min(420.0),
+            ..forms::fm(env)
+        };
+        // A header row of "Erweitert" keeps the keyboard (and the editor's caret) while the page asks for the address.
+        let field = if matches!(p.field, Field::HName(_) | Field::HValue(_))
+            && v.state.step == swiftly_uniffi::LoginFlowStep::Address
+        {
+            p.field
+        } else {
+            crate::login_flow::field_of(&v.state).unwrap_or(p.field)
+        };
+        let page = crate::login_flow::view(
+            v,
+            p.edit.as_ref(),
+            &p.user,
+            &p.password,
+            &p.address,
+            field,
+            login_mac::advanced(cx, &ctx.icons, &f, p),
+            env,
+            cx,
+            &ctx.icons,
+            &f,
+        );
+        if v.state.step == swiftly_uniffi::LoginFlowStep::Code {
+            let toast = login_mac::toast(cx, &ctx.icons, swiftly_l10n::tr("Code kopiert"), p.mac.copied);
+            return page.overlay(toast, Alignment::BOTTOM);
+        }
+        return page;
+    }
     if crate::home::Form::of(env.idiom) == crate::home::Form::Tv {
         let f = forms::fm(env);
         match p.step {
@@ -938,6 +997,8 @@ pub struct LoginScreen {
     dragging: bool,
     ui: Ui<Parts>,
     p: Parts,
+    /// The host of the core's sign-in flow, when the screen runs over it.
+    flow: Option<Box<crate::login_flow::FlowRun>>,
     /// The core's wait for the approval (`QuickConnectWait`): deadline on the clock, a failed question does not end it.
     quick_wait: Option<QuickConnectWait>,
     /// Seconds the tests let the wait run ahead.
@@ -992,6 +1053,10 @@ impl<T> Pending<T> {
 
 /// What the sign-in flow needs from a real server. Every call returns at once; the answer arrives in the `Pending`.
 pub trait SignInBackend {
+    /// The app core when the desktop sign-in runs over the core's flow (`LoginFlowModel`).
+    fn flow_core(&self) -> Option<std::sync::Arc<crate::live::Core>> {
+        None
+    }
     /// Checks the typed address (scheme guess, `http` fallback, 8 s deadline). Answer: the address that works.
     fn connect(&self, typed: &str) -> Pending<Result<String, String>>;
     /// The open `InsecureServer` question of the last failed `connect` (u7-9), if there is one.
@@ -1094,7 +1159,15 @@ impl LoginScreen {
         let desktop = crate::home::Form::of(env.idiom) == crate::home::Form::Desktop;
         let mut s = LoginScreen::new(env, cx, if desktop { Start::Kind } else { Start::Address });
         s.p.mac.available = [true; 3];
-        s.found_rx = backend.discover();
+        if desktop && let Some(core) = backend.flow_core() {
+            let mut run = crate::login_flow::FlowRun::new(
+                swiftly_uniffi::LoginFlowEntry::FirstRun,
+                Some(core),
+            );
+            run.found_rx = backend.discover();
+            s.flow = Some(Box::new(run));
+        }
+        s.found_rx = if s.flow.is_some() { None } else { backend.discover() };
         s.p.mac.version.clear();
         s.p.mac.found.clear();
         s.p.mac.users = None;
@@ -1119,6 +1192,14 @@ impl LoginScreen {
     #[must_use]
     pub fn into_add(mut self) -> LoginScreen {
         self.p.mac.add = true;
+        if let Some(old) = self.flow.take() {
+            let mut run = crate::login_flow::FlowRun::new(
+                swiftly_uniffi::LoginFlowEntry::AddServer,
+                old.core(),
+            );
+            run.found_rx = self.backend.as_ref().and_then(|b| b.discover());
+            self.flow = Some(Box::new(run));
+        }
         self.sync();
         self
     }
@@ -1388,6 +1469,7 @@ impl LoginScreen {
             needs_sign_in: Vec::new(),
             active: 0,
             edit: None,
+            flow: None,
         };
         let text_cx = cx.clone();
         let ctx = Rc::new(Ctx {
@@ -1403,6 +1485,7 @@ impl LoginScreen {
             hub: Rc::clone(&p.mac.hub.0),
             ui,
             p,
+            flow: None,
             quick_wait: None,
             quick_skew: 0.0,
             offered_rx: None,
@@ -1435,7 +1518,8 @@ impl LoginScreen {
     /// Whether a worker is running or the Quick Connect wait is on (the app keeps drawing frames). Every answer that is
     /// still on its way counts: it must wake the window when it arrives, not on the next key or mouse move.
     pub fn pending(&self) -> bool {
-        self.backend.is_some()
+        self.flow.is_some()
+            || self.backend.is_some()
             && (self.waiting.is_some()
                 || self.p.step == Step::Quick
                 || self.plex_rx.is_some()
@@ -1486,6 +1570,9 @@ impl LoginScreen {
     }
     /// Whether typed text goes into a field.
     pub fn wants_text(&self) -> bool {
+        if let Some(r) = &self.flow {
+            return crate::login_flow::field_of(&r.state).is_some();
+        }
         matches!(
             self.p.step,
             Step::Address
@@ -1745,6 +1832,16 @@ impl LoginScreen {
     }
     /// Return: the primary button of the step.
     pub fn submit(&mut self) {
+        if let Some(r) = &self.flow {
+            let k = match r.state.step {
+                swiftly_uniffi::LoginFlowStep::Address => "connect",
+                swiftly_uniffi::LoginFlowStep::Password => "signin",
+                swiftly_uniffi::LoginFlowStep::Insecure => "insecure:allow",
+                _ => return,
+            };
+            self.flow_key(k);
+            return;
+        }
         match self.p.step {
             Step::Address | Step::EmbyAddress => self.connect(),
             Step::Credentials | Step::EmbyCredentials => self.sign_in(),
@@ -1853,6 +1950,7 @@ impl LoginScreen {
     }
 
     fn sync(&mut self) {
+        self.flow_sync();
         self.p.edit = self.current_display();
         self.ui.set_parts(self.p.clone());
     }
@@ -1870,6 +1968,13 @@ impl LoginScreen {
     }
 
     fn go_back(&mut self) -> bool {
+        if let Some(r) = &self.flow {
+            if r.state.step == swiftly_uniffi::LoginFlowStep::Welcome {
+                return false;
+            }
+            self.flow_key("back");
+            return true;
+        }
         match self.p.step {
             Step::Quick => {
                 self.p.step = Step::Credentials;
@@ -2131,6 +2236,16 @@ impl LoginScreen {
 
     /// Opens the sign-in of `kind` as the picker's card would (the "Neu anmelden nötig" row).
     pub fn start_kind(&mut self, kind: login_mac::Kind) {
+        // Over the core's flow the kind is an intent: the flow owns the step, the page only draws it.
+        if self.flow.is_some() {
+            let kind = match kind {
+                login_mac::Kind::Jellyfin => swiftly_jellyfin::ServerKind::Jellyfin,
+                login_mac::Kind::Emby => swiftly_jellyfin::ServerKind::Emby,
+                login_mac::Kind::Plex => swiftly_jellyfin::ServerKind::Plex,
+            };
+            self.flow_send(swiftly_uniffi::LoginFlowIntent::PickKind { kind });
+            return;
+        }
         if let Some(i) = login_mac::Kind::ORDER.iter().position(|k| *k == kind) {
             self.pick_kind(i);
         }
@@ -2140,6 +2255,14 @@ impl LoginScreen {
     /// opens filled in (u7-5 prefill). A kind without an address step (Plex) ignores it.
     pub fn start_kind_at(&mut self, kind: login_mac::Kind, address: Option<&str>) {
         self.start_kind(kind);
+        if self.flow.is_some() {
+            if let Some(address) = address.filter(|a| !a.is_empty()) {
+                self.flow_send(swiftly_uniffi::LoginFlowIntent::EditAddress {
+                    text: address.to_owned(),
+                });
+            }
+            return;
+        }
         if let Some(address) = address.filter(|a| !a.is_empty())
             && matches!(self.p.step, Step::Address | Step::EmbyAddress)
         {
@@ -2223,6 +2346,12 @@ impl LoginScreen {
         self.sync();
     }
 
+    /// The text the focused field draws (bullets for a hidden password); `None` while no field has the keyboard (tests).
+    #[doc(hidden)]
+    pub fn shown_text(&self) -> Option<String> {
+        self.p.edit.as_ref().map(|d| d.text.clone())
+    }
+
     /// The Plex step in front.
     pub fn plex_step(&self) -> PlexStep {
         self.p.mac.plex
@@ -2230,6 +2359,10 @@ impl LoginScreen {
 
     /// Advances the countdown; the wait ends with an error text when the code runs out.
     fn tick(&mut self, now: f64) {
+        if self.flow.is_some() {
+            self.flow_tick(now);
+            return;
+        }
         self.poll_wait();
         if self.p.mac.share == login_mac::ShareState::Done {
             // "Freigegeben. …", then back after two seconds.
@@ -2330,6 +2463,43 @@ impl LoginScreen {
     }
 
     fn tapped(&mut self, a: &Action) {
+        if self.flow.is_some() {
+            if self.flow_headers_tap(a) {
+                return;
+            }
+            if *a == Action::from("copy") {
+                let code = self.flow.as_ref().and_then(|r| r.state.code.as_ref()).and_then(|c| c.code.clone());
+                if let Some(code) = code {
+                    self.copy = Some(code);
+                    self.p.mac.copied = true;
+                    self.copied_at = None;
+                    self.sync();
+                }
+                return;
+            }
+            for k in ["field:addr", "field:user", "field:pass", "eye"] {
+                if *a == Action::from(k) {
+                    self.flow_field(k);
+                    return;
+                }
+            }
+            self.flow_key_action(a);
+            return;
+        }
+        // A tap on a header row's name or value field gives that field the keyboard (the older pages had no taps for them,
+        // only the new row did: the value field could not be focused, issue 95).
+        for i in 0..self.p.mac.headers.len() {
+            let field = if *a == Action::from(format!("field:hn{i}").as_str()) {
+                Field::HName(i)
+            } else if *a == Action::from(format!("field:hv{i}").as_str()) {
+                Field::HValue(i)
+            } else {
+                continue;
+            };
+            self.p.field = field;
+            self.sync();
+            return;
+        }
         let is = |s: &str| *a == Action::from(s);
         if is("back") {
             self.back(0.0);
@@ -2443,7 +2613,10 @@ fn countdown_args(left: u64) -> [swiftly_l10n::Arg; 2] {
 
 /// "Läuft ab in 4:59" under the Quick Connect code.
 pub(crate) fn expires_in(left: u64) -> String {
-    swiftly_l10n::t_args("Läuft ab in %lld:%@", &countdown_args(left))
+    swiftly_vm::login_flow::quick_connect_expires_in(
+        &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
+        left as i64,
+    )
 }
 
 /// "Warte auf Freigabe · noch 4:59".
@@ -2460,4 +2633,185 @@ pub(crate) fn waiting_for_plex(left: u64) -> String {
         "Warte auf Plex \u{00B7} noch %lld:%@",
         &countdown_args(left),
     )
+}
+
+/// The desktop sign-in over the core's flow (`login_flow`): the keyboard and the buttons feed intents, the page draws
+/// `LoginFlowState`.
+impl LoginScreen {
+    /// A screen over the core's flow without a real server: the steps the intents reach by themselves (tests, proofs).
+    pub fn flow_scripted(env: Env, cx: Cx, entry: swiftly_uniffi::LoginFlowEntry) -> LoginScreen {
+        let mut s = LoginScreen::new(env, cx, Start::Kind);
+        s.flow = Some(Box::new(crate::login_flow::FlowRun::new(entry, None)));
+        s.sync();
+        s
+    }
+
+    /// One intent of a test or proof into the flow.
+    pub fn flow_send(&mut self, intent: swiftly_uniffi::LoginFlowIntent) {
+        if let Some(r) = &mut self.flow {
+            r.send(intent);
+        }
+        self.sync();
+    }
+
+    /// Shows or hides the Quick Connect panel beside Who and Password (on by default on the desktop).
+    pub fn flow_side_code(&mut self, on: bool) {
+        if let Some(r) = &mut self.flow {
+            r.set_side_code(on);
+        }
+        self.sync();
+    }
+
+    /// The state the core gave the page.
+    pub fn flow_state(&self) -> Option<&swiftly_uniffi::LoginFlowState> {
+        self.flow.as_ref().map(|r| &r.state)
+    }
+
+    fn flow_sync(&mut self) {
+        let Some(r) = self.flow.as_mut() else { return };
+        let st = r.state.clone();
+        if let Some(f) = crate::login_flow::field_of(&st) {
+            // A header row keeps the keyboard only on the address page; on later steps it would swallow the password.
+            let in_header = st.step == swiftly_uniffi::LoginFlowStep::Address
+                && matches!(self.p.field, Field::HName(_) | Field::HValue(_));
+            if self.p.field != f && !in_header {
+                self.p.field = f;
+            }
+        }
+        let mut intents = Vec::new();
+        if st.step == swiftly_uniffi::LoginFlowStep::Address {
+            if st.address != r.typed[0] && st.address != self.p.address && self.p.address == r.typed[0] {
+                self.p.address = st.address.clone();
+                r.typed[0] = st.address.clone();
+            } else if self.p.address != r.typed[0] {
+                r.typed[0] = self.p.address.clone();
+                intents.push(swiftly_uniffi::LoginFlowIntent::EditAddress { text: self.p.address.clone() });
+            }
+        }
+        if st.step == swiftly_uniffi::LoginFlowStep::Password {
+            if self.p.user != r.typed[1] {
+                r.typed[1] = self.p.user.clone();
+                intents.push(swiftly_uniffi::LoginFlowIntent::EditUser { text: self.p.user.clone() });
+            } else if st.user != self.p.user && st.user != r.typed[1] {
+                self.p.user = st.user.clone();
+                r.typed[1] = st.user.clone();
+            }
+            if self.p.password != r.typed[2] {
+                r.typed[2] = self.p.password.clone();
+                intents.push(swiftly_uniffi::LoginFlowIntent::EditPassword { text: self.p.password.clone() });
+            }
+        } else if !self.p.password.is_empty() {
+            self.p.password.clear();
+            r.typed[2].clear();
+        }
+        if st.step == swiftly_uniffi::LoginFlowStep::Address {
+            use swiftly_uniffi::LoginFlowIntent as In;
+            // The header rows typed under "Erweitert" go to the core, which sends them with the address check.
+            let want = &self.p.mac.headers;
+            while r.typed_headers.len() > want.len() {
+                let index = (r.typed_headers.len() - 1) as u32;
+                r.typed_headers.pop();
+                intents.push(In::RemoveHeader { index });
+            }
+            while r.typed_headers.len() < want.len() {
+                r.typed_headers.push((String::new(), String::new()));
+                intents.push(In::AddHeader);
+            }
+            for (i, row) in want.iter().enumerate() {
+                if r.typed_headers[i] != *row {
+                    r.typed_headers[i] = row.clone();
+                    intents.push(In::EditHeader { index: i as u32, name: row.0.clone(), value: row.1.clone() });
+                }
+            }
+        }
+        for i in intents {
+            r.send(i);
+        }
+        // The eye of the password field: with it open the editor shows the typed text instead of bullets.
+        if let Some(st) = self.book.state_mut(Field::Password) {
+            st.editor.set_password(!r.reveal);
+        }
+        let view = crate::login_flow::FlowView { state: r.state.clone(), reveal: r.reveal };
+        self.p.flow = Some(Rc::new(view));
+    }
+
+    fn flow_key(&mut self, key: &str) {
+        let Some(r) = self.flow.as_mut() else { return };
+        if let Some(intents) = crate::login_flow::tapped(&r.state, key) {
+            for i in intents {
+                r.send(i);
+            }
+        }
+        self.sync();
+    }
+
+    /// The taps of "Erweitert" on the address page (the rows live in the page state, `flow_sync` hands them to the core).
+    fn flow_headers_tap(&mut self, a: &Action) -> bool {
+        if *a == Action::from("adv:toggle") {
+            self.p.mac.advanced = !self.p.mac.advanced;
+        } else if *a == Action::from("adv:add") {
+            self.p.mac.headers.push((String::new(), String::new()));
+            self.p.field = Field::HName(self.p.mac.headers.len() - 1);
+        } else {
+            for i in 0..self.p.mac.headers.len() {
+                if *a == Action::from(format!("adv:del:{i}").as_str()) {
+                    self.p.mac.headers.remove(i);
+                    self.p.field = Field::Address;
+                } else if *a == Action::from(format!("field:hn{i}").as_str()) {
+                    self.p.field = Field::HName(i);
+                } else if *a == Action::from(format!("field:hv{i}").as_str()) {
+                    self.p.field = Field::HValue(i);
+                } else {
+                    continue;
+                }
+                self.sync();
+                return true;
+            }
+            return false;
+        }
+        self.sync();
+        true
+    }
+
+    fn flow_key_action(&mut self, a: &Action) {
+        let mut keys: Vec<String> = ["connect", "cancel", "switch", "other", "retry", "insecure:allow", "insecure:decline", "otheruser", "signin", "quick", "newcode", "back"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        for p in ["kind", "found", "again", "user", "profile", "server"] {
+            keys.extend((0..12).map(|i| format!("{p}:{i}")));
+        }
+        if let Some(k) = keys.into_iter().find(|k| *a == Action::from(k.as_str())) {
+            self.flow_key(&k);
+        }
+    }
+
+    fn flow_field(&mut self, key: &str) {
+        match key {
+            "field:addr" => self.p.field = Field::Address,
+            "field:user" => self.p.field = Field::User,
+            "field:pass" => self.p.field = Field::Password,
+            _ => {
+                if let Some(r) = self.flow.as_mut() {
+                    r.reveal = !r.reveal;
+                }
+            }
+        }
+        self.sync();
+    }
+
+    fn flow_tick(&mut self, now: f64) {
+        let changed = self.flow.as_mut().is_some_and(|r| r.pump(now));
+        if let Some(r) = &mut self.flow {
+            if let Some(name) = r.done.take() {
+                self.signed_in = Some(name);
+            }
+            if let Some(u) = r.open.take() {
+                self.open = Some(u);
+            }
+        }
+        if changed {
+            self.sync();
+        }
+    }
 }

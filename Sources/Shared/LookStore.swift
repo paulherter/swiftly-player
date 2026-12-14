@@ -1,11 +1,18 @@
+import SwiftlyDesign
 import Foundation
 import JellyfinKit
 import Observation
 import SwiftUI
 import Synchronization
+#if SWIFTLY_MUSIC
+#if canImport(SwiftlyMusicCore)
+import SwiftlyMusicCore
+#endif
+#else
 import class SwiftlyCore.LookModel
 import enum SwiftlyCore.LookKeep
 import struct SwiftlyCore.LookSelectionInfo
+#endif
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -120,6 +127,13 @@ final class LookStore: Observable, Sendable {
         model.freeLooks(now: now.timeIntervalSince1970, utcOffset: Self.offset(at: now)).map(Look.with(id:))
     }
 
+    /// **A season is over: back to the look worn before it** (or the original), quietly, once at
+    /// launch. The core decides (`LookModel.endSeason`); the icon follows through `LookIcon.restore()`.
+    func endSeasonIfOver(now: Date = LookClock.now) {
+        let switched = change { (try? $0.endSeason(now: now.timeIntervalSince1970, utcOffset: Self.offset(at: now))) ?? false }
+        if switched { AppLog.writeOut("[Looks] Saison vorbei, zurück auf \(saved.look.id)") }
+    }
+
     /// **Every look the picker shows**, the locked ones too: the original, gifts in their
     /// window or picked up, and the supporter looks.
     func pickerLooks(now: Date = LookClock.now) -> [Look] {
@@ -213,6 +227,7 @@ extension LookSelectionInfo {
 // MARK: - Colors
 
 extension LookColor {
+    // lint-components: allow data colour of the look record, no token
     var color: Color { Color(red: red, green: green, blue: blue) }
 }
 
@@ -243,14 +258,16 @@ extension Look {
     /// check finds every name.
     var name: String {
         switch id {
-        case Look.neonNight.id: String(localized: "Neon-Nacht")
+        case Look.neonNight.id: String(localized: "Neon")
+        case Look.winter.id: String(localized: "Winter")
         case Look.halloween.id: String(localized: "Halloween")
-        case Look.sunset.id: String(localized: "Sunset")
-        case Look.aurora.id: String(localized: "Aurora")
-        case Look.ice.id: String(localized: "Eis")
-        case Look.ember.id: String(localized: "Glut")
+        case Look.sunset.id: String(localized: "Abendrot")
+        case Look.aurora.id: String(localized: "Polarlicht")
+        case Look.ice.id: String(localized: "Mondlicht")
+        case Look.ember.id: String(localized: "Kino")
         case Look.gold.id: String(localized: "Gold")
         case Look.emerald.id: String(localized: "Smaragd")
+        case Look.silver.id: String(localized: "Silber")
         default: String(localized: "Original")
         }
     }
@@ -260,6 +277,7 @@ extension Look {
     var tileName: String {
         switch id {
         case Look.neonNight.id: "LookIcon-NeonNight"
+        case Look.winter.id: "LookIcon-Winter"
         case Look.halloween.id: "LookIcon-Halloween"
         case Look.sunset.id: "LookIcon-Sunset"
         case Look.aurora.id: "LookIcon-Aurora"
@@ -267,6 +285,7 @@ extension Look {
         case Look.ember.id: "LookIcon-Ember"
         case Look.gold.id: "LookIcon-Gold"
         case Look.emerald.id: "LookIcon-Emerald"
+        case Look.silver.id: "LookIcon-Silver"
         default: "LookIcon-Original"
         }
     }
@@ -294,61 +313,93 @@ struct LookGlowLayer: View {
     /// `false`: measured from this view's own top instead of the screen's (the support
     /// sheet, which moves as a whole).
     var anchoredToScreen = true
+    /// The page's first picture. Where the look has no glow of its own (the original look, everyone who is not a
+    /// supporter), the glow takes its colour from this picture, with the same shape but weaker
+    /// (`backdrop.glow-content-strength`). `nil`: no glow then.
+    var image: URL?
+    /// The page has failed: the glow takes the error colour (`glow.error`) and fades over from the look's or the image's.
+    var error = false
 
     var body: some View {
-        let palette = LookStore.shared.palette
-        let strength = (glow ?? palette.glow).opacity
-        GeometryReader { geometry in
-            let screenTop = anchoredToScreen ? geometry.frame(in: .global).minY : 0
-            let width = geometry.size.width
-            // A quarter of a phone's height: 211 pt on a 844 pt screen.
-            #if os(tvOS)
-            // A quarter of the 1080 pt picture.
-            let reach: CGFloat = 270
-            #else
-            let reach = max(width, 390) * 2.16 * 0.25
-            #endif
-            let tone = palette.glowColor.color
-            ZStack(alignment: .top) {
-                // The faint second tone (about a third), reaching a little further to one side.
-                if let tint = palette.glowTint?.color {
-                    EllipticalGradient(stops: [
-                        .init(color: tint.opacity(strength * 0.36), location: 0),
-                        .init(color: tint.opacity(strength * 0.16), location: 0.5),
-                        .init(color: tint.opacity(0), location: 1),
-                    ], center: .topTrailing, startRadiusFraction: 0, endRadiusFraction: 0.6)
-                }
-            EllipticalGradient(stops: [
-                .init(color: tone.opacity(strength), location: 0),
-                .init(color: tone.opacity(strength * 0.62), location: 0.35),
-                .init(color: tone.opacity(strength * 0.22), location: 0.7),
-                .init(color: tone.opacity(0), location: 1),
-            ], center: .top, startRadiusFraction: 0, endRadiusFraction: 0.5)
-            }
-            // The ellipse ends at half the frame: a frame twice the reach ends it at the
-            // reach. Wider than the screen, so the corners keep a little of it.
-            .frame(width: width * 1.5, height: reach * 2)
-            .frame(width: width, alignment: .center)
-            .offset(y: -screenTop - scrolled)
-            .opacity(strength > 0 ? 1 : 0)
+        ZStack {
+            normal.opacity(error ? 0 : 1)
+            if error { SwiftlyPageBackdrop(.error, scrolled: scrolled) }
         }
-        .frame(height: 0, alignment: .top)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        // Slow fade only into the error colour; back out it is the standard motion.
+        .animation(Theme.motionReduced ? Theme.fadeReduced
+                   : error ? SwiftlyMotion.crossfade : SwiftlyMotion.standard,
+                   value: error)
     }
+
+    @ViewBuilder private var normal: some View {
+        let palette = LookStore.shared.palette
+        if (glow ?? palette.glow) == .none {
+            // "Aus": no glow at all.
+            EmptyView()
+        } else if (glow ?? palette.glow).opacity <= 0 {
+            if let image {
+                ContentGlow(image: image, scrolled: scrolled, anchoredToScreen: anchoredToScreen)
+            }
+        } else {
+            lookGlow(palette)
+        }
+    }
+
+    private func lookGlow(_ palette: LookPalette) -> some View {
+        // The drawing (stops, reach, radii) is the page backdrop part's, in `.home` / `.support` mode.
+        SwiftlyPageBackdrop(anchoredToScreen ? .home : .support, scrolled: scrolled,
+                            glow: SwiftlyBackdropGlow(tone: palette.glowColor.color, tint: palette.glowTint?.color,
+                                                      strength: (glow ?? palette.glow).opacity))
+    }
+}
+
+/// The glow of a page without a look of its own: the page's first picture gives the colour; it fades in when the
+/// tones arrive (at once when they are known already), the same soft reveal as the detail pages' colour.
+private struct ContentGlow: View {
+    let image: URL
+    let scrolled: CGFloat
+    let anchoredToScreen: Bool
+    @State private var tones: [Double]
+
+    init(image: URL, scrolled: CGFloat, anchoredToScreen: Bool) {
+        self.image = image
+        self.scrolled = scrolled
+        self.anchoredToScreen = anchoredToScreen
+        _tones = State(initialValue: ImageTone.shared.remembered(for: image) ?? [])
+    }
+
+    var body: some View {
+        SwiftlyPageBackdrop(anchoredToScreen ? .home : .support, scrolled: scrolled,
+                            glow: SwiftlyBackdropGlow(tone: ImageTone.glowTone(tones),
+                                                      strength: tones.isEmpty ? 0 : SwiftlyTokens.Glow.content))
+            .animation(Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.crossfade,
+                       value: tones)
+            .task(id: image) {
+                if let known = ImageTone.shared.remembered(for: image) { tones = known; return }
+                let new = await ImageTone.shared.tones(for: image)
+                if !Task.isCancelled { tones = new }
+            }
+    }
+}
+
+/// The picture the Start page last took its top glow from. Search glows in Start's colour until a hit brings a picture of
+/// its own, instead of staying black.
+@MainActor enum StartGlow {
+    static var image: URL?
 }
 
 extension View {
     /// **The look's glow behind a scroll view, going up with its content.** One modifier
     /// for every main page and the profile, so all of them glow the same way. Hang it on
     /// the `ScrollView`; nothing changes for the original look.
-    func lookGlow() -> some View {
-        modifier(LookGlowScroll())
+    func lookGlow(image: URL? = nil, error: Bool = false) -> some View {
+        modifier(LookGlowScroll(image: image, error: error))
     }
 }
 
 private struct LookGlowScroll: ViewModifier {
+    let image: URL?
+    let error: Bool
     /// Only the first 300 pt count: by then the glow is gone, and further scrolling does
     /// not touch this view again.
     @State private var scrolled: CGFloat = 0
@@ -361,7 +412,7 @@ private struct LookGlowScroll: ViewModifier {
                 if new != scrolled { scrolled = new }
             }
             .background(alignment: .top) {
-                LookGlowLayer(scrolled: scrolled)
+                LookGlowLayer(scrolled: scrolled, image: image, error: error)
             }
     }
 }
@@ -386,7 +437,7 @@ enum LookIcon {
         } catch {
             AppLog.writeOut("[Looks] Icon nicht gewechselt: \(error)")
         }
-        #elseif os(macOS)
+        #elseif os(macOS) && !SWIFTLY_MUSIC   // the Dock icon looks at the Player's supporter state; Music has none
         // `nil` brings back the bundle's icon, or the supporter icon picked in Settings
         // (like on iPhone, where a look without an icon leaves that one alone).
         //
@@ -422,7 +473,7 @@ enum LookIcon {
 /// Debug builds take a stand-in day from the launch arguments, to see the season outside
 /// it, and can start from before the gift:
 ///
-///     xcrun simctl launch <device> de.paulherter.swiftly -lookDate 2026-10-26 -lookReset
+/// xcrun simctl launch <device> de.paulherter.swiftly -lookDate 2026-10-26 -lookReset
 enum LookClock {
     static var now: Date {
         #if DEBUG
@@ -431,7 +482,29 @@ enum LookClock {
             return Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 26, hour: 12)) ?? .now
         }
         #endif
+        if testBuild, winterOverride {
+            let year = Calendar.current.component(.year, from: .now)
+            return Calendar.current.date(from: DateComponents(year: year, month: 12, day: 24, hour: 12)) ?? .now
+        }
         return .now
+    }
+
+    /// **A build installed straight onto a device** (Xcode, `to-iphone.sh`): it carries its provisioning
+    /// profile. App Store and TestFlight builds do not, so the test rows below never reach other people.
+    /// Debug builds (simulator tests) count too; they are never shipped.
+    static let testBuild: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil
+        #endif
+    }()
+
+    /// Settings → Darstellung → Looks: "Winter jetzt" (test builds only). The clock of the looks stands on
+    /// 24 December, so Winter, its gift and its snow can be judged before the 20th.
+    static var winterOverride: Bool {
+        get { testBuild && UserDefaults.standard.bool(forKey: "look.test.winter") }
+        set { UserDefaults.standard.set(newValue, forKey: "look.test.winter") }
     }
 
     #if DEBUG
@@ -457,6 +530,7 @@ enum LookClock {
 /// **The light at the top of a card**: one tone, and under it, only if there is one, a faint
 /// second tone (about a third of the strength) that reaches a little further and sits to
 /// one side, so the glow shifts softly from one color to the other like the app icon.
+// lint-components: allow glow layer handed to the package sheet as `light`, not a part
 struct CardLight: View {
     let tone: Color
     var tint: Color?

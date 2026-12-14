@@ -1,5 +1,6 @@
 //! The scripted server behind `--demo home`: a `MockTransport` that answers the start page requests from generated
 //! Jellyfin JSON, and a `HomeVm` over it. No network is touched.
+//! l10n:demo-file (made-up demo content, never shown by the real app).
 
 use futures_executor::ThreadPool;
 use std::future::Future;
@@ -7,7 +8,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use swiftly_jellyfin::ServerKind;
-use swiftly_l10n::Locale;
 use swiftly_library::MemoryStore;
 use swiftly_net::{ErrorKind, MockTransport};
 use swiftly_vm::{AccountRef, Clock, HomeIntent, HomePrefs, HomeVm, Host, Spawner, Status};
@@ -110,7 +110,12 @@ fn list(items: &[String]) -> String {
 }
 
 pub(crate) fn transport(scenario: Scenario) -> MockTransport {
-    let views = r#"{"Items":[{"Id":"lib-movies","Name":"Filme","Type":"CollectionFolder","CollectionType":"movies"},{"Id":"lib-shows","Name":"Serien","Type":"CollectionFolder","CollectionType":"tvshows"}],"TotalRecordCount":2}"#;
+    // The demo server's libraries are named like an English server names them; the library title shows this name.
+    let (movies, shows) = (swiftly_l10n::tr("Filme"), swiftly_l10n::tr("Serien"));
+    let views = format!(
+        r#"{{"Items":[{{"Id":"lib-movies","Name":"{movies}","Type":"CollectionFolder","CollectionType":"movies"}},{{"Id":"lib-shows","Name":"{shows}","Type":"CollectionFolder","CollectionType":"tvshows"}}],"TotalRecordCount":2}}"#
+    );
+    let views = views.as_str();
     match scenario {
         Scenario::Offline => ["UserViews", "UserItems/Resume", "Shows/NextUp", "/Items"]
             .iter()
@@ -220,9 +225,10 @@ pub(crate) fn scripted_host() -> Host {
         spawner: Arc::new(Pool(pool.unwrap_or_else(|e| panic!("thread pool: {e}")))),
         clock: Arc::new(FixedClock),
         store: Arc::new(MemoryStore::new()),
-        locale: Locale::parse("de"),
+        locale: swiftly_l10n::current_locale(),
         device_name: "Demo".into(),
         client_version: "0.0.0".into(),
+        zone: swiftly_vm::system_zone(),
         cache: None,
     }
 }
@@ -290,6 +296,10 @@ fn live_prefs(w: &crate::live::Wiring) -> HomePrefs {
         start_genres: genres,
         next_up_skip_rewatched: !matches!(
             store.get("naechsteWiederschauen"),
+            Some(Value::Bool(true))
+        ),
+        one_row: matches!(
+            store.get("weiterschauenEineReihe"),
             Some(Value::Bool(true))
         ),
         next_up_max_days: match store.get("naechsteMaxTage") {

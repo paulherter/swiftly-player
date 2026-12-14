@@ -178,7 +178,7 @@ pub fn save_bundles(store: &dyn SecretStore, bundles: &ServerBundles) {
 
 pub(crate) fn kind_name(kind: ServerKind) -> &'static str {
     match kind {
-        ServerKind::Jellyfin => "jellyfin",
+        ServerKind::Jellyfin | ServerKind::Swiftly => "jellyfin",
         ServerKind::Emby => "emby",
         ServerKind::Plex => "plex",
     }

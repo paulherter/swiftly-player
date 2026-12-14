@@ -249,6 +249,11 @@ pub fn share_system_macos(major: i64, minor: i64, patch: i64) -> String {
     format!("macOS {major}.{minor}.{patch}")
 }
 
+/// The tvOS system line: `tvOS 18.1.0 \u{b7} Apple TV`.
+pub fn share_system_tvos(major: i64, minor: i64, patch: i64) -> String {
+    format!("tvOS {major}.{minor}.{patch} \u{b7} Apple TV")
+}
+
 /// The desktop version line: `<full version> · libVLC <version>`.
 pub fn share_version_line_desktop(full_version: &str, vlc_version: &str) -> String {
     format!("{full_version} \u{b7} libVLC {vlc_version}")
@@ -262,6 +267,11 @@ pub fn share_system_desktop(windows: bool, os_version: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tvos_system_line() {
+        assert_eq!(share_system_tvos(18, 1, 0), "tvOS 18.1.0 \u{b7} Apple TV");
+    }
 
     #[test]
     fn blacks_out_query_values_headers_and_address_data() {

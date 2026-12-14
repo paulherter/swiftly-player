@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Playback -> "Subtitle look" (iPhone and iPad).** The look of text subtitles on one
 /// page, with a picture that shows it. Layout and numbers: `Notizen/Mehrserver/
@@ -29,13 +30,13 @@ struct SubtitleLookView: View {
             VStack(spacing: 0) {
                 SubpageHeader(title: String(localized: "Untertitel"), back: { back() }, bottom: wide ? 18 : 8) { EmptyView() }
                 if wide {
-                    HStack(alignment: .top, spacing: 28) {
-                        VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.xs)) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                             preview
                             notes
                             Spacer(minLength: 0)
                         }
-                        .frame(minWidth: 420, maxWidth: 640)
+                        .frame(minWidth: SwiftlyTokens.Size.formWidth, maxWidth: SwiftlyPending.subtitleLookMaxWidth)
                         .padding(.leading, Theme.margin(wide: true))
                         rows
                     }
@@ -74,18 +75,18 @@ struct SubtitleLookView: View {
                 if !wide {
                     Footer("Gilt für Untertitel aus Text. Die von Blu-rays sind Bilder und bleiben, wie sie sind.")
                         .padding(.horizontal, Theme.margin(wide: false))
-                        .padding(.top, 8)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
                 }
                 fancy
                 resetGroup
             }
-            .padding(.bottom, 80)
+            .padding(.bottom, (SwiftlyTokens.Spacing.xl * 3 + SwiftlyTokens.Spacing.sm))
         }
         .scrollIndicators(.hidden)
         // The ground runs out under the picture: no line, no glass (spec section 2).
         .overlay(alignment: .top) {
             LinearGradient(colors: [Theme.reason, Theme.reason.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 20)
+                .frame(height: SwiftlyPending.lookFadeHeight)
                 .allowsHitTesting(false)
         }
     }
@@ -104,25 +105,27 @@ struct SubtitleLookView: View {
                        choose: { value in set { $0.size = value } }) { size in
                 Text("A").font(.app(size: size.glyphSize, weight: .semibold))
             }
-            SheetLine()
             segmentRow(symbol: "paintpalette", title: String(localized: "Farbe"),
                        options: SubtitleLook.Colour.allCases, value: look.colour, name: \.name,
                        choose: { value in set { $0.colour = value } }) { colour in
-                Text("A").font(.app(size: 17, weight: .semibold)).foregroundStyle(colour.color)
+                Text("A").font(.swiftlyFixed(SwiftlyTokens.TypeScale.headingCategory)).foregroundStyle(colour.color)
             }
-            SheetLine()
             segmentRow(symbol: "character.textbox", title: String(localized: "Rand"),
                        options: SubtitleLook.Outline.allCases, value: look.outline, each: 70, name: \.name,
                        choose: { value in set { $0.outline = value } }) { outline in
                 Text(outline.name)
             }
-            SheetLine()
-            ChoiceRow(symbol: "shadow", title: Text("Schatten"),
-                      an: Binding(get: { look.shadow }, set: { value in set { $0.shadow = value } }))
-            SheetLine()
-            ChoiceRow(symbol: "rectangle.inset.filled", title: Text("Dunkler Hintergrund"),
-                      an: Binding(get: { look.background }, set: { value in set { $0.background = value } }))
-            SheetLine()
+            SwiftlyRow(.toggle, symbol: "shadow", title: Text("Schatten"),
+                      isOn: Binding(get: { look.shadow }, set: { value in set { $0.shadow = value } }))
+            SwiftlyRow(.toggle, symbol: "rectangle.inset.filled", title: Text("Dunkler Hintergrund"),
+                      isOn: Binding(get: { look.background }, set: { value in set { $0.background = value } }))
+            if look.background {
+                segmentRow(symbol: "circle.lefthalf.filled", title: String(localized: "Deckkraft"),
+                           options: SubtitleLook.BoxOpacity.allCases, value: look.boxOpacity, each: 70, name: \.name,
+                           choose: { value in set { $0.boxOpacity = value } }) { step in
+                    Text(step.name)
+                }
+            }
             segmentRow(symbol: "align.vertical.bottom", title: String(localized: "Position"),
                        options: SubtitleLook.Position.allCases, value: look.position, each: 70, name: \.name,
                        choose: { value in set { $0.position = value } }) { position in
@@ -134,14 +137,14 @@ struct SubtitleLookView: View {
     private var fancy: some View {
         SettingGroup(title: "Aufwendige Untertitel") {
             let adjustable = model.fileStyleAdjustable
-            ChoiceRow(symbol: "doc.richtext", title: Text("Gestaltung aus der Datei übernehmen"),
+            SwiftlyRow(.toggle, symbol: "doc.richtext", title: Text("Gestaltung aus der Datei übernehmen"),
                       under: adjustable
                         ? Text(look.fileStyleLine)
                         : Text("Bei Plex-Servern kommt die Gestaltung immer aus der Datei."),
-                      an: Binding(get: { look.keepFileStyle || !adjustable },
+                      isOn: Binding(get: { look.keepFileStyle || !adjustable },
                                   set: { value in set { $0.keepFileStyle = value } }))
                 .disabled(!adjustable)
-                .animation(.easeInOut(duration: 0.10), value: look.keepFileStyle)
+                .animation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: Theme.motionReduced), value: look.keepFileStyle)
         }
     }
 
@@ -149,13 +152,12 @@ struct SubtitleLookView: View {
         let locked = look.isStandard
         return CardView {
             Button(action: reset) {
-                RowsLayout(symbol: "arrow.counterclockwise", title: Text("Zurücksetzen"),
-                           under: nil, dimmedDown: locked) { EmptyView() }
+                SwiftlyRow(.action, symbol: "arrow.counterclockwise", title: Text("Zurücksetzen"), dimmed: locked)
             }
             .buttonStyle(Theme.PressButton())
             .disabled(locked)
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     /// One row with segments: title left, segments right; when they do not fit side by
@@ -165,14 +167,14 @@ struct SubtitleLookView: View {
         name: @escaping (Value) -> String, choose: @escaping (Value) -> Void,
         @ViewBuilder label: @escaping (Value) -> Label
     ) -> some View {
-        let strip = GlyphSegments(group: title, options: options, value: value, name: name,
+        let strip = AppParts.glyphSegments(group: title, options: options, value: value, name: name,
                                   choose: choose, each: each, label: label)
         return ViewThatFits(in: .horizontal) {
-            RowsLayout(symbol: symbol, title: Text(verbatim: title), under: nil, dimmedDown: false) { strip }
+            SwiftlyRow(.value, symbol: symbol, title: Text(verbatim: title)) { strip }
             VStack(alignment: .leading, spacing: 0) {
-                RowsLayout(symbol: symbol, title: Text(verbatim: title), under: nil, dimmedDown: false) { EmptyView() }
-                    .padding(.bottom, -6)
-                strip.frame(maxWidth: .infinity).padding(.horizontal, Theme.margin(wide: wide)).padding(.bottom, 10)
+                SwiftlyRow(.value, symbol: symbol, title: Text(verbatim: title))
+                    .padding(.bottom, -SwiftlyPending.rowStripLift)
+                strip.frame(maxWidth: .infinity).padding(.horizontal, Theme.margin(wide: wide)).padding(.bottom, SwiftlyTokens.Spacing.sm)
             }
         }
     }
@@ -219,74 +221,18 @@ struct SubtitleLookView: View {
                     Text("Rückgängig")
                         .growing(15)
                         .foregroundStyle(Theme.fontQuiet)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: SwiftlyTokens.Size.controlHeight)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(Theme.PressButton())
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 52)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+            .frame(minHeight: SwiftlyPending.undoCardHeight)
             .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.bottom, 12)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .padding(.bottom, SwiftlyTokens.Spacing.md)
+            .transition(Theme.motionReduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             .accessibilityElement(children: .combine)
         }
-    }
-}
-
-/// **Segments whose labels are views** (the "A" in its size or colour), drawn like
-/// `Segments`: one surface moved by an offset, 0.25 s without overshoot. The chosen one
-/// takes surface and full type, not more weight or size (BRAND 5). Each segment says what
-/// it is to VoiceOver ("Size, Large"), because the "A"s carry no text of their own.
-private struct GlyphSegments<Value: Hashable, Label: View>: View {
-    let group: String
-    let options: [Value]
-    let value: Value
-    let name: (Value) -> String
-    let choose: (Value) -> Void
-    /// Width of one segment: 48 for an "A", 70 for a word.
-    let each: CGFloat
-    @ViewBuilder let label: (Value) -> Label
-
-    var body: some View {
-        let index = options.firstIndex(of: value) ?? 0
-        HStack(spacing: 2) {
-            ForEach(options, id: \.self) { option in
-                Button {
-                    guard option != value else { return }
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    choose(option)
-                } label: {
-                    label(option)
-                        .font(.app(size: 13, weight: .semibold))
-                        .foregroundStyle(value == option ? Theme.font : Theme.fontQuiet)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: "\(group), \(name(option))"))
-                .accessibilityAddTraits(value == option ? [.isButton, .isSelected] : .isButton)
-            }
-        }
-        .padding(2)
-        .frame(width: CGFloat(options.count) * each + 2, height: 32)
-        .background(alignment: .leading) {
-            GeometryReader { geometry in
-                let width = (geometry.size.width - 4 - CGFloat(options.count - 1) * 2) / CGFloat(max(options.count, 1))
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(white: 0.29))
-                    .frame(width: width, height: geometry.size.height - 4)
-                    .offset(x: 2 + CGFloat(index) * (width + 2), y: 2)
-            }
-        }
-        // On the card the track is one step lighter than the card (`Theme.raised`):
-        // `area` is hardly visible on `groupsArea`.
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-        .frame(height: 44)
-        .animation(Motion.select, value: index)
     }
 }

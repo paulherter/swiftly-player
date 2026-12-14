@@ -39,6 +39,9 @@ public final class HomeModel {
     /// The stored combined row order (`startReihenfolge`); the rails part updates at once.
     public func setRowOrder(_ order: [String]) { vm.setRowOrder(order: order) }
     public func setLibrariesOff(_ off: [String]) { vm.setLibrariesOff(off: off) }
+    /// The titles downloaded to this device, newest first, in the server's wire format: while the server does not answer
+    /// the core shows them as the first row ("Geladen").
+    public func setDownloaded(_ itemsJSON: [String]) { vm.setDownloaded(itemsJson: itemsJSON) }
 
     /// First appearance or pull to refresh: stored preview, then the server.
     public func load() { vm.send(intent: .load) }
@@ -97,6 +100,12 @@ public final class HomeModel {
     /// landscape chain at `width`, else the page-head chain. `nil` when the server has none.
     public func heroImage(of id: String, width: Int) -> ImageRef? {
         vm.heroImage(id: id, width: UInt32(clamping: width))
+    }
+
+    /// The pictures of the rows the first screen shows (Continue Watching, Next Up, newest series), `perRail` tiles each,
+    /// in screen order. A cold start loads these before the launch screen goes.
+    public func launchPictures(perRail: Int) -> [ImageRef] {
+        vm.launchPictures(perRail: UInt32(clamping: perRail))
     }
 
     /// Starts a load (it always runs) and returns when the page has settled: ready, offline or

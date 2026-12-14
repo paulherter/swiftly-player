@@ -13,7 +13,7 @@ const KINDS: [ServerKind; 3] = [ServerKind::Jellyfin, ServerKind::Emby, ServerKi
 
 fn kind_raw(kind: ServerKind) -> &'static str {
     match kind {
-        ServerKind::Jellyfin => "jellyfin",
+        ServerKind::Jellyfin | ServerKind::Swiftly => "jellyfin",
         ServerKind::Emby => "emby",
         ServerKind::Plex => "plex",
     }

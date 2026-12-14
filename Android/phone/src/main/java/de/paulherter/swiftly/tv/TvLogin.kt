@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.errorString
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.asJson
 import de.paulherter.swiftly.shared.smoothRoundedShape
@@ -189,9 +190,10 @@ fun TvLoginPage(app: SwiftlyApplication, serverName: String, version: String,
                      modifier = Modifier.padding(top = TvSpec.loginVersionTop))
             }
             Column(Modifier.padding(top = TvSpec.loginFieldsTop).width(TvSpec.formWidth), verticalArrangement = Arrangement.spacedBy(TvSpec.loginFieldSpacing)) {
-                TvField(user, { user = it }, translated("Benutzername"), Modifier.fillMaxWidth().focusRequester(focus))
+                TvField(user, { user = it }, translated("Benutzername"), Modifier.fillMaxWidth().focusRequester(focus),
+                       content = FieldContent.Username)
                 TvField(passphrase, { passphrase = it }, translated("Kennwort"), Modifier.fillMaxWidth(),
-                       secret = true, imeAction = ImeAction.Done, keyboardAction = { signIn() })
+                       secret = true, content = FieldContent.Password, imeAction = ImeAction.Done, keyboardAction = { signIn() })
             }
             TvButton(translated(if (running) "Anmelden…" else "Anmelden"), released = user.isNotBlank() && !running,
                     modifier = Modifier.padding(top = TvSpec.loginButtonTop)) { signIn() }

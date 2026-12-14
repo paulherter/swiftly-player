@@ -1,4 +1,6 @@
+import SwiftlyDesign
 import JellyfinKit
+import SwiftlyCore
 import SwiftUI
 
 // **Which kind, then its sign-in: the Mac's pages that tie the picker to the three flows.**
@@ -29,7 +31,7 @@ struct MacFlowPage<Content: View>: View {
                     content
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 40)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.never)
@@ -53,35 +55,47 @@ struct MacFlowPage<Content: View>: View {
 struct MacFirstStart: View {
     let model: AppModel
     @State private var state = FirstStartState()
+    /// A kind the core lists as "Neu anmelden nötig" that was picked: its sign-in opens with the address the core kept.
+    @State private var again: ServerRoute?
+    /// The footer belongs to the first page of the flow; later pages (people, password, code) have their own dock.
+    @State private var flowStep: SwiftlyCore.LoginFlowStep = .welcome
 
     var body: some View {
-        switch state.chosen {
-        case nil:
-            MacKindPicker(purpose: .firstStart) { state.pick($0) }
-                // Accounts the core marked "needs sign-in" (after "Neu anmelden" on an error page): one click to the form.
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    UnreadableAccountsSection { state.reopen($0, address: UnreadableAccounts.route(for: $0).preset) }
-                        .frame(maxWidth: 420)
-                        .padding(.bottom, 24)
-                }
-                #if DEBUG
-                .onReceive(NotificationCenter.default.publisher(for: .proofTapFirstRow)) { _ in
-                    if let kind = UnreadableAccounts.shared.kinds.first { state.reopen(kind, address: UnreadableAccounts.route(for: kind).preset) }
-                }
-                #endif
-        case .jellyfin:
-            ServerView(model: model, back: { leaveJellyfin() }, presetAddress: state.address)
-        case .emby:
-            MacEmbyFlowPage(app: model, address: state.address, centered: true, finished: {}, back: { state.back() },
-                            useJellyfin: { state.useJellyfin(at: $0) })
-        case .plex:
-            MacPlexFlowPage(app: model, centered: true, finished: {}, back: { state.back() })
+        if let again, let kind = again.kind {
+            MacLoginFlowView(model: model,
+                             entry: .signInAgain(user: "", address: again.preset?.absoluteString ?? "", kind: Self.coreKind(kind)),
+                             centered: true, close: { self.again = nil })
+        } else {
+            switch state.chosen {
+            case nil:
+                MacLoginFlowView(model: model, entry: .firstRun, centered: true, otherKind: { state.pick($0) }, stepChanged: { flowStep = $0 })
+                    // Accounts the core could not read: the welcome page lists them itself, one click to the core's flow.
+                    .environment(\.unreadableSignIn, { again = UnreadableAccounts.route(for: $0) })
+                    #if DEBUG
+                    .onReceive(NotificationCenter.default.publisher(for: .proofTapFirstRow)) { _ in
+                        if let kind = UnreadableAccounts.shared.kinds.first { again = UnreadableAccounts.route(for: kind) }
+                    }
+                    #endif
+            case .jellyfin:
+                // Emby found a Jellyfin server at its address: the core's flow checks that address.
+                MacLoginFlowView(model: model,
+                                 entry: .signInAgain(user: "", address: state.address ?? "", kind: .jellyfin),
+                                 centered: true, close: { state.back() })
+            case .emby:
+                MacEmbyFlowPage(app: model, address: state.address, centered: true, finished: {}, back: { state.back() },
+                                useJellyfin: { state.useJellyfin(at: $0) })
+            case .plex:
+                MacPlexFlowPage(app: model, centered: true, finished: {}, back: { state.back() })
+            }
         }
     }
 
-    private func leaveJellyfin() {
-        model.errorMessage = nil
-        state.back()
+    private static func coreKind(_ kind: JellyfinKit.ServerKind) -> SwiftlyCore.ServerKind {
+        switch kind {
+        case .jellyfin: .jellyfin
+        case .emby: .emby
+        case .plex: .plex
+        }
     }
 }
 
@@ -93,17 +107,19 @@ struct MacAddServerFlow: View {
     let route: ServerRoute
     let close: () -> Void
 
-    @State private var chosen: ServerKind?
+    @State private var chosen: JellyfinKit.ServerKind?
     @State private var carried: URL?
 
-    private var kind: ServerKind? { route.kind ?? chosen }
+    private var kind: JellyfinKit.ServerKind? { route.kind ?? chosen }
     /// The arrow of a flow: back to the picker, or out when there was no picker.
     private func back() { if route.kind == nil { carried = nil; chosen = nil } else { close() } }
 
     var body: some View {
         switch kind {
         case nil:
-            MacKindPicker(purpose: .addServer, pick: { chosen = $0 }, back: close)
+            MacLoginFlowView(model: model, entry: .addServer, close: close, otherKind: { chosen = $0 })
+        case .jellyfin where route.kind != nil:
+            MacLoginFlowView(model: model, entry: .addAccount(server: route.preset?.absoluteString ?? ""), close: close)
         case .jellyfin:
             ServerOnboardingView(model: model, preset: route.preset ?? carried,
                                  kindPicked: route.kind == nil, back: back)

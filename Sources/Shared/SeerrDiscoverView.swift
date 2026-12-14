@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
 
@@ -20,40 +21,43 @@ struct SeerrDiscoverView: View {
                     self.rail(rail)
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
             .transition(.opacity)
         }
     }
 
     private func rail(_ rail: SwiftlyCore.SeerrRail) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             RailTitle(name: rail.title)
                 .padding(.horizontal, Theme.margin(wide: wide))
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(rail.tiles) { card in
-                        tile(card)
+                        tile(card, row: "\(rail.id)")
                     }
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
+            .swiftlyRailHoverRoom()
             .scrollIndicators(.hidden)
         }
     }
 
     @ViewBuilder
-    private func tile(_ card: SwiftlyCore.SeerrTileCard) -> some View {
+    private func tile(_ card: SwiftlyCore.SeerrTileCard, row: String) -> some View {
         let width = Theme.railsWidth(wide: wide)
         if case .title(let item)? = flow.own[card.id] {
-            NavigationLink(value: item) {
-                PosterTile(model: model, item: item, width: width)
+            TitleLink(item) {
+                SwiftlyTile(model: model, item: item, width: width)
             }
             .buttonStyle(Theme.PressButton())
+            .swiftlyZoomSource(id: item.id, row: row)
         } else {
-            NavigationLink(value: card.route) {
-                SeerrTile(card: card, width: width)
+            SeerrTitleLink(card, row: row) {
+                SwiftlyTile(card: card, width: width)
             }
-            .buttonStyle(Theme.PressRow())
+            .buttonStyle(Theme.PressButton())
         }
     }
 }

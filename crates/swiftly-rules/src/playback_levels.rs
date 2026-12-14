@@ -51,6 +51,35 @@ pub fn bitrate_limit_of(always_direct_play: bool, megabit: i64) -> i64 {
     }
 }
 
+/// The kind of network the device is on right now. Hosts report it; desktop and TV always say `Wifi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkKind {
+    /// Wi-Fi, Ethernet or any other unmetered link.
+    Wifi,
+    /// Mobile data (metered).
+    Mobile,
+}
+
+/// "As on Wi-Fi": the stored value of the mobile limit when the user never set one.
+pub const MOBILE_LIMIT_FOLLOWS_WIFI: i64 = -1;
+
+/// The bitrate limit for a request on `network`. On Wi-Fi it is [`bitrate_limit_of`] of the
+/// normal limit; on mobile data the mobile limit counts unless it is [`MOBILE_LIMIT_FOLLOWS_WIFI`]
+/// (then nothing changes). "Always Direct Play" means no limit on either network.
+pub fn max_bitrate(
+    network: NetworkKind,
+    always_direct_play: bool,
+    wifi_megabit: i64,
+    mobile_megabit: i64,
+) -> i64 {
+    let megabit = match network {
+        NetworkKind::Wifi => wifi_megabit,
+        NetworkKind::Mobile if mobile_megabit == MOBILE_LIMIT_FOLLOWS_WIFI => wifi_megabit,
+        NetworkKind::Mobile => mobile_megabit,
+    };
+    bitrate_limit_of(always_direct_play, megabit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +130,45 @@ mod tests {
         assert_eq!(play_time_text(-5.0), "0:00");
         assert_eq!(play_time_text(f64::NAN), "0:00");
         assert_eq!(play_time_text(f64::INFINITY), "0:00");
+    }
+
+    #[test]
+    fn network_picks_the_limit() {
+        use NetworkKind::{Mobile, Wifi};
+        let mb = 1_000_000;
+        // Unset mobile limit: same as today on both networks.
+        assert_eq!(max_bitrate(Wifi, false, 20, -1), 20 * mb);
+        assert_eq!(max_bitrate(Mobile, false, 20, -1), 20 * mb);
+        assert_eq!(max_bitrate(Mobile, false, 0, -1), BITRATE_OPENED);
+        // Own mobile limit; Wi-Fi is untouched.
+        assert_eq!(max_bitrate(Mobile, false, 20, 4), 4 * mb);
+        assert_eq!(max_bitrate(Wifi, false, 20, 4), 20 * mb);
+        // Mobile "unlimited" while Wi-Fi is capped.
+        assert_eq!(max_bitrate(Mobile, false, 8, 0), BITRATE_OPENED);
+        // Always Direct Play opens both.
+        assert_eq!(max_bitrate(Mobile, true, 8, 4), BITRATE_OPENED);
+        assert_eq!(max_bitrate(Wifi, true, 8, 4), BITRATE_OPENED);
+    }
+
+    #[test]
+    fn bitrate_limit_table() {
+        // (always direct play, configured Mbit/s, expected bit/s). Wi-Fi and mobile pass their own Mbit/s value.
+        let cases: [(bool, i64, i64); 12] = [
+            (false, 20, 20_000_000),
+            (false, 8, 8_000_000),
+            (false, 1, 1_000_000),
+            (false, 0, BITRATE_OPENED),
+            (false, -1, BITRATE_OPENED),
+            (false, i64::MIN, BITRATE_OPENED),
+            (true, 20, BITRATE_OPENED),
+            (true, 0, BITRATE_OPENED),
+            (true, -1, BITRATE_OPENED),
+            (false, 1000, 1_000_000_000),
+            (false, i64::MAX, i64::MAX),
+            (true, i64::MAX, BITRATE_OPENED),
+        ];
+        for (direct, mbit, want) in cases {
+            assert_eq!(bitrate_limit_of(direct, mbit), want, "direct={direct} mbit={mbit}");
+        }
     }
 }

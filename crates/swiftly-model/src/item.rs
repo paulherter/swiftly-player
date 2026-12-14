@@ -173,6 +173,107 @@ pub struct Item {
     /// When the title came onto the server (ISO 8601 text).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date_created: Option<String>,
+    // ---- Music. Each of these is read on its own: a value of the wrong type empties only that field. ----
+    /// Album name of a track (`Album`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub album: Option<String>,
+    /// Album a track belongs to (`AlbumId`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub album_id: Option<String>,
+    /// Tag of the album's cover, delivered with every track (`AlbumPrimaryImageTag`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub album_primary_image_tag: Option<String>,
+    /// Album artist as one line (`AlbumArtist`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub album_artist: Option<String>,
+    /// Album artists with ids (`AlbumArtists`); an entry that cannot be read is skipped.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_list",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub album_artists: Option<Vec<NameId>>,
+    /// Artist names of a track or album (`Artists`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_list",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub artists: Option<Vec<String>>,
+    /// Artists with ids (`ArtistItems`); an entry that cannot be read is skipped.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_list",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub artist_items: Option<Vec<NameId>>,
+    /// Replay gain in dB (`NormalizationGain`, Jellyfin 10.9 and later).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub normalization_gain: Option<f64>,
+    /// Measured integrated loudness in LUFS (`LUFS`, Jellyfin 10.9 and later): the source of the
+    /// gain when the server sends no `NormalizationGain`.
+    #[serde(
+        rename = "LUFS",
+        default,
+        deserialize_with = "crate::lenient::soft_f64",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lufs: Option<f64>,
+    /// Whether the server has lyrics for a track (`HasLyrics`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub has_lyrics: Option<bool>,
+    /// The folder, album or playlist above this item (`ParentId`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_id: Option<String>,
+    /// Id of this entry inside a playlist (`PlaylistItemId`); removing and moving an entry use it, not the track id, because a track can be in a playlist twice.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub playlist_item_id: Option<String>,
+    /// Container of the file on a list entry (`Container`, `flac`, `mp3`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub container: Option<String>,
+    /// Number of songs under an album or artist (`SongCount`).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::soft_whole",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub song_count: Option<i64>,
 }
 
 /// Identity is the id only, as in Swift (Models.swift:404).
@@ -260,27 +361,20 @@ impl Item {
     /// As [`Item::new_arrivals_row`] through a localizer. Keys `"Staffel %lld"`,
     /// `"Folge %lld"`, `"%lld neue Folgen"`.
     pub fn new_arrivals_row_with(&self, l: &dyn Localizer) -> Option<String> {
-        let year = || self.production_year.map(|y| y.to_string());
-        match self.type_.as_deref() {
-            // The season, not the episode (Models.swift:276-281).
-            Some("Episode") => {
-                if let Some(season) = self.parent_index_number {
-                    return Some(l.text("Staffel %lld", &[season]));
-                }
-                self.index_number
-                    .map(|episode| l.text("Folge %lld", &[episode]))
-            }
-            // Without a number the name carries the meaning (Models.swift:283-285).
-            Some("Season") => Some(match self.index_number {
-                Some(n) => l.text("Staffel %lld", &[n]),
-                None => self.name.clone(),
-            }),
-            // `ChildCount` counts new episodes here, not seasons (Models.swift:287-298).
-            Some("Series") => match self.child_count {
-                Some(count) if count > 0 => Some(l.text("%lld neue Folgen", &[count])),
-                _ => year(),
-            },
-            _ => year(),
+        use swiftly_rules::info_line::{ArrivalsLine, arrivals_line};
+        match arrivals_line(
+            self.type_.as_deref(),
+            self.parent_index_number,
+            self.index_number,
+            self.child_count,
+            self.production_year,
+        ) {
+            ArrivalsLine::Season(n) => Some(l.text("Staffel %lld", &[n])),
+            ArrivalsLine::Episode(n) => Some(l.text("Folge %lld", &[n])),
+            ArrivalsLine::NewEpisodes(n) => Some(l.text("%lld neue Folgen", &[n])),
+            ArrivalsLine::Year(y) => Some(y.to_string()),
+            ArrivalsLine::Name => Some(self.name.clone()),
+            ArrivalsLine::Empty => None,
         }
     }
 
@@ -294,6 +388,12 @@ impl Item {
             && (self.child_count == Some(0)
                 || self.recursive_item_count == Some(0)
                 || self.location_type.as_deref() == Some("Virtual"))
+    }
+
+    /// An episode (or season) the server lists without a file (`LocationType: Virtual`): it is known from the metadata
+    /// but not on disk, so it shows dimmed and never plays.
+    pub fn is_missing_placeholder(&self) -> bool {
+        self.location_type.as_deref() == Some("Virtual")
     }
 
     /// "S1 • F3 • 21 Jump Street"; for a film the year (Models.swift:310),
@@ -381,9 +481,52 @@ impl ItemKind {
 }
 
 /// Per-user state of an item (Models.swift:408).
+///
+/// **A rewatch in progress counts as in progress, not as watched.** Jellyfin keeps `Played` when a watched title is
+/// started again and stores the position beside it (measured 10.12.2026: Played true, position 1646 s, PlayCount 2), so
+/// every screen showed the watched check and no way back to the progress. Plex and the Apple TV app show such a title as in
+/// progress; a position therefore wins over `Played` here, once, for every screen and OS.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "PascalCase", from = "UserItemDataWire")]
 pub struct UserItemData {
+    /// Resume position in ticks.
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::whole_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub playback_position_ticks: Option<i64>,
+    /// Watched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub played: Option<bool>,
+    /// Favourite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_favorite: Option<bool>,
+    /// Watched percentage, limited to 0..=100 on decoding (Models.swift:455-472):
+    /// the tiles turn it into an integer and a broken server runtime used to
+    /// crash them. A non-finite value becomes `None`.
+    #[serde(
+        default,
+        deserialize_with = "clamp_percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub played_percentage: Option<f64>,
+    /// How many episodes of a series are still unwatched (Models.swift:413).
+    #[serde(
+        default,
+        deserialize_with = "crate::lenient::whole_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unplayed_item_count: Option<i64>,
+    /// `LastPlayedDate` as the server sends it, text (Models.swift:419).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_played_date: Option<String>,
+}
+
+/// The server's per-user state as sent; read through `UserItemData`, which settles a rewatch.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct UserItemDataWire {
     /// Resume position in ticks.
     #[serde(
         default,
@@ -420,6 +563,20 @@ pub struct UserItemData {
 
 fn clamp_percentage<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     Ok(Option::<f64>::deserialize(d)?.and_then(|v| v.is_finite().then(|| v.clamp(0.0, 100.0))))
+}
+
+impl From<UserItemDataWire> for UserItemData {
+    fn from(w: UserItemDataWire) -> Self {
+        let resuming = w.playback_position_ticks.is_some_and(|t| t > 0);
+        Self {
+            playback_position_ticks: w.playback_position_ticks,
+            played: if resuming && w.played == Some(true) { Some(false) } else { w.played },
+            is_favorite: w.is_favorite,
+            played_percentage: w.played_percentage,
+            unplayed_item_count: w.unplayed_item_count,
+            last_played_date: w.last_played_date,
+        }
+    }
 }
 
 impl UserItemData {

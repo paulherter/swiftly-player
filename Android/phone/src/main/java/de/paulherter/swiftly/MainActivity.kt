@@ -117,6 +117,8 @@ class MainActivity : ComponentActivity() {
         // closing when the phone was held that way. Tablets rotate freely, like the iPad.
         if (resources.configuration.smallestScreenWidthDp < 600 && !app.isTv) {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            // Proof hook (debug builds): `--ez liveLandscape true` turns the phone to landscape so the guide grid can be shown (iPhone: -SwiftlyLiveLandscape).
+            if (BuildConfig.DEBUG && intent?.getBooleanExtra("liveLandscape", false) == true) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
         setInterContent {
             var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { StartPhase.Main -> Phase.Start; StartPhase.SignInAgain -> Phase.SignInAgain; StartPhase.FirstRun -> Phase.Server }) }
@@ -238,6 +240,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // The account switch: freeze frame, flying profile picture, ring, above everything.
                 AccountSwitchLayer()
+                CrashNotice()
                 // "Continue here": the card grows out of the badge (`Handoff.kt`).
                 HandoffLayer(inPlayer = false)
                 if (app.smallWindow.value) ImageImageHint {

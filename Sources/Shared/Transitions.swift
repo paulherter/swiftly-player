@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - Transitions
 //
@@ -12,7 +13,7 @@ extension Theme {
     /// redirects the motion instead of restarting it. With Reduce Motion, the short
     /// cross-fade.
     static var spring: Animation {
-        motionReduced ? fadeReduced : .spring(response: 0.35, dampingFraction: 0.9)
+        motionReduced ? fadeReduced : SwiftlyMotion.sheet
     }
 }
 

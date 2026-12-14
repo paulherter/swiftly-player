@@ -24,6 +24,7 @@ async-compat = "0.2"
 tokio = { version = "1", default-features = false, features = ["sync", "time", "rt", "rt-multi-thread", "macros"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 swiftly-vm = { path = "../swiftly-vm" }
+swiftly-livetv = { path = "../swiftly-livetv" }
 swiftly-cache = { path = "../swiftly-cache" }
 swiftly-accounts = { path = "../swiftly-accounts" }
 swiftly-sync = { path = "../swiftly-sync" }
@@ -32,6 +33,7 @@ swiftly-support = { path = "../swiftly-support" }
 swiftly-net = { path = "../swiftly-net", default-features = false }
 async-trait = "0.1"
 swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
+swiftly-engine-client = { path = "../swiftly-engine-client" }
 swiftly-library = { path = "../swiftly-library" }
 swiftly-images = { path = "../swiftly-images" }
 swiftly-l10n = { path = "../swiftly-l10n" }
@@ -42,6 +44,7 @@ swiftly-rules = { path = "../swiftly-rules" }
 swiftly-settings = { path = "../swiftly-settings" }
 swiftly-downloads = { path = "../swiftly-downloads" }
 serde_json = "1"
+url = "2"
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]

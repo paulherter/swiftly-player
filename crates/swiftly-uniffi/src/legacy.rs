@@ -95,6 +95,11 @@ pub fn legacy_subtitle_look_change(json: String, field: String, value: String) -
                 look.position = v
             }
         }
+        "boxOpacity" => {
+            if let Ok(v) = from_value(word()) {
+                look.box_opacity = v
+            }
+        }
         "shadow" => look.shadow = on,
         "background" => look.background = on,
         "keepFileStyle" => look.keep_file_style = on,
@@ -113,7 +118,8 @@ pub fn legacy_subtitle_look_facts(json: String, base_scale: f64) -> String {
     json!({
         "size": word(json!(look.size)), "colour": word(json!(look.colour)),
         "outline": word(json!(look.outline)), "position": word(json!(look.position)),
-        "shadow": look.shadow, "background": look.background, "keepFileStyle": look.keep_file_style,
+        "shadow": look.shadow, "background": look.background,
+        "boxOpacity": word(json!(look.box_opacity)), "boxAlpha": look.box_opacity.alpha(), "keepFileStyle": look.keep_file_style,
         "raised": look.position == Position::Raised, "standard": look.is_standard(),
         "percent": percent, "rgb": look.colour.rgb(), "thickness": look.outline.thickness(),
         "edge": if look.outline != Outline::Off { "outline" } else if look.shadow { "shadow" } else { "none" },

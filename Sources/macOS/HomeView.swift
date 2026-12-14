@@ -1,7 +1,10 @@
 import AppKit
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import enum SwiftlyCore.HomeRowOrder
+import func SwiftlyCore.ruleTileTarget
+import SwiftlyDesign
 
 /// The home page: Continue Watching, Next Up, Recently Added.
 ///
@@ -32,6 +35,9 @@ struct HomeView: View {
     /// while another section is shown, so `onAppear` and `onDisappear` no longer mark a
     /// return; this does.
     var shown = true
+    /// The Live TV model of the window; the shelf "Läuft gerade" reads it. The model starts following the core when it is
+    /// made (`MainView`), not in the shelf: a shelf that draws nothing while empty never starts a task of its own.
+    var live: LiveTvModel?
 
     private var proceed: [Item] { state.continueWatching }
     private var next: [Item] { state.nextEpisode }
@@ -138,7 +144,7 @@ struct HomeView: View {
         ForEach(items, id: \.id) { title in
                             let look = rail.flatMap { coreLook($0, title) }
                             Button { navigator.openIt(.title(title), in: section) } label: {
-                                PosterCell(title: look?.title ?? title.name,
+                                SwiftlyTile(poster: look?.title ?? title.name,
                                              secondLine: look != nil ? look?.subtitle : title.productionYear.map { "\($0)" },
                                              image: look?.image ?? model.imageURL(for: title, portrait: true),
                                              progress: progress(title),
@@ -168,19 +174,8 @@ struct HomeView: View {
             // nothing left to overlay.
             VStack(alignment: .leading, spacing: Theme.railsSpacing) {
 
-                // **The home page has a heading too.**
-                //
-                // Movies, Series, Search, Watchlist and Downloads have one, so the home page
-                // starts with a 28 pt title, not with "Weiterschauen" at 20 pt. That also makes
-                // `reihenkopfAusgleich` unnecessary: it existed so that a 20 pt line would sit as
-                // high as a 28 pt title.
-                Text("Start")
-                    .font(Theme.titleLarge)
-                    .tracking(Theme.lockTitle)
-                    .foregroundStyle(Theme.font)
-                    .padding(.horizontal, Theme.edgeSpacing)
-                    // 22 to the first rail, not the 40 between rails.
-                    .padding(.bottom, 22 - Theme.railsSpacing)
+                // **No heading** (iPad element-18): the top row's search
+                // field and profile picture stand above Start, and the first row follows under them.
 
                 // **The server notice above the stored rows**, directly under the title. The rows below
                 // are what was stored; the notice says why they may be old.
@@ -193,9 +188,15 @@ struct HomeView: View {
                 // **Genres as chips at the very top**, when enabled. An entry point, not
                 // content: a click opens the genre.
                 if built {
+                // **The rare support notice, at the very top**: free for everyone, one tap closes it. Rules in the core.
+                if loaded, showItem, SupportModel.shared.cardVisible {
+                    SupportAsk()
+                }
                 if model.genreChips, !model.startGenres.isEmpty {
                     genreChips.railEntrance(0, present: showItem)
                 }
+
+                if let live { MacLiveNowShelf(model: live) }
 
                 // **The fixed rows, Seerr's two sections and the chosen libraries and collections in ONE configured
                 // order** (Settings > Appearance > Home). A library row has its name as the title; the header opens it.
@@ -229,11 +230,6 @@ struct HomeView: View {
                     }
                     .railEntrance(orderedRows.count + 1 + j, present: showItem)
                 }
-                // **At the very end, after the last row.** Never above content: whoever
-                // came to watch sees the rows first. Rules in `SupportPrompt`.
-                if loaded, showItem, SupportModel.shared.cardVisible {
-                    MacSupportCard()
-                }
                 }
 
                 // **Failed is not empty.** The model knows the difference
@@ -243,34 +239,35 @@ struct HomeView: View {
                 // message used identically everywhere.
                 if loaded, state.disrupted, !noticeOverRows {
                     let words = state.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
-                    EmptyState(
-                        symbol: "externaldrive.badge.xmark",
-                        headerLine: words.title,
+                    SwiftlyStatusPage(
+                        .offline, symbol: "externaldrive.badge.xmark",
+                        title: words.title,
                         text: words.text,
-                        primaryButton: ("Erneut versuchen", { Task { await load() } }))
-                        .padding(.top, 120)
+                        primary: ("Erneut versuchen", { Task { await load() } }))
+                        .padding(.top, SwiftlyTokens.Size.desktopHeaderGapWide)
                 } else if loaded, state.allEmpty {
                     // `allEmpty` instead of three separate checks: the same statement, and it
                     // lives in the shared `HomeModel`.
-                    EmptyState(symbol: "tray", headerLine: "Hier ist noch nichts",
+                    SwiftlyStatusPage(symbol: "tray", title: "Hier ist noch nichts",
                                 text: "Sobald der Server Titel hat, stehen sie hier.")
-                        .padding(.top, 120)
+                        .padding(.top, SwiftlyTokens.Size.desktopHeaderGapWide)
                 }
             }
             // **The rows disappear on click immediately, without animation.** Otherwise they
             // would be caught in the sideways push of the profile page, which slides out right
             // after, and would fade out underneath it.
             .transaction(value: built) { if !$0.disablesAnimations, !built { $0.animation = nil } }
-            .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.top, Theme.rootContentTop)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             // **Full width, even without rows.** If the rows leave the tree on click in the
             // profile page, only the title remained and the whole home page shrank to its
             // width (173 instead of 1131 pt, measured). Under the outgoing profile page there
             // was then a narrow block with a scrim instead of the page.
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // The look's glow, the same on every main page; goes up with the content.
-        .lookGlow()
+        // The look's glow, the same on every main page; goes up with the content. Without a look of its own the glow
+        // takes its colour from the page's first picture, as on iPad (a bare `.lookGlow()` stayed black there).
+        .lookGlow(image: glowImage)
         .scrollIndicators(.never)
         // The same fixed title as on Movies, Series and Watchlist.
         .overlay(alignment: .top) {
@@ -302,7 +299,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, Theme.edgeSpacing)
                 // Below the title, like the rows it replaces.
-                .padding(.top, Theme.contentTop + 33 + Theme.railsSpacing)
+                .padding(.top, Theme.rootContentTop + 33 + Theme.railsSpacing)
                 .transition(.opacity)
                 .allowsHitTesting(false)
             }
@@ -428,7 +425,7 @@ struct HomeView: View {
                         // (season 2, episode 5, 12 min left). The image stays free, and the text sits where
                         // the season/episode label was anyway.
                         let look = coreLook(StartRail.continueWatching.rawValue, title)
-                        LandscapeTile(title: look?.title ?? header(title),
+                        SwiftlyTile(landscape: look?.title ?? header(title),
                                    secondLine: look != nil ? look?.subtitle : title.continueWatchingRow ?? title.contextLine,
                                    // **If the landscape image is missing, the poster steps in**: cropped, but still
                                    // the cover and not a still frame. Same as on iPhone.
@@ -436,7 +433,7 @@ struct HomeView: View {
                                        ?? model.imageURL(for: title, portrait: true),
                                    progress: progress(title),
                                    symbolText: symbolText(title),
-                                   pick: { controls.launch(title) },
+                                   pick: { if ruleTileTarget(rail: .continueWatching, itemType: nil, hasSeries: false, collectionType: nil) == .play { controls.launch(title) } },
                                    prefetch: {
                 SeriesCache.shared.prefetch(title, with: model)
                 PlanPreAdvice.prefetch(title, with: model)
@@ -460,7 +457,7 @@ struct HomeView: View {
                     ForEach(next, id: \.id) { episode in
                         Button { navigator.openIt(.title(episode), in: section) } label: {
                             let look = coreLook(StartRail.nextEpisode.rawValue, episode)
-                            PosterCell(title: look?.title ?? header(episode),
+                            SwiftlyTile(poster: look?.title ?? header(episode),
                                          secondLine: look != nil ? look?.subtitle : episode.episodeCode,
                                          image: look?.image ?? model.imageURL(for: episode, portrait: true),
                                          symbolText: symbolText(episode),
@@ -478,26 +475,38 @@ struct HomeView: View {
         // independently: someone who wants series on top and movies below can have that.
         // Whether they exist is decided by "Neuzugänge getrennt" (new additions split).
         case .newMovies:
-            newAccessRail(title: "Zuletzt hinzugefügte Filme", rail: .newMovies, state.newMovies, jump: rail.libraryJump)
+            // A small server (core: one "mediathek" row, iPad "Deine Mediathek") never fills the split rows; its one row
+            // stands where the first of them would.
+            if let small = state.smallRow {
+                newAccessRail(title: "", name: small.title, rail: .newMovies, small.items, looksKey: "mediathek")
+            } else {
+                newAccessRail(title: "Zuletzt hinzugefügte Filme", rail: .newMovies, state.newMovies, jump: rail.libraryJump)
+            }
         case .newSeries:
             newAccessRail(title: "Zuletzt hinzugefügte Serien", rail: .newSeries, state.newSeries, jump: rail.libraryJump)
+            newAccessRail(title: "Zuletzt hinzugefügte Anime", rail: .newSeries, state.newAnime, jump: rail.libraryJump,
+                          looksKey: "neueAnime")
         case .newArrivals:
-            newAccessRail(title: "Zuletzt hinzugefügt", rail: .newArrivals, new)
+            if let small = state.smallRow {
+                newAccessRail(title: "", name: small.title, rail: .newArrivals, small.items, looksKey: "mediathek")
+            } else {
+                newAccessRail(title: "Zuletzt hinzugefügt", rail: .newArrivals, new)
+            }
         }
     }
 
     @ViewBuilder
-    private func newAccessRail(title: LocalizedStringKey, rail: StartRail, _ items: [Item],
-                               jump: LibraryJump? = nil) -> some View {
+    private func newAccessRail(title: LocalizedStringKey, name: String? = nil, rail: StartRail, _ items: [Item],
+                               jump: LibraryJump? = nil, looksKey: String? = nil) -> some View {
         if !items.isEmpty {
             // The heading of new movies and new series opens their library in this order.
-            Rail(title: title, header: jump.map { jump in { model.openLibrary(jump) } }) {
+            Rail(title: title, name: name, header: jump.map { jump in { model.openLibrary(jump) } }) {
                 ForEach(items, id: \.id) { entryRecord in
                     Button { navigator.openIt(.title(entryRecord), in: section) } label: {
                         // **The series name, not the episode name**, as in `Tile` on iPhone.
                         // `Items/Latest` returns episodes, which would otherwise show the episode title.
-                        let look = coreLook(rail.rawValue, entryRecord)
-                        PosterCell(title: look?.title ?? entryRecord.seriesName ?? entryRecord.name,
+                        let look = coreLook(looksKey ?? rail.rawValue, entryRecord)
+                        SwiftlyTile(poster: look?.title ?? entryRecord.seriesName ?? entryRecord.name,
                                      secondLine: look != nil ? look?.subtitle : entryRecord.newArrivalsRow,
                                      image: look?.image ?? model.imageURL(for: entryRecord, portrait: true),
                                      symbolText: symbolText(entryRecord),
@@ -523,17 +532,10 @@ struct HomeView: View {
                 Button { navigator.openIt(.genre(name), in: section) } label: {
                     // From the server, so not translated.
                     // Same as on iPhone: 13 medium on the glass chip (`ChipSurface`).
-                    Text(verbatim: name)
-                        .font(Theme.tile)
-                        .foregroundStyle(Theme.font)
-                        // Genre names come from the server. The chip has a fixed height; a wrapping
-                        // name would be clipped at top and bottom.
-                        .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .modifier(ChipSurface(an: false))
+                    Text(verbatim: name).lineLimit(1)
                 }
-                .buttonStyle(Theme.PressButton())
+                .buttonStyle(SwiftlyChipStyle(selected: false, height: 34))
+                .appParts()
             }
         }
         .frame(height: 42)
@@ -541,6 +543,24 @@ struct HomeView: View {
 
     private func header(_ title: Item) -> String {
         title.seriesName ?? title.name
+    }
+
+    /// The first picture of the page, the iPad's choice (`Shared/HomeView.glowImage`): the first tile of the first row
+    /// that has one. Kept for the other main pages in `StartGlow.image`.
+    private var glowImage: URL? {
+        let rows: [(StartRail, [Item], Bool)] = [(.continueWatching, state.continueWatching, true),
+                                                (.nextEpisode, state.nextEpisode, false),
+                                                (.newMovies, state.newMovies, false),
+                                                (.newSeries, state.newSeries, false),
+                                                (.newArrivals, state.recent, false)]
+        for (rail, items, landscape) in rows {
+            guard let first = items.first else { continue }
+            if let url = coreLook(rail.rawValue, first)?.image { StartGlow.image = url; return url }
+            let url = landscape ? model.landscapeImageURL(for: first) ?? model.imageURL(for: first, portrait: true)
+                                : model.imageURL(for: first, portrait: true)
+            if let url { StartGlow.image = url; return url }
+        }
+        return nil
     }
 
     /// What the Rust core says for this tile (`AppModel.coreServes`), by rail and title id; `nil` otherwise.
@@ -654,7 +674,7 @@ struct Rail<ContentBody: View>: View {
 
     var body: some View {
         // 12, not 11: the same role uses 12 on the detail page.
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             // The shared `RailTitle` sets no margin (`edgeSpacing` does not exist on
             // tvOS), so the margin belongs to the caller. The same goes for the width:
             // without it the title slides to the center.

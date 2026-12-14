@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 swiftly-model = { path = "../swiftly-model" }
+swiftly-livetv = { path = "../swiftly-livetv" }
 swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
+swiftly-engine-client = { path = "../swiftly-engine-client" }
 swiftly-library = { path = "../swiftly-library" }
 swiftly-cache = { path = "../swiftly-cache" }
 swiftly-net = { path = "../swiftly-net", default-features = false }
@@ -27,6 +29,7 @@ swiftly-seerr = { path = "../swiftly-seerr" }
 swiftly-sync = { path = "../swiftly-sync" }
 swiftly-support = { path = "../swiftly-support" }
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
+swiftly-runtime = { path = "../swiftly-runtime" }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
@@ -42,6 +45,11 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 # only if clearly faster with equal output.
 sonic-rs = "0.5"
 simd-json = "0.19"
+
+[features]
+# Wall-clock guards (real timers, 100 000-event soak): ~35 s in a debug build. Run once per merge round with
+# `cargo test -p swiftly-vm --features slow-tests`.
+slow-tests = []
 
 [[bench]]
 name = "core_speed"

@@ -8,6 +8,44 @@ use crate::Item;
 
 static HIDE_EMPTY_SERIES: AtomicBool = AtomicBool::new(true);
 static SERVER_DELETE_LOCKED: AtomicBool = AtomicBool::new(false);
+static EPISODE_IMAGES_IN_LISTS: AtomicBool = AtomicBool::new(false);
+static SHOW_MISSING_EPISODES: AtomicBool = AtomicBool::new(false);
+static LANDSCAPE_COLLECTIONS: AtomicBool = AtomicBool::new(false);
+
+/// "Sammlungen im Querformat" is on: collection tiles ask for the landscape picture (Backdrop or Thumb) of the collection.
+/// Off unless switched on.
+pub fn landscape_collections() -> bool {
+    LANDSCAPE_COLLECTIONS.load(Ordering::Relaxed)
+}
+
+/// Sets "Sammlungen im Querformat".
+pub fn set_landscape_collections(on: bool) {
+    LANDSCAPE_COLLECTIONS.store(on, Ordering::Relaxed);
+}
+
+/// "Folgenbild in Listen" is on: an episode in a list tile shows its own image instead of the series poster. Off
+/// unless switched on. Only the portrait choice follows it (`swiftly_images::Selection::portrait`); landscape tiles
+/// already show the episode's own image.
+pub fn episode_images_in_lists() -> bool {
+    EPISODE_IMAGES_IN_LISTS.load(Ordering::Relaxed)
+}
+
+/// Sets "Folgenbild in Listen".
+pub fn set_episode_images_in_lists(on: bool) {
+    EPISODE_IMAGES_IN_LISTS.store(on, Ordering::Relaxed);
+}
+
+/// "Fehlende Folgen zeigen" is on: the season and episode lists of a series ask the server for the placeholders it
+/// knows without a file (`LocationType: Virtual`) too. Off unless switched on. Only the lists a page shows follow it;
+/// everything that plays or picks "the next episode" keeps asking for real episodes.
+pub fn shows_missing_episodes() -> bool {
+    SHOW_MISSING_EPISODES.load(Ordering::Relaxed)
+}
+
+/// Sets "Fehlende Folgen zeigen".
+pub fn set_show_missing_episodes(on: bool) {
+    SHOW_MISSING_EPISODES.store(on, Ordering::Relaxed);
+}
 
 /// Series without episodes stay out of every list (libraries, home rows, search). On unless switched off.
 pub fn hides_empty_series() -> bool {

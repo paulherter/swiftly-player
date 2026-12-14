@@ -111,13 +111,14 @@ pub struct SupportUsage {
     pub watched_seconds: f64,
 }
 
-/// What the person already answered to the card and the sheet.
+/// What the person already answered to the support notice. The stored shape is the old one (card and sheet), so
+/// histories written by older versions still read: the old dates count as earlier notices.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct SupportPromptHistory {
-    /// "Don't show again", or the second "Not now": the card never comes back.
+    /// Older versions: "Don't show again", or the second "Not now". Still respected, no new version sets it.
     #[serde(rename = "cardDismissed", default)]
     pub card_dismissed: bool,
-    /// "Not now" on the card: hidden until this moment.
+    /// Older versions: "Not now" on the card, hidden until this moment. Still respected.
     #[serde(
         rename = "cardSnoozedUntil",
         default,
@@ -125,40 +126,25 @@ pub struct SupportPromptHistory {
         with = "opt_secs"
     )]
     pub card_snoozed_until: Option<Timestamp>,
-    /// How often "Not now" was pressed. Older histories have none.
+    /// Older versions: how often "Not now" was pressed.
     #[serde(rename = "cardSnoozes", default)]
     pub card_snoozes: i64,
-    /// Every time the sheet appeared, newest last.
+    /// Every time the notice (earlier: the sheet) was shown, newest last. Stored under its old key.
     #[serde(rename = "sheetShownAt", default, with = "secs_list")]
-    pub sheet_shown_at: Vec<Timestamp>,
+    pub notice_shown_at: Vec<Timestamp>,
 }
 
 impl SupportPromptHistory {
-    /// Older entries do not matter for any rule (the yearly limit looks at one year).
-    pub const KEPT_SHEET_DATES: usize = 12;
-    /// After this many "Not now" the card stays away for good.
-    pub const SNOOZES_UNTIL_GONE: i64 = 2;
+    /// Older entries do not matter for any rule (only the newest date counts).
+    pub const KEPT_NOTICE_DATES: usize = 12;
 
-    /// "Not now" on the card: 30 days; the second time it does not come back.
-    pub fn snooze_card(&mut self, now: Timestamp) {
-        self.card_snoozed_until = Some(now + SupportPrompt::CARD_SNOOZE);
-        self.card_snoozes += 1;
-        if self.card_snoozes >= Self::SNOOZES_UNTIL_GONE {
-            self.card_dismissed = true;
-        }
-    }
-
-    /// "Don't show again" on the card.
-    pub fn dismiss_card(&mut self) {
-        self.card_dismissed = true;
-    }
-
-    /// Call when the sheet appears, before any answer. "Maybe later" counts as shown.
-    pub fn record_sheet_shown(&mut self, now: Timestamp) {
-        self.sheet_shown_at.push(now);
-        if self.sheet_shown_at.len() > Self::KEPT_SHEET_DATES {
-            let extra = self.sheet_shown_at.len() - Self::KEPT_SHEET_DATES;
-            self.sheet_shown_at.drain(..extra);
+    /// Call when the notice appears on Home. Closing it needs no answer: it is shown once, and the next one
+    /// comes no earlier than [`SupportPrompt::NOTICE_SPACING`] later.
+    pub fn record_notice_shown(&mut self, now: Timestamp) {
+        self.notice_shown_at.push(now);
+        if self.notice_shown_at.len() > Self::KEPT_NOTICE_DATES {
+            let extra = self.notice_shown_at.len() - Self::KEPT_NOTICE_DATES;
+            self.notice_shown_at.drain(..extra);
         }
     }
 }
@@ -206,6 +192,8 @@ pub mod storage_key {
     pub const ALL: [&str; 3] = [STATUS, USAGE, PROMPT_HISTORY];
     /// What kind of support it was. Added later, hence not in `ALL`.
     pub const PLAN: &str = "support.plan";
+    /// How many times the app was started, decimal text. Added later, hence not in `ALL`.
+    pub const LAUNCHES: &str = "support.launches";
 }
 
 /// Typed access to the records over a [`KeyValueStore`]. A record that is missing or
@@ -284,8 +272,19 @@ impl<S: KeyValueStore> SupportStore<S> {
         }
     }
 
-    /// Call once per app start. Records the first launch only the first time.
+    /// How often the app was started on this device (counted by `record_launch`).
+    pub fn launch_count(&self) -> u32 {
+        self.bytes(storage_key::LAUNCHES)
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Call once per app start. Counts the start; records the first launch only the first time.
     pub fn record_launch(&self, now: Timestamp) -> Result<(), StoreError> {
+        let launches = self.launch_count().saturating_add(1).to_string();
+        self.store
+            .set(storage_key::LAUNCHES, Value::Data(launches.into_bytes()))?;
         let mut usage = self.usage();
         if usage.first_launch.is_some() {
             return Ok(());
@@ -345,14 +344,11 @@ impl SupportPlatform {
         Self::Linux,
         Self::Windows,
     ];
-
-    /// Apple TV gets the heart and the card, never the sheet.
-    pub fn allows_sheet(self) -> bool {
-        self != Self::AppleTv
-    }
 }
 
-/// When to ask for support: one pure decision, the same on every platform.
+/// When to show the support notice at the top of Home: one pure decision, the same on every platform. It is the
+/// state machine of the notice: never shown -> due 14 days after the first launch -> shown -> due again 60 days
+/// after the last time. There is no popup and no sheet that asks by itself.
 pub struct SupportPrompt;
 
 /// Everything the decision looks at. `now` is the injected clock.
@@ -379,71 +375,47 @@ pub struct PromptContext<'a> {
 pub struct Decision {
     /// The "Support Swiftly" entry in Settings and About. Always true.
     pub shows_heart: bool,
-    /// The card at the end of the home page.
+    /// The rare, closable notice at the top of Home. Shown to everyone who is not a supporter.
     pub shows_card: bool,
-    /// The one-time thank-you sheet.
-    pub shows_sheet: bool,
 }
 
 impl SupportPrompt {
-    /// Two hours watched, in seconds.
-    pub const MINIMUM_WATCHED_SECONDS: f64 = 2.0 * 3_600.0;
-    /// No ask in the first minute after launch.
+    /// No notice in the first minute after launch.
     pub const QUIET_AFTER_LAUNCH: f64 = 60.0;
-    /// The card from 3 days after the first launch.
-    pub const CARD_DELAY: f64 = 3.0 * DAY;
-    /// "Not now" hides the card for 30 days.
-    pub const CARD_SNOOZE: f64 = 30.0 * DAY;
-    /// The sheet from 7 days after the first launch.
-    pub const SHEET_DELAY: f64 = 7.0 * DAY;
-    /// At most every 90 days.
-    pub const SHEET_SPACING: f64 = 90.0 * DAY;
-    /// At most this many times per calendar year.
-    pub const SHEETS_PER_YEAR: usize = 3;
+    /// The first notice no earlier than 14 days after the first launch.
+    pub const NOTICE_DELAY: f64 = 14.0 * DAY;
+    /// After that at most once every 60 days.
+    pub const NOTICE_SPACING: f64 = 60.0 * DAY;
 
-    /// The decision; `calendar` decides what "calendar year" means.
-    pub fn decide(context: &PromptContext<'_>, calendar: Calendar) -> Decision {
-        let sheet = Self::sheet_is_due(context, calendar);
+    /// The decision.
+    pub fn decide(context: &PromptContext<'_>, _calendar: Calendar) -> Decision {
         Decision {
             shows_heart: true,
-            shows_card: !sheet && Self::card_is_due(context),
-            shows_sheet: sheet,
+            shows_card: Self::notice_is_due(context),
         }
     }
 
-    fn may_ask(context: &PromptContext<'_>, delay: f64) -> bool {
+    fn notice_is_due(context: &PromptContext<'_>) -> bool {
         if context.status.is_supporter()
             || context.is_playing
             || context.seconds_since_launch < Self::QUIET_AFTER_LAUNCH
-            || context.usage.watched_seconds < Self::MINIMUM_WATCHED_SECONDS
+            || context.history.card_dismissed
         {
             return false;
         }
-        match context.usage.first_launch {
-            Some(first) => context.now - first >= delay,
-            None => false,
-        }
-    }
-
-    fn card_is_due(context: &PromptContext<'_>) -> bool {
-        if !Self::may_ask(context, Self::CARD_DELAY) || context.history.card_dismissed {
+        if matches!(context.history.card_snoozed_until, Some(until) if context.now < until) {
             return false;
         }
-        !matches!(context.history.card_snoozed_until, Some(until) if context.now < until)
-    }
-
-    fn sheet_is_due(context: &PromptContext<'_>, calendar: Calendar) -> bool {
-        if !context.platform.allows_sheet() || !Self::may_ask(context, Self::SHEET_DELAY) {
+        let Some(first) = context.usage.first_launch else {
+            return false;
+        };
+        if context.now - first < Self::NOTICE_DELAY {
             return false;
         }
-        let shown = &context.history.sheet_shown_at;
-        if let Some(last) = shown.iter().copied().reduce(f64::max)
-            && context.now - last < Self::SHEET_SPACING
-        {
-            return false;
+        match context.history.notice_shown_at.iter().copied().reduce(f64::max) {
+            Some(last) => context.now - last >= Self::NOTICE_SPACING,
+            None => true,
         }
-        let year = calendar.year(context.now);
-        shown.iter().filter(|t| calendar.year(**t) == year).count() < Self::SHEETS_PER_YEAR
     }
 }
 

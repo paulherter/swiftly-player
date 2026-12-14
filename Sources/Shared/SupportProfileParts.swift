@@ -1,54 +1,19 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 // **Support on the profile page** (design v6 "Mix", board 2): the looks card at the top,
 // the support status under it, and the pop-up on the first visit.
 
 /// **"Make Swiftly yours": glass over the page's glow, a fan of icons, the way to the
 /// looks.** The whole card is the button.
-struct SupportLooksCard: View {
+struct SupportLooks: View {
     var body: some View {
-        Button { SupportFlow.shared.openLooks() } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                IconFan()
-                    .frame(maxWidth: .infinity)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Wähl deinen Look")
-                        .growing(20, .semibold)
-                        .tracking(-0.2)
-                        .foregroundStyle(Theme.font)
-                    Text("Looks und Icons für alle, die Swiftly am Laufen halten.")
-                        .growing(13)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        Text("Look ausprobieren")
-                        Image(icon: "chevron.right", size: 11)
-                            .font(.app(size: 11, weight: .bold))
-                            .accessibilityHidden(true)
-                    }
-                    .growing(14, .semibold)
-                    .foregroundStyle(Theme.font)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .glassPill()
-                    .padding(.top, 10)
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
-                .padding(.bottom, 18)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // **The standard card, flat.** The same fill as every other card on the page: no
-            // gradient and no outline, and no live blur either.
-            .background(Theme.groupsArea,
-                        in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+        SwiftlyLookCard(invite: IconFan(), title: Text("Wähl deinen Look"),
+                        caption: Text("Looks und Icons für alle, die Swiftly am Laufen halten."),
+                        pill: Text("Look ausprobieren"), chevron: Image(icon: "chevron.right", size: 11), colors: .app) {
+            SupportFlow.shared.openLooks()
         }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -58,109 +23,34 @@ struct SupportLooksCard: View {
 /// Plain repeating animations of offset and opacity on each icon, nothing that rebuilds
 /// the whole fan each frame (it used to be a 30 fps `TimelineView`).
 private struct IconFan: View {
-    private static let icons: [(name: String, turn: Double, drop: CGFloat, size: CGFloat, delay: Double)] = [
-        ("LookFan-Sunset", -10, 12, 60, 0),
-        ("LookIcon-NeonNight", -4, 4, 60, 0.3),
-        ("LookIcon-Original", 0, 0, 70, 0.6),
-        ("LookFan-Aurora", 4, 4, 60, 0.9),
-        ("LookFan-Gold", 10, 12, 60, 1.2),
+    private static let icons = [
+        SwiftlyLookFanIcon(name: "LookFan-Sunset", turn: -10, drop: 12, size: 60, delay: 0),
+        SwiftlyLookFanIcon(name: "LookIcon-NeonNight", turn: -4, drop: 4, size: 60, delay: 0.3),
+        SwiftlyLookFanIcon(name: "LookIcon-Original", turn: 0, drop: 0, size: 70, delay: 0.6),
+        SwiftlyLookFanIcon(name: "LookFan-Aurora", turn: 4, drop: 4, size: 60, delay: 0.9),
+        SwiftlyLookFanIcon(name: "LookFan-Gold", turn: 10, drop: 12, size: 60, delay: 1.2),
     ]
 
     var body: some View {
-        HStack(alignment: .top, spacing: -10) {
-            ForEach(Self.icons.indices, id: \.self) { index in
-                let icon = Self.icons[index]
-                BobbingIcon(name: icon.name, size: icon.size, turn: icon.turn, delay: icon.delay,
-                            picks: index == 2)
-                    .offset(y: icon.drop)
-                    .zIndex(index == 2 ? 2 : 0)
-            }
-        }
-        .padding(.top, 22)
-        .frame(height: 104, alignment: .top)
-        .accessibilityHidden(true)
+        SwiftlyLookFan(icons: Self.icons, stopped: FanLoop.stopped, colors: .app, corner: Theme.cornerCard)
     }
 }
 
-private struct BobbingIcon: View {
-    let name: String
-    let size: CGFloat
-    let turn: Double
-    let delay: Double
-    let picks: Bool
-    @State private var up = false
-
-    var body: some View {
-        Image(name)
-            .resizable()
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-            .overlay {
-                if picks, !Theme.motionReduced {
-                    // pick: off, then on from 70 to 92 percent of a 4.8 s cycle.
-                    RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous)
-                        .strokeBorder(Theme.font, lineWidth: 2)
-                        .padding(-4)
-                        .keyframeAnimator(initialValue: 0.0, repeating: true) { ring, value in
-                            ring.opacity(value)
-                        } keyframes: { _ in
-                            KeyframeTrack {
-                                LinearKeyframe(0.0, duration: 2.98)
-                                LinearKeyframe(1.0, duration: 0.38)
-                                LinearKeyframe(1.0, duration: 1.06)
-                                LinearKeyframe(0.0, duration: 0.38)
-                            }
-                        }
-                }
-            }
-            .shadow(color: .black.opacity(0.25), radius: 6, y: 4)
-            .rotationEffect(.degrees(turn))
-            .offset(y: up ? -3 : 0)
-            .onAppear {
-                guard !Theme.motionReduced else { return }
-                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true).delay(delay)) { up = true }
-            }
-    }
+/// Loops stand still under Reduce Motion and in the gate runs (`GATES_OUT` is set), so two still frames of a page can be compared.
+private enum FanLoop {
+    static var stopped: Bool { Theme.motionReduced || ProcessInfo.processInfo.environment["GATES_OUT"] != nil }
 }
 
 /// **What kind of supporter you are**, only for supporters.
-struct SupportStatusCard: View {
+struct SupporterStanding: View {
     var body: some View {
         let support = SupportModel.shared
         if support.isSupporter {
-            HStack(spacing: 14) {
-                Image(icon: support.plan == .tip ? "cup.and.saucer.fill" : "heart.fill", size: 18)
-                    .font(.app(size: 18))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 44, height: 44)
-                    .background(
-                        RadialGradient(colors: [Theme.accent.opacity(0.28), Theme.accent.opacity(0.06)],
-                                       center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: 26),
-                        in: Circle())
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .growing(17, .semibold)
-                        .foregroundStyle(Theme.font)
-                    Text(detail(since: support.supporterSince ?? .now))
-                        .growing(13)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(14)
-            .background {
-                RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
-                    .fill(Theme.groupsArea)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
-                            .fill(RadialGradient(colors: [Theme.accent.opacity(0.16), Theme.accent.opacity(0)],
-                                                 center: .topLeading, startRadius: 0, endRadius: 220))
-                    }
-            }
-            .accessibilityElement(children: .combine)
-            .transition(.opacity)
+            SwiftlyPlanCard(status: Text(verbatim: title), detail: Text(verbatim: detail(since: support.supporterSince ?? .now)),
+                            glyph: Image(icon: support.plan == .tip ? "cup.and.saucer.fill" : "heart.fill",
+                                         size: SwiftlyPlanMetric.statusGlyph),
+                            colors: .app)
+                .transition(.opacity)
         }
     }
 
@@ -201,12 +91,14 @@ struct SupportStatusCard: View {
 extension View {
     /// **Once, on the first visit to the profile:** what Swiftly costs (nothing) and how it
     /// stays that way. The one ask this page shows by itself.
-    func supportProfileIntro() -> some View {
-        modifier(SupportProfileIntro())
+    /// `asks: false` keeps the same view type but never shows the sheet (the display-only profile of `FirstOpenPrewarm`).
+    func supportProfileIntro(asks: Bool = true) -> some View {
+        modifier(SupportProfileIntro(asks: asks))
     }
 }
 
 private struct SupportProfileIntro: ViewModifier {
+    let asks: Bool
     @State private var shown = false
     /// The page depth (`GiftFlow.pagesAboveStart`) the sheet opened at: the sheet belongs to the profile.
     @State private var shownDepth = 0
@@ -235,14 +127,18 @@ private struct SupportProfileIntro: ViewModifier {
                 shown = false
             }
             .task {
+                guard asks else { return }
                 #if DEBUG
                 // Proof hook (same as the Mac's other asks): `-SwiftlyNoSupportAsk` keeps it off a window capture.
                 if ProcessInfo.processInfo.arguments.contains("-SwiftlyNoSupportAsk") { return }
                 #endif
                 // Once, and only for someone who does not support yet.
                 let stored = UserDefaults.standard.bool(forKey: SupportLinks.profileIntroKey)
-                guard !stored, !Self.shownThisLaunch, !SupportModel.shared.isSupporter else {
-                    AppLog.writeOut("[Profil] Willkommensblatt: nicht gezeigt, Schlüssel \(stored), in dieser Sitzung \(Self.shownThisLaunch)")
+                // **Not in the very first session** (same rule as the gift, `GiftFlow.evaluate`): someone who just signed in
+                // and opens Settings is not asked what Swiftly costs; it comes on a later launch, on the first visit.
+                guard !stored, !Self.shownThisLaunch, !SupportModel.shared.isSupporter,
+                      SupportModel.shared.usedBeforeThisLaunch, SupportModel.shared.launchCount >= SupportModel.introAfterLaunches else {
+                    AppLog.writeOut("[Profil] Willkommensblatt: nicht gezeigt, Schlüssel \(stored), in dieser Sitzung \(Self.shownThisLaunch), schon benutzt \(SupportModel.shared.usedBeforeThisLaunch)")
                     return
                 }
                 // **Only while the profile is the page on top** (`GiftFlow.pagesAboveStart`): a page opened over it
@@ -272,16 +168,9 @@ private struct ProfileIntroPanel: View {
     let later: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(icon: "heart.fill", size: 28)
-                .font(.app(size: 28))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 60, height: 60)
-                .background(
-                    RadialGradient(colors: [Theme.accent.opacity(0.28), Theme.accent.opacity(0.06)],
-                                   center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: 36),
-                    in: Circle())
-                .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: SwiftlyPlanMetric.introGap) {
+            SwiftlyLookGlow(glyph: Image(icon: "heart.fill", size: SwiftlyPlanMetric.introHeart),
+                            size: SwiftlyPlanMetric.introDisc, glyphSize: SwiftlyPlanMetric.introHeart, colors: .app)
             Text("Swiftly ist kostenlos.\nSo bleibt es dabei.")
                 .growing(22, .semibold)
                 .tracking(-0.3)
@@ -293,54 +182,29 @@ private struct ProfileIntroPanel: View {
                 .foregroundStyle(Theme.fontQuiet)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyPlanMetric.introFactsGap) {
                 fact("checkmark", accent: false, Text("Jede Funktion bleibt kostenlos, für alle."))
                 fact("sparkle", accent: true, Text("Wer unterstützt, bekommt ein paar persönliche Extras als Dankeschön."))
                 fact("heart.fill", accent: false, Text("Wann du magst: übers Herz auf der Startseite oder in den Einstellungen."))
             }
-            .padding(.top, 4)
-            VStack(spacing: 10) {
+            .padding(.top, SwiftlyPlanMetric.introFactsTop)
+            VStack(spacing: SwiftlyPlanMetric.introButtonsGap) {
                 Button(action: look) { Text("Schau's dir an") }
-                    .buttonStyle(PrimaryButtonStyle())
-                Button(SupportCopy.notNow.localized, action: later)
-                    .buttonStyle(SecondaryButtonStyle(area: Theme.raised))
+                    .buttonStyle(.primary())
+                Button(action: later) { Text("Nicht jetzt") }
+                    .buttonStyle(.secondary(area: Theme.raised))
             }
-            .padding(.top, 10)
+            .padding(.top, SwiftlyPlanMetric.introButtonsGap)
         }
         .padding(.horizontal, Theme.sheetInset)
-        .padding(.top, 30)
-        .padding(.bottom, 12)
+        .padding(.top, SwiftlyPlanMetric.introTop)
+        .padding(.bottom, SwiftlyPlanMetric.introBottom)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .topTrailing) {
-            Button(action: later) {
-                Image(icon: "xmark", size: 13)
-                    .font(.app(size: 13, weight: .bold))
-                    .foregroundStyle(Theme.font)
-                    .frame(width: 30, height: 30)
-                    .background(Theme.raised, in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(Theme.PressButton())
-            .padding(.trailing, 8)
-            .padding(.top, 8)
-            .accessibilityLabel(Text("Schließen"))
-        }
+        .closeCorner(top: SwiftlyTokens.Spacing.xs, action: later)
     }
 
     private func fact(_ symbol: String, accent: Bool, _ text: Text) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(icon: symbol, size: 14)
-                .font(.app(size: 14, weight: .semibold))
-                .foregroundStyle(accent ? Theme.accent : Theme.font)
-                .frame(width: 32, height: 32)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-                .accessibilityHidden(true)
-            text
-                .growing(15)
-                .foregroundStyle(Theme.font)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 5)
-        }
+        SwiftlyPlanCard(fact: Image(icon: symbol, size: SwiftlyPlanMetric.factGlyph), text: text, accented: accent,
+                        colors: .app)
     }
 }

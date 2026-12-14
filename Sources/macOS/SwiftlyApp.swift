@@ -59,7 +59,7 @@ struct SwiftlyApp: App {
         // same process. The "New Window" item was therefore already removed, and with it
         // the only way back. That is exactly the gap App Review saw.
         Window(Text(verbatim: "Swiftly"), id: Self.mainWindow) {
-            RootView()
+            RootView().appOverlayLook()
                 .frame(minWidth: Theme.windowMinWidth, minHeight: Theme.windowMinHeight)
                 // There is no light theme; the design is built for dark. Verbatim from the iPhone
                 // version.
@@ -111,7 +111,9 @@ struct MenuBar: Commands {
     @FocusedValue(\.versionsOffered) private var versionsOffered
     /// The skip lengths from Settings, for the item names ("10 s zurück").
     @AppStorage("zurueckSek") private var backSeconds = 10
-    @AppStorage("vorSek") private var forwardSeconds = 30
+    @AppStorage("vorSek") private var forwardSeconds = 10
+    /// The window's sidebar is folded away (View menu, ⌃⌘S); `MainView` reads the same key.
+    @AppStorage(MainView.sidebarHiddenKey) private var sidebarHidden = false
 
     var body: some Commands {
         // Apple's defaults that are not needed: no filler items such as "Print" or "New".
@@ -128,6 +130,15 @@ struct MenuBar: Commands {
         // "Window" menu was empty even with the window open, apart from "Minimize", "Zoom"
         // and "Bring All to Front". So it is provided here.
         CommandGroup(after: .singleWindowList) { WindowOpener() }
+
+        // **The sidebar folds away like in every Mac app with one**: View menu, ⌃⌘S, the system's place and keys.
+        CommandGroup(replacing: .sidebar) {
+            Button(sidebarHidden ? "Seitenleiste einblenden" : "Seitenleiste ausblenden") {
+                withAnimation(Theme.tokenPage) { sidebarHidden.toggle() }
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
+            .disabled(playerOpen == true)
+        }
 
         // **Command-comma. Every Mac app has it.**
         //
@@ -148,6 +159,7 @@ struct MenuBar: Commands {
             CommandButton("Start",     .start,     "1")
             CommandButton("Filme",     .movies,     "2")
             CommandButton("Serien",    .seriesList,    "3")
+            CommandButton("Live TV",   .live,    "l")
             CommandButton("Suche",     .search,  "f")
             CommandButton("Merkliste", .watchlist, "4")
                 .disabled(watchlistShown == false)
@@ -201,7 +213,7 @@ struct MenuBar: Commands {
 /// What the menu bar can trigger. Deliberately small: every case has a visible
 /// counterpart in the UI.
 enum AppCommand: String {
-    case start, movies = "filme", seriesList = "serien", watchlist = "merkliste", downloads, search = "suche", back = "zurueck", settings = "einstellungen"
+    case start, movies = "filme", seriesList = "serien", live = "livetv", watchlist = "merkliste", downloads, search = "suche", back = "zurueck", settings = "einstellungen"
     /// Player only (the "Playback" menu).
     case playToggle = "spielUmschalten", playPause = "spielPause", playBack = "spielZurueck", playForward = "spielVor", playFullscreen = "spielVollbild", louder = "lauter", quieter = "leiser", muted = "stumm"
 }
@@ -226,6 +238,7 @@ enum MenuCommand: String {
 /// Via `NotificationCenter` rather than a shared state holder: the menu bar lives
 /// outside any view, and with several windows there would be no way to decide which
 /// one is meant. The frontmost listens, the others do not.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct CommandButton: View {
     let label: LocalizedStringKey
     let command: AppCommand

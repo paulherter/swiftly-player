@@ -1,151 +1,36 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
-struct PosterTile: View {
-    let model: AppModel
-    let item: Item
-    /// In a grid the tile fills its column; in a row it has its fixed size.
-    /// With a fixed size only two columns fit side by side and a wide gap
-    /// remained on the right.
-    var width: CGFloat? = Theme.tileWidth
-    /// Supplied info instead of the tile's own.
-    ///
-    /// The result list says more than a library: kind, year, seasons,
-    /// **runtime**. When the grid replaced the rows, the runtime was lost, and
-    /// the same search said less on iPad than on iPhone. The result-count rule applies to result
-    /// lists too.
-    var inquiry: String?
-    /// **Collection tiles only:** collection and section from which a
-    /// substitute poster is built if the collection has none of its own.
-    var mosaicSource: (collection: ItemCollection, art: String)? = nil
-
-    /// For an episode the series is shown on top and the number below;
-    /// otherwise title and year.
-    ///
-    /// The same rule as in the row on the home page. It was missing here as
-    /// long as this poster showed only movies and series; since wide search
-    /// shows a grid instead of rows, episodes land in it too and appeared
-    /// without any hint which one they are.
-    private var titleLine: String {
-        if let look { return look.title }
-        return item.type == "Episode" ? (item.seriesName ?? item.name) : item.name
-    }
-
-    /// What the Rust core says for this tile (`AppModel.coreServes`), by title id; `nil` otherwise.
-    private var look: RustTileLook? { coreLook ?? (model.coreServes ? model.rustLooks[item.id] : nil) }
-    /// The look of the page's own core tile (person and playlist pages), before the shared lookup.
-    var coreLook: RustTileLook? = nil
-
-    private var subline: String? {
-        if let inquiry { return inquiry }
-        if let look { return look.subtitle }
-        if item.type == "Episode" { return item.episodeCode }
-        return item.productionYear.map(String.init)
-    }
-
-    /// **Poster and text fade in together.**
-    ///
-    /// The image fades in by itself since the rework, but the title below was
-    /// there immediately: on a library switch the labels showed first and the
-    /// posters faded in afterwards. The tile therefore fades in as a whole,
-    /// and the image inside brings its own soft transition.
-    @State private var present = false
-
-    /// **The poster, or its substitute.**
-    ///
-    /// A collection without its own cover would otherwise get only the movie
-    /// symbol, which says nothing for a collection of five movies.
-    /// `mosaicSource` is set only on the collection tile; everywhere else it
-    /// is `nil`, and this shows exactly the poster as before.
-    @ViewBuilder
-    private var poster: some View {
-        if let mosaicSource, item.imageTags?["Primary"] == nil {
-            CollectionMosaic(model: model, collection: mosaicSource.collection,
-                            art: mosaicSource.art, width: width)
-        } else {
-            Picture(url: look?.image ?? model.imageURL(for: item, maxHeight: 500, portrait: true),
-                 width: width,
-                 height: width.map { $0 * 1.5 },
-                 ratio: width == nil ? 2.0 / 3.0 : nil,
-                 corner: Theme.cornerTile,
-                 progress: item.userData?.playedPercentage.map { $0 / 100 }) {
-                Theme.area.overlay {
-                    Image(icon: "film").foregroundStyle(Theme.font)
-                }
-            }
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8)  {
-            // Fixed width: fixed height. If the tile fills its column, the height
-            // follows the actual width at 2:3, like every poster.
-            poster
-            // **Three states, three marks.** A bar means started, a checkmark means
-            // watched, a number means that many are here. Until now there was only the
-            // bar, which says nothing for a series because it shows the state of the
-            // started episode, not of the series.
-            .overlay(alignment: .topTrailing) {
-                if let mark = DisplayRules.tileMark(
-                    art: item.type,
-                    seasons: item.childCount,
-                    watched: item.userData?.played,
-                    openEpisodes: item.userData?.unplayedItemCount) {
-                    TileBadge(mark: mark)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                // **Single line.** Two lines would make the tiles of a row end at
-                // different heights, and the longer title would push its info down.
-                // Truncated with an ellipsis, not wrapped.
-                Text(titleLine)
-                    .font(Theme.tile)
-                    .foregroundStyle(Theme.font)
-                    .lineLimit(1)
-                    .multilineTextAlignment(.leading)
-                if let subline {
-                    Text(subline)
-                        .font(Theme.small)
-                        // The info under a poster is the quietest tone, not the middle one:
-                        // `schriftLeise` is for body text and values, not a year under a title.
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        // The full search info needs two lines at 138 pt. In the library there
-                        // is only a year, so one line is enough.
-                        .lineLimit(inquiry == nil ? 1 : 2)
-                }
-            }
-            // **The text is as wide as the poster, not as the title.**
-            //
-            // There was no limit here. A `VStack` is as wide as its widest child, and
-            // a single-line text only truncates when given a width; otherwise it
-            // grows. In a row with fixed tile width the tile became wider than its
-            // poster, and a long title ran off to the right beyond the row. It was
-            // noticeable only on the last tile, since there is room on the right; on
-            // the others it pushed behind the neighbor.
-            //
-            // In the grid the column sets the width, so `infinity`.
-            .frame(maxWidth: width ?? .infinity, alignment: .leading)
-        }
-        // In the grid SwiftUI centers the cells of a row. With two-line titles
-        // the shorter tiles slid down and the posters no longer lined up.
-        .frame(maxHeight: .infinity, alignment: .top)
-        .opacity(present ? 1 : 0)
-        .onAppear {
-            guard !present else { return }
-            withAnimation(Theme.reveal) { present = true }
-        }
-        // One statement per tile instead of two fragments, and progress is
-        // included: it is a drawing in the image and was missing for VoiceOver.
-        // With year or season and episode, and "watched" from the badge.
-        // Search supplies its own info; that one wins.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: inquiry.map { "\(titleLine), \($0)" } ?? item.tileAnnouncement))
-        .accessibilityValue(Text(verbatim: item.tileState))
+extension SwiftlyTile where Content == ItemImage {
+    /// A library title as a poster tile. In a grid (`width` nil) it fills its column; in a row it has its fixed size.
+    /// `inquiry` is a result list's own info line (kind, year, runtime) instead of the tile's; `mosaicSource` builds a
+    /// substitute poster for a collection without a cover; `coreLook` is the core's wording for the page's own tile.
+    init(model: AppModel, item: Item, width: CGFloat? = Theme.tileWidth, inquiry: String? = nil, titleOnSurface: Bool = false,
+         mosaicSource: (collection: ItemCollection, art: String)? = nil, coreLook: RustTileLook? = nil,
+         landscapeURL: URL? = nil, landscape: Bool = false) {
+        let look = coreLook ?? (model.coreServes ? model.rustLooks[item.id] : nil)
+        // For an episode the series is shown on top and the number below; otherwise title and year.
+        let title = look?.title ?? (item.type == "Episode" ? (item.seriesName ?? item.name) : item.name)
+        let subline: String? = inquiry ?? look?.subtitle ?? (item.type == "Episode" ? item.episodeCode
+                                                                                   : item.productionYear.map(String.init))
+        let mark = DisplayRules.tileMark(art: item.type, seasons: item.childCount, watched: item.userData?.played,
+                                         openEpisodes: item.userData?.unplayedItemCount)
+        let share = item.userData?.playedPercentage.map { $0 / 100 }
+        let useMosaic = mosaicSource != nil && item.imageTags?["Primary"] == nil
+        let poster = look?.image ?? model.imageURL(for: item, maxHeight: 500, portrait: true)
+        // A landscape collection tile: its own wide picture, else the poster cropped (the picture's own fallback).
+        self.init(mode: landscape ? .landscape : .poster, size: AppTile.size, url: landscape ? (landscapeURL ?? poster) : poster,
+                  fallback: landscape && landscapeURL != nil ? poster : nil,
+                  titleOnSurface: titleOnSurface,
+                  mosaic: useMosaic && !(landscape && landscapeURL != nil) ? mosaicSource.map { (model, $0.collection, $0.art) } : nil,
+                  title: title, subtitle: subline, progress: share, mark: mark, width: width, fills: width == nil,
+                  subtitleLines: inquiry == nil ? 1 : 2, fixedLines: true, fadesIn: true,
+                  accessibilityLabel: inquiry.map { "\(title), \($0)" } ?? item.tileAnnouncement,
+                  accessibilityValue: item.tileState)
     }
 }
-
 
 // MARK: - Single title
 
@@ -168,20 +53,41 @@ struct ItemDetailView: View {
     @State private var distance = ScrollDistance()
 
     /// The page's data owner, the core's `DetailVm` (`DetailCore`); `nil` when there is no account.
-    @State private var page: DetailCore?
+    @State private var holder = PageCoreHolder<DetailCore>()
+    private var page: DetailCore? { holder.core { DetailCore(app: model, item: item) } }
     @State private var loadSheet = false
     @State private var play: PlayRequest?
     /// Blocks a second tap while a plan is being fetched on press.
     @State private var prepares = false
+    /// False while another page covers this one; a held press that comes back then starts nothing.
+    @State private var pageVisible = true
+    /// The page has appeared once already (so a new appearance is a return, e.g. after Menu from a pushed page).
+    @State private var shownBefore = false
     @State private var moreOpen = false
     /// What Seerr adds to the More list (report a problem, delete from the server) and its two sheets.
     @State private var seerrMenu = SeerrTitleMenu()
+    /// Seerr's suggestions appended to the similar rail (empty without Seerr).
+    @State private var seerrSimilar = SeerrSimilarFeed()
     @State private var message: String?
 
     @MainActor init(model: AppModel, item: Item) {
         self.model = model
         self.item = item
-        _page = State(initialValue: DetailCore(app: model, item: item))
+        #if DEBUG
+        if DetailDebug.gate == "menu" { _moreOpen = State(initialValue: true) }
+        #endif
+    }
+
+    /// Why the page shows the status page instead of the title; the gate cells force it without a server round trip.
+    private var shownTrouble: Trouble? {
+        #if DEBUG
+        switch DetailDebug.gate {
+        case "error": return .server
+        case "offline": return .unreachable
+        default: break
+        }
+        #endif
+        return page?.trouble
     }
 
     private var current: Item { page?.item ?? item }
@@ -208,123 +114,69 @@ struct ItemDetailView: View {
     private var logoImage: URL? { hero?.logo.flatMap { URL(string: $0.address) } }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Theme.reason.ignoresSafeArea()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    heroBlock
-                    VStack(alignment: .leading, spacing: Theme.blockGap) {
-                        // Above the button after all, directly under the name: below it, it sat
-                        // between button and action row and separated two things that belong
-                        // together.
-                        proofRow
-                        // **Button and row are one block, so they sit closer.** The spacing was
-                        // 14, same as to everything else, but horizontally the row's fields are
-                        // only 8 apart. The gap above was thus larger than between the fields,
-                        // and the row read as a separate thing instead of a continuation of the
-                        // button. Feedback: "so it looks like one clean element".
-                        VStack(alignment: .leading, spacing: Theme.actionGap) {
+        // **The one title frame**: header, colour mesh, head
+        // block and spacing are `SeriesPageFrame`'s, as on the series and Seerr pages; only the parts are the film's.
+        SeriesPageFrame(mode: .library, backdrop: .movie, title: hero?.title ?? current.name, logo: logoImage,
+                        secondaryLine: hero?.secondaryLine, headerImage: headerImage, blur: hero?.imageBlurHash,
+                        stand: hero?.tileImages.compactMap { URL(string: $0.address) } ?? [],
+                        distance: distance, back: { back() }, share: ShareTitleLink(item: current),
+                        // The report and delete sheets hang beside the page: it hides for accessibility while one is up.
+                        hidden: seerrMenu.sheetOpen,
+                        // Above the button, directly under the name: below it, it separated button and action row.
+                        proof: { proofRow },
+                        action: {
                             primaryButton
                             actionRail
-                        }
-                            // The row carries its labels close under the circles; without extra
-                            // space they almost touch the text below.
-                            .padding(.bottom, 8)
-                        description
-                    }
-                    .readColumn(wide: wide)
-                    .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 4)
-
-                    // **Everything below arrives at once, and in place.** Cast, extras, collection and
-                    // similar used to arrive individually, pushed into the page and shoved
-                    // the rest ahead of them. Now the core answers them together (`bottom.ready`)
-                    // and the page puts them in at once, below everything that is already
-                    // standing: no fade, no placeholders and no empty-state hint while still
-                    // loading. Nothing inside a detail page animates in; only the page itself
-                    // slides in.
-                    // **The two rows in the first screen keep their place from frame 1.** The cast comes from the seed
-                    // (stored copy) or stands as a placeholder of its final height; "seen by" follows it as a placeholder
-                    // while the viewers have not answered, so its arrival or absence moves nothing that is shown. The rest
-                    // below arrives together.
-                    VStack(alignment: .leading, spacing: 0) {
-                        castSection
-                        watchersSection
-                        if bottom?.ready == true {
-                            extrasRail
-                            // Above "Similar titles": the collection is the closer relation. Only
-                            // for titles that are in one.
-                            CollectionRail(model: model, title: current, rails: collectionRails)
-                            similarRail
-                            // File details at the very bottom: they answer a question asked only
-                            // later.
-                            fileExcerpt
-                        }
-                    }
-                }
-                // **Never wider than the screen.** If a child gets wider, it becomes the
-                // whole page, and a page wider than its scroll area can be dragged
-                // sideways.
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                // **The color of the header image beneath the page** (experiment
-                // `experiment-glas`), narrow and wide. Wide, `HeroHeader` carries its image
-                // as the background and fades it out via `onImageTint` with a mask
-                // instead of `reason`; beneath it lies the same mesh, computed from its
-                // minimum height (iPad, 1.0.5).
-                .background(alignment: .top) {
-                    MoodReason(url: headerImage, since: Theme.heroHeightValue)
-                }
-                // Translucent instead of solid surfaces above it, see
-                // `Theme.flaecheDurchsichtig`.
-                .environment(\.onImageTint, true)
-                .environment(\.imageColorSource, headerImage)
-                .padding(.bottom, 32)
-            }
-            .scrollIndicators(.hidden)
-            #if DEBUG
-            .modifier(LiveScrollHook())
-            #endif
-            .coordinateSpace(.named("blatt"))
-            .ignoresSafeArea(edges: .top)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
-                distance.setDown(new, until: Theme.heroHeightValue + MoodReason.runOut)
-            }
-
-            // The first fresh load failed: say why, with the copy of that kind, instead of a
-            // half-empty page with a gray button. Retrying loads the page again.
-            Group {
-                if let trouble = page?.trouble {
-                    EmptyState.serverDived(model, trouble: trouble, retry: { page?.model.load() })
-                        .background(Theme.reason)
-                }
-            }
-            .animation(Theme.reveal, value: page?.trouble)
-            .zIndex(10)
-            // The sheet hangs on an empty surface; without `if` there would be two
-            // routes to the same actions on wide windows.
-            ActionSheet(opened: $moreOpen, title: hero?.title ?? current.name,
-                           actions: moreActions)
-                .zIndex(20)
-            SeerrTitleMenuSheets(menu: seerrMenu, model: model) { back() }
-            if let entries = asEntry {
-                LoadSheet(opened: $loadSheet, model: model, entries: [entries],
-                          title: current.name,
-                          images: [current.id: model.posterURL(
-                              itemID: current.id,
-                              mark: current.imageTags?["Primary"])].compactMapValues { $0 },
-                          failed: { message = $0 },
-                          qualitySelect: true,
-                          audioStreams: (page?.plan(app: model)?.source ?? current.mediaSources?.first)?.mediaStreams ?? [])
-                    .zIndex(20)
-            }
-            if let message {
-                HintStrip(text: message) { self.message = nil; page?.model.dismissMessage() }
-                    .zIndex(21)
-            }
-
-            DetailHeaderReader(title: hero?.title ?? current.name, distance: distance, mood: headerImage) { back() }
-        }
+                        },
+                        description: { description },
+                        tabs: { EmptyView() },
+                        content: {
+                            // **Everything below arrives at once, and in place.** The core answers cast, extras, collection
+                            // and similar together (`bottom.ready`); nothing fades or pushes. The cast and "seen by" keep
+                            // their place from frame 1 (seed copy, or a placeholder of their final height).
+                            VStack(alignment: .leading, spacing: 0) {
+                                castSection
+                                watchersSection
+                                if bottom?.ready == true {
+                                    extrasRail
+                                    // Above "Similar titles": the collection is the closer relation.
+                                    CollectionRail(model: model, title: current, rails: collectionRails)
+                                    similarRail
+                                    // File details at the very bottom: they answer a question asked only later.
+                                    fileExcerpt
+                                }
+                            }
+                        },
+                        foot: { EmptyView() },
+                        over: {
+                            // The first fresh load failed: say why instead of a half-empty page. Retrying loads it again.
+                            Group {
+                                if let trouble = shownTrouble {
+                                    SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { page?.model.load() })
+                                        .background(Theme.reason)
+                                }
+                            }
+                            .animation(Theme.reveal, value: shownTrouble)
+                            .zIndex(10)
+                            SwiftlySheet(opened: $moreOpen, title: hero?.title ?? current.name, actions: moreActions)
+                                .zIndex(20)
+                            SeerrTitleMenuSheets(menu: seerrMenu, model: model) { back() }
+                            if let entries = asEntry {
+                                LoadFlow(opened: $loadSheet, model: model, entries: [entries],
+                                          title: current.name,
+                                          images: [current.id: model.posterURL(
+                                              itemID: current.id,
+                                              mark: current.imageTags?["Primary"])].compactMapValues { $0 },
+                                          failed: { message = $0 },
+                                          qualitySelect: true,
+                                          audioStreams: (page?.plan(app: model)?.source ?? current.mediaSources?.first)?.mediaStreams ?? [])
+                                    .zIndex(20)
+                            }
+                            if let message {
+                                SwiftlyToast(text: message) { self.message = nil; page?.model.dismissMessage() }
+                                    .zIndex(21)
+                            }
+                        })
 
         // **Nothing inside the page animates in** (the page's own slide is the navigation's): images, the logo
         // and the colour mood read this and appear in place instead of fading in.
@@ -342,10 +194,22 @@ struct ItemDetailView: View {
                          plan: wish.plan, startAt: wish.startAt)
         }
         #endif
+        #if os(tvOS)
+        .tvPlayForward($play)
+        #endif
         .catchUp(at: model.pagesRefresh) { page?.model.refresh() }
         // The core loads the title with its plan, then cast, extras, similar and collections, and keeps the page
         // current. Cancelled (page covered) is not a failure; the task restarts on return.
-        .task { await page?.run(app: model) }
+        .task(id: seerrKey) { await loadSeerrSimilar() }
+        .task {
+            #if DEBUG
+            // Gate cell "loading": the load never starts, the page stands as the stand-in with its skeleton rows.
+            if DetailDebug.gate == "loading" { return }
+            #endif
+            // After the first frame: the page stands first, then the core starts loading.
+            await Task.yield()
+            await page?.run(app: model)
+        }
         #if DEBUG
         .task {
             // Proof hook: `-SwiftlyLiveAutoplay` presses Play once on this detail page (fixture runs play without sound).
@@ -356,6 +220,21 @@ struct ItemDetailView: View {
         #endif
         // What the core tells the host to do (open a trailer page, hand a title to another device ...).
         .onChange(of: actions?.effectSeq) { _, _ in drain() }
+        .onAppear {
+            let again = shownBefore
+            shownBefore = true
+            pageVisible = true
+            #if os(tvOS)
+            // Back from a person page (Menu): the cast tile it was opened from takes focus again. Only when this page
+            // appears a second time; a page opened from the person page must leave the origin alone.
+            if again, let origin = TVFocusMemory.shared.origin {
+                TVFocusMemory.shared.origin = nil
+                TVFocusMemory.shared.last = origin
+                TVFocusMemory.shared.returned += 1
+            }
+            #endif
+        }
+        .onDisappear { pageVisible = false }
         .onChange(of: actions?.message) { _, new in if let new { message = new } }
         .onChange(of: actions?.toggleError) { _, new in if let new { message = new } }
         // The tiles under the page take their wording from the core, like the home page's.
@@ -368,34 +247,6 @@ struct ItemDetailView: View {
     }
 
     // MARK: Parts
-
-    /// Same height as on the series page; before it was 260 versus 300.
-    private var heroBlock: some View {
-        HeroImage(url: headerImage, blur: hero?.imageBlurHash, stand: hero?.tileImages.compactMap { URL(string: $0.address) } ?? [])
-            .overlay(alignment: .bottom) { HeroRunOut(image: headerImage) }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 4) {
-                    #if os(iOS)
-                    TitleMark(title: hero?.title ?? current.name, logo: logoImage)
-                    #else
-                    Text(hero?.title ?? current.name)
-                        .font(Theme.title)
-                        .tracking(Theme.lockTitle)
-                        .foregroundStyle(Theme.font)
-                    #endif
-                    // A blank keeps the line's height until the title arrives, so the name above it does not
-                    // jump up by one line when year, runtime and genre are filled in.
-                    Text(verbatim: (hero?.secondaryLine).flatMap { $0.isEmpty ? nil : $0 } ?? " ")
-                        // Year, runtime, genre are one piece of info: 12. Before it was 14,
-                        // which appears in no step of the scale.
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.fontQuiet)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, Theme.margin(wide: wide))
-                .padding(.bottom, 16)
-            }
-    }
 
     /// **All chips at once, in place.** Stars and age rating come with the title, the Direct Play mark
     /// only with the playback plan, and a chip that arrives alone pushed the others sideways (it used
@@ -416,7 +267,7 @@ struct ItemDetailView: View {
             // **Fixed height, even when empty.** The row holds only badges, and badges stay fixed;
             // `height`, not `minHeight`, so larger system type cannot grow the line and push the button
             // down when it fills.
-            .frame(height: 26, alignment: .leading)
+            .frame(height: SwiftlyChipTheme.badgeCompactHeight, alignment: .leading)
             // Whatever animation an ancestor carries never reaches the chips.
             .transaction { $0.animation = nil }
     }
@@ -436,16 +287,17 @@ struct ItemDetailView: View {
         // sat under the Continue button; a started movie showed only "Continue from
         // 51:10" and left open how much is left. The same question, the same answer.
         let button = actions?.play
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             PlayMenu(versions: page?.versions() ?? []) {
                 launch(page?.pressPlay(), since: nil, picked: nil)
             } pick: { version in
                 launch(page?.pressPlay(pick: version.id), since: nil, picked: version.id)
             } label: {
-                Label { Text(verbatim: button?.label ?? "") } icon: { Image(icon: "play.fill") }
+                PlayCapsuleLabel(text: button?.label ?? "")
             }
-            .buttonStyle(PrimaryButtonStyle(stretches: true, corner: Theme.primaryDetailCorner,
-                                            progress: button?.progress.map(Double.init)))
+            // A press held by the core (`ready == .waiting(queued: true)`) shows the button's own loading state, so
+            // the tap is seen at once and the player does not open out of nowhere seconds later.
+            .buttonStyle(.play(progress: button?.progress.map(Double.init), loading: button?.ready == .waiting(queued: true)))
             // The remaining time is not drawn any more (the line inside the button says it); VoiceOver still gets it.
             .accessibilityValue(Text(verbatim: button?.remaining ?? ""))
             // **A tap starts the default version at once, with several versions too.** 4K next to
@@ -460,63 +312,46 @@ struct ItemDetailView: View {
         }
     }
 
-    private var actionRail: some View {
-        let remembered = actions?.favorite ?? false
-        let watched = actions?.watched ?? false
-        // Narrow, the spacers distribute the buttons across the row; wide, they
-        // sit next to the play button and should stay together.
-        return HStack(spacing: 8) {
-            if watchlistShown {
-                ActionButton(symbol: remembered ? "bookmark.fill" : "bookmark",
-                             title: "Merkliste", active: remembered, stretches: true,
-                             caption: remembered ? "Gemerkt" : "Merken") {
-                    // The core switches at once so the button responds, and goes back if the
-                    // server says no (`toggleError`).
-                    page?.model.setWatchlist(!remembered)
-                }
-            }
-            // **The fifth field, only when the feature is on.**
-            //
-            // In second place, not at the end: watchlist and download are the "for
-            // later" pair and belong side by side. Five fields in 354 pt give 62 each,
-            // above the 44 a hit target needs.
-            //
-            // Whoever never enables the feature sees the row unchanged with its four
-            // fields; that is why it grows here instead of always reserving a fifth
-            // slot.
-            if actions?.download != nil {
-                DownloadField(entries: loaded, stretches: true, caption: "Laden") {
-                    ringTap(loaded, model.downloads) { loadSheet = true }
-                }
-            }
-
-            ActionButton(symbol: "play.rectangle", title: "Trailer", stretches: true,
-                         caption: "Trailer") { page?.model.trailer() }
-            ActionButton(symbol: watched ? "checkmark.circle.fill" : "checkmark.circle",
-                         title: "Gesehen", active: watched, stretches: true,
-                         caption: "Gesehen") {
-                page?.model.setWatched(!watched)
-            }
-            ActionButton(symbol: "ellipsis", title: "Mehr", stretches: true, caption: "Mehr") { moreOpen = true }
-                .asActionAnchor()
-        }
-        // No margin of its own anymore: the four fields share the row and end
-        // where the button above ends.
+    /// The download button's tap; the TV has no offline copies.
+    private func downloadTap() {
+        #if !os(tvOS)
+        ringTap(loaded, model.downloads) { loadSheet = true }
+        #endif
     }
+
+    private var actionRail: some View {
+        titleActionRow(
+            watchlistShown: watchlistShown, watchlist: actions?.watchlist ?? .loading, watched: actions?.watched ?? false,
+            downloadShown: actions?.download != nil, downloadEntries: loaded,
+            // The core switches at once so the button responds, and goes back if the server says no (`toggleError`).
+            toggleWatchlist: { page?.model.setWatchlist(actions?.watchlist == .off) },
+            toggleWatched: { page?.model.setWatched(!(actions?.watched ?? false)) },
+            download: { downloadTap() },
+            more: { moreOpen = true })
+    }
+
+    #if os(tvOS)
+    private static let creditGap: CGFloat = 14
+    #else
+    private static let creditGap: CGFloat = SwiftlyTokens.Spacing.xs
+    #endif
 
     @ViewBuilder
     private var description: some View {
         if let text = hero?.overview {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 // Single line with truncation, tap expands. The full text was too heavy
                 // on this page.
                 CollapsibleText(text: text)
 
                 if let directors = hero?.directors, !directors.isEmpty {
-                    HStack(spacing: 5) {
+                    // On the first line's baseline: a long name list wraps, and the label stays at its start.
+                    HStack(alignment: .firstTextBaseline, spacing: Self.creditGap) {
                         Text("Regie").foregroundStyle(Theme.fontQuiet)
                         Text(directors.joined(separator: ", "))
                             .foregroundStyle(Theme.font)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
                     }
                     // A role is one piece of info: 12. Before it was 13; that grade is
                     // Medium in the scale and belongs to the title under a poster.
@@ -524,7 +359,7 @@ struct ItemDetailView: View {
                     // **Growing:** it sits under the description text, which already follows
                     // the system type (`CollapsibleText`). With a fixed line below, half the
                     // paragraph scaled and the other half did not.
-                    .growing(12)
+                    .growing(SwiftlyPending.metaLine)
                 }
             }
         } else if bottom?.ready != true && page?.trouble == nil {
@@ -544,10 +379,10 @@ struct ItemDetailView: View {
                 GroupsTitle(verbatim: file.title)
                     .padding(.horizontal, -Theme.edgeSpacing)
                     .padding(.top, Theme.railsSpacing)
-                Rectangle().fill(Theme.line).frame(height: 1)
+                Rectangle().fill(Theme.line).frame(height: SwiftlyPending.hairline)
                 ForEach(Array(file.rows.enumerated()), id: \.offset) { pair in
-                    FileRow(verbatim: pair.element.label, value: pair.element.value)
-                    Rectangle().fill(Theme.line).frame(height: 1)
+                    SwiftlyFactRow(verbatim: pair.element.label, value: pair.element.value)
+                    Rectangle().fill(Theme.line).frame(height: SwiftlyPending.hairline)
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
@@ -568,7 +403,7 @@ struct ItemDetailView: View {
         if bottom?.ready != true && bottom?.watchersPending == true {
             WatchersSlot()
         } else {
-            WatchersRow(model: model, list: (bottom?.watchers ?? []).map(Watcher.init(core:)))
+            WatchersStrip(model: model, list: (bottom?.watchers ?? []).map(Watcher.init(core:)))
         }
     }
 
@@ -578,14 +413,17 @@ struct ItemDetailView: View {
             // **Tappable now**, and the arrow is gone: it promised a full list that
             // never existed. A tap opens the person: what exists for them on the
             // server, and with Seerr what can be requested. Reported by a tester.
-            Segment(title: "Besetzung") {
-                HStack(spacing: 14) {
+            RailSection(title: "Besetzung") {
+                HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                     ForEach(folks, id: \.rowKey) { person in
                         NavigationLink(value: PersonRoute(person: Person(core: person), origin: current.name)) {
-                            CastTile(image: person.image.flatMap { URL(string: $0.address) },
+                            SwiftlyTile(person: person.image.flatMap { URL(string: $0.address) },
                                      name: person.name, role: person.role)
                         }
                         .buttonStyle(Theme.PressButton())
+                        #if os(tvOS)
+                        .tvRemembersFocus("cast:" + Person(core: person).id)
+                        #endif
                     }
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
@@ -596,10 +434,10 @@ struct ItemDetailView: View {
     @ViewBuilder
     private var extrasRail: some View {
         if let extras = bottom?.extras, !extras.isEmpty {
-            Segment(title: "Extras") {
-                HStack(spacing: 12) {
+            RailSection(title: "Extras") {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
                     ForEach(extras, id: \.rowKey) { extra in
-                        ExtraTile(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
+                        ExtraEntry(model: model, extra: Item(rust: extra), look: RustTileLook(extra), prepares: $prepares,
                                     missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") }) {
                             play = $0
                         }
@@ -614,21 +452,31 @@ struct ItemDetailView: View {
     private var collectionRails: [CollectionRail.Rail] {
         (bottom?.collections ?? []).map { rail in
             let collection = Item(id: rail.id, name: rail.title, type: "BoxSet")
-            return (ItemCollection(item: collection, members: []), rail.tiles.map(Item.init(rust:)))
+            return (ItemCollection(item: collection, members: []), model.standIns(rail.tiles))
         }
+    }
+
+    /// Restarts the Seerr suggestions when the title's TMDB id or the connection changes.
+    private var seerrKey: String { "\(page?.model.tmdbId() ?? 0)|\(model.seerr.connected)" }
+    private var seerrTmdb: Int64? { current.type == "Movie" ? page?.model.tmdbId() : nil }
+
+    private func loadSeerrSimilar() async {
+        guard model.seerr.connected, let tmdb = seerrTmdb else { return }
+        await seerrSimilar.load(hub: model.seerr.hub, art: "movie", tmdb: tmdb)
     }
 
     @ViewBuilder
     private var similarRail: some View {
         let similar = bottom?.similar ?? []
-        if similar.isEmpty {
+        let missing = seerrSimilar.cards
+        if similar.isEmpty && missing.isEmpty {
             // Only if the fetch failed. A collection without related items needs no
             // section.
             if bottom?.similarFailed == true {
                 // **Not `Abschnitt`.** It puts its content in a horizontal scroll area,
                 // and there a hint meant to take the full width collapses to its text
                 // width.
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                     RailTitle(text: "Ähnliche Titel")
                         .padding(.horizontal, Theme.margin(wide: wide))
                     DisturbHint(model: model, retry: { page?.model.retrySimilar() },
@@ -637,13 +485,19 @@ struct ItemDetailView: View {
                 .padding(.top, Theme.railsSpacing)
             }
         } else {
-            Segment(title: "Ähnliche Titel") {
+            RailSection(title: "Ähnliche Titel") {
                 LazyHStack(spacing: Theme.tileSpacing) {
                     ForEach(similar, id: \.rowKey) { tile in
-                        NavigationLink(value: Item(rust: tile)) {
-                            PosterTile(model: model, item: Item(rust: tile))
+                        TitleLink(Item(rust: tile)) {
+                            SwiftlyTile(model: model, item: Item(rust: tile), width: Theme.railsWidth(wide: wide), coreLook: RustTileLook(tile))
                         }
                         .buttonStyle(Theme.PressButton())
+                        .swiftlyZoomSource(id: tile.id)
+                    }
+                    // Own titles first, then the ones Seerr could fetch.
+                    ForEach(missing) { card in
+                        SeerrTitleLink(card) { SwiftlyTile(card: card, width: Theme.railsWidth(wide: wide)) }
+                            .buttonStyle(Theme.PressButton())
                     }
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
@@ -667,6 +521,8 @@ struct ItemDetailView: View {
         for effect in page.model.takeEffects() {
             switch effect {
             case .play(let action):
+                // A press the core held for a page the user has left (back, or another title on top) is dropped.
+                guard pageVisible else { continue }
                 launch(action, since: nil, picked: nil)
             case .playTrailer(let id):
                 Theme.jerk(.medium)
@@ -678,7 +534,7 @@ struct ItemDetailView: View {
                 if let url = URL(string: address) { Task { await UIApplication.shared.open(url) } }
                 #endif
             case .openDownload:
-                if model.downloadButtonShow { ringTap(loaded, model.downloads) { loadSheet = true } }
+                if model.downloadButtonShow { downloadTap() }
             case .menu(let kind):
                 hostMenu(kind)
             case .stateChanged:
@@ -747,7 +603,9 @@ struct ItemDetailView: View {
     /// The long-press menu of the "Mehr" sheet: the core names the entries, the host runs what only it can.
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
-        return page.model.moreMenu().map { entry in
+        // The trailer sits first in the menu; it is no field of the row.
+        let trailer = TitleAction(symbol: "film", text: "Trailer") { page.model.trailer() }
+        return [trailer] + page.model.moreMenu().map { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 switch entry.kind {
                 case .playFromStart:
@@ -772,15 +630,15 @@ struct ItemDetailView: View {
 }
 
 /// Section with a heading and horizontally scrolling content.
-struct Segment<ContentBody: View>: View {
+struct RailSection<ContentBody: View>: View {
     @Environment(\.wide) private var wide
     let title: LocalizedStringKey
     var arrow = false
     @ViewBuilder var content: () -> ContentBody
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 // **Not set by itself.** The grade was the same, the tracking was
                 // missing: "Continue watching" on the home page has -0.3, "Cast" here
                 // had zero. On the Seerr page both forms now meet.
@@ -795,6 +653,10 @@ struct Segment<ContentBody: View>: View {
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
+            #if os(tvOS)
+            // A focused tile grows upward: room so it does not touch the heading.
+            .padding(.bottom, SwiftlyTokens.TV.Spacing.sm)
+            #endif
 
             ScrollView(.horizontal, showsIndicators: false) {
                 content()
@@ -808,6 +670,8 @@ struct Segment<ContentBody: View>: View {
                     }
                     #endif
             }
+            // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
+            .swiftlyRailHoverRoom()
         }
         // 28, not 26: "row to row" is one number, and the
                         // home page uses 28. Two rhythms for the same layout are noticeable
@@ -815,3 +679,12 @@ struct Segment<ContentBody: View>: View {
                         .padding(.top, Theme.railsSpacing)
     }
 }
+
+
+#if DEBUG
+/// Set by `Tests/GatesIOS` before it renders a detail cell: menu (the ⋯ sheet open), loading (load held back), error, offline.
+/// `nil` outside the gate.
+enum DetailDebug {
+    nonisolated(unsafe) static var gate: String?
+}
+#endif

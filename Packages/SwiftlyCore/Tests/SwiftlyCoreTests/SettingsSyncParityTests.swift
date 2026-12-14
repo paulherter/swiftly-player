@@ -210,6 +210,7 @@ final class ParityHttp: HttpClient, @unchecked Sendable {
             #expect(changed == expected.changed, "\(s)")
         case .nothing: #expect(expected.settings == "nothing", "\(s)")
         case .unreachable: Issue.record("unreachable: \(s)")
+        case .readOnly, .noCapability: Issue.record("not writable: \(s)")
         }
         switch round.seerr {
         case .adopt(let access, let changed):

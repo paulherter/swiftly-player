@@ -50,9 +50,17 @@ final class ImageCache {
         /// as before, just distributed differently. Folding both into one number makes
         /// every redistribution look like an improvement.
         var wait: Double = 0
+        /// The decoded picture as the bitmap it is (for callers that need pixels, `loadCGImage`).
+        var bitmap: CGImage?
     }
 
+    /// Called on the main actor with the address and the decoded picture each time a picture was fetched and
+    /// decoded (not for memory hits). Swiftly Music's cover tint feeder listens here; nothing else sets it.
+    var onDecoded: ((URL, CGImage) -> Void)?
+
     private var known: [URL: Record] = [:]
+    /// Profile pictures whose stored copy was already looked up this launch (once each, hit or miss).
+    private var storedTried: Set<URL> = []
     private var railsEpisode: [URL] = []
     private var used = 0
     /// Runs already in flight. Without this a grid fetches the same image several
@@ -198,6 +206,16 @@ final class ImageCache {
         #endif
     }()
 
+    /// Pictures of the same source (same path and `tag`) that the memory holds in any size. The size is part of the key,
+    /// so a caller that wants "this title's picture, whatever size is there" cannot ask `image(_:)` with its own size.
+    func sameSource(as url: URL) -> [URL] {
+        func tag(_ u: URL) -> String? {
+            URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name.lowercased() == "tag" }?.value
+        }
+        let wanted = tag(url)
+        return known.keys.filter { $0.path == url.path && tag($0) == wanted }
+    }
+
     func image(_ url: URL) -> Image? {
         let attribute = key(url)
         guard let present = known[attribute] else { return nil }
@@ -280,6 +298,29 @@ final class ImageCache {
     ///
     /// Whoever knows the size an image is shown at passes it. Whoever does not still
     /// gets 1200.
+    /// **Cold start**: loads these pictures (disk first, see `ImageStore`) into memory, all at once, and returns when they
+    /// are there or after `limit` seconds, whichever comes first. What is late keeps loading and shows as usual.
+    func warm(_ urls: [URL], limit: Double = 0.35) async {
+        let wanted = urls.filter { image($0) == nil }
+        guard !wanted.isEmpty else { return }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var open = true
+            var left = wanted.count
+            func finish() { if open { open = false; done.resume() } }
+            for url in wanted {
+                Task { @MainActor in
+                    _ = await ImageCache.shared.load(url, border: 640)
+                    left -= 1
+                    if left == 0 { finish() }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(limit))
+                finish()
+            }
+        }
+    }
+
     func load(_ url: URL, preRank: Bool = false, onDevice: Bool = false,
                border wished: Int? = nil) async -> Image? {
         let attribute = key(url)
@@ -317,12 +358,26 @@ final class ImageCache {
                 Task.detached(priority: .utility) { await DevicesStore.refresh(url, attribute) }
             } else {
                 if !preRank { await admission(); admitted = true }
-                guard let (fetched, answer) = try? await URLSession.shared.data(for: .withOwnHeaders(url)) else {
+                let fetchedAnswer: (Data, URLResponse)
+                do {
+                    fetchedAnswer = try await URLSession.shared.data(for: .withOwnHeaders(url))
+                } catch {
+                    // Into the shared log (Profile -> "Share log"): an image that never comes must
+                    // say why. Only the path, never the query, which carries the token.
+                    if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
+                        AppLog.writeOut("Bild nicht geladen: \((error as? URLError)?.code.rawValue ?? -1) · \(url.path)")
+                    }
                     if admitted { inLetBack() }
                     return nil
                 }
+                let (fetched, answer) = fetchedAnswer
                 data = fetched
-                let ok = (answer as? HTTPURLResponse)?.statusCode == 200
+                let status = (answer as? HTTPURLResponse)?.statusCode
+                let ok = status == 200
+                if !ok {
+                    // 401 = the server or a proxy wants a login for images, 404 = the tag names no image.
+                    AppLog.writeOut("Bild nicht geladen: HTTP \(status ?? -1) · \(url.path)")
+                }
                 if onDevice, ok {
                     Task.detached(priority: .utility) { DevicesStore.write(fetched, attribute) }
                 }
@@ -355,13 +410,14 @@ final class ImageCache {
                 return ImageBox(image: raw)
             }.value
             guard let container else { return nil }
+            onDecoded?(url, container.image)
             // Four bytes per pixel. The decoded image occupies this much regardless of how
             // small the file was, which is why file size says nothing here.
             let byte = container.image.width * container.image.height * 4
             return Record(image: Image(decorative: container.image, scale: 1), byte: byte,
                            fetch: fetched.timeIntervalSince(begun),
                            transform: Date().timeIntervalSince(fetched) - waited,
-                           wait: waited)
+                           wait: waited, bitmap: container.image)
         }
 
         ongoing[attribute] = run
@@ -484,6 +540,8 @@ struct NetworkImage: View {
     /// Size of the symbol; twice as large on TV, where the screen is three meters
     /// away.
     var characterSize: CGFloat = 22
+    /// Told when "no image will come" starts or ends, for a caller that draws its own stand-in (Live TV's initials tile).
+    var onWithoutImage: ((Bool) -> Void)?
 
     @Environment(\.arrivalFades) private var arrivalFades
     @State private var image: Image?
@@ -498,7 +556,8 @@ struct NetworkImage: View {
     /// flash.
     @MainActor init(url: URL?, art: ContentMode = .fill, symbolText: String? = nil,
                     preRank: Bool = false, displayEdge: CGFloat? = nil,
-                    characterSize: CGFloat = 22) {
+                    characterSize: CGFloat = 22, onWithoutImage: ((Bool) -> Void)? = nil) {
+        self.onWithoutImage = onWithoutImage
         self.url = url
         self.art = art
         self.symbolText = symbolText
@@ -522,6 +581,7 @@ struct NetworkImage: View {
                     .foregroundStyle(Theme.font)
             }
         }
+        .onChange(of: withoutImage, initial: true) { _, now in onWithoutImage?(now) }
         .task(id: url) {
             guard let url else { image = nil; withoutImage = true; return }
             withoutImage = false
@@ -596,8 +656,12 @@ enum DevicesStore {
     /// Fresh from the server, only on a real response: an error page must not
     /// overwrite a profile picture.
     static func refresh(_ url: URL, _ attribute: URL) async {
-        guard let (data, answer) = try? await URLSession.shared.data(for: .withOwnHeaders(url)),
-              (answer as? HTTPURLResponse)?.statusCode == 200 else { return }
+        guard let (data, answer) = try? await URLSession.shared.data(for: .withOwnHeaders(url)) else { return }
+        let status = (answer as? HTTPURLResponse)?.statusCode
+        guard status == 200 else {
+            AppLog.writeOut("Profilbild nicht geladen: HTTP \(status ?? -1) · \(url.path)")
+            return
+        }
         write(data, attribute)
     }
 }
@@ -647,6 +711,70 @@ enum ImageStore {
 
     /// Once per launch, on the first write.
     private static let cleanedUp: Void = { _ = slab?.cleanUp() }()
+
+    /// Bytes of the stored pictures. Walks the folder: not on the main thread.
+    nonisolated static func bytes() -> Int64 { slab?.totalBytes() ?? 0 }
+
+    /// "Leeren": the pictures on disk and in memory go; what is on screen comes again from the server.
+    @MainActor static func clear() async {
+        await Task.detached(priority: .utility) { slab?.removeAll() }.value
+        ImageCache.shared.wipe()
+    }
+}
+
+extension ImageCache {
+    /// The decoded picture as a `CGImage`: the same fetch, the same gates and the same memory as `load`, for callers that
+    /// work on pixels (a `UIImage` for a blur, a car list) and would otherwise have to render the SwiftUI `Image` on the
+    /// main thread to get them back. `nil` when nothing was loaded.
+    func loadCGImage(_ url: URL, border wished: Int? = nil) async -> CGImage? {
+        guard await load(url, border: wished) != nil else { return nil }
+        return known[key(url)]?.bitmap
+    }
+
+    /// The decoded picture when it is already in memory, without waiting: `nil` on a miss (nothing is fetched).
+    /// For a caller that must show a new picture in the same frame as the change that asked for it.
+    func cachedCGImage(_ url: URL) -> CGImage? {
+        let attribute = key(url)
+        guard let bitmap = known[attribute]?.bitmap else { return nil }
+        recent(attribute)
+        return bitmap
+    }
+}
+
+extension ImageCache {
+    /// The picture in memory, else the copy stored on the device, decoded right here (a small file, once per address and
+    /// launch). For a profile mark that must stand in the first frame of a cold start: `load` is asynchronous, so even a
+    /// disk hit arrived a pass late and the picture popped in over the letter.
+    func imageOrStored(_ url: URL, edge: Int) -> Image? {
+        if let present = image(url) { return present }
+        guard storedTried.insert(key(url)).inserted else { return nil }
+        hydrateProfilePictures([url], edge: edge)
+        return image(url)
+    }
+
+    /// **Profile pictures from the device into memory, before the first frame.** The launch picker ("Wer schaut?") must
+    /// show the faces in its first frame of a cold start; `load` is asynchronous, so even a disk hit arrives a pass late
+    /// and the picture pops in over the letter. This reads the stored copies (`DevicesStore`, written by every fetch with
+    /// `onDevice`) and decodes them here: a handful of small files, once per launch. The stored copy is then refreshed
+    /// from the server in the background for the next launch; the picture on screen stays as it is (no swap).
+    func hydrateProfilePictures(_ urls: [URL], edge: Int) {
+        for url in urls {
+            let attribute = key(url)
+            guard known[attribute] == nil else { continue }
+            Task.detached(priority: .utility) { await DevicesStore.refresh(url, attribute) }
+            guard let data = DevicesStore.read(attribute),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
+            let rules: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: min(edge, Self.edgesLength)
+            ]
+            guard let raw = CGImageSourceCreateThumbnailAtIndex(source, 0, rules as CFDictionary) else { continue }
+            remember(Record(image: Image(decorative: raw, scale: 1), byte: raw.width * raw.height * 4, bitmap: raw),
+                     for: attribute)
+        }
+    }
 }
 
 #if DEBUG

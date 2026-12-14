@@ -852,6 +852,7 @@ mod tests {
             locale: Locale::parse("en"),
             device_name: "test".into(),
             client_version: "1".into(),
+            zone: swiftly_vm::utc_zone(),
             cache: None,
         };
         let world = World {

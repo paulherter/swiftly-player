@@ -44,22 +44,3 @@ impl From<ErrorKind> for CoreError {
         }
     }
 }
-
-/// Why a supporter key was refused (feature `supporter-key`).
-#[cfg(feature = "supporter-key")]
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
-pub enum SupporterKeyError {
-    /// `failure` is the shared word, for example `badSignature` or `expired`.
-    Refused { failure: String },
-}
-
-#[cfg(feature = "supporter-key")]
-impl std::fmt::Display for SupporterKeyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Refused { failure } => write!(f, "{failure}"),
-        }
-    }
-}
-#[cfg(feature = "supporter-key")]
-impl std::error::Error for SupporterKeyError {}

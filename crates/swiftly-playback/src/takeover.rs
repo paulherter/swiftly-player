@@ -298,21 +298,9 @@ pub fn shared_gate(key: &str) -> std::sync::Arc<std::sync::Mutex<ReportGate>> {
     std::sync::Arc::clone(all.entry(key.to_owned()).or_default())
 }
 
-/// Which device: guessed from the name, the server gives no more. The glyphs stay with the
-/// platform; only the decision is shared (`RemoteSession.DevicesKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DevicesKind {
-    /// Phone.
-    Phone,
-    /// Tablet.
-    Tablet,
-    /// Computer.
-    Computer,
-    /// TV.
-    Tv,
-    /// Unknown.
-    Unknown,
-}
+/// Which device: guessed from program and name, the server gives no more. The glyphs stay with the
+/// platform; the decision is shared with music Connect and lives in `swiftly-jellyfin`.
+pub use swiftly_jellyfin::DeviceKind as DevicesKind;
 
 /// `RemoteSession` extension of Takeover.swift: [`title_line`](Self::title_line) and
 /// [`devices_kind`](Self::devices_kind).
@@ -341,28 +329,10 @@ impl RemoteSessionExt for RemoteSession {
     }
 
     fn devices_kind(&self) -> DevicesKind {
-        let name = self.device_name.as_deref().unwrap_or("").to_lowercase();
-        // Android first, after the program: an Android phone is called "Pixel 10 Pro".
-        let app = self.program.as_deref().unwrap_or("").to_lowercase();
-        if app.contains("android tv") {
-            return DevicesKind::Tv;
-        }
-        if app.contains("android") {
-            return DevicesKind::Phone;
-        }
-        if name.contains("ipad") {
-            return DevicesKind::Tablet;
-        }
-        if name.contains("mac") || name.contains("pc") || name.contains("linux") {
-            return DevicesKind::Computer;
-        }
-        if name.contains("iphone") || name.contains("phone") {
-            return DevicesKind::Phone;
-        }
-        if name.contains("tv") || name.contains("appletv") {
-            return DevicesKind::Tv;
-        }
-        DevicesKind::Unknown
+        DevicesKind::guess(
+            self.program.as_deref(),
+            self.device_name.as_deref().unwrap_or(""),
+        )
     }
 }
 

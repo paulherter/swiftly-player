@@ -9,6 +9,8 @@
 //! lives in another crate.
 #![deny(missing_docs)]
 
+mod audio;
+pub mod code_wait;
 mod l10n;
 mod lenient;
 mod media;
@@ -21,6 +23,7 @@ mod works;
 
 pub mod item;
 
+pub use audio::AudioFormat;
 pub use item::{Item, ItemKind, MediaUrl, NameId, Person, UserItemData};
 pub use l10n::{Localizer, Source};
 pub use lenient::{Lenient, NumberValue};

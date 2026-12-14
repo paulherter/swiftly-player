@@ -29,7 +29,7 @@ public func readableError(_ error: any Error) -> String {
         case let .transport(text):      return text
         case .notAuthenticated:         return translated("Nicht angemeldet.")
         case .twoFactor:
-            return translated("Dein Server will eine Zwei-Faktor-Bestätigung. Gib dieses Gerät im Browser frei oder melde dich mit einem App-Passwort an.")
+            return translated("Dein Server verlangt eine Zwei-Faktor-Bestätigung.")
         case .invalidServerURL:         return translated("Die Adresse konnte nicht gelesen werden.")
         case let .http(status, _):
             switch status {
@@ -51,9 +51,9 @@ public func readableError(_ error: any Error) -> String {
             case "NotAllowed":
                 return translated("Der Server lässt dieses Konto den Titel nicht abspielen.")
             case "RateLimitExceeded":
-                return translated("Der Server lässt gerade keine weitere Wiedergabe zu. Die Bandbreite für dieses Konto ist ausgeschöpft.")
+                return translated("Der Server lässt gerade keine weitere Wiedergabe zu.")
             default:
-                return translated("Der Server findet keine Fassung, die er an dieses Gerät schicken darf. Meist ist Umwandeln für dieses Konto abgeschaltet.")
+                return translated("Der Server findet keine Fassung für dieses Gerät.")
             }
         }
     }

@@ -198,6 +198,7 @@ fn intent_out(i: VmIntent) -> Option<PlayerIntent> {
         VmIntent::SubtitleOffsetReset => PlayerIntent::SubtitleOffsetReset,
         VmIntent::Tempo(tempo) => PlayerIntent::Tempo { tempo },
         VmIntent::Fill(on) => PlayerIntent::Fill { on },
+        VmIntent::Picture(mode) => PlayerIntent::Picture { mode: mode.into() },
         VmIntent::Sleep(minutes) => PlayerIntent::Sleep { minutes },
         VmIntent::SleepEndOfEpisode => PlayerIntent::SleepEndOfEpisode,
         VmIntent::Quality(limit) => PlayerIntent::Quality { limit },
@@ -835,6 +836,12 @@ pub struct PlayerMenusState {
 }
 
 /// Every menu for a host-run player: `state` is what the player shows now, `inputs` what only the host knows.
+/// The word on the player's list button and its sheet's head ("Sender", "Folgen" or "Kapitel"), by what plays.
+#[uniffi::export]
+pub fn player_list_label(live: bool, episode: bool) -> String {
+    swiftly_vm::list_button_label(live, episode)
+}
+
 #[uniffi::export]
 pub fn player_menus_for(state: PlayerMenusState, inputs: PlayerMenusInputs) -> PlayerMenus {
     let row = |r: crate::player::PlayerTrackRow| swiftly_vm::TrackRow {
@@ -853,13 +860,15 @@ pub fn player_menus_for(state: PlayerMenusState, inputs: PlayerMenusInputs) -> P
             PlayerMenuSleep::EndOfEpisode => swiftly_vm::SleepState::EndOfEpisode,
             PlayerMenuSleep::Minutes { minutes } => swiftly_vm::SleepState::Minutes(minutes),
         },
-        fill: state.fill,
+        picture: if state.fill { swiftly_playback::engine::PictureMode::Fill } else { swiftly_playback::engine::PictureMode::Original },
         quality: state.quality.map(|q| swiftly_vm::Quality {
             direct_play: q.direct_play,
             limit: q.limit,
         }),
         series: state.series,
         has_chapters: state.has_chapters,
+        // A host-run player is a film or an episode; a channel is menu-built by `PlayerVm::menus`.
+        live: false,
         tracks: swiftly_vm::TracksPart {
             audio: t.audio.into_iter().map(row).collect(),
             subtitles: t.subtitles.into_iter().map(row).collect(),
@@ -890,9 +899,10 @@ mod tests {
 
     fn built(series: bool) -> VmMenus {
         let state = MenuState {
+            live: false,
             tempo: 1.0,
             sleep: SleepState::Minutes(30),
-            fill: false,
+            picture: swiftly_playback::engine::PictureMode::Original,
             quality: Some(Quality {
                 direct_play: false,
                 limit: 8,

@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 // **The player menus' model side**: which menu is open (`PlayerMenuSession`), what the host gives the core (`PlayerMenuHost`)
 // and the conversion of the core's pages into `MenuLevelSpec`s (`PlayerMenuSpecs`). Shared by iPhone/iPad and Apple TV;
@@ -10,7 +11,7 @@ import SwiftUI
 /// the others, so one menu turns into it (and back) with the same box motion.
 enum PlayerMenuKind: Hashable { case tracks, settings, seasons, handoff, folgen }
 
-/// What the host does for the menus; set by `PlayerMenuLayer` on every draw.
+/// What the host does for the menus; set by `PlayerOptionsLayer` on every draw.
 struct PlayerMenuHost {
     var inputs: () -> PlayerMenusInputs = {
         PlayerMenusInputs(language: "de", techBadge: false, group: nil, look: SubtitleLook.standard.info, seasons: [],
@@ -20,17 +21,25 @@ struct PlayerMenuHost {
     /// A quality choice: the screen files it and reloads at the position.
     var quality: (Int64?) -> Void = { _ in }
     var fill: (Bool) -> Void = { _ in }
+    var picture: (PlayerPictureMode) -> Void = { _ in }
     /// After any player action: what the core asked of the screen (reload for a subtitle, a quality switch).
     var afterPlayerAction: () -> Void = {}
     /// The core's sleep deadline (ms since 1970) while a minutes timer runs; `nil` otherwise. tvOS leaves it unset.
     var sleepDeadlineMs: () -> Int64? = { nil }
+    /// The small window (picture in picture), offered as the first row of the "Übergeben an …" box; `nil` where the
+    /// screen has none or it is not possible right now.
+    var openSmallWindow: (() -> Void)? = nil
 }
 
-/// Which menu is mounted and whether it is open. Closing keeps it mounted for the 140 ms of the close motion.
+/// Which menu is mounted and whether it is open. Closing keeps it mounted for the close motion (0.21 s of the sheet).
 @Observable @MainActor
 final class PlayerMenuSession {
     private(set) var kind: PlayerMenuKind?
     private(set) var isOpen = false
+    /// Apple's own hand-over menu (a SwiftUI `Menu`, drawn by iOS) is open. It has no full-screen layer, so `isOpen` stays false
+    /// for it; `holdsPlayback` is what the countdowns, the hide timer and the pinch ask.
+    private(set) var systemOpen = false
+    @ObservationIgnored private var systemOpenedAt = Date.distantPast
     let navigator = MenuNavigator()
     private(set) var model: PlayerMenusModel?
     /// The open tab of "Ton & Untertitel" and of "Zeit anpassen".
@@ -43,6 +52,17 @@ final class PlayerMenuSession {
     @ObservationIgnored private var player: PlayerModel?
     @ObservationIgnored private var levels: [String: PlayerMenuLevel] = [:]
     @ObservationIgnored private var closing: Task<Void, Never>?
+
+    /// Something covers the picture: our menu or Apple's.
+    var holdsPlayback: Bool { isOpen || systemOpen }
+
+    /// The system menu was touched open (`true`) or is known to be gone (`false`). A touch on the player itself ends it, after
+    /// half a second, so the touch that opened it does not.
+    func systemMenu(open: Bool, fromPlayerTouch: Bool = false) {
+        if open { systemOpenedAt = Date() }
+        else if fromPlayerTouch, Date().timeIntervalSince(systemOpenedAt) < 0.5 { return }
+        if systemOpen != open { systemOpen = open }
+    }
 
     /// The model exists as soon as the player's core does (also for the season button of the episodes panel).
     func prepare(player new: PlayerModel?) {
@@ -66,7 +86,7 @@ final class PlayerMenuSession {
             self.kind = new
             self.isOpen = true
         }
-        if switching { withAnimation(Motion.menuSwitch) { change() } } else { change() }
+        if switching { withAnimation(SwiftlyMenuMotion.switch) { change() } } else { change() }
     }
 
     func close() {
@@ -74,7 +94,7 @@ final class PlayerMenuSession {
         isOpen = false
         model?.close()
         closing = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(240))
             guard !Task.isCancelled, let self, !self.isOpen else { return }
             self.kind = nil
             self.navigator.reset()
@@ -111,6 +131,7 @@ final class PlayerMenuSession {
             switch intent {
             case let .quality(limit): host.quality(limit)
             case let .fill(on): model.press(action); host.fill(on)
+            case let .picture(mode): model.press(action); host.picture(mode)
             default: model.press(action)
             }
             host.afterPlayerAction()
@@ -137,8 +158,17 @@ struct PlayerMenuSpecs {
     let canReport: Bool
     /// "Sperren" swallows touches: a device with a pointer and keys has nothing to lock.
     var canLock = true
+    /// Live TV has no playback speed: the speed row and group are left out.
+    var hidesSpeed = false
     /// The core's sleep deadline; with it the sleep page and the sleep row of the options list show "noch N Min.".
     var sleepDeadlineMs: Int64? = nil
+    /// The host offers the small window: its row stands first in the hand-over box (id `pip`, handled by the layer).
+    var smallWindow = false
+    /// The player sheet (iPhone and iPad, frame A) lays the tracks and options levels out in columns and segment groups (v2);
+    /// the boxes and Apple TV keep the lists.
+    var sheet = false
+
+    static let smallWindowID = "pip"
 
     func build(_ level: PlayerMenuLevel, isRoot: Bool) -> PlayerMenuBuilt {
         var out = PlayerMenuBuilt(spec: MenuLevelSpec(id: String(describing: level)))
@@ -146,10 +176,26 @@ struct PlayerMenuSpecs {
         func key(_ action: PlayerMenuAction) -> String { n += 1; let id = "a\(n)"; out.actions[id] = action; return id }
         func back(_ title: String) -> String? { isRoot ? nil : title }
 
+        if sheet, isRoot {
+            switch level {
+            case .options:
+                var extra: [String: PlayerMenuAction] = [:]
+                out.spec.layout = optionsLayout(&extra, key)
+                out.actions.merge(extra) { $1 }
+                return out
+            case .tracks:
+                var extra: [String: PlayerMenuAction] = [:]
+                out.spec.layout = tracksLayout(&extra, key)
+                out.actions.merge(extra) { $1 }
+                return out
+            default: break
+            }
+        }
         switch level {
         case .options:
             // Design: Geschwindigkeit, Schlafzeit | Bild, Qualität | Gemeinsam schauen, divided by a line after Schlafzeit and Qualität.
             out.spec.rows = menus.options.rows.flatMap { row -> [MenuRowSpec] in
+                if hidesSpeed, case .open(.speed) = row.action { return [] }
                 let line: Bool = {
                     if case .open(let level) = row.action, level == .sleep || level == .quality { return true } else { return false }
                 }()
@@ -174,7 +220,12 @@ struct PlayerMenuSpecs {
             out.spec.rows = menus.speed.choices.map { check($0, key) }
         case .picture:
             out.spec.backTitle = back(menus.picture.title.text)
-            out.spec.rows = menus.picture.choices.map { check($0, key) }
+            // One segment with the three choices (Original, Zoomen, Füllen); a pick is the core's own press of that choice.
+            let choices = menus.picture.choices
+            for (j, choice) in choices.enumerated() { out.actions["picture:\(j)"] = choice.action }
+            out.spec.segments = MenuSegmentsSpec(
+                items: choices.enumerated().map { MenuCapsule(id: "picture:\($0.offset)", label: $0.element.label.text) },
+                selected: choices.firstIndex(where: \.selected).map { "picture:\($0)" } ?? "picture:0")
         case .sleep:
             let page = menus.sleep
             out.spec.backTitle = back(page.title.text)
@@ -243,6 +294,10 @@ struct PlayerMenuSpecs {
         case .handoff:
             let page = menus.handoff
             out.spec.rows = [.section(page.title.text)]
+            if smallWindow {
+                out.spec.rows.append(.device(id: Self.smallWindowID, name: String(localized: "Bild im Bild"), kind: "",
+                                             loading: false, enabled: true, symbol: "pip.fill"))
+            }
             // The AirPlay row does not depend on other devices: it stays in every state (loading, empty, list).
             func deviceRow(_ row: PlayerMenuDeviceRow) -> MenuRowSpec {
                 let isAirPlay: Bool = { if case .airPlay = row.action { return true } else { return false } }()
@@ -262,6 +317,94 @@ struct PlayerMenuSpecs {
         return out
     }
 
+    // MARK: The sheet's layouts (v2)
+
+    /// "Untertitel & Ton": Ton | Untertitel, each a list of its own with its adjustments fixed under it (the audio delay under
+    /// Ton; the subtitle delay, Aussehen and the search under Untertitel). The columns read the core's pages; nothing is listed here.
+    private func tracksLayout(_ extra: inout [String: PlayerMenuAction], _ key: (PlayerMenuAction) -> String) -> SwiftlySheetLayout {
+        let page = menus.tracks
+        func rows(_ tab: PlayerMenuTrackTabPage) -> [MenuRowSpec] {
+            tab.rows.map { .check(id: key($0.action), label: $0.labelIsKey ? PlayerMenuWords.key(key: $0.label).text : $0.label, selected: $0.selected) }
+        }
+        func value(_ row: PlayerMenuValueRow) -> MenuRowSpec { .value(id: key(row.action), label: row.title.text, value: row.value.text) }
+        var ton = rows(page.audio)
+        if ton.isEmpty { ton.append(.hint(String(localized: "Spuren werden geladen …"))) }
+        var subtitleFixed: [MenuRowSpec] = [value(page.subtitleTime), value(page.look)]
+        if let search = page.subtitles.search {
+            extra["search"] = search
+            subtitleFixed.append(.action(id: "search", label: String(localized: "Untertitel suchen"), symbol: nil))
+        }
+        return .columns([
+            MenuColumn(id: "audio", title: page.audio.title.text, rows: ton, fixedRows: [value(page.audioTime)]),
+            MenuColumn(id: "subtitles", title: page.subtitles.title.text, rows: rows(page.subtitles), fixedRows: subtitleFixed),
+        ])
+    }
+
+    /// "Einstellungen": every single choice is one segment (speed, picture, sleep timer, quality), two per row, the other
+    /// rows (Gemeinsam schauen, Problem melden) beneath. Long lists show their handful and the chosen one.
+    private func optionsLayout(_ extra: inout [String: PlayerMenuAction], _ key: (PlayerMenuAction) -> String) -> SwiftlySheetLayout {
+        func group(_ id: String, _ title: String, _ list: [(String, String, PlayerMenuChoice)], hint: String? = nil) -> MenuGroup {
+            for (item, _, choice) in list { extra["\(id):\(item)"] = choice.action }
+            return MenuGroup(id: id, title: title, items: list.map { MenuCapsule(id: $0.0, label: $0.1) },
+                             selected: list.first(where: { $0.2.selected })?.0, hint: hint)
+        }
+        let speed = menus.speed.choices.enumerated().map { ("\($0.offset)", $0.element.label.text, $0.element) }
+        let picture = menus.picture.choices.enumerated().map { ("\($0.offset)", $0.element.label.text, $0.element) }
+        // The hint describes the chosen mode, so it only stands under "Zoomen".
+        let zoomChosen = menus.picture.choices.contains { choice in
+            if choice.selected, case .player(.picture(.zoom)) = choice.action { return true }
+            return false
+        }
+        let pictureHint = zoomChosen ? String(localized: "Zoomen füllt oben und unten, rechts und links bleibt Rand.") : nil
+        // Sleep: Aus, a handful of minutes, the end of the episode.
+        let page = menus.sleep
+        var sleep: [(String, String, PlayerMenuChoice)] = []
+        if let off = page.choices.first { sleep.append(("0", off.label.text, off)) }
+        sleep += page.minutes.enumerated().filter { Self.sleepShown.contains(Self.minutes($0.element.label)) || $0.element.selected }
+            .map { ("m\($0.offset)", Self.minuteLabel($0.element.label), $0.element) }
+        if page.choices.count > 1 { sleep.append(("1", page.choices[1].label.text, page.choices[1])) }
+        // Quality: Original, a handful of limits, the chosen one.
+        let q = menus.quality
+        var quality: [(String, String, PlayerMenuChoice)] = [("o", q.original.label.text, q.original)]
+        if q.offered {
+            quality += q.bitrates.enumerated().filter { Self.bitrateShown.contains(Self.minutes($0.element.label)) || $0.element.selected }
+                .map { ("b\($0.offset)", Self.number($0.element.label), $0.element) }
+        }
+        let groups = [hidesSpeed ? nil : group("speed", menus.speed.title.text, speed),
+                      group("picture", menus.picture.title.text, picture, hint: pictureHint),
+                      group("sleep", page.title.text, sleep),
+                      group("quality", q.title.text, quality, hint: q.offered ? q.bitrateTitle.text : nil)].compactMap { $0 }
+        let grouped: Set<PlayerMenuLevel> = [.speed, .sleep, .picture, .quality]
+        // Gemeinsam schauen is a proper button, not a value row: outside a group it starts one, inside it opens the group.
+        var buttons: [MenuFooterButton] = []
+        var rest: [MenuRowSpec] = menus.options.rows.compactMap { row in
+            if case .open(let level) = row.action, grouped.contains(level) { return nil }
+            let together: Bool = {
+                switch row.action { case .startTogether, .open(.together): true; default: false }
+            }()
+            if together {
+                buttons.append(MenuFooterButton(id: key(row.action), label: row.title.text, symbol: "person.2.fill"))
+                return nil
+            }
+            return .value(id: key(row.action), label: row.title.text, value: row.value.text)
+        }
+        for row in menus.options.footer {
+            if case .reportProblem = row.action, canReport {
+                rest.append(.action(id: key(row.action), label: row.title.text, symbol: nil))
+            }
+        }
+        return .groups(groups, rows: rest, buttons: buttons)
+    }
+
+    static let sleepShown: Set<Int> = [15, 30, 60]
+    static let bitrateShown: Set<Int> = [40, 20, 8, 4]
+    static func minutes(_ words: PlayerMenuWords) -> Int { Int(number(words)) ?? -1 }
+    /// "30 Min." / "1 Std." as the segment reads (v2).
+    static func minuteLabel(_ words: PlayerMenuWords) -> String {
+        let n = minutes(words)
+        return n == 60 ? String(localized: "1 Std.") : String(localized: "\(n) Min.")
+    }
+
     private func check(_ choice: PlayerMenuChoice, _ key: (PlayerMenuAction) -> String) -> MenuRowSpec {
         .check(id: key(choice.action), label: choice.label.text, detail: choice.detail?.text, selected: choice.selected)
     }
@@ -272,7 +415,7 @@ struct PlayerMenuSpecs {
     }
 
     /// A capsule shows the bare number ("15", "40"); the unit sits in the caption.
-    private static func number(_ words: PlayerMenuWords) -> String {
+    static func number(_ words: PlayerMenuWords) -> String {
         if case let .count(_, count) = words { return String(count) }
         return words.text
     }
@@ -284,6 +427,7 @@ extension SubtitleLook {
     var info: SubtitleLookInfo {
         SubtitleLookInfo(
             background: background,
+            boxOpacity: { switch boxOpacity { case .light: .light; case .medium: .medium; case .strong: .strong } }(),
             colour: { switch colour { case .white: .white; case .yellow: .yellow; case .grey: .grey } }(),
             keepFileStyle: keepFileStyle,
             outline: { switch outline { case .off: .off; case .thin: .thin; case .normal: .normal } }(),
@@ -297,6 +441,7 @@ extension SubtitleLook {
                   colour: { switch info.colour { case .white: .white; case .yellow: .yellow; case .grey: .grey } }(),
                   outline: { switch info.outline { case .off: .off; case .thin: .thin; case .normal: .normal } }(),
                   shadow: info.shadow, background: info.background,
+                  boxOpacity: { switch info.boxOpacity { case .light: .light; case .medium: .medium; case .strong: .strong } }(),
                   position: info.position == .raised ? .raised : .bottom, keepFileStyle: info.keepFileStyle)
     }
 }

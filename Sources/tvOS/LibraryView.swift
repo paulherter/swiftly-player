@@ -1,5 +1,7 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// A library as a grid: seven columns at 1920 pt.
 ///
@@ -107,7 +109,7 @@ struct LibraryView: View {
         ZStack {
             if state.loads, !listChoice {
                 // No spinner: the grid already has its shape and is cross-faded once the titles arrive.
-                GridPlaceholder()
+                SwiftlySkeletonPosterGrid()
                     .padding(.horizontal, Theme.edgePage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.top, Theme.gridTop)
@@ -125,13 +127,15 @@ struct LibraryView: View {
 
                         if choice == .collections {
                             // The list is already in memory: "Collections" only appears in the panel if there are any.
-                            collectionGrid
+                            collectionGrid.focusSection()
                         } else if choice == .playlists {
-                            playlistGrid
+                            playlistGrid.focusSection()
                         } else if state.items.isEmpty {
                             empty
                         } else {
+                            // Own focus section: down from any capsule reaches the grid, not only from the one above a tile.
                             lattice
+                                .focusSection()
                                 .opacity(switchedOver ? 0.4 : 1)
                                 .animation(Theme.reveal, value: switchedOver)
                             // **A failed "load more" is not an end** (as on iPhone): without this the
@@ -139,7 +143,7 @@ struct LibraryView: View {
                             if state.stillMorePresent, state.loadMoreFailed {
                                 Button("Erneut versuchen") { Task { await loadMore() } }
                                     .frame(maxWidth: .infinity)
-                                    .padding(.top, 12)
+                                    .padding(.top, SwiftlyTokens.TV.Spacing.xs)
                             }
                         }
                     }
@@ -151,19 +155,22 @@ struct LibraryView: View {
                              : library == nil
                              ? Theme.contentTop - Theme.edgeTop
                              : Theme.edgeTop)
-                    .padding(.bottom, 60)
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                 }
-                .scrollIndicators(.hidden)
+                // `.hidden` still lets tvOS show its fast-scrolling rail on an accelerated swipe, right over the
+                // alphabet rail (GitHub #96); `.never` keeps the right edge for the alphabet alone.
+                .scrollIndicators(shownAlphabet == nil ? .hidden : .never)
                 #if DEBUG
                 .scrollPosition($debugScroll)
                 #endif
                 // The soft shade under the tabs shows as soon as the grid has moved under them (it waited for 40 pt
                 // and the first rows ran bright under the bar, issue #45).
-                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 4 } action: { _, now in
+                .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 4 } action: { _, now in
                     LibraryScroll.shared.scrolled = now
                 }
                 // The look's glow, the same on every main page; goes up with the content.
-                .lookGlow()
+                // Like the phone: the colour of the first picture, not a cover image.
+                .lookGlow(image: state.items.first.flatMap { model.gridTileImageURL($0) })
                 // Back means: onto the title that was open. Without a preference tvOS picks a tile
                 // itself at the top of the visible area, one or two rows above the opened title.
                 // Same solution as `HomeView`: remember the title, `userInitiated` overrides the
@@ -193,8 +200,8 @@ struct LibraryView: View {
                                preview: { letter in jumpTo(letter, focus: false) },
                                choose: { letter in jumpTo(letter, focus: true) })
                     .padding(.trailing, -32)
-                    .padding(.top, 330 - Theme.edgeTop - 5)
-                    .padding(.bottom, 60)
+                    .padding(.top, 330 - Theme.edgeTop - 5)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                     // **It just appears**, like the grid beside it. It arrives after the
                     // items (the task below), inside whatever animation the page is running,
                     // and slid in from the far right (round 3 on the device).
@@ -237,14 +244,14 @@ struct LibraryView: View {
         // area (80 pt sideways, 60 pt up). Measured in the simulator, both were off by exactly
         // the safe margin.
         .panel(under: openPanel?.firer) {
-            ActionPanel(actions: panelContent.actions,
+            TVActionPanel(actions: panelContent.actions,
                            opened: panelBinding,
                            selected: panelContent.selected,
                            category: panelCategory,
                            start: panelStart)
                 .transition(.opacity)
         }
-        .animation(Theme.motion(.easeInOut(duration: 0.18)), value: openPanel)
+        .animation(Theme.motion(SwiftlyMotion.select), value: openPanel)
         // The page disables itself, but the top bar is not its own: `MainView` must disable it,
         // otherwise focus climbs out of the open panel onto the section buttons.
         // After closing, focus returns to the capsule that opened it.
@@ -391,7 +398,7 @@ struct LibraryView: View {
     // MARK: Parts
 
     private var chipRail: some View {
-        HStack(alignment: .center, spacing: 20) {
+        HStack(alignment: .center, spacing: SwiftlyTokens.TV.Spacing.sm) {
             // The library comes first, as a capsule, and only with two or more. It used to be one
             // chip per library; with eight libraries they filled the row, and two chip sets with
             // different meaning looked the same. Now the capsule names the selected one and opens
@@ -402,14 +409,14 @@ struct LibraryView: View {
                 Button { openPanel = .library } label: {
                     Text(verbatim: label(choice))
                 }
-                .buttonStyle(CapsuleStyle(active: openPanel == .library))
+                .buttonStyle(.tvCapsule(trailing: Image(icon: "chevron.down"), active: openPanel == .library))
                 .focused($atTrigger, equals: .library)
                 .panelTrigger(Panel.library.firer)
                 .accessibilityLabel(Text("Bibliothek, \(label(choice))"))
 
                 // A vertical divider instead of spacing: choice and filter side by side would otherwise
                 // read as one row. Without a filter ("Collections") it separates nothing and is dropped.
-                if !listChoice { CapsuleSeparator() }
+                if !listChoice { SwiftlyChipDividerTV() }
             }
 
             // Filter and sorting side by side, with icons, like the two `ValuePill`s on the iPhone,
@@ -419,7 +426,7 @@ struct LibraryView: View {
                 Button { openPanel = .filter } label: {
                     Text(verbatim: state.pillText)
                 }
-                .buttonStyle(CapsuleStyle(symbol: "line.3.horizontal.decrease", active: openPanel == .filter))
+                .buttonStyle(.tvCapsule(leading: Image(icon: "line.3.horizontal.decrease"), active: openPanel == .filter))
                 .focused($atTrigger, equals: .filter)
                 .panelTrigger(Panel.filter.firer)
                 .accessibilityLabel(Text("Filter, \(state.pillText)"))
@@ -427,7 +434,7 @@ struct LibraryView: View {
                 Button { openPanel = .sorting } label: {
                     Text(verbatim: state.sorting.label)
                 }
-                .buttonStyle(CapsuleStyle(symbol: "arrow.up.arrow.down", active: openPanel == .sorting))
+                .buttonStyle(.tvCapsule(leading: Image(icon: "arrow.up.arrow.down"), active: openPanel == .sorting))
                 .focused($atTrigger, equals: .sorting)
                 .panelTrigger(Panel.sorting.firer)
                 .accessibilityLabel(Text("Sortierung, \(state.sorting.label)"))
@@ -466,7 +473,7 @@ struct LibraryView: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.latticeRow) {
             ForEach(state.items) { item in
                 NavigationLink(value: item) {
-                    TileContent(image: model.portraitURL(item),
+                    SwiftlyTile(image: model.portraitURL(item),
                                  title: item.name,
                                  progress: item.userData?.playedPercentage
                                      .map { $0 / 100 },
@@ -510,22 +517,22 @@ struct LibraryView: View {
     private var empty: some View {
         if state.disrupted {
             let words = state.trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
-            EmptyState(
-                symbol: "externaldrive.badge.xmark",
+            SwiftlyStatusPage(
+                .offline, symbol: "externaldrive.badge.xmark",
                 title: words.title,
-                hint: words.text,
-                button: ("Erneut versuchen", { Task { await load() } }))
+                text: words.text,
+                primary: ("Erneut versuchen", { Task { await load() } }))
             .frame(height: 500)
         } else {
-            EmptyState(
+            SwiftlyStatusPage(
                 symbol: state.filter == .all ? "tray" : "line.3.horizontal.decrease",
                 title: state.filter == .all ? "Hier ist noch nichts" : "Nichts gefunden",
-                hint: state.filter != .all
+                text: state.filter != .all
                     ? "Unter diesem Filter liegt gerade nichts."
                     : collection != nil
                     ? "Sobald in dieser Sammlung etwas liegt, taucht es hier auf."
                     : "Sobald in dieser Bibliothek etwas liegt, taucht es hier auf.",
-                button: state.filter == .all
+                primary: state.filter == .all
                     ? ("Aktualisieren", { Task { await load() } })
                     : ("Filter zurücksetzen", { state.filter = .all }))
             .frame(height: 500)
@@ -541,7 +548,7 @@ struct LibraryView: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.latticeRow) {
             ForEach(collectionList) { entryRecord in
                 NavigationLink(value: CollectionRoute(collection: entryRecord.item, art: art)) {
-                    TileContent(image: model.imageURL(for: entryRecord.item, maxHeight: 600,
+                    SwiftlyTile(image: model.imageURL(for: entryRecord.item, maxHeight: 600,
                                                       portrait: true),
                                  title: entryRecord.item.name,
                                  subline: countText(entryRecord.count(art: art ?? "")),
@@ -567,7 +574,7 @@ struct LibraryView: View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.latticeRow) {
             ForEach(playlistList) { list in
                 NavigationLink(value: PlaylistRoute(playlist: list.item, art: art)) {
-                    TileContent(image: model.imageURL(for: list.item, maxHeight: 600,
+                    SwiftlyTile(image: model.imageURL(for: list.item, maxHeight: 600,
                                                       portrait: true),
                                  title: list.item.name,
                                  subline: String(localized: "\(list.count(art: art ?? "")) Titel"),
@@ -716,66 +723,4 @@ struct LibraryView: View {
 
 // MARK: - Collections
 
-/// A collection opened from a section; `art` says whether its movies or its series are
-/// meant. `nil`: everything in it. Same path as on the iPhone (`CollectionDetailPage.swift`, not in the TV target).
-struct CollectionRoute: Hashable {
-    let collection: Item
-    let art: String?
-}
 
-/// Fallback poster of a collection without its own image: a mosaic of the posters of
-/// its first titles, in the same 2:3 format and corners as any poster. Same rule as on the
-/// iPhone: one title fills the field, two sit side by side, from three a 2x2 mosaic.
-///
-/// Gaps are twice as wide as on the iPhone (2 to 4), like every measure on the TV; the
-/// posters load at half tile size.
-///
-/// The size is fixed, that of the poster tile. A `GeometryReader` per cell used to
-/// re-measure on every pass for a value that never changes.
-struct CollectionMosaic: View {
-    let model: AppModel
-    let collection: ItemCollection
-    let art: String
-    var width: CGFloat = Theme.posterWidth
-    var height: CGFloat = Theme.posterHeight
-
-    @State private var title: [Item] = []
-
-    private static let seam: CGFloat = 4
-
-    private var rails: [[Item]] {
-        title.isEmpty ? [] : (title.count > 2 ? [Array(title.prefix(2)), Array(title[2...].prefix(2))]
-                                               : [title])
-    }
-
-    var body: some View {
-        let slot = rails.isEmpty ? [[]] : rails
-        let rowHeightValue = (height - CGFloat(slot.count - 1) * Self.seam) / CGFloat(slot.count)
-        VStack(spacing: Self.seam) {
-            ForEach(Array(slot.enumerated()), id: \.offset) { _, stack in
-                row(stack, width: width, height: rowHeightValue)
-            }
-        }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
-        .task(id: collection.id) {
-            let found = await model.collectionPosters(collection, art: art)
-            withAnimation(Theme.reveal) { title = Array((found ?? []).prefix(4)) }
-        }
-    }
-
-    private func row(_ stack: [Item], width: CGFloat, height: CGFloat) -> some View {
-        let fieldWidth = stack.isEmpty ? width
-            : (width - CGFloat(stack.count - 1) * Self.seam) / CGFloat(stack.count)
-        return HStack(spacing: Self.seam) {
-            if stack.isEmpty {
-                Picture(url: nil, width: fieldWidth, height: height, corner: 0)
-            } else {
-                ForEach(stack) { entryRecord in
-                    Picture(url: model.imageURL(for: entryRecord, maxHeight: 300, portrait: true),
-                         width: fieldWidth, height: height, corner: 0)
-                }
-            }
-        }
-    }
-}

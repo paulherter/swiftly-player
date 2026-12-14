@@ -45,8 +45,9 @@ fun TvFirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Uni
     /** An address Emby recognised as Jellyfin: the Jellyfin page starts with it. */
     var carried by rememberSaveable { mutableStateOf<String?>(null) }
     when (chosen?.let { ServerKind.from(it) }) {
-        null -> TvServerKindPicker(PickerPurpose.FirstStart, { chosen = it.raw })
-        ServerKind.Jellyfin -> TvServerPage(app, presetAddress = carried, back = { carried = null; chosen = null }, connected = connected)
+        // The core's sign-in flow draws the welcome and every Jellyfin step (`TvLoginFlowPage`); Plex and Emby keep their pages.
+        null, ServerKind.Jellyfin -> TvLoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun,
+            otherKind = { chosen = it.raw }, back = {}, finished = finished)
         ServerKind.Emby -> TvEmbySignInPage(app, address = null, finished = finished, back = { chosen = null },
             useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
         ServerKind.Plex -> TvPlexSignInPage(app, finished = finished, back = { chosen = null })
@@ -67,8 +68,8 @@ fun TvAddServerFlow(app: SwiftlyApplication, kind: ServerKind?, preset: String?,
     /** The arrow of a flow: back to the picker, or out when there was no picker. */
     fun step() { if (kind == null) { carried = null; chosen = null } else close() }
     when (current) {
-        null -> TvServerKindPicker(PickerPurpose.AddServer, { chosen = it.raw }, close)
-        ServerKind.Jellyfin -> TvServerOnboarding(app, preset ?: carried, kindPicked = true, back = { step() }, presetUser = presetUser, finished = finished)
+        null -> TvLoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer, otherKind = { chosen = it.raw }, back = close, finished = finished)
+        ServerKind.Jellyfin -> TvLoginFlowPage(app, tvFlowEntry(preset ?: carried, presetUser), otherKind = {}, back = { step() }, finished = finished)
         ServerKind.Emby -> TvEmbySignInPage(app, address = preset, finished = finished, back = { step() }, userName = presetUser,
             useJellyfin = { carried = it; chosen = ServerKind.Jellyfin.raw })
         ServerKind.Plex -> TvPlexSignInPage(app, finished = finished, back = { step() })
@@ -90,7 +91,7 @@ internal fun TvGroupHeading(text: String, modifier: Modifier = Modifier) {
  */
 @Composable
 internal fun TvPickCircle(name: String, image: String?, size: Dp, modifier: Modifier = Modifier, selected: Boolean = false,
-                          description: String = name, overlay: @Composable () -> Unit = {}, perform: () -> Unit) {
+                          description: String = name, overlay: @Composable () -> Unit = {}, custom: (@Composable () -> Unit)? = null, perform: () -> Unit) {
     FocusArea(modifier, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
         val dim by animateFloatAsState(if (focus) 0f else TvSpec.pickerDimIdleOpacity, tvTween(TvSpec.focusMs), label = "dim")
         val ring by animateFloatAsState(if (focus) 1f else 0f, tvTween(TvSpec.focusMs), label = "ring")
@@ -103,10 +104,18 @@ internal fun TvPickCircle(name: String, image: String?, size: Dp, modifier: Modi
                 }) {
             Box(Modifier.size(size).clip(CircleShape)
                     .then(if (selected) Modifier.border(TvSpec.hairline * 2, Theme.font, CircleShape) else Modifier)) {
-                AccountCircle(name, image, size)
+                if (custom != null) custom() else AccountCircle(name, image, size)
                 Box(Modifier.size(size).background(Theme.reason.copy(alpha = dim)))
             }
             Box(Modifier.align(androidx.compose.ui.Alignment.TopEnd)) { overlay() }
         }
     }
+}
+
+/** The core entry for Jellyfin on a known server: sign in again (user known), a second account, or a new server. */
+private fun tvFlowEntry(address: String?, user: String?): de.paulherter.swiftly.rustcore.LoginFlowEntry = when {
+    address != null && !user.isNullOrEmpty() ->
+        de.paulherter.swiftly.rustcore.LoginFlowEntry.SignInAgain(user, address, de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)
+    address != null -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddAccount(address)
+    else -> de.paulherter.swiftly.rustcore.LoginFlowEntry.AddServer
 }

@@ -9,6 +9,7 @@
 use crate::SeasonRow;
 use crate::player::{TrackRow, TracksPart};
 use crate::player_extra::Quality;
+use swiftly_playback::engine::PictureMode;
 use swiftly_playback::takeover::DevicesKind;
 use swiftly_rules::delay::Delay;
 use swiftly_rules::playback_levels::{SLEEP_TIMES, SPEED_VALUES, speed_label};
@@ -207,6 +208,19 @@ pub enum TrackTab {
     Audio,
 }
 
+/// The word on the player's list button and the head of its sheet: "Sender" for live TV, "Folgen" for an episode of a
+/// series, "Kapitel" for everything else (a film has no episodes, only chapters). One rule for every player, so no platform names the button itself.
+pub fn list_button_label(live: bool, episode: bool) -> String {
+    let key = if live {
+        "Sender"
+    } else if episode {
+        "Folgen"
+    } else {
+        "Kapitel"
+    };
+    swiftly_l10n::t(key)
+}
+
 /// The two tabs of the episodes panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelTab {
@@ -226,7 +240,7 @@ pub enum MenuLevel {
     Speed,
     /// Sleep timer choices.
     Sleep,
-    /// Picture: Original / Füllen.
+    /// Picture: Original / Zoomen / Füllen.
     Picture,
     /// Quality: Original, bitrates, technical overlay.
     Quality,
@@ -665,8 +679,8 @@ pub struct MenuState {
     pub tempo: f32,
     /// Sleep timer.
     pub sleep: SleepState,
-    /// The picture fills the frame.
-    pub fill: bool,
+    /// The picture format now.
+    pub picture: PictureMode,
     /// Quality choice, `None` when not offered.
     pub quality: Option<Quality>,
     /// The title is an episode of a series.
@@ -675,6 +689,8 @@ pub struct MenuState {
     pub has_chapters: bool,
     /// The tracks.
     pub tracks: TracksPart,
+    /// A live channel: no speed, no watch-together, no "end of this episode", no online subtitle search.
+    pub live: bool,
 }
 
 /// The bitrate capsules, highest first (the settings levels without "no limit").
@@ -777,18 +793,21 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
     };
     let sleep = SleepPage {
         title: key("Schlafzeit"),
-        choices: vec![
-            choice(
+        choices: {
+            let mut c = vec![choice(
                 key("Aus"),
                 state.sleep == SleepState::Off,
                 MenuAction::Player(I::Sleep(None)),
-            ),
-            choice(
-                key("Ende dieser Folge"),
-                state.sleep == SleepState::EndOfEpisode,
-                MenuAction::Player(I::SleepEndOfEpisode),
-            ),
-        ],
+            )];
+            if !state.live {
+                c.push(choice(
+                    key("Ende dieser Folge"),
+                    state.sleep == SleepState::EndOfEpisode,
+                    MenuAction::Player(I::SleepEndOfEpisode),
+                ));
+            }
+            c
+        },
         minutes_title: key("In Minuten"),
         minutes: SLEEP_TIMES
             .iter()
@@ -803,16 +822,29 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
     };
 
     // Picture.
-    let picture_value = key(if state.fill { "Füllen" } else { "Original" });
+    let picture_value = key(match state.picture {
+        PictureMode::Original => "Original",
+        PictureMode::Zoom => "Zoomen",
+        PictureMode::Fill => "Füllen",
+    });
     let picture = ChoicePage {
         title: key("Bild"),
         choices: vec![
             choice(
                 key("Original"),
-                !state.fill,
-                MenuAction::Player(I::Fill(false)),
+                state.picture == PictureMode::Original,
+                MenuAction::Player(I::Picture(PictureMode::Original)),
             ),
-            choice(key("Füllen"), state.fill, MenuAction::Player(I::Fill(true))),
+            choice(
+                key("Zoomen"),
+                state.picture == PictureMode::Zoom,
+                MenuAction::Player(I::Picture(PictureMode::Zoom)),
+            ),
+            choice(
+                key("Füllen"),
+                state.picture == PictureMode::Fill,
+                MenuAction::Player(I::Picture(PictureMode::Fill)),
+            ),
         ],
     };
 
@@ -921,7 +953,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         subtitles: TrackTabPage {
             title: key("Untertitel"),
             rows: subtitle_rows,
-            search: Some(MenuAction::SearchSubtitles),
+            search: (!state.live).then_some(MenuAction::SearchSubtitles),
         },
         audio: TrackTabPage {
             title: key("Ton"),
@@ -1113,13 +1145,23 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         value,
         action: MenuAction::Open(level),
     };
-    let mut rows = vec![
-        row("Geschwindigkeit", speed_value, MenuLevel::Speed),
-        row("Schlafzeit", sleep_value, MenuLevel::Sleep),
-        row("Bild", picture_value, MenuLevel::Picture),
-        row("Qualität", quality_value, MenuLevel::Quality),
-    ];
+    let mut rows = if state.live {
+        // A channel has no speed and no group to start; the rest is the same menu.
+        vec![
+            row("Schlafzeit", sleep_value, MenuLevel::Sleep),
+            row("Bild", picture_value, MenuLevel::Picture),
+            row("Qualität", quality_value, MenuLevel::Quality),
+        ]
+    } else {
+        vec![
+            row("Geschwindigkeit", speed_value, MenuLevel::Speed),
+            row("Schlafzeit", sleep_value, MenuLevel::Sleep),
+            row("Bild", picture_value, MenuLevel::Picture),
+            row("Qualität", quality_value, MenuLevel::Quality),
+        ]
+    };
     match &together {
+        _ if state.live => {}
         Some(g) => rows.push(row(
             "Gemeinsam schauen",
             lit(g.group_name.clone()),
@@ -1271,9 +1313,10 @@ mod tests {
             hearing_impaired: false,
         };
         MenuState {
+            live: false,
             tempo: 1.0,
             sleep: SleepState::Off,
-            fill: false,
+            picture: PictureMode::Original,
             quality: Some(Quality {
                 direct_play: true,
                 limit: 0,
@@ -1338,7 +1381,7 @@ mod tests {
         let mut s = state(true);
         s.tempo = 1.25;
         s.sleep = SleepState::Minutes(30);
-        s.fill = true;
+        s.picture = PictureMode::Fill;
         let m = build_menus(&s, &inputs());
         assert_eq!(
             value_of(&m, "Geschwindigkeit"),
@@ -1451,7 +1494,7 @@ mod tests {
                     status: MemberStatus::Paused,
                 },
                 GroupMember {
-                    name: "Paul".into(),
+                    name: "Anna".into(),
                     me: true,
                     status: MemberStatus::Watching,
                 },
@@ -1470,7 +1513,7 @@ mod tests {
             },
         );
         let page = m.together.as_ref().unwrap();
-        assert_eq!(page.members[0].name, "Paul");
+        assert_eq!(page.members[0].name, "Anna");
         assert_eq!(page.members[0].status, Words::Key("Du"));
         assert_eq!(page.members[1].status, Words::Key("hat pausiert"));
         assert_eq!(page.members[2].status, Words::Key("wartet"));
@@ -1851,5 +1894,19 @@ mod tests {
         let tr = Translator::new(Locale::parse("en"));
         assert_eq!(Words::Count("%lld Min.", 30).resolve(&tr), "30 min");
         assert_eq!(Words::Pair("Groß", "Fläche").resolve(&tr), "Large · Box");
+    }
+}
+
+#[cfg(test)]
+mod list_button_label_tests {
+    use super::list_button_label;
+
+    #[test]
+    fn film_says_chapters_episode_says_episodes_live_says_channels() {
+        assert_eq!(list_button_label(false, false), swiftly_l10n::t("Kapitel"));
+        assert_eq!(list_button_label(false, true), swiftly_l10n::t("Folgen"));
+        assert_eq!(list_button_label(true, false), swiftly_l10n::t("Sender"));
+        assert_eq!(list_button_label(true, true), swiftly_l10n::t("Sender"));
+        assert_ne!(list_button_label(false, false), list_button_label(false, true));
     }
 }

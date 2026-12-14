@@ -114,6 +114,33 @@ impl TakeoverCalls {
     }
 }
 
+/// The name of the device that took a delivery, or the sentence why it did not (`{"grund","name"}` of `deliver`).
+pub(crate) fn delivery_result(answer: &str) -> Result<String, String> {
+    let v: Value = serde_json::from_str(answer).map_err(|e| e.to_string())?;
+    let name = v["name"].as_str().unwrap_or_default().to_owned();
+    match v["grund"].as_str().unwrap_or_default() {
+        "" => Ok(name),
+        reason => Err(reason.to_owned()),
+    }
+}
+
+impl TakeoverCalls {
+    /// A live channel handed to another device of the account: only the channel's item id goes out (no position,
+    /// no tracks); the receiver tunes it itself. `Ok(device name)` or the reason (`weg` when the device left).
+    pub(crate) async fn play_live(
+        &self,
+        channel_id: &str,
+        device_id: &str,
+        name: &str,
+    ) -> Result<String, String> {
+        let session = self.target(device_id).await?;
+        let answer = self
+            .deliver(&session, vec![channel_id.to_owned()], 0.0, None, None, None)
+            .await;
+        delivery_result(&answer).map(|n| if n.is_empty() { name.to_owned() } else { n })
+    }
+}
+
 fn kind_name(k: DevicesKind) -> &'static str {
     match k {
         DevicesKind::Phone => "telefon",
@@ -320,5 +347,23 @@ impl TakeoverCalls {
             Some(subtitle),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::delivery_result;
+
+    #[test]
+    fn a_delivery_answer_is_the_name_or_the_reason() {
+        assert_eq!(
+            delivery_result(r#"{"grund":"","name":"Wohnzimmer"}"#),
+            Ok("Wohnzimmer".to_owned())
+        );
+        assert_eq!(
+            delivery_result(r#"{"grund":"weg","name":"Wohnzimmer"}"#),
+            Err("weg".to_owned())
+        );
+        assert!(delivery_result("not json").is_err());
     }
 }

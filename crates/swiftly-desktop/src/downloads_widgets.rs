@@ -40,7 +40,7 @@ pub fn ring_label(state: Option<RowState>) -> &'static str {
         Some(RowState::Waiting) => swiftly_l10n::tr("Wartet"),
         Some(RowState::Loading) => swiftly_l10n::tr("L\u{00E4}dt, anhalten"),
         Some(RowState::Paused) => swiftly_l10n::tr("Angehalten, fortsetzen"),
-        Some(RowState::Done) => "Auf diesem PC",
+        Some(RowState::Done) => swiftly_l10n::tr("Auf diesem PC"),
         Some(RowState::Failed) => swiftly_l10n::tr("Fehlgeschlagen, erneut versuchen"),
     }
 }

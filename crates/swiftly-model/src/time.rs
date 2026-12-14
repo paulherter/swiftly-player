@@ -93,7 +93,8 @@ fn digits(b: &[u8], from: usize, n: usize) -> Option<i64> {
 /// Port of `TimestampFormat.read` (JellyfinKit/Timestamp.swift:19): internet
 /// date-time with or without fractional seconds, so both
 /// `2026-09-03T14:10:09.2201736Z` (seven digits) and `2026-09-03T14:10:09Z`
-/// read. A zone offset `+HH:MM` is honoured. Anything else is `None`.
+/// read. A zone offset `+HH:MM` is honoured; no zone at all reads as UTC. Anything else is
+/// `None`.
 pub fn parse_timestamp(text: &str) -> Option<f64> {
     let b = text.as_bytes();
     let (y, mo, d) = (digits(b, 0, 4)?, digits(b, 5, 2)?, digits(b, 8, 2)?);
@@ -121,9 +122,11 @@ pub fn parse_timestamp(text: &str) -> Option<f64> {
         fraction = format!("0.{}", &text[start..end]).parse::<f64>().ok()?;
         at = end;
     }
-    let offset = match b.get(at)? {
-        b'Z' if at + 1 == b.len() => 0,
-        sign @ (b'+' | b'-') => {
+    let offset = match b.get(at) {
+        // No zone at all is Jellyfin's own format, and it means UTC.
+        None => 0,
+        Some(b'Z') if at + 1 == b.len() => 0,
+        Some(sign @ (b'+' | b'-')) => {
             // `+HH:MM`, `+HHMM` and `+HH` all read.
             let (oh, om, len) = if b.get(at + 3) == Some(&b':') {
                 (digits(b, at + 1, 2)?, digits(b, at + 4, 2)?, 6)

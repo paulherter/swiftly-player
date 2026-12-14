@@ -53,6 +53,51 @@ class SubtitleCueTable {
     }
 }
 
+
+/**
+ * **What the caption layer shows, as one small state machine** (GitHub #77: external SRT drifted out of sync after several
+ * seeks in Direct Play). Media3 owns the cues, except for the moment after a seek when it has read none: then the cue
+ * from [SubtitleCueTable] is drawn ([own]). Two things used to leave that cue on screen at the wrong time: a later seek
+ * kept it (Media3's "nothing" for the new position was swallowed while it was still marked as ours, and the seek only
+ * cleared the mark, not the picture), and after play it stayed until the next real cue, past its own end. Now a seek
+ * removes it at once and [expire] removes it when its time is over.
+ */
+@UnstableApi
+class CaptionScreen(private val table: SubtitleCueTable, private val draw: (List<Cue>) -> Unit) {
+    /** What is on screen. */
+    var shown: List<Cue> = emptyList(); private set
+    /** True while [shown] came from the table and not from Media3. */
+    var own = false; private set
+
+    private fun set(cues: List<Cue>) { shown = cues; draw(cues) }
+
+    /** Media3 handed out cues. Its "nothing" does not wipe our own cue while paused after a seek. */
+    fun media3(cues: List<Cue>, playing: Boolean) {
+        if (own && cues.isEmpty() && !playing) return
+        own = false
+        set(cues)
+    }
+
+    /** A seek: whatever we drew for the old position is wrong now. */
+    fun seeked() {
+        if (own) { own = false; set(emptyList()) }
+    }
+
+    /** A moment after a seek: Media3 gave nothing, the track has a cue at `posUs`: draw it. */
+    fun settle(trackId: String?, posUs: Long) {
+        if (shown.isNotEmpty()) return
+        val cues = table.activeAt(trackId, posUs)
+        if (cues.isEmpty()) return
+        own = true
+        set(cues)
+    }
+
+    /** While playing: drop our own cue once its time is over. */
+    fun expire(trackId: String?, posUs: Long) {
+        if (own && table.activeAt(trackId, posUs).isEmpty()) { own = false; set(emptyList()) }
+    }
+}
+
 /** Wraps Media3's parsers: the cue list goes to [table] while the parse runs as usual. */
 @UnstableApi
 class RecordingSubtitleParsers(

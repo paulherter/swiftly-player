@@ -1,6 +1,7 @@
 #if os(iOS) || os(macOS)
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 import enum SwiftlyCore.LogShareText
 #if os(iOS)
 import UIKit
@@ -55,4 +56,19 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ sheet: UIActivityViewController, context: Context) {}
 }
 #endif
+
+/// The share list as a popover at the pointer (Mac): `UIActivityViewController` expects an anchor on the Mac idiom.
+@MainActor enum MacShare {
+    static func present(_ file: URL) {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              let window = scene.windows.first(where: \.isKeyWindow) ?? scene.windows.first,
+              var top = window.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        let spot = SwiftlyPointerSpot.last ?? CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        sheet.popoverPresentationController?.sourceView = window
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: spot.x, y: spot.y, width: 1, height: 1)
+        top.present(sheet, animated: true)
+    }
+}
 #endif

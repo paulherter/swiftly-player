@@ -1,10 +1,11 @@
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **Profile > "Verwaltung" / "Meine Anfragen" on the TV**: the one row the core decides (`ManagementEntryFlow`) and
 /// the page behind it, a row of focusable tabs over the core's sections (one section alone: no tab row). The sections
 /// and their words come from the core; this file only draws them for the remote.
-struct TVManagementEntryRow: View {
+struct TVManagementEntry: View {
     let model: AppModel
     let open: (ManagementHubRoute) -> Void
 
@@ -13,16 +14,14 @@ struct TVManagementEntryRow: View {
     var body: some View {
         // A stack, not a `Group`: the content is empty until the first answer, and a modifier on an empty view never appears, so its `.task` never ran.
         VStack(spacing: 0) {
-            if let entry = flow.entry, !entry.sections.isEmpty {
-                ActionRow(icon: entry.kind == .admin ? "speedometer" : "arrow.down.circle",
-                          name: entry.title,
-                          value: entry.kind == .admin && entry.count > 0 ? "\(entry.count)" : nil) {
+            if let entry = flow.shown(model.session) {
+                SwiftlyRow(.choice, symbol: entry.kind == .admin ? "speedometer" : "arrow.down.circle", name: entry.title, value: entry.kind == .admin && entry.count > 0 ? "\(entry.count)" : nil) {
                     open(ManagementHubRoute(entry))
                 }
                 .transition(.opacity)
             }
         }
-        .animation(Theme.reveal, value: flow.entry)
+        .animation(Theme.reveal, value: flow.shown(model.session))
         .task(id: "\(model.seerr.connected)-\(model.seerr.carries)") { await flow.load(model) }
     }
 }
@@ -33,44 +32,60 @@ struct TVManagementHub: View {
     let close: () -> Void
 
     @State private var selected = 0
+    /// A route from the stored row has no sections yet; the hub asks itself (`ManagementHubResolution`).
+    @State private var resolution: ManagementHubResolution
     @FocusState private var focusedTab: Int?
     /// Height of the strip under the tabs where a scrolled list fades out (the gap the list starts below).
     private static let listFade: CGFloat = 36
 
+    init(model: AppModel, route: ManagementHubRoute, close: @escaping () -> Void) {
+        self.model = model
+        self.route = route
+        self.close = close
+        _resolution = State(initialValue: ManagementHubResolution(route))
+    }
+
+    private var current: ManagementHubRoute { resolution.route(fallback: route) }
+
     private var section: ManagementHubRoute.Section? {
-        route.sections.indices.contains(selected) ? route.sections[selected] : route.sections.first
+        current.sections.indices.contains(selected) ? current.sections[selected] : current.sections.first
     }
 
     var body: some View {
         ZStack {
             Theme.reason.ignoresSafeArea()
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: route.title)
+                Text(verbatim: current.title)
                     .font(Theme.titleLarge)
                     .foregroundStyle(Theme.font)
-                if route.sections.count > 1 {
-                    HStack(spacing: 20) {
-                        ForEach(Array(route.sections.enumerated()), id: \.offset) { index, item in
+                if current.sections.count > 1 {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+                        ForEach(Array(current.sections.enumerated()), id: \.offset) { index, item in
                             Button { withAnimation(Theme.reveal) { selected = index } } label: {
                                 Text(verbatim: item.count > 0 ? "\(item.title) \(item.count)" : item.title)
                                     .font(Theme.body)
-                                    .padding(.horizontal, 32).padding(.vertical, 14)
+                                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                             }
-                            .buttonStyle(HubTabStyle(selected: index == selected))
+                            .buttonStyle(.tvChip(selected: index == selected))
                             .focused($focusedTab, equals: index)
                         }
                     }
                     .focusSection()
-                    .padding(.top, 28)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.md)
+                }
+                if resolution.isLoading {
+                    SwiftlySpinner()
+                        .frame(maxWidth: .infinity, minHeight: 240)
+                        .accessibilityHidden(true)
                 }
                 Group {
                     if let section {
                         switch section.kind {
                         case "requests":
-                            if section.manage { TVAdminQueue(model: model) } else { TVMyRequests(model: model) }
+                            if section.manage { TVAdminQueue(model: model) } else { RequestsView(model: model, embedded: true) }
                         case "issues": TVAdminIssues(model: model)
                         case "server": TVServerAdmin(model: model)
-                        default: EmptyState(symbol: "tray", title: LocalizedStringKey(section.title))
+                        default: SwiftlyStatusPage(symbol: "tray", title: LocalizedStringKey(section.title))
                         }
                     }
                 }
@@ -83,13 +98,17 @@ struct TVManagementHub: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onExitCommand { close() }
-        .defaultFocus($focusedTab, route.sections.count > 1 ? 0 : nil)
+        .task {
+            guard resolution.isLoading else { return }
+            if let ready = await ManagementHubResolution.load(model) { resolution = .ready(ready) } else { close() }
+        }
+        .defaultFocus($focusedTab, current.sections.count > 1 ? 0 : nil)
         #if DEBUG
         .onAppear {
             // Proof hook: `-SwiftlyOpenManagementTab issues|server|requests` starts on that section.
             let args = ProcessInfo.processInfo.arguments
             guard let at = args.firstIndex(of: "-SwiftlyOpenManagementTab"), at + 1 < args.count,
-                  let index = route.sections.firstIndex(where: { $0.kind == args[at + 1] }) else { return }
+                  let index = current.sections.firstIndex(where: { $0.kind == args[at + 1] }) else { return }
             selected = index
         }
         #endif
@@ -97,49 +116,22 @@ struct TVManagementHub: View {
     }
 }
 
-struct HubTabStyle: ButtonStyle {
-    let selected: Bool
-    @Environment(\.isFocused) private var focused
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(selected && !focused ? Theme.reason : Theme.font)
-            .background(Capsule().fill(selected ? Theme.font.opacity(focused ? 0.9 : 1) : Theme.area))
-            .overlay(Capsule().strokeBorder(Theme.font.opacity(focused ? 0.9 : 0), lineWidth: 4))
-            .scaleEffect(focused ? 1.06 : 1)
-            .animation(Theme.focusAnimation, value: focused)
-    }
-}
-
-/// A focusable request row: the remote can move through the list and the page scrolls with the focus.
-struct HubRowStyle: ButtonStyle {
-    @Environment(\.isFocused) private var focused
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .fill(Theme.font.opacity(focused ? 0.14 : 0)))
-            .scaleEffect(focused ? 1.015 : 1)
-            .animation(Theme.focusAnimation, value: focused)
-    }
-}
-
-private struct TVRequestRowView: View {
+private struct TVRequestEntryView: View {
     let row: SwiftlyCore.SeerrRequestRow
     var withAsker = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 28) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.md) {
             Picture(url: row.poster.flatMap { URL(string: $0) }, width: 80, height: 120, symbolText: "film")
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Text(verbatim: row.title).font(Theme.rail).foregroundStyle(Theme.font).lineLimit(1)
                 Text(verbatim: meta).font(Theme.body).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
                 Text(verbatim: row.badge.line).font(Theme.body).foregroundStyle(row.badge.kind.tint).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(SwiftlyTokens.TV.Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -154,13 +146,13 @@ struct TVPills: View {
     let select: (SwiftlyCore.RequestPill) -> Void
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             ForEach(pills, id: \.pill) { pill in
                 Button { select(pill.pill) } label: {
                     Text(verbatim: "\(pill.title) \(pill.count)").font(Theme.body)
-                        .padding(.horizontal, 26).padding(.vertical, 10)
+                        .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                 }
-                .buttonStyle(HubTabStyle(selected: pill.selected))
+                .buttonStyle(.tvChip(selected: pill.selected))
             }
         }
         .focusSection()
@@ -181,7 +173,7 @@ struct TVAskLayer: View {
     var body: some View {
         ZStack {
             Theme.reason.opacity(0.94).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 if let heading {
                     Text(heading).font(Theme.rail).foregroundStyle(Theme.font)
                 }
@@ -189,10 +181,10 @@ struct TVAskLayer: View {
                 if let sentence {
                     Text(sentence).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
                 }
-                ActionPanel(actions: actions, opened: Binding(get: { true }, set: { if !$0 { close() } }), start: start)
-                    .padding(.top, 14)
+                TVActionPanel(actions: actions, opened: Binding(get: { true }, set: { if !$0 { close() } }), start: start)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.sm)
             }
-            .frame(width: ActionPanel.width, alignment: .leading)
+            .frame(width: TVActionPanel.width, alignment: .leading)
         }
         .transition(.opacity)
     }
@@ -228,21 +220,21 @@ struct TVMyRequests: View {
         VStack(alignment: .leading, spacing: 0) {
             if let info = flow.info, info.load == .content || info.load == .loading {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TVPills(pills: info.pills) { flow.select($0) }.padding(.bottom, 12)
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                        TVPills(pills: info.pills) { flow.select($0) }.padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
                         ForEach(info.rows) { row in
                             Button {
                                 card = TVRequestCard(id: row.id)
-                            } label: { TVRequestRowView(row: row) }
-                                .buttonStyle(HubRowStyle())
+                            } label: { TVRequestEntryView(row: row) }
+                                .buttonStyle(SwiftlyListRowTV())
                         }
                     }
-                    .padding(.bottom, 80)
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
                 }
                 .scrollClipDisabled()
             } else if flow.settled {
-                EmptyState(symbol: "tray", title: "Noch nichts angefragt",
-                           hint: "Was du bei Seerr anfragst, steht hier mit seinem Stand.")
+                SwiftlyStatusPage(symbol: "tray", title: "Noch nichts angefragt",
+                           text: "Was du bei Seerr anfragst, steht hier mit seinem Stand.")
             }
         }
         .opacity(flow.settled ? 1 : 0)
@@ -266,20 +258,20 @@ struct TVAdminQueue: View {
         // A stack, not a `Group`: the content is empty until the first answer, and a modifier on an empty view never appears, so its `.task` never ran.
         VStack(alignment: .leading, spacing: 0) {
             if flow.settled, !flow.connected || flow.tabs.isEmpty {
-                EmptyState(symbol: "tray", title: "Nichts zu verwalten",
-                           hint: "Hier erscheint, worüber du bei Seerr entscheidest.")
+                SwiftlyStatusPage(symbol: "tray", title: "Nichts zu verwalten",
+                           text: "Hier erscheint, worüber du bei Seerr entscheidest.")
             } else if let info = flow.queue {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TVPills(pills: info.pills) { flow.selectPill($0) }.padding(.bottom, 12)
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                        TVPills(pills: info.pills) { flow.selectPill($0) }.padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
                         ForEach(info.rows) { row in
                             Button {
                                 card = TVRequestCard(id: row.id)
-                            } label: { TVRequestRowView(row: row, withAsker: true) }
-                                .buttonStyle(HubRowStyle())
+                            } label: { TVRequestEntryView(row: row, withAsker: true) }
+                                .buttonStyle(SwiftlyListRowTV())
                         }
                     }
-                    .padding(.bottom, 80)
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
                 }
                 .scrollClipDisabled()
             }

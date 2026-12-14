@@ -264,6 +264,13 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             }
         }
 
+        // Live TV in the Search tab: the shared store searches the same text; a tap tunes and opens the live player.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        var liveStore by remember { mutableStateOf<LiveStore?>(null) }
+        LaunchedEffect(app.accountId()) { liveStore = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.openChannels() } }
+        LaunchedEffect(st.term, liveStore) { liveStore?.search(st.term.trim()) }
+        androidx.compose.runtime.DisposableEffect(liveStore) { onDispose { liveStore?.search("") } }
+        val liveTune: (String) -> Unit = { id -> liveStore?.select(id); context.startActivity(android.content.Intent(context, LivePlayerActivity::class.java)) }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value)
             val clean = st.term.trim()
@@ -271,6 +278,9 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                 contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
                 modifier = Modifier.fillMaxSize().areaContent()) {
+                // Live TV: channels and what airs now that match ("Läuft im Live TV"), above the library's results.
+                val liveNow = liveStore
+                if (clean.isNotEmpty() && liveNow != null && liveNow.tabs.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV)) liveSearchBlock(liveNow, liveTune)
                 when {
                     clean.isEmpty() && history.isEmpty() -> {
                         whole("hinweis") { EmptyHint() }
@@ -300,7 +310,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         }
                     }
                     // Both empty, not only the library: an empty state, history below.
-                    st.hit.isEmpty() && st.seerr.isEmpty() -> {
+                    st.hit.isEmpty() && st.seerr.isEmpty() && !(liveStore?.hits?.let { it.channels.isNotEmpty() || it.airing.isNotEmpty() } ?: false) -> {
                         whole("keine") {
                             Box(Modifier.fillMaxWidth().padding(top = 24.dp).height(300.dp)) {
                                 EmptyState(Glyph.Magnifier, translated("Nichts gefunden zu „%@“", clean),

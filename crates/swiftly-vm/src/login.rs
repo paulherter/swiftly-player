@@ -789,7 +789,7 @@ pub fn revoked_message(translator: &Translator, outcome: &RevokedOutcome) -> Str
                 Arg::Str(next.clone()),
             ],
         ),
-        None => translator.t("Die Anmeldung gilt nicht mehr. Bitte neu anmelden."),
+        None => translator.t("Die Anmeldung gilt nicht mehr."),
     }
 }
 
@@ -1252,7 +1252,7 @@ mod tests {
         };
         assert_eq!(
             revoked_message(&tr, &none),
-            "Die Anmeldung gilt nicht mehr. Bitte neu anmelden."
+            "Die Anmeldung gilt nicht mehr."
         );
     }
 

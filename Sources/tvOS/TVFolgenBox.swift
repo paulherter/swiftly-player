@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 // **The Folgen box on Apple TV** (`PlayerMenuKind.folgen`): the same dark box as the other player menus and as on iPhone and
 // Mac, top right under the player's buttons, with a vertical list (still, "F2 · Name", runtime and progress). Its first row is
@@ -79,16 +80,17 @@ struct TVFolgenBox: View {
             header
             list
         }
-        .padding(TVMenuMetric.boxPad)
+        .padding(SwiftlyMenuMetric.TV.boxPad)
         .frame(width: TVFolgenMetric.width)
-        .background(RoundedRectangle(cornerRadius: TVMenuMetric.radius, style: .continuous).fill(Theme.groupsArea))
+        .background(RoundedRectangle(cornerRadius: SwiftlyMenuMetric.TV.radius, style: .continuous).fill(Theme.groupsArea))
+        .environment(\.swiftlyTypeface, .app)
         .focusSection()
         // While the season box is open the rest is not a focus target.
         .disabled(frozen)
         .onChange(of: frozen) { _, opened in if !opened { focus = "season" } }
         // A choice from the core's season box.
         .onChange(of: chosenSeason) { _, id in
-            Task { await loader.switchSeason(to: id, animation: Theme.motion(.easeOut(duration: 0.25))) }
+            Task { await loader.switchSeason(to: id, animation: Theme.motion(SwiftlyMotion.standard)) }
         }
         .task {
             await LayersFocus.put { if focus == nil { focus = startFocus } }
@@ -103,19 +105,19 @@ struct TVFolgenBox: View {
         if !hasEpisodes {
             title("Kapitel")
         } else {
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 if seasonText != nil || !seasons.isEmpty {
                     tabButton(on: tab == .episodes, id: "season", action: seasonPressed) { ink in
-                        tvText(seasonText ?? selectedSeason?.name ?? String(localized: "Staffel"), ink).layoutPriority(1)
-                        Image(icon: "chevron.down", size: TVMenuMetric.detail)
-                            .font(.app(size: TVMenuMetric.detail, weight: .semibold)).foregroundStyle(ink)
+                        swiftlyMenuTVText(seasonText ?? selectedSeason?.name ?? String(localized: "Staffel"), ink).layoutPriority(1)
+                        Image(icon: "chevron.down", size: SwiftlyMenuMetric.TV.detail)
+                            .font(.app(size: SwiftlyMenuMetric.TV.detail, weight: .semibold)).foregroundStyle(ink)
                     }
                 } else {
                     title("Folgen")
                 }
                 if hasChapters {
                     tabButton(on: tab == .chapters, id: "chapters", action: { show(.chapters) }) { ink in
-                        tvText(String(localized: "Kapitel"), ink)
+                        swiftlyMenuTVText(String(localized: "Kapitel"), ink)
                     }
                 }
             }
@@ -124,18 +126,18 @@ struct TVFolgenBox: View {
     }
 
     private func title(_ key: LocalizedStringKey) -> some View {
-        Text(key).font(.app(size: TVMenuMetric.label, weight: .semibold)).foregroundStyle(Theme.font)
-            .padding(.horizontal, TVMenuMetric.pad)
-            .frame(maxWidth: .infinity, minHeight: TVMenuMetric.row, alignment: .leading)
+        Text(key).font(.app(size: SwiftlyMenuMetric.TV.label, weight: .semibold)).foregroundStyle(Theme.font)
+            .padding(.horizontal, SwiftlyMenuMetric.TV.pad)
+            .frame(maxWidth: .infinity, minHeight: SwiftlyMenuMetric.TV.row, alignment: .leading)
     }
 
     /// A tab is a row of the box: white with dark text on focus; the open one carries a line under its label.
     private func tabButton<Label: View>(on: Bool, id: String, action: @escaping () -> Void,
                                         @ViewBuilder label: @escaping (Color) -> Label) -> some View {
-        TVMenuButton(action: action) { lit in
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) { label(lit ? Theme.reason : (on ? Theme.font : Theme.fontVeryQuiet)) }
-                Capsule().fill(lit ? Theme.reason : Theme.font).frame(height: 3).opacity(on ? 1 : 0)
+        SwiftlyMenuTVButton(action: action) { lit in
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.xs) { label(lit ? Theme.reason : (on ? Theme.font : Theme.fontVeryQuiet)) }
+                Capsule().fill(lit ? Theme.reason : Theme.font).frame(height: 3).opacity(on && hasChapters ? 1 : 0)
             }
         }
         .focused($focus, equals: id)
@@ -162,7 +164,7 @@ struct TVFolgenBox: View {
             .scrollClipDisabled()
             .frame(height: min(max(listHeight, 1), TVFolgenMetric.listMax))
             // Under the header the list fades out in a strip, so a scrolled row never runs over it.
-            .modifier(FadeUnderHeaderIf(header: true))
+            .fadesUnderHeader(20, bottom: SwiftlyMenuMetric.TV.boxPad)
             .onChange(of: episodes.map(\.id), initial: true) { _, ids in
                 if tab == .episodes, ids.contains(item.id) { reader.scrollTo(item.id, anchor: .center) }
             }
@@ -174,21 +176,21 @@ struct TVFolgenBox: View {
 
     private func episodeRow(_ episode: Item) -> some View {
         let now = episode.id == item.id
-        return TVMenuButton(action: { start(episode) }) { lit in
-            HStack(spacing: 20) {
+        return SwiftlyMenuTVButton(action: { start(episode) }) { lit in
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                 Picture(url: model.imageURL(for: episode, maxHeight: 360) ?? model.landscapeImageURL(for: episode, width: 640),
                         width: TVFolgenMetric.still.width, height: TVFolgenMetric.still.height, corner: 12,
                         progress: episode.isWatched ? nil : episode.watchedShare) { Theme.area }
-                VStack(alignment: .leading, spacing: 6) {
-                    tvText(episode.stripHeaderLine, lit ? Theme.reason : Theme.font, size: 28, lines: 2)
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                    swiftlyMenuTVText(episode.stripHeaderLine, lit ? Theme.reason : Theme.font, token: SwiftlyMenuMetric.TV.glyphToken, lines: 2)
                     if let line = episode.stripDurationLine, !line.isEmpty {
-                        tvText(line, lit ? Theme.reason.opacity(0.7) : (now ? Theme.accent : Theme.fontVeryQuiet),
-                               size: TVMenuMetric.detail, weight: .regular)
+                        swiftlyMenuTVText(line, lit ? Theme.reason.opacity(0.7) : (now ? Theme.accent : Theme.fontVeryQuiet),
+                               token: SwiftlyMenuMetric.TV.detailToken)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
         }
         .focused($focus, equals: episode.id)
         .accessibilityAddTraits(now ? .isSelected : [])
@@ -196,7 +198,7 @@ struct TVFolgenBox: View {
     }
 
     private func chapterRow(_ row: PlayerChapterRow) -> some View {
-        TVMenuButton(action: { area?.coreJump(toChapter: Int(row.index)); close() }) { lit in
+        SwiftlyMenuTVButton(action: { area?.coreJump(toChapter: Int(row.index)); close() }) { lit in
             ChapterRowContent(row: row, numberTitle: area?.coreChapters?.numberTitle ?? "Kapitel %lld",
                               image: chapterPreview(row.start, row.preview), look: .tv)
                 .foregroundStyle(lit ? Theme.reason : (row.current ? Theme.font : Theme.fontQuiet))
@@ -222,7 +224,7 @@ struct TVFolgenBox: View {
 
     private func show(_ new: PlayerMenuPanelTab) {
         guard tab != new else { return }
-        withAnimation(Theme.motion(.easeOut(duration: 0.25))) { tab = new }
+        withAnimation(Theme.motion(SwiftlyMotion.standard)) { tab = new }
         Task { await LayersFocus.put { focus = startFocus } }
     }
 

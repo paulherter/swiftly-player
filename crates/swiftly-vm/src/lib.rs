@@ -15,20 +15,30 @@
 
 mod account;
 mod admin_words;
-mod bell;
+pub mod app_tabs;
+// The change bell lives in `swiftly-runtime` (the music view models share it without this crate).
+pub(crate) use swiftly_runtime::bell;
 mod cache;
+pub mod channels_vm;
+pub mod code_wait;
 pub mod core_words;
 mod detail;
 pub use detail::{account_directory, fetch_plan_for, replan_for_subtitle};
 mod autoplay_chain;
 pub mod lifecycle_gate;
+pub mod live_handoff;
+pub mod livetv_source;
 pub use autoplay_chain::{LIMIT, run_after_automatic};
 mod detail_more;
 mod downloads_vm;
+pub mod guide_vm;
 mod history;
 mod home;
 mod home_fail_fast;
+pub mod home_launch;
+pub mod features;
 pub mod home_rows;
+mod engine_source;
 mod home_views;
 mod host;
 mod language_data;
@@ -43,14 +53,22 @@ mod legacy_lists;
 mod legacy_playback;
 mod legacy_playback_run;
 mod legacy_search;
+pub mod live_access_log;
+pub mod live_failure_text;
+pub mod live_page;
+pub mod live_session_vm;
+pub mod live_texts;
+pub mod livetv_vm;
 mod offline_spec;
 pub use offline_spec::{offline_next, offline_player_spec, offline_spec_json};
+mod cloud_sync;
 mod insecure;
 mod legacy_section;
 mod library;
 mod library_list;
 mod load_state;
 mod login;
+pub mod login_flow;
 mod next_card;
 mod offered;
 mod parts;
@@ -70,6 +88,7 @@ mod plex;
 pub mod plex_sign_in;
 mod prefetch;
 mod profile_entry;
+pub mod profile_pin;
 mod progress_beat;
 mod proof_mark;
 mod search;
@@ -91,6 +110,8 @@ mod server;
 pub mod server_admin;
 mod server_probe;
 mod settings_sync_run;
+pub mod settings_tree;
+pub mod settings_tree_facts;
 mod settings_vm;
 mod shared;
 mod stale_lists;
@@ -107,6 +128,7 @@ pub use account::AccountRef;
 pub use admin_words::{ADMIN_KEYS, AdminWords};
 pub use bell::{Change, Changed, part};
 pub use cache::{CachedPage, ViewCache};
+pub use cloud_sync::{CloudRan, CloudSync};
 pub use detail::cast_tiles;
 pub use detail::{
     ActionsPart, BottomPart, CastTile, DetailEffect, DetailIntent, DetailOptions, DetailVm,
@@ -123,8 +145,10 @@ pub use downloads_vm::{
     rating_text,
 };
 pub use history::{Bearing, NavHistory};
-pub use home::{HomePrefs, HomeVm, INITIAL_WINDOW, account_client};
-pub use host::{Clock, Host, Shared, Sleeper, Spawner, SystemClock};
+pub use home::{DOWNLOADED_RAIL, HomePrefs, HomeVm, INITIAL_WINDOW, account_client};
+pub use host::{
+    Clock, Host, Shared, Sleeper, Spawner, SystemClock, set_zone_source, system_zone, utc_zone,
+};
 pub use insecure::{choice_get, choice_put, insecure_host, insecure_key};
 pub use language_names::{
     LabelWords, NameSource, host_calls, knows_code, language_name, set_name_source, table_knows,
@@ -144,7 +168,7 @@ pub use legacy_lists::{audio_languages, bitrate_levels, buffer_levels, languages
 pub use legacy_playback::LegacyPlayback;
 pub use legacy_playback_run::Stop as LegacyStop;
 pub use legacy_search::{
-    legacy_search_json, search_key_delete, search_key_hardware, search_key_rows, search_key_space,
+    legacy_search_json, search_key_delete, search_key_hardware, search_key_rows, search_key_rows_in, search_key_space,
     search_key_space_fits, search_key_typed, search_screen_state, search_titles_shown,
 };
 pub use legacy_section::LegacySection;
@@ -152,6 +176,9 @@ pub use library::{
     GridPart, LibraryIntent, LibrarySpec, LibraryStatus, LibraryStatusPart, LibraryVm, TileRequest,
 };
 pub use library_list::{LibraryList, ListEntry, selection_label};
+pub use live_handoff::{
+    LiveHandoffEffect, LiveHandoffEvent, LiveHandoffSource, LiveHandoffState, live_handoff_next,
+};
 pub use load_state::{FailKind, Load, LoadEvent, LoadFailure};
 pub use login::{
     InsecurePrompt, LoginEffect, LoginIntent, LoginPart, LoginScreen, LoginVm, PlexLink,
@@ -171,9 +198,9 @@ pub use play_display::card_image;
 pub use play_display::{DisplayNext, PlayDisplay, play_display};
 pub use player::{
     AirPlayStart, CONTROLS_HIDE, ChapterRow, ChaptersPart, ControlsPart, GroupHook, JUMP_DISPLAY,
-    NextEpisode, OfferPart, OfferView, Phase, PlayerEffect, PlayerIntent, PlayerLayer, PlayerPrefs,
-    PlayerSpec, PlayerVm, TrackRow, TracksPart, TransportPart, middle_up, sleep_remaining_text,
-    top_bar_up, veil_up,
+    LiveInfo, LiveSnap, NextEpisode, OfferPart, OfferView, Phase, Playback, PlayerEffect,
+    PlayerIntent, PlayerLayer, PlayerPrefs, PlayerSpec, PlayerVm, Stall, TrackRow, TracksPart,
+    TransportPart, middle_up, sleep_remaining_text, top_bar_up, veil_up,
 };
 pub use player_controls::{ChainEvent, Controls, ControlsEvent, SeekChain, Side};
 pub use player_extra::{
@@ -183,7 +210,7 @@ pub use player_extra::{
     SWITCH_FAILED_HINT, StartVeil, StartVeilEvent, TrackMemoryStore, counts_as_ready, kickoff,
 };
 pub use player_menu::{
-    ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
+    list_button_label, ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
     HandoffInput, HandoffPage, HandoffState, LookGroup, LookPage, MemberRow, MemberStatus,
     MenuAction, MenuChoice, MenuInputs, MenuLevel, MenuState, OFFSET_KEY, OFFSET_STEP_FINE_MS,
     OFFSET_STEPS_MS, OffsetStepRow, OptionsPage, PanelTab, PlayerMenu, PlayerMenus, QualityPage,
@@ -192,11 +219,11 @@ pub use player_menu::{
 };
 pub use player_more::{
     ENDS_AT_KEY, REMAINING_KEY, SMALL_WINDOW_TEXT, StreamReading, TimesLabel, VolumeState,
-    clock_text, times_label,
+    clock_text, clock_text_in_language, times_label, twelve_hour_language,
 };
 pub use player_report::{
-    ClientReporter, PendingReport, PendingSink, PlexReporter, REPORT_DEADLINE, ReportDesk,
-    ReportKind, ReportMessage, ReportOutcome, Reporter,
+    ClientReporter, OutcomeFn, PendingReport, PendingSink, PlexReporter, REPORT_DEADLINE,
+    ReportDesk, ReportKind, ReportMessage, ReportOutcome, Reporter,
 };
 pub use player_stage::{PlayerStage, Resume, StageEvent, Surface, SurfaceEvent};
 pub use player_start::{
@@ -205,6 +232,8 @@ pub use player_start::{
     start_tracks,
 };
 pub use playlist::{PlaylistEmpty, PlaylistPart, PlaylistVm};
+pub use live_access_log::{LiveAccessLog, LiveLogSink};
+pub use engine_source::engine_live_client_for;
 pub use plex::plex_client_for;
 pub use profile_entry::{
     HubSection, HubSectionKind, ProfileEntry, ProfileEntryKind, profile_entry,
@@ -233,10 +262,10 @@ pub use seerr_io::{ScreenTimer, SeerrHub, SeerrListsScreen, SeerrRequestResult, 
 pub use seerr_lists::{
     ArrivalCandidate, ArrivalDeck, HOME_BUDGET_SECONDS, HubCounts, HubState, LibraryHit, ListLoad,
     ProfileRowKind, RailId, RequestPill, RequestScope, RowWork, SearchGroupKind, SeerrArrival,
-    SeerrAttention, SeerrDiscoverRails, SeerrDiscoverVm, SeerrHomeInfo, SeerrHomeShape,
+    SeerrAttention, SeerrDiscoverRails, SeerrDiscoverVm, SeerrGenre, SeerrHomeInfo, SeerrHomeShape,
     SeerrHomeState, SeerrHomeVm, SeerrHubInfo, SeerrHubVm, SeerrPillInfo, SeerrProfileRow,
     SeerrRail, SeerrRequestRow, SeerrRequestsInfo, SeerrRequestsVm, SeerrSearchGroup,
-    SeerrSearchInfo, SeerrSearchVm, TitleCache, TitleLite, Verdict, request_status,
+    SeerrSearchInfo, SeerrSearchVm, TitleCache, TitleLite, Verdict, genres_of, request_status,
     seerr_home_memory_key,
 };
 pub use seerr_my_requests::{HOME_TAKE as HOME_REQUESTS_TAKE, MyRequests};
@@ -245,7 +274,8 @@ pub use seerr_report::{
     TitleMenuEntry, TitleMenuKind, place_of_item,
 };
 pub use seerr_setup::{
-    SeerrSetupInfo, SeerrSetupVm, SetupEntry, SetupMethodRow, SetupPhase, cause_text,
+    SeerrProfile, SeerrSetupInfo, SeerrSetupVm, SetupEntry, SetupMethodRow, SetupPhase, cause_text,
+    stored_seerr_session,
 };
 pub use seerr_stash::SeerrStash;
 pub use seerr_title::{
@@ -257,7 +287,7 @@ pub use seerr_title::{
 pub use series::{
     EPISODES_STEP, EpisodeRow, EpisodesPart, EpisodesStatus, MorePart, SeasonRow, SeasonsPart,
     SeriesButtonPart, SeriesEffect, SeriesIntent, SeriesOptions, SeriesRating, SeriesSpec,
-    SeriesVm, warm_ids as warm_series_ids,
+    SeriesVm, WatchlistState, warm_ids as warm_series_ids,
 };
 pub use server::{
     EMBY_CAPABILITIES, ServerClient, can, capabilities_for, make_client, make_client_from_session,
@@ -274,8 +304,8 @@ pub use server_probe::{ProbeBoard, ProbeEvent, ServerProbe};
 pub use settings_sync_run::{
     Ran as SyncRan, SeerrOutcome, SettingsSyncCore, Settle, Settled, StoreSync, SyncOutcome,
     SyncRound, account_switched, keys as sync_keys, profile_slot_plan, scope_profile_slots,
-    scope_seerr, seerr_key, settle, stamp_change, stamp_change_for, store_seerr, stored_seerr,
-    synced_values,
+    scope_seerr, seerr_key, settle, stamp_change, stamp_change_for, store_seerr, store_seerr_with,
+    stored_seerr, stored_seerr_with, stored_sync_state, sync_event, synced_values, last_synced,
 };
 pub use settings_vm::{
     Capabilities, ChoiceOption, Confirm, HomeEdit, Platform, Rejected, Row, RowControl, Section,

@@ -26,7 +26,7 @@ class SettingsSyncAdapter(private val model: SettingsSyncModel) {
         out = when (val s = round.settings) {
             is SettingsSyncOutcome.Apply -> answer("apply", remoteMs, remoteMs, s.values.associate { it.name to it.value })
             is SettingsSyncOutcome.Pushed -> answer("push", s.changed * 1000, s.changed * 1000)
-            SettingsSyncOutcome.Nothing -> answer("nothing", remoteMs)
+            SettingsSyncOutcome.Nothing, SettingsSyncOutcome.ReadOnly, SettingsSyncOutcome.NoCapability -> answer("nothing", remoteMs)
             SettingsSyncOutcome.Unreachable -> return answer("error")
         }.let { JSONObject(it) }
         when (val x = round.seerr) {

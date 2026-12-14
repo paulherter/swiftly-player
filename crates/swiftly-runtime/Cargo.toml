@@ -10,5 +10,9 @@ publish.workspace = true
 [dependencies]
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
+# Model checking of the bell: RUSTFLAGS="--cfg swiftly_loom" cargo test -p swiftly-runtime --lib loom_
+[target.'cfg(swiftly_loom)'.dependencies]
+loom = { version = "0.7", features = ["futures"] }
+
 [lints]
 workspace = true

@@ -3,6 +3,7 @@ import CoreGraphics
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 /// The player inside the window.
 ///
@@ -34,7 +35,7 @@ struct PlayerScreen: View {
     /// "Skip intro" and "Next episode" above the picture, without the controls having
     /// to open. `OfferingLayer` decides what applies when. The next-episode card waits
     /// while the controls are deliberately open (click on the picture); it is
-    /// dismissed with the X or Esc (``EpisodeCardsView``), as on iPhone.
+    /// dismissed with the X or Esc (``EpisodeStripPane``), as on iPhone.
     @State private var layer: OfferingLayer = {
         var e = OfferingLayer()
         e.cardWaitsControls = true
@@ -213,6 +214,7 @@ struct PlayerScreen: View {
         let value = target ?? window.styleMask.contains(.fullScreen)
         guard fullScreenTarget != value else { return }
         if animated && value {
+            // lint-components: allow follows the system full-screen window transition (0.5 s), not a UI motion
             withAnimation(.easeInOut(duration: 0.5)) { fullScreenTarget = value }
         } else {
             fullScreenTarget = value
@@ -344,7 +346,7 @@ struct PlayerScreen: View {
             .simultaneousGesture(TapGesture(count: 2).onEnded { if !tapIsHoldRelease { holder.fullscreenToggle() } })
             // **Right-click on the picture: "Bild im Bild"** (as in Safari). Greyed out while the engine
             // cannot hand this file to the system window.
-            .contextMenu {
+            .swiftlyContextMenu {
                 Button(pipActive ? "Bild im Bild beenden" : "Bild im Bild") { pictureInPictureToggle() }
                     .disabled(!pipActive && !pipPossible)
             }
@@ -371,14 +373,14 @@ struct PlayerScreen: View {
                         .id(jumpTick)
                     if jumpDisplay.bearing < 0 { Spacer() }
                 }
-                .padding(.horizontal, 44)
+                .padding(.horizontal, SwiftlyTokens.Spacing.valueGap)
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
 
             // The hold's label, under the top row so it covers neither the title nor the buttons.
             VStack {
-                if pictureHold.boosting { HoldPill().transition(.opacity) }
+                if pictureHold.boosting { AppParts.holdBadge().transition(.opacity) }
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -419,11 +421,11 @@ struct PlayerScreen: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .opacity(dimmed ? 1 : 0)
-                    .animation(dimmed ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.34),
+                    .animation(dimmed ? Theme.tokenPage : Theme.tokenSelect,
                                value: dimmed)
             }
 
-            // **Above the scrim, below the controls.** See ``EpisodeCardsView`` for why it
+            // **Above the scrim, below the controls.** See ``EpisodeStripPane`` for why it
             // sits above the scrubber.
             cardsLayer
 
@@ -440,7 +442,7 @@ struct PlayerScreen: View {
                     .padding(.top, mass.titleTop + mass.titleBlock + Theme.tileSpacing)
                     .offset(y: topBarPresent ? 0 : -(mass.titleTop + mass.titleBlock + Theme.tileSpacing))
                     .animation(Theme.motionReduced ? nil
-                               : controlsPresent ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.34),
+                               : controlsPresent ? Theme.tokenPage : Theme.tokenSelect,
                                value: topBarPresent)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .allowsHitTesting(false)
@@ -452,17 +454,17 @@ struct PlayerScreen: View {
                     centerControls
                         .opacity(atSlider ? 0 : (menu.isOpen ? 0.3 : 1))
                         .allowsHitTesting(!atSlider)
-                        .animation(.easeOut(duration: 0.2), value: menu.isOpen)
+                        .animation(SwiftlyMotion.resolve(SwiftlyMotion.menu, reduceMotion: Theme.motionReduced), value: menu.isOpen)
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
                         footer
                             .opacity(menu.isOpen ? 0.3 : 1)
-                            .animation(.easeOut(duration: 0.2), value: menu.isOpen)
+                            .animation(SwiftlyMotion.resolve(SwiftlyMotion.menu, reduceMotion: Theme.motionReduced), value: menu.isOpen)
                     }
                 }
                 .opacity(middlePresent ? 1 : 0)
                 .allowsHitTesting(middlePresent)
-                .animation(controlsPresent ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.34),
+                .animation(controlsPresent ? Theme.tokenPage : Theme.tokenSelect,
                            value: controlsPresent)
             }
 
@@ -476,7 +478,7 @@ struct PlayerScreen: View {
             }
             .opacity(topBarPresent ? 1 : 0)
             .allowsHitTesting(topBarPresent)
-            .animation(controlsPresent ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.34), value: topBarPresent)
+            .animation(controlsPresent ? Theme.tokenPage : Theme.tokenSelect, value: topBarPresent)
 
             // **The skip pill sits in the same place whether or not the controls are open**
             // (as on iOS). The footer only reserves its space. Skip stays for six seconds on
@@ -502,10 +504,10 @@ struct PlayerScreen: View {
                 .opacity(buttonPresent ? 1 : 0)
                 .allowsHitTesting(buttonPresent)
                 .accessibilityHidden(!buttonPresent)
-                .animation(buttonPresent ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.34),
+                .animation(buttonPresent ? Theme.tokenPage : Theme.tokenSelect,
                            value: buttonPresent)
-                .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18)),
-                                        removal: .opacity.animation(.easeInOut(duration: 0.34))))
+                .transition(.asymmetric(insertion: .opacity.animation(Theme.tokenPage),
+                                        removal: .opacity.animation(Theme.tokenSelect)))
             }
 
             if let openLayer {
@@ -517,10 +519,10 @@ struct PlayerScreen: View {
             // **The menu boxes** grow from their button; the picture and the other buttons stay where they are.
             // The Folgen box is one of them (same container, same motion when a menu turns into it); the season list
             // hangs over it as a second box.
-            PlayerMenuLayer(session: menu, anchors: menuAnchors, host: menuHost, canReport: reportAllowed, canLock: false,
+            PlayerOptionsLayer(session: menu, anchors: menuAnchors, host: menuHost, canReport: reportAllowed, canLock: false,
                             folgen: { tab in AnyView(episodesBox(startTab: tab)) })
                 .zIndex(5)
-            PlayerMenuLayer(session: seasonMenu, anchors: menuAnchors, host: menuHost, canReport: false, canLock: false)
+            PlayerOptionsLayer(session: seasonMenu, anchors: menuAnchors, host: menuHost, canReport: false, canLock: false)
                 .zIndex(6)
 
             SeerrTitleMenuSheets(menu: seerrMenu, model: model, deleted: {})
@@ -535,7 +537,7 @@ struct PlayerScreen: View {
             seerrMenu.message = nil
         }
         .animation(Theme.reveal, value: gemeinsam.event)
-        .animation(.easeInOut(duration: 0.2), value: openLayer)
+        .animation(Theme.tokenSelect, value: openLayer)
         .task(id: techBadge) {
             guard techBadge else { return }
             while !Task.isCancelled {
@@ -581,6 +583,7 @@ struct PlayerScreen: View {
         }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: LiveRun.hideControls)) { _ in controlsPresent = false }
+        .onReceive(NotificationCenter.default.publisher(for: LiveRun.showControls)) { _ in controlsShow() }
         // A method of its own: inline in this modifier chain the switch made the type checker give up.
         .onReceive(NotificationCenter.default.publisher(for: LiveRun.openLayer)) { note in debugOpenLayer(note.object as? String) }
         #endif
@@ -696,6 +699,13 @@ struct PlayerScreen: View {
 
     private var screen: some View {
         framed
+        .onChange(of: PlaybackTick.NowPlayingTitle(itemID: title.id, snapshot: state, switching: switches)) { _, entry in
+            guard let entry, let area else { return }
+            hub.report(item: title, position: state.position, duration: entry.duration,
+                       tempo: area.tempo, running: state.running,
+                       jumpDistance: (model.backSeconds, model.forwardSeconds),
+                       imageUrl: model.lockImageURL(for: title))
+        }
         .onChange(of: state.running) { _, new in
             fillSet()
             if runsDisplay == new { runsDisplay = nil }
@@ -878,12 +888,12 @@ struct PlayerScreen: View {
                 startFailed = true
             }
             if startFailed {
-                EmptyState(symbol: "exclamationmark.triangle",
-                           headerLine: "Das startet nicht",
+                SwiftlyStatusPage(.error, symbol: "exclamationmark.triangle",
+                           title: "Das startet nicht",
                            text: "Die Datei oder der Server liefert kein Bild. Prüf die Verbindung und versuch es noch einmal.",
-                           primaryButton: ("Erneut versuchen", { startNewTry() }),
-                           quietButton: ("Schließen", { finish() }))
-                    .padding(.horizontal, 24)
+                           primary: ("Erneut versuchen", { startNewTry() }),
+                           quiet: ("Schließen", { finish() }))
+                    .padding(.horizontal, SwiftlyTokens.Spacing.xl)
                     .transition(.opacity)
             }
         }
@@ -932,19 +942,19 @@ struct PlayerScreen: View {
     /// second capsule of the same style and height with full screen and close. While scrubbing the icons make way for
     /// the preview.
     private var iconRail: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             HStack(spacing: 0) {
                 if hasEpisodes || !chapter.isEmpty {
-                    IconButton(symbol: "rectangle.stack", label: hasEpisodes ? "Folgen" : "Kapitel",
+                    TipIconEntry(symbol: "rectangle.stack", label: hasEpisodes ? "Folgen" : "Kapitel",
                                mass: mass, key: "", bar: .half, open: menu.isOpen && menu.kind == .folgen) {
                         openMenu(.folgen, panel: hasEpisodes ? .episodes : .chapters)
                     }
                     .folgenAnchor(into: $menuAnchors)
                 }
-                IconButton(symbol: "captions", label: "Ton und Untertitel", mass: mass, key: "T",
+                TipIconEntry(symbol: "captions", label: "Ton und Untertitel", mass: mass, key: "T",
                            bar: .half, open: menu.isOpen && menu.kind == .tracks) { openMenu(.tracks) }
                     .menuAnchor(.tracks, into: $menuAnchors)
-                IconButton(symbol: "slider.horizontal.3", label: "Einstellungen", mass: mass, key: "",
+                TipIconEntry(symbol: "slider.horizontal.3", label: "Einstellungen", mass: mass, key: "",
                            bar: .half, open: menu.isOpen && menu.kind == .settings) { openMenu(.settings) }
                     .menuAnchor(.settings, into: $menuAnchors)
                 handOverButton
@@ -953,17 +963,17 @@ struct PlayerScreen: View {
                              mutedToggle: volumeMuted,
                              wheelRotated: { volumeWheel($0) })
             }
-            .playerGlass(Capsule())
+            .swiftlyGlass(.knopf, in: Capsule())
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menuAnchors.capsule = $0 }
             .zIndex(1)
             HStack(spacing: 0) {
-                IconButton(symbol: mass.fullScreen ? "arrow.down.right.and.arrow.up.left"
+                TipIconEntry(symbol: mass.fullScreen ? "arrow.down.right.and.arrow.up.left"
                                                         : "arrow.up.left.and.arrow.down.right",
                            label: mass.fullScreen ? "Vollbild verlassen" : "Vollbild",
                            mass: mass, key: "F", bar: .half) { holder.fullscreenToggle() }
-                IconButton(symbol: "xmark", label: "Player schließen", mass: mass, key: "esc", bar: .half) { finish() }
+                TipIconEntry(symbol: "xmark", label: "Player schließen", mass: mass, key: "esc", bar: .half) { finish() }
             }
-            .playerGlass(Capsule())
+            .swiftlyGlass(.knopf, in: Capsule())
         }
         // The capsules (36) sit on the 44 pt line of the title's first row, as before.
         .frame(height: mass.button)
@@ -973,7 +983,7 @@ struct PlayerScreen: View {
     /// the button. Not in a group: the group watches here, and handing over would leave it without a word.
     @ViewBuilder private var handOverButton: some View {
         if !inGroup, area?.playerModel != nil, !PlayOutputs.shared.targets.isEmpty {
-            IconButton(symbol: "display", label: "Übergeben an …", mass: mass, key: "",
+            TipIconEntry(symbol: "display", label: "Übergeben an …", mass: mass, key: "",
                        bar: .half, open: menu.isOpen && menu.kind == .handoff) { openMenu(.handoff) }
                 .menuAnchor(.handoff, into: $menuAnchors)
         }
@@ -1060,6 +1070,7 @@ struct PlayerScreen: View {
         host.perform = { performMenu($0) }
         host.quality = { limit in qualitySelection?.select(limit.map(Int.init)) }
         host.fill = { UserDefaults.standard.set($0, forKey: "bildfuellend") }
+        host.picture = { PictureModeStore.save($0) }
         host.afterPlayerAction = { pollCoreSwitch() }
         host.sleepDeadlineMs = { area?.coreSleepDeadlineMs }
         return host
@@ -1112,6 +1123,8 @@ struct PlayerScreen: View {
         Task { await seerrMenu.start(.reportProblem, model: model, item: item, seconds: now) }
     }
 
+    /// Also holds the next-episode countdown like an open menu (the same cause as on iPhone, 08.12.: the next episode
+    /// started under the open sheet).
     private var sheetOpen: Bool { seerrMenu.reportOpen || seerrMenu.deleteOpen }
 
     /// **Send the running title to the TV and leave**, at this position, with these
@@ -1142,7 +1155,7 @@ struct PlayerScreen: View {
     /// `stateTitle` on iOS.
     private var stateTitle: some View {
         let present = topBarPresent
-        return HStack(alignment: .top, spacing: 12) {
+        return HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
             Text(verbatim: titleLine)
                 .font(.app(size: mass.title, weight: .bold))
                 .foregroundStyle(.white)
@@ -1159,12 +1172,12 @@ struct PlayerScreen: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(false)
         .opacity(present ? 1 : 0)
-        .animation(present ? .easeOut(duration: 0.18) : .easeInOut(duration: 0.34), value: present)
+        .animation(present ? Theme.tokenPage : Theme.tokenSelect, value: present)
     }
 
     private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.md) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 // Placeholder only: what is shown is the title from `stateTitle`, which stays
                 // put while the episode layer is open.
                 Text(verbatim: titleLine)
@@ -1172,11 +1185,11 @@ struct PlayerScreen: View {
                     .lineLimit(1)
                     .opacity(0)
                     .accessibilityHidden(true)
-                HStack(spacing: 6) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     // **In a group the group is shown here** (design A), where year and runtime
                     // otherwise go. It is state, hence accent.
                     if inGroup, let group = gemeinsam.group {
-                        GroupsRow(name: group.name, withWhom: gemeinsam.withWhom,
+                        GroupsEntry(name: group.name, withWhom: gemeinsam.withWhom,
                                      size: mass.meta)
                     } else if let metaText { Text(verbatim: metaText) }
                     if !plan.isLossless {
@@ -1269,23 +1282,20 @@ struct PlayerScreen: View {
     /// so 20 pt above the middle), key hints top at 440.
     private var centerControls: some View {
         ZStack {
-            HStack(spacing: 66) {
-                JumpButton(symbol: "gobackward", number: model.backSeconds, large: 44, box: 48,
-                            tick: tickBack,
-                            label: "\(model.backSeconds) Sekunden zurück") {
-                    vault(-Double(model.backSeconds))
-                }
-                JumpButton(symbol: runsNow ? "pause.fill" : "play.fill", large: 52, box: 60,
-                            fill: true, snappy: true,
-                            label: runsNow ? "Anhalten" : "Abspielen") { toggle() }
-                // Forward goes further than back: forward skips intros and ads, backward looks
-                // for a line of dialogue.
-                JumpButton(symbol: "goforward", number: model.forwardSeconds, large: 44, box: 48,
-                            tick: tickPre,
-                            label: "\(model.forwardSeconds) Sekunden vor") {
-                    vault(Double(model.forwardSeconds))
-                }
-            }
+            // The shared transport in its desktop mode: plain glyphs, a little rise under the pointer.
+            // Forward goes further than back: forward skips intros and ads, backward looks for a line of dialogue.
+            SwiftlyPlayerTransport(
+                mode: .video, device: .mac, compact: false, running: runsNow,
+                backSymbol: "gobackward", backSeconds: model.backSeconds,
+                forwardSymbol: "goforward", forwardSeconds: model.forwardSeconds,
+                tickBack: tickBack, tickForward: tickPre,
+                labels: (Text("\(model.backSeconds) Sekunden zurück"), Text("Anhalten"), Text("Abspielen"),
+                         Text("\(model.forwardSeconds) Sekunden vor")),
+                icon: { Image(icon: $0, size: $1) },
+                onBack: { vault(-Double(model.backSeconds)) },
+                onToggle: { toggle() },
+                onForward: { vault(Double(model.forwardSeconds)) })
+            .appParts()
             .offset(y: -20)
             keyHints
                 .offset(y: 50)
@@ -1295,13 +1305,13 @@ struct PlayerScreen: View {
     /// The keys that work in the player, quiet under the buttons; they come and go with
     /// the controls. Not a control themselves: no clicks.
     private var keyHints: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: SwiftlyTokens.Spacing.lg) {
             KeyHint(key: "←", text: Text(verbatim: "\(model.backSeconds) s"))
             KeyHint(key: String(localized: "Leertaste"),
                     text: Text(runsNow ? "Pause" : "Abspielen"))
             KeyHint(key: "→", text: Text(verbatim: "\(model.forwardSeconds) s"))
         }
-        .font(.app(size: 12))
+        .font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
         .foregroundStyle(Theme.fontQuiet)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -1310,7 +1320,7 @@ struct PlayerScreen: View {
     /// Only the scrubber, full width: elapsed time on the left, remaining time on the
     /// right.
     private var footer: some View {
-        TimeRow(position: $state.position, duration: state.duration, atSlider: $atSlider,
+        TimeEntry(position: $state.position, duration: state.duration, atSlider: $atSlider,
                   mass: mass, marks: sections.flatMap { [$0.from, $0.until] }, chapter: chapter,
                   preview: { trickplay.image(at: $0, model: model, core: area?.corePreview) }) { target in
             if inGroup { gemeinsam.bitJump(on: target) }
@@ -1405,13 +1415,13 @@ struct PlayerScreen: View {
         // as double-tap on iPhone, here for arrow keys and buttons.
         let bearing = seconds < 0 ? -1 : 1
         let untilFrom = jumpDisplay.flatMap { $0.bearing == bearing ? $0.seconds : nil } ?? 0
-        withAnimation(.easeInOut(duration: 0.15)) {
+        withAnimation(Theme.tokenToggle) {
             jumpDisplay = (bearing, untilFrom + Int(abs(seconds)))
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(700))
             guard jumpTick == tick else { return }
-            withAnimation(.easeInOut(duration: 0.15)) { jumpDisplay = nil }
+            withAnimation(Theme.tokenToggle) { jumpDisplay = nil }
         }
     }
 
@@ -1490,7 +1500,7 @@ struct PlayerScreen: View {
                                                                      sections: sections,
                                                                      hasNextEpisode: nextEpisode != nil,
                                                                      remainingWindow: EpisodeCard.remainingWindow)),
-                          running: OfferingLayer.clocksRun(playing: state.running && screenDistance && !atSlider, menuOpen: menu.isOpen),
+                          running: OfferingLayer.clocksRun(playing: state.running && screenDistance && !atSlider, menuOpen: menu.isOpen || sheetOpen),
                           elapsed: elapsed,
                           countdown: fed?.countdown ?? SectionLogic.countdown(position: state.position, duration: state.duration,
                                                                sections: sections,
@@ -1519,7 +1529,7 @@ struct PlayerScreen: View {
             #endif
         }
         // The card's countdown, or the skip button's with automatic skipping.
-        fillClock.set(share: countdownShare ?? layer.skipShare, running: OfferingLayer.clocksRun(playing: state.running && screenDistance && !atSlider, menuOpen: menu.isOpen),
+        fillClock.set(share: countdownShare ?? layer.skipShare, running: OfferingLayer.clocksRun(playing: state.running && screenDistance && !atSlider, menuOpen: menu.isOpen || sheetOpen),
                              length: countdownShare != nil ? layer.countdownLength : OfferingLayer.buttonDuration)
     }
 
@@ -1537,7 +1547,7 @@ struct PlayerScreen: View {
     private var offeringPresent: Bool {
         guard offering.visible, screenDistance, !switches, openLayer == nil else { return false }
         // A menu counts like open controls (as on iPhone): the card steps aside, the button stays and the countdown waits.
-        return layer.display.visible || ((controlsPresent || menu.isOpen) && offering == .nextEpisode)
+        return layer.display.visible || ((controlsPresent || menu.isOpen) && offering == .nextEpisode && !PlayerNextButton.hidden)
     }
 
     private var countdownShare: Double? {
@@ -1573,7 +1583,7 @@ struct PlayerScreen: View {
     @ViewBuilder
     private var cardsLayer: some View {
         if screenDistance || cardsSwitch != nil, let episode = cardsEpisode ?? nextEpisode, !inGroup {
-            EpisodeCardsView(
+            EpisodeStripPane(
                 episode: episode,
                 imageAddress: model.imageURL(for: episode, maxHeight: 1080)
                     ?? model.landscapeImageURL(for: episode, width: 1920),
@@ -1754,7 +1764,7 @@ struct PlayerScreen: View {
         // to clear a decision that is being made.
         guard openLayer == nil, !menu.isOpen else { return }
         idleTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.34)) {
+        withAnimation(Theme.tokenSelect) {
             controlsPresent = false
             holder.setControls(false)
         }
@@ -1763,7 +1773,7 @@ struct PlayerScreen: View {
     /// `.deliberate` (click, key, button) dismisses a running "Next episode" card,
     /// `.beside` (pointer movement) does not.
     private func controlsShow(through art: OfferingLayer.Opening = .deliberate) {
-        withAnimation(.easeOut(duration: 0.18)) { controlsPresent = true }
+        withAnimation(Theme.tokenPage) { controlsPresent = true }
         layer.controls(opened: true, through: art)
         fillSet()
         holder.setControls(true)
@@ -1780,7 +1790,7 @@ struct PlayerScreen: View {
             // The timer restarts after closing (see below). This latch sits after the sleep,
             // so the task ends here without starting a new one.
             guard !Task.isCancelled, state.running, screenDistance, !atSlider, !volumePulls, openLayer == nil, !menu.isOpen else { return }
-            withAnimation(.easeInOut(duration: 0.34)) {
+            withAnimation(Theme.tokenSelect) {
                 controlsPresent = false
                 holder.setControls(false)
             }
@@ -1925,8 +1935,7 @@ struct PlayerScreen: View {
         guard let k = cardsSwitch, let imageSince = k.imageSince else { return }
         let wait = EpisodeCard.fadeOff(imageSince: imageSince) - k.since
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-        withAnimation(Theme.motionReduced ? Theme.fadeReduced
-                      : .easeInOut(duration: EpisodeCard.imageFade)) { cardImage = 0 }
+        withAnimation(SwiftlyMotion.resolve(SwiftlyMotion.standard, reduceMotion: Theme.motionReduced)) { cardImage = 0 }
         try? await Task.sleep(for: .seconds(EpisodeCard.imageFade))
         guard cardsSwitch?.beginning == k.beginning else { return }
         AppLog.writeOut("[Karte] Ende nach \(Int(k.since * 1000)) ms")
@@ -2049,7 +2058,7 @@ struct PlayerScreen: View {
         hint = text
         Task {
             try? await Task.sleep(for: .seconds(3))
-            withAnimation { hint = nil }
+            withAnimation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: Theme.motionReduced)) { hint = nil }
         }
     }
 
@@ -2150,7 +2159,7 @@ struct PlayerScreen: View {
                     AppLog.writeOut("[Karte] erstes Bild nach \(Int(k.since * 1000)) ms")
                     Task { await cardHandOver() }
                 }
-                withAnimation(.easeOut(duration: 0.3)) { screenDistance = true } completion: {
+                withAnimation(Theme.tokenLand) { screenDistance = true } completion: {
                     StartMeasurement.shared.mark("Ladeschirm ausgeblendet")
                 }
                 // The controls' four seconds start with the picture (the bar does not hide while loading).
@@ -2170,11 +2179,6 @@ struct PlayerScreen: View {
             if job.startReport, !switches {
                 model.reportStart(item: title, plan: plan,
                                   seconds: state.position)
-                hub.report(item: title, position: state.position,
-                                duration: state.duration, tempo: area.tempo,
-                                running: state.running,
-                                jumpDistance: (model.backSeconds, model.forwardSeconds),
-                                imageUrl: model.lockImageURL(for: title))
             }
             if job.progressReport, !switches {
                 model.reportProgress(item: title, plan: plan,
@@ -2282,80 +2286,21 @@ struct MacVideoSurface: NSViewRepresentable {
 
 // MARK: - Player building blocks
 
-/// Plain button in the middle: -10, pause/play, +30, no circle behind it (design).
-/// The skip buttons carry their seconds inside the arrow; the keys are shown
-/// separately under the row (``KeyHint``).
-struct JumpButton: View {
-    let symbol: String
-    /// The seconds written inside the arrow, for the two skip buttons.
-    var number: Int?
-    /// Edge length of the symbol itself: 44 for the skips, 52 for play/pause.
-    let large: CGFloat
-    /// Hit area; the design's 48 for the skips, 60 for play/pause.
-    let box: CGFloat
-    /// Filled glyph (play/pause) or the regular outline (skips).
-    var fill = false
-    /// Counts every press. A **value**, not a switch: the effect replays on every
-    /// change, even on the tenth seek in a row.
-    var tick: Int = 0
-    /// The quick replace instead of the sliding one.
-    var snappy = false
-    let label: LocalizedStringKey
-    let action: () -> Void
-
-    @State private var hovers = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(icon: symbol)
-                // **Without this SwiftUI cross-fades the two symbols**, which looks like a bug,
-                // not intent.
-                //
-                // `.downUp` slides both symbols past each other and visibly takes time. For pause
-                // that is too long: the button must flip at the same moment the audio stops,
-                // otherwise the whole player feels sluggish. So the plain replace is used there.
-                .contentTransition(.symbolEffect(snappy ? .replace.offUp
-                                                       : .replace.downUp))
-                .font(.app(size: large, weight: fill ? .medium : .regular))
-                .foregroundStyle(Theme.font)
-                // Discrete SF Symbols effect: plays once and returns to rest by itself. No
-                // bounce with reduced motion; the setting is already queried nearby for the
-                // scale.
-                .symbolEffect(.bounce, options: .speed(1.7),
-                              value: Theme.motionReduced ? 0 : tick)
-                .overlay {
-                    if let number {
-                        Text(verbatim: "\(number)")
-                            .font(.app(size: 12, weight: .bold))
-                            .foregroundStyle(Theme.font)
-                            .offset(y: 1)
-                    }
-                }
-                .frame(width: box, height: box)
-                .scaleEffect(hovers ? 1.06 : 1)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .onHover { hovers = $0 }
-        .animation(Theme.timeFloat, value: hovers)
-        .accessibilityLabel(Text(label))
-        .accessibilityIdentifier("control-\(symbol)")
-    }
-}
-
 /// One keyboard hint under the middle buttons: keycap (white .12) plus what it does.
 private struct KeyHint: View {
     let key: String
     let text: Text
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            // One line: "Leertaste" broke into "Leertas / te" in a narrow column.
             Text(verbatim: key)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, SwiftlyTokens.Spacing.sm)
                 .background(Color.white.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            text
+                            in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.coverMini, style: .continuous))
+            text.lineLimit(1).fixedSize()
         }
     }
 }
@@ -2366,8 +2311,9 @@ fileprivate enum PlayerLook {
     static let shade = Color.black.opacity(0.72)
 }
 
-/// Time on the left, slider, remaining time on the right.
-private struct TimeRow: View {
+/// Time on the left, scrubber, remaining time on the right: the shared time row in its pointer mode. Unlike on iPhone the
+/// preview appears on mere hover (a mouse can hover, a finger cannot); the bar itself stays calm.
+private struct TimeEntry: View {
     @Binding var position: Double
     let duration: Double
     @Binding var atSlider: Bool
@@ -2385,21 +2331,23 @@ private struct TimeRow: View {
     /// is on (``PlayerEndTime``, off by default). Plain text, no second line.
     @AppStorage(PlayerEndTime.key) private var asEnd = PlayerEndTime.standard
 
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(PlayTime.text(position))
-                .foregroundStyle(.white)
-            TimeSlider(position: $position, duration: duration, atSlider: $atSlider, mass: mass,
-                       marks: marks, chapter: chapter, preview: preview, vault: vault)
-            remainingTime
-        }
-        .font(.app(size: mass.time, weight: .medium).monospacedDigit())
-        .foregroundStyle(Theme.fontQuiet)
+    private var until: Double { max(duration, 1) }
+
+    private func pieces(_ width: Double) -> [ChapterBar.Piece] {
+        ChapterBar.pieces(limits: ChapterBar.limits(chapter, duration: until), duration: until, width: width,
+                          minWidth: Double(SwiftlyPlayerTheme.minPiece))
+    }
+
+    /// For VoiceOver: position, length and, if there is one, the chapter.
+    private var spokenValue: String {
+        let spot = String(localized: "\(PlayTime.text(position)) von \(PlayTime.text(duration))")
+        guard let name = ChapterBar.chapter(at: position, in: chapter)?.name, !name.isEmpty else { return spot }
+        return String(localized: "\(spot), \(name)")
     }
 
     private var end: Text {
         let rest = max(duration - position, 0)
-        return Text("Endet um \(Date().addingTimeInterval(rest).formatted(date: .omitted, time: .shortened))")
+        return Text("Endet um \(AppClock.text(Date().addingTimeInterval(rest)))")
     }
 
     private var remainingTime: some View {
@@ -2409,241 +2357,46 @@ private struct TimeRow: View {
         .lineLimit(1)
         .accessibilityLabel(asEnd ? end : Text("Restzeit"))
     }
-}
-
-/// The time slider: 4 pt bar, 6 pt while dragging with an accent handle; the same
-/// rule as iOS (`Zeitregler` in `Sources/Shared/Style.swift`).
-///
-/// **Unlike there: the preview appears on mere hover** with the mouse, not only
-/// while dragging. A mouse can hover and a finger cannot, and this is what it
-/// should respond to. The bar itself stays calm; only the preview above the
-/// pointer follows.
-private struct TimeSlider: View {
-    @Binding var position: Double
-    let duration: Double
-    @Binding var atSlider: Bool
-    let mass: PlayerMetric
-    /// Section boundaries in seconds, drawn as notches; while dragging the handle
-    /// snaps to them (``Kerbenfang``).
-    let marks: [Double]
-    /// **Chapters split the scrubber into segments**; while dragging, the one under
-    /// the handle rises, as on iPhone. Not on mere hover: the bar stays calm and only
-    /// the preview names the chapter.
-    let chapter: [Chapter]
-    let preview: (Double) -> CGImage?
-    let vault: (Double) -> Void
-
-    @State private var pulls = false
-    /// The notch the handle is currently snapped to, so the tick plays once on
-    /// snapping, not on every movement there.
-    @State private var inSnapped: Double?
-
-    /// The boundaries as a fraction, without the two at the edges, as on iPhone.
-    private var notches: [CGFloat] {
-        guard duration > 0 else { return [] }
-        return marks.map { CGFloat($0 / duration) }.filter { $0 > 0.01 && $0 < 0.99 }
-    }
-
-    /// Gap and smallest segment as on iPhone (`Zeitregler` in
-    /// `Sources/Shared/Style.swift`).
-    private static let gap: CGFloat = 2
-    private static let minWidth: CGFloat = 8
-    private static let thickness: CGFloat = 4
-    private static let thicknessRaised: CGFloat = 6
-
-    private func pieces(width: CGFloat) -> [ChapterBar.Piece] {
-        ChapterBar.pieces(limits: ChapterBar.limits(chapter, duration: duration), duration: duration,
-                              width: Double(width), minWidth: Double(Self.minWidth))
-    }
-
-    /// Snapping happens at the notches and at the cuts with space beside them
-    /// (``Kapitelleiste/fangschnitte(_:dauer:breite:)``), as on iPhone.
-    private func snapMarks(_ pieces: [ChapterBar.Piece], width: CGFloat) -> [Double] {
-        marks + ChapterBar.snapCuts(pieces, duration: duration, width: Double(width))
-    }
-
-    /// For VoiceOver: position, length and, if there is one, the chapter.
-    private var spokenValue: String {
-        let spot = String(localized: "\(PlayTime.text(position)) von \(PlayTime.text(duration))")
-        guard let name = ChapterBar.chapter(at: position, in: chapter)?.name, !name.isEmpty
-        else { return spot }
-        return String(localized: "\(spot), \(name)")
-    }
-    @State private var pullShare: CGFloat = 0
-    /// Fraction under the pointer, independent of dragging; `nil` while the pointer is
-    /// not over the scrubber.
-    @State private var hoverShare: CGFloat?
-    /// How wide the box above the pointer really is. With a chapter name but no
-    /// thumbnail it depends on the name.
-    @State private var boxWidth: CGFloat = 0
-
-    private var displayShare: CGFloat {
-        pulls ? pullShare : (duration > 0 ? CGFloat(min(max(position / duration, 0), 1)) : 0)
-    }
-
-    /// Which fraction currently shows a preview: the handle while dragging, otherwise
-    /// the pointer.
-    private var watchShare: CGFloat? { pulls ? pullShare : hoverShare }
 
     var body: some View {
-        GeometryReader { space in
-            let share = displayShare
-            let pieces = pieces(width: space.size.width)
-            ZStack(alignment: .leading) {
-                ZStack(alignment: .leading) {
-                    // The same light track as on iPhone. White at 28% is too weak a contrast.
-                    Rectangle().fill(Color.white.opacity(0.18))
-                    Capsule().fill(.white)  // Accent only on the handle, as on iOS and tvOS
-                        .frame(width: space.size.width * share,
-                               height: pulls ? Self.thicknessRaised : Self.thickness)
-                    // **Notches at the section boundaries**, two points in `reason`, visible on track
-                    // and bar, as on iPhone.
-                    ForEach(notches, id: \.self) { spot in
-                        Rectangle().fill(Theme.reason)
-                            .frame(width: 2)
-                            .offset(x: space.size.width * spot - 1)
-                    }
-                }
-                .frame(height: Self.thicknessRaised)
-                // Four points at rest, six while dragging; with chapters only the segment under
-                // the handle (``ChapterMask``). Without animation: the Mac switches the
-                // thickness, it does not spring.
-                .mask(alignment: .leading) {
-                    ChapterMask(pieces: pieces, width: space.size.width, gap: Self.gap,
-                                 thickness: Self.thickness,
-                                 elevated: pulls
-                                     ? ChapterBar.piece(at: Double(share), in: pieces) : nil,
-                                 thicknessRaised: Self.thicknessRaised, motion: nil)
-                }
-                if pulls {
-                    Circle().fill(Theme.accent).frame(width: 18, height: 18)
-                        .offset(x: space.size.width * share - 9)
-                }
-            }
-            .frame(height: mass.bar)
-            .contentShape(Rectangle())
-            .overlay(alignment: .topLeading) {
-                if let watchShare {
-                    previewBox(share: watchShare)
-                }
-            }
-            .onContinuousHover { status in
-                guard !pulls else { return }
-                switch status {
-                case let .active(point):
-                    hoverShare = min(max(point.x / space.size.width, 0), 1)
-                case .ended:
-                    hoverShare = nil
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        pulls = true
-                        atSlider = true
-                        let raw = min(max(value.location.x / space.size.width, 0), 1)
-                        // **It snaps to the notches** (`NotchesSnap`), with the trackpad's tick instead of
-                        // the iPhone's haptics; a mouse without Force Touch snaps silently.
-                        if duration > 0,
-                           let notch = NotchesSnap.notch(value: Double(raw) * duration, until: duration,
-                                                         marks: snapMarks(pieces,
-                                                                            width: space.size.width),
-                                                         width: Double(space.size.width)) {
-                            pullShare = CGFloat(notch / duration)
-                            if inSnapped != notch {
-                                inSnapped = notch
-                                NSHapticFeedbackManager.defaultPerformer
-                                    .perform(.alignment, performanceTime: .now)
-                            }
-                        } else {
-                            pullShare = raw
-                            inSnapped = nil
-                        }
-                    }
-                    .onEnded { _ in
-                        inSnapped = nil
-                        let target = duration * pullShare
-                        position = target
-                        vault(target)
-                        pulls = false
-                        atSlider = false
-                        hoverShare = nil
-                    }
-            )
+        SwiftlyPlayerTimeRow(device: .mac, elapsed: PlayTime.text(position), held: false,
+                             share: duration > 0 ? min(max(position / duration, 0), 1) : 0,
+                             previewImage: nil, chapterName: "", previewTime: "") {
+            remainingTime
+        } scrubber: {
+            SwiftlyPlayerScrubber(
+                position: $position, duration: until,
+                notches: marks.map { CGFloat($0 / until) }.filter { $0 > 0.01 && $0 < 0.99 },
+                hitTop: 0, accent: Theme.accent, label: Text("Abspielstelle"), spokenValue: spokenValue,
+                pieces: { width in pieces(Double(width)).map { SwiftlyPlayerPiece(from: $0.from, until: $0.until) } },
+                // It snaps to the section marks and the chapter cuts that have room beside them.
+                snap: { raw, width in
+                    let cuts = ChapterBar.snapCuts(pieces(Double(width)), duration: until, width: Double(width))
+                    return NotchesSnap.notch(value: raw, until: until, marks: marks + cuts, width: Double(width))
+                },
+                // The trackpad's tick instead of the phone's haptics; a mouse without Force Touch snaps silently.
+                onSnap: { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) },
+                onActive: { held in
+                    atSlider = held
+                    // Released: the seek happens once, at the end, as before.
+                    if !held { vault(position) }
+                },
+                interaction: .pointer, device: .mac,
+                previewFor: { spot in
+                    SwiftlyPlayerPreview(image: preview(spot), chapterName: ChapterBar.chapter(at: spot, in: chapter)?.name ?? "",
+                                         time: PlayTime.text(spot))
+                })
         }
+        .appParts()
         .frame(height: mass.bar)
-        // For VoiceOver a slider with position and length, not a nameless surface.
-        .accessibilityElement()
-        .accessibilityLabel("Abspielstelle")
-        .accessibilityValue(spokenValue)
-        .accessibilityAdjustableAction { bearing in
-            let step = max(duration / 20, 10)
-            switch bearing {
-            case .increment: let z = min(duration, position + step); position = z; vault(z)
-            case .decrement: let z = max(0, position - step); position = z; vault(z)
-            @unknown default: break
-            }
-        }
-    }
-
-    /// **Above the pointer or handle: thumbnail, time below.** Without trickplay on
-    /// the server only the time, with no empty box. Same as iOS `vorschauKasten`.
-    ///
-    /// **As its own `GeometryReader`, not with the width from outside**, exactly as on
-    /// iOS: `.position(x:y:)` sets the center within its own frame, so that frame must
-    /// itself span the full scrubber width, not just the narrow width of the box.
-    ///
-    /// **With chapters its name comes before the time**, on one line and at most as
-    /// wide as the thumbnail, as on iPhone.
-    private func previewBox(share: CGFloat) -> some View {
-        GeometryReader { g in
-            let spot = duration * share
-            let image = preview(spot)
-            // Design: 160 x 90, 2 pt white ring, time below.
-            let box: CGFloat = 160
-            let height: CGFloat = 90
-            let name = ChapterBar.chapter(at: spot, in: chapter)?.name ?? ""
-            let half = image != nil ? box / 2 : max(name.isEmpty ? 40 : boxWidth / 2, 40)
-            let x = min(max(g.size.width * share, half), max(g.size.width - half, half))
-            VStack(spacing: 5) {
-                if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: box, height: height)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        // The ring keeps a thumbnail readable over moving video.
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.white, lineWidth: 2))
-                }
-                HStack(spacing: 6) {
-                    if !name.isEmpty {
-                        Text(verbatim: name)
-                            .font(.app(size: 12))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Text(PlayTime.text(spot))
-                        .font(.app(size: 12, weight: .semibold).monospacedDigit())
-                        .layoutPriority(1)
-                }
-                .foregroundStyle(.white)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boxWidth = $0 }
-            .frame(maxWidth: box)
-            .fixedSize(horizontal: false, vertical: true)
-            // The time label reaches 8 pt into the 44 pt bar row, as in the design.
-            .position(x: x, y: 8 - ((image == nil ? 0 : height + 5) + 15) / 2)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
 /// **"Skip intro" / "Next episode": the same button.** Same look as iOS
 /// `Angebotsknopf`: white pill, dark text. The accent color belongs in the player
 /// only to the scrubber handle while dragging. The countdown is carried by the card
-/// (``EpisodeCardsView``), no longer by a fill of the pill.
+/// (``EpisodeStripPane``), no longer by a fill of the pill.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 private struct OfferingButton: View {
     private static let dark = Theme.reason
     let offering: ButtonOffering
@@ -2654,14 +2407,14 @@ private struct OfferingButton: View {
     var body: some View {
         if offering.visible {
             Button(action: action) {
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Image(icon: "forward.end.fill")
-                        .font(.app(size: 16))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelRow))
                         .accessibilityHidden(true)
                     Text(verbatim: offering.label)
                 }
                 .font(Theme.listTitle)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                 .frame(height: 40)
                 .background {
                     ZStack(alignment: .leading) {
@@ -2892,8 +2645,9 @@ private struct JumpMark: View {
     @State private var rotated = false
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: bearing < 0 ? "gobackward" : "goforward")
+                // lint-components: allow desktop type role pending (Design)
                 .font(.app(size: 32, weight: .medium))
                 .symbolEffect(.bounce, options: .speed(1.7),
                               value: Theme.motionReduced ? false : rotated)

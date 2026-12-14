@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Add a second Jellyfin server.**
 ///
@@ -55,10 +56,10 @@ struct ServerOnboardingView: View {
                 .lineSpacing(3)
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
 
             if let server {
-                found(server).padding(.top, 22)
+                found(server).padding(.top, SwiftlyTokens.Spacing.xl)
                 if perCode { codePart } else { formSheet }
             } else {
                 // With an address entered there is nothing to type; the field appears only when
@@ -115,17 +116,17 @@ struct ServerOnboardingView: View {
         InputRow(text: $address, symbol: "server.rack",
                      placeholder: String(localized: "jellyfin.beispiel.de"),
                      completion: check)
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             .focused($inputField, equals: .address)
 
         MacAdvanced(rows: $headers)
-            .padding(.top, 10)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
 
         errorRow
 
-        PrimaryButton(label: examine ? "Moment…" : "Weiter", symbol: "arrow.right",
-                   pick: check)
-            .padding(.top, 22)
+        SwiftlyButton(examine ? "Moment…" : "Weiter", symbol: "arrow.right",
+                   action: check)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             .disabled(address.isEmpty || examine)
             .opacity(address.isEmpty ? 0.4 : 1)
 
@@ -137,21 +138,21 @@ struct ServerOnboardingView: View {
             address = server.address
             check()
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
         .serverSearch($found)
     }
 
     /// While the entered address is being checked, the shape of the result stands here
     /// instead of a spinner.
     private var hunts: some View {
-        LoadField(corner: Theme.cornerField)
+        SwiftlySkeleton(corner: Theme.cornerField)
             .frame(width: 280, height: 20)
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     /// Where the account goes. Display, not a field.
     private func found(_ server: (name: String, version: String)) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             Image(icon: "checkmark.circle.fill")
                 .font(Theme.small)
                 .foregroundStyle(Theme.accent)
@@ -168,27 +169,26 @@ struct ServerOnboardingView: View {
     private var formSheet: some View {
         InputRow(text: $user, symbol: "person",
                      placeholder: String(localized: "Benutzername")) { inputField = .passphrase }
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             .focused($inputField, equals: .user)
 
         InputRow(text: $passphrase, symbol: "lock", secret: true,
                      placeholder: String(localized: "Passwort"), completion: signIn)
-            .padding(.top, 10)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
             .focused($inputField, equals: .passphrase)
 
         errorRow
 
-        PrimaryButton(label: model.isWorking ? "Moment…" : "Anmelden",
-                   symbol: "arrow.right", pick: signIn)
-            .padding(.top, 22)
+        SwiftlyButton(model.isWorking ? "Moment…" : "Anmelden",
+                   symbol: "arrow.right", action: signIn)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             .disabled(user.isEmpty || model.isWorking)
             .opacity(user.isEmpty ? 0.4 : 1)
 
-        separatorWithOr.padding(.top, 18)
+        separatorWithOr.padding(.top, SwiftlyTokens.Spacing.lg)
 
-        OutlineButton(label: "Mit Quick Connect anmelden",
-                    symbol: "rectangle.and.text.magnifyingglass") { perCode = true }
-            .padding(.top, 18)
+        SwiftlyButton("Mit Quick Connect anmelden", symbol: "rectangle.and.text.magnifyingglass", style: .secondary(accent: true)) { perCode = true }
+            .padding(.top, SwiftlyTokens.Spacing.lg)
     }
 
     // MARK: Quick Connect
@@ -199,11 +199,11 @@ struct ServerOnboardingView: View {
 
         errorRow
 
-        OutlineButton(label: "Lieber Name und Passwort", symbol: "person") {
+        SwiftlyButton("Lieber Name und Passwort", symbol: "person", style: .secondary(accent: true)) {
             state.halt()
             perCode = false
         }
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     // MARK: Small parts
@@ -215,12 +215,12 @@ struct ServerOnboardingView: View {
                 .font(Theme.secondLine)
                 .foregroundStyle(Theme.warning)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
         }
     }
 
     private var separatorWithOr: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: SwiftlyTokens.Spacing.md) {
             Rectangle().fill(Theme.line).frame(height: 1)
             Text("oder")
                 .font(Theme.small)

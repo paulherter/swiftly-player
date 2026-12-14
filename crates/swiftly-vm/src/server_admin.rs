@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::future::{join, join3, join4};
 use swiftly_jellyfin::{
-    DiskUse, LOG_LIMIT, ResolutionCounts, ResolutionFilter, ServerCounts, ServerDisk, ServerKind,
+    DiskUse, LOG_LIMIT, ResolutionCounts, ResolutionFilter, ServerCounts, ServerDisk,
     ServerLoad, ServerLogFile, ServerStream, ServerSystem, ServerTask, TitleAddition,
 };
 use swiftly_l10n::{Arg, Translator};
@@ -33,7 +33,7 @@ pub const TICK_SECONDS: f64 = 1.0;
 /// Does this account's server have the page? Only Jellyfin; the host also needs `Policy.IsAdministrator` of the account
 /// (`AccountDefaultsInfo::is_administrator`), see [`crate::profile_entry`].
 pub fn server_admin_offered(account: &AccountRef) -> bool {
-    account.server_kind == ServerKind::Jellyfin
+    account.server_kind.is_jellyfin_wire()
 }
 
 // ------------------------------------------------------------------ the page

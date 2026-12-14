@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// What a Seerr state looks like, **in one place, not two.**
 ///
@@ -109,26 +110,32 @@ extension SeerrState {
     }
 }
 
-/// The capsule the core's badge becomes, **the same on tiles and in season rows**: a 10 pt symbol and,
-/// where it adds something, the short word (`wartet`, `62 %`, `28. Nov.`), dark text on the state colour.
+/// The mark the core's badge becomes, **the same on tiles and in season rows and the same plate as the watched
+/// check** (`SwiftlyTileBadgePlate`): a small dot in the state colour and, where it adds something, the short word
+/// (`wartet`, `62 %`, `28. Nov.`) in white. Without a word the state's symbol stands instead of the dot.
+///
+/// **One plate, not four colours.** The colour still carries the meaning, but as a dot before the word, like a
+/// status light.
 struct SeerrBadgeCapsule: View {
     let symbol: String
     let word: String?
     let tint: Color
 
+    private var hasWord: Bool { !(word ?? "").isEmpty && word != "+" }
+
     var body: some View {
-        HStack(spacing: 3) {
-            Image(icon: symbol, size: 10)
-                // A glyph is not on any type ladder; only the weight is set.
-                .font(.app(size: 10, weight: .semibold))
-            // "+" is the symbol's own word (plus.circle); drawing both would read "+ +".
-            if let word, !word.isEmpty, word != "+" {
-                Text(verbatim: word).font(Theme.badge)
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
+            if hasWord {
+                Circle().fill(tint).frame(width: SwiftlyTokens.Spacing.xs + 2, height: SwiftlyTokens.Spacing.xs + 2)
+                Text(verbatim: word ?? "").partText(SwiftlyTokens.TypeScale.captionStrong).lineLimit(1)
+            } else {
+                // "+" is the symbol's own word (plus.circle); drawing both would read "+ +".
+                Image(icon: symbol, size: 13)
+                    .partFont(SwiftlyTokens.TypeScale.captionStrong)
+                    .fontWeight(.bold)
+                    .foregroundStyle(tint)
             }
         }
-        .foregroundStyle(Theme.reason)
-        .padding(.horizontal, (word ?? "").isEmpty || word == "+" ? 5 : 7)
-        .padding(.vertical, 3)
-        .background(tint, in: Capsule())
+        .modifier(SwiftlyTileBadgePlate())
     }
 }

@@ -35,8 +35,8 @@ pub fn legacy_search_history_list(raw: String) -> String {
 
 /// `Kern.searchKeyRows`: the TV keyboard as rows of keys.
 #[uniffi::export]
-pub fn legacy_search_key_rows(speech: bool) -> String {
-    swiftly_vm::search_key_rows(speech)
+pub fn legacy_search_key_rows(speech: bool, language: String) -> String {
+    swiftly_vm::search_key_rows_in(speech, &language)
 }
 
 /// `Kern.searchKeyTyped`.

@@ -22,6 +22,18 @@ packages:
   # git-ignored: `Werkzeuge/rust-kern.sh` builds it, and must run before `xcodegen generate`.
   SwiftlyCore:
     path: Packages/SwiftlyCore
+  # The Music Rust core (Swiftly Music only). Its binary framework is git-ignored:
+  # `SWIFTLY_CORE=music Werkzeuge/apple-core-remote.sh` builds it, before `xcodegen generate`.
+  SwiftlyMusicCore:
+    path: Packages/SwiftlyMusicCore
+  # Redesign tokens, Onest, motion and the finished parts (one tile for every platform).
+  SwiftlyDesign:
+    path: Packages/SwiftlyDesign
+  # Hot reload for Debug builds of the iPhone app only (Swiftly-iOS). Its code is wrapped in `#if DEBUG`, so a Release
+  # build compiles it to nothing; Werkzeuge/hotreload-release-proof.sh proves that on the Release build settings and binary.
+  InjectionLite:
+    url: https://github.com/johnno1962/InjectionLite
+    from: 3.0.4
 
 settings:
   base:
@@ -31,14 +43,14 @@ settings:
     # Must match the version in App Store Connect, otherwise the build cannot be
     # attached there. Do not attach another build to an already released
     # version; that does not work cleanly.
-    MARKETING_VERSION: "1.1.1"
+    MARKETING_VERSION: "1.2.0"
     # Must be incremented on EVERY upload: Apple does not accept the same build
     # number twice per version (error 90189).
     #
     # The counter applies per version, so it restarts at 1 for a new version.
     # Before resetting it, check the highest build number already uploaded for
     # that version on all platforms in App Store Connect.
-    CURRENT_PROJECT_VERSION: "54"
+    CURRENT_PROJECT_VERSION: "2"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -61,6 +73,12 @@ targets:
         excludes:
           # The launch animation is gone on Apple, Android and the Rust desktop; only the old Swift Linux and Windows apps still read this file.
           - Assets/startanimation.json
+          # Swiftly Music's own parts in the shared folder; the Player has these in SwiftlyDesign.
+          - StyleMusic.swift
+          - MenuBox.swift
+          - SettingRows.swift
+          - RedesignFlags.swift
+          - SoftShadow.swift
       - path: Sources/iOS
       # **Licenses come from one source**: `LICENSES/` (components.json and the
       # full texts) is copied into the bundle unchanged; `Lizenzbestand` reads
@@ -71,6 +89,8 @@ targets:
       - package: JellyfinKit
       - package: SwiftlyAether
       - package: SwiftlyCore
+      - package: SwiftlyDesign
+      - package: InjectionLite
     info:
       path: Sources/iOS/Info.plist
       properties:
@@ -169,6 +189,7 @@ targets:
         # APIs, which is exempt.
         ITSAppUsesNonExemptEncryption: false
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SwiftlyCommit: $(SWIFTLY_COMMIT)
         # **Tips restore the supporter status from the purchase history.** The tips
         # are consumables, and without this key `Transaction.all` leaves finished
         # consumables out, so a reinstall or a new device would forget the supporter.
@@ -197,10 +218,241 @@ targets:
         #
         # `AppIcon-NeonNight` and `AppIcon-Halloween` belong to the looks of the same
         # name (`Look.iconName`); the look switches them, not the icon picker.
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-Heart AppIcon-Aurora AppIcon-Gold AppIcon-Light AppIcon-Night AppIcon-Coffee AppIcon-NeonNight AppIcon-Halloween AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIcon-Heart AppIcon-Aurora AppIcon-Gold AppIcon-Light AppIcon-Night AppIcon-Coffee AppIcon-NeonNight AppIcon-Halloween AppIcon-Winter AppIcon-LookSunset AppIcon-LookAurora AppIcon-LookIce AppIcon-LookEmber AppIcon-LookGold AppIcon-LookEmerald AppIcon-LookSilver"
         # Without entitlements the keychain refuses writes (-34018) and the
         # login would be lost on every launch.
         CODE_SIGN_ENTITLEMENTS: Sources/iOS/Swiftly.entitlements
+      configs:
+        # Hot reload (InjectionLite): Debug only. `-interposable` lets injected code replace final and struct methods;
+        # EMIT_FRONTEND_COMMAND_LINES makes the build log hold the compile commands InjectionLite replays.
+        Debug:
+          OTHER_LDFLAGS: ["$(inherited)", "-Xlinker", "-interposable"]
+          EMIT_FRONTEND_COMMAND_LINES: "YES"
+          # Hot reload is off by default (see HotReload.swift): interactive use passes SWIFTLY_HOT_FLAG=SWIFTLY_HOT.
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(SWIFTLY_HOT_FLAG)"
+
+  # **Swiftly Music for iPhone**, next to the Player in this project. It reuses Player files by
+  # path, an explicit list and never all of `Sources/Shared`, so the target
+  # pulls in neither `AppModel`, the playback engines nor VLCKit. Files that
+  # reach the Rust core import `SwiftlyMusicCore` under `SWIFTLY_MUSIC`.
+  # Music's own sources live in `Sources/Music`.
+  SwiftlyMusic-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/Music/Shared
+      - path: Sources/Music/iOS
+        excludes:
+          - SwiftlyMusic.entitlements
+          - SwiftlyMusicCarPlay.entitlements
+      # Player files, unchanged except for the core import line.
+      - path: Sources/Shared/Tokens.generated.swift
+      - path: Sources/Shared/Colors.swift
+      - path: Sources/Shared/AppFont.swift
+      - path: Sources/Shared/Motion.swift
+      - path: Sources/Shared/SVGPath.swift
+      - path: Sources/Shared/Marks.swift
+      - path: Sources/Shared/ChapterMask.swift
+      - path: Sources/Shared/AppLog.swift
+      - path: Sources/Shared/AppIcon.swift
+      - path: Sources/Shared/Keychain.swift
+      - path: Sources/Shared/LookStore.swift
+      - path: Sources/Shared/NetworkImage.swift
+      - path: Sources/Shared/Picture.swift
+      - path: Sources/Shared/InTravel.swift
+      - path: Sources/Shared/SoftShadow.swift
+      - path: Sources/Shared/Transitions.swift
+      - path: Sources/Shared/Style.swift
+      - path: Sources/Shared/StyleMusic.swift
+      - path: Sources/Shared/ButtonLook.swift
+      - path: Sources/Shared/AppParts.swift
+      - path: Sources/Shared/RowApp.swift
+      - path: Sources/Shared/RedesignFlags.swift
+      - path: Sources/Shared/ImageTone.swift
+      - path: Sources/Shared/ImageMood.swift
+      - path: Sources/Shared/SettingRows.swift
+      - path: Sources/Shared/Loader.swift
+      - path: Sources/Shared/RecentSearchesHeader.swift
+      - path: Sources/Shared/Localizable.xcstrings
+      - path: Sources/Shared/InfoPlist.xcstrings
+      - path: Sources/Shared/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Sources/iOS/IconMap.swift
+      - path: Sources/iOS/Icons.xcassets
+      - path: Sources/iOS/AirPlayArea.swift
+      - path: Sources/iOS/NavSwipeBack.swift
+      - path: Sources/iOS/Fonts/InterVariable.ttf
+        buildPhase: resources
+    dependencies:
+      # The Music Rust core (the Player's SwiftlyCore is not linked).
+      - package: SwiftlyMusicCore
+      - package: SwiftlyDesign
+      # Transitional link (plan section 1): Colors, NetworkImage and Picture still read
+      # AvComputation, ImageStoreKey and Look from here. Dropped in step R8.
+      - package: JellyfinKit
+    info:
+      path: Sources/Music/iOS/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleDisplayName: Swiftly Music
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SwiftlyCommit: $(SWIFTLY_COMMIT)
+        # Only a colour, so no white flash; there is no launch curtain and no wordmark.
+        UILaunchScreen:
+          UIColorName: StartBackground
+        UIAppFonts:
+          - InterVariable.ttf
+        # iPhone: portrait only.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # iPad: all four orientations.
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # The whole app is dark, system menus and the output picker too.
+        UIUserInterfaceStyle: Dark
+        # Music keeps playing with the screen off.
+        UIBackgroundModes:
+          - audio
+        # Without this key iOS caps the app at 60 Hz (same reason as the Player).
+        CADisableMinimumFrameDurationOnPhone: true
+        # Self-hosted servers have no address at build time (same reason as the Player;
+        # only this one key, NSAllowsLocalNetworking would switch it off).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Swiftly Music looks for your music server and
+          your Sonos speakers on your home network. Without this, the app cannot reach a
+          server at an address like 192.168.1.5 or play on a speaker.
+        # Sonos speakers announce themselves over Bonjour.
+        NSBonjourServices:
+          - _sonos._tcp
+        ITSAppUsesNonExemptEncryption: false
+        # Tips restore the supporter status from the purchase history (consumables).
+        SKIncludeConsumableInAppPurchaseHistory: true
+        # CarPlay (audio): the car's scene. The phone's window scene stays the SwiftUI default. Without the
+        # `com.apple.developer.carplay-audio` entitlement the system never connects this scene (see CODE_SIGN_ENTITLEMENTS below).
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+    settings:
+      base:
+        PRODUCT_NAME: SwiftlyMusic
+        PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.music
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # Own counting, independent of the Player.
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SWIFTLY_MUSIC"
+        # Keychain access groups: Music's own first, then the Player's (supporter item).
+        CODE_SIGN_ENTITLEMENTS: Sources/Music/iOS/SwiftlyMusic.entitlements
+        # **CarPlay audio, simulator only.** `com.apple.developer.carplay-audio` is granted by Apple per App ID (a request,
+        # not a switch): a device build that asks for it fails to sign with a profile that lacks it. The simulator signs
+        # ad hoc and needs no profile, so only it gets the entitlement (`SwiftlyMusicCarPlay.entitlements`). When Apple
+        # has granted it, point the device build at that file too (drop this line) and regenerate the profile.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Sources/Music/iOS/SwiftlyMusicCarPlay.entitlements
+
+  # **Swiftly Music for the Mac**, next to `SwiftlyMusic-iOS` (same pattern: an explicit list of Player files, Music's
+  # shared sources, the Music Rust core). The window, the sidebar, the bar and the pages are in `Sources/Music/macOS`;
+  # the Mac slice of the core is built with `SWIFTLY_SLICES="ios,ios-sim,macos" cargo xtask apple --core music`.
+  SwiftlyMusic-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/Music/macOS
+        excludes:
+          - SwiftlyMusic.entitlements
+      # Music's shared sources: the audio engine seam (no AirPlay picker, proofs or probes) and the tint feeder.
+      - path: Sources/Music/Shared/MusicWorstCase.swift
+      - path: Sources/Music/Shared/MusicListEnd.swift
+      - path: Sources/Music/Shared/Audio/MusicAudio.swift
+      - path: Sources/Music/Shared/Audio/AudioSessionHost.swift
+      - path: Sources/Music/Shared/Audio/NowPlayingHost.swift
+      - path: Sources/Music/Shared/Audio/SampleBufferSink.swift
+      - path: Sources/Music/Shared/Audio/PcmSampleBuffer.swift
+      - path: Sources/Music/Shared/Audio/PcmTimeline.swift
+      - path: Sources/Music/Shared/Audio/GaplessProbe.swift
+      - path: Sources/Music/Shared/CoverTintFeeder.swift
+      - path: Sources/Music/Shared/RecentlyUsed.swift
+      - path: Sources/Music/Shared/StepSlider.swift
+      - path: Sources/Music/Shared/PlayerClock.swift
+      - path: Sources/Music/Shared/MusicSettingsWords.swift
+      - path: Sources/Music/Shared/HolenParts.swift
+      - path: Sources/Music/Shared/HolenProof.swift
+      - path: Sources/Music/Shared/MusicWorstCase.swift
+      - path: Sources/Music/Shared/Connect/SonosDiscovery.swift
+      - path: Sources/Music/Shared/Connect/DeviceListModel.swift
+      # Player files, as in the iOS target.
+      - path: Sources/Shared/Tokens.generated.swift
+      - path: Sources/Shared/Colors.swift
+      - path: Sources/Shared/AppFont.swift
+      - path: Sources/Shared/Motion.swift
+      - path: Sources/Shared/SVGPath.swift
+      - path: Sources/Shared/Marks.swift
+      - path: Sources/Shared/AppLog.swift
+      - path: Sources/Shared/AppIcon.swift
+      - path: Sources/Shared/Keychain.swift
+      - path: Sources/Shared/NetworkImage.swift
+      - path: Sources/Shared/Picture.swift
+      - path: Sources/Shared/InTravel.swift
+      - path: Sources/Shared/TabLook.swift
+      - path: Sources/Shared/LookStore.swift
+      - path: Sources/macOS/Style.swift
+      - path: Sources/macOS/TokensPending.swift
+      - path: Sources/Shared/ButtonLook.swift
+      - path: Sources/Shared/ImageTone.swift
+      - path: Sources/Shared/ImageMood.swift
+      - path: Sources/Shared/AppParts.swift
+      - path: Sources/Shared/RowApp.swift
+      - path: Sources/Shared/RedesignFlags.swift
+      - path: Sources/macOS/KeyboardFocus.swift
+      - path: Sources/Shared/Loader.swift
+      - path: Sources/Shared/Localizable.xcstrings
+      - path: Sources/Shared/InfoPlist.xcstrings
+      - path: Sources/Shared/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Sources/iOS/IconMap.swift
+      - path: Sources/iOS/Icons.xcassets
+      - path: Sources/iOS/Fonts/InterVariable.ttf
+        buildPhase: resources
+    dependencies:
+      - package: SwiftlyMusicCore
+      - package: SwiftlyDesign
+      - package: JellyfinKit
+    info:
+      path: Sources/Music/macOS/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleDisplayName: Swiftly Music
+        CFBundleName: Swiftly Music
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.music
+        # No light theme: the design is dark, and without this macOS draws the window buttons light.
+        NSRequiresAquaSystemAppearance: false
+        # Inter is registered from the bundle's Resources folder (macOS has no UIAppFonts).
+        ATSApplicationFontsPath: .
+        # Self-hosted servers have no address at build time (same reason as the Player; only this one key).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Swiftly Music looks for your music server on your home network. Without this,
+          the app cannot reach a server at an address like 192.168.1.5.
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_NAME: SwiftlyMusic
+        PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.music
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SWIFTLY_MUSIC"
+        CODE_SIGN_ENTITLEMENTS: Sources/Music/macOS/SwiftlyMusic.entitlements
 
   Swiftly-tvOS:
     type: application
@@ -220,8 +472,14 @@ targets:
       - path: Sources/Shared/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: Sources/Shared/AppModel.swift
+      - path: Sources/Shared/StartApplyGate.swift
+      - path: Sources/Shared/CurrentNetwork.swift
+      - path: Sources/Shared/PosterFallback.swift
+      - path: Sources/Shared/ItemRouting.swift
       - path: Sources/Shared/AppModel+Servers.swift
       - path: Sources/Shared/WatchersText.swift
+      - path: Sources/Shared/AskAtLaunchSetting.swift
+      - path: Sources/Shared/ServerNameCache.swift
       - path: Sources/Shared/SettingsSyncRun.swift
       - path: Sources/Shared/InsecureServerAlert.swift
       - path: Sources/Shared/UnreadableAccounts.swift
@@ -248,10 +506,11 @@ targets:
       # The gift's flow (What's New, the offer, picking it up, the looks panel's state) is
       # shared; its views are guarded `#if !os(tvOS)` and Apple TV draws its own
       # (`Sources/tvOS/TVLooks.swift`).
-      - path: Sources/Shared/LookGiftSheet.swift
       - path: Sources/Shared/Motion.swift
       # The player menus: data, session and the conversion of the core's pages; Apple TV draws them in `Sources/tvOS/TVPlayerMenus.swift`.
-      - path: Sources/Shared/MenuSpec.swift
+      - path: Sources/Shared/MenuLook.swift
+      - path: Sources/Shared/OverlayLook.swift
+      - path: Sources/Shared/SleepRemainingLabel.swift
       - path: Sources/Shared/PlayerMenuSession.swift
       - path: Sources/Shared/EpisodesLoader.swift
       - path: Sources/Shared/PlayerMenuWords+Text.swift
@@ -275,12 +534,18 @@ targets:
       # platform dimensions. They used to exist three times; the target now
       # passes the dimensions as a parameter, see `Lader.far` in Style.swift.
       - path: Sources/Shared/Components.swift
+      - path: Sources/Shared/Loader.swift
+      - path: Sources/Shared/AppParts.swift
+      # The one button family's look (accent, grey, typeface) from the app's theme.
+      - path: Sources/Shared/ButtonLook.swift
       # **The image cache `Profilzeichen` depends on.** It remembers what was
       # already fetched and answers synchronously - only so a known profile
       # image appears in the first pass instead of after a gradient flash. tvOS
       # keeps its own `Bild` building block for tiles.
       - path: Sources/Shared/NetworkImage.swift
       - path: Sources/Shared/Picture.swift
+      - path: Sources/Shared/TileApp.swift
+      - path: Sources/Shared/RowApp.swift
       - path: Sources/Shared/InTravel.swift
       # VLC's counters and the tech badge above them - shared by all platforms
       # since the badge exists everywhere.
@@ -294,6 +559,52 @@ targets:
       # Account switch as animation - flight, stage, staggered rows; iPhone and
       # TV.
       - path: Sources/Shared/AccountTransition.swift
+      - path: Sources/Shared/ScrollDistanceMeasure.swift
+      - path: Sources/Shared/RequestsView.swift
+      - path: Sources/Shared/WatchlistView.swift
+      - path: Sources/Shared/RemotePlayerScreen.swift
+      - path: Sources/Shared/PlaylistPage.swift
+      - path: Sources/Shared/GenreView.swift
+      - path: Sources/Shared/PersonView.swift
+      - path: Sources/Shared/SeriesView.swift
+      - path: Sources/Shared/ProofRow.swift
+      - path: Sources/Shared/CollectionPage.swift
+      - path: Sources/Shared/BrowseViews.swift
+      - path: Sources/Shared/TitleCover.swift
+      - path: Sources/Shared/LookPreviewBar.swift
+      - path: Sources/Shared/LookGiftSheet.swift
+      - path: Sources/Shared/RustDetail.swift
+      - path: Sources/Shared/ActionAnchor.swift
+      - path: Sources/Shared/TitleActionRow.swift
+      - path: Sources/Shared/DetailCore.swift
+      - path: Sources/Shared/SeasonDecor.swift
+      - path: Sources/Shared/CatchUp.swift
+      - path: Sources/Shared/AdvancedSection.swift
+      - path: Sources/Shared/Style.swift
+      - path: Sources/Shared/DeleteFlowSheet.swift
+      - path: Sources/Shared/ReportIssueSheet.swift
+      - path: Sources/Shared/AlphabetRail.swift
+      - path: Sources/Shared/SeerrTitleMenu.swift
+      - path: Sources/Shared/HomeView.swift
+      - path: Sources/Shared/HomePageModel.swift
+      - path: Sources/Shared/HeroHeader.swift
+      - path: Sources/Shared/RustHome.swift
+      - path: Sources/Shared/StartTracks.swift
+      - path: Sources/Shared/ShelfPreview.swift
+      - path: Sources/Shared/TabLook.swift
+      - path: Sources/Shared/ArrivalMotion.swift
+      - path: Sources/Shared/QuotaLine.swift
+      - path: Sources/Shared/SeasonPickerRow.swift
+      - path: Sources/Shared/RequestSheet.swift
+      - path: Sources/Shared/SeriesPageFrame.swift
+      - path: Sources/Shared/ExtraEntry.swift
+      - path: Sources/Shared/LoadSelection.swift
+      - path: Sources/Shared/LoadSheet.swift
+      - path: Sources/Shared/SeerrHomeBlock.swift
+      - path: Sources/Shared/StylePlayer.swift
+      - path: Sources/Shared/WindowButtons.swift
+      - path: Sources/Shared/LiveTVView.swift
+      - path: Sources/Shared/LaunchEntrance.swift
       - path: Sources/Shared/AccountSwitchStageUIKit.swift
       # Spring and "out of the point" - the selection grows from the badge.
       - path: Sources/Shared/Transitions.swift
@@ -312,6 +623,8 @@ targets:
       - path: Sources/Shared/HomePageModel.swift
       - path: Sources/Shared/AppCore.swift
       - path: Sources/Shared/AccountsHost.swift
+      - path: Sources/Shared/LoginFlowRun.swift
+      - path: Sources/Shared/LoginPlexPinFixture.swift
       - path: Sources/Shared/ServerAdminHost.swift
       - path: Sources/Shared/ServerSearchHost.swift
       - path: Sources/Shared/ShuffleRunCore.swift
@@ -324,14 +637,16 @@ targets:
       - path: Sources/Shared/SettingsRowsFeed.swift
       - path: Sources/Shared/RustHome.swift
       - path: Sources/Shared/DetailCore.swift
-      - path: Sources/Shared/TroublePage.swift
+      - path: Sources/Shared/StatusLook.swift
       - path: Sources/Shared/SeriesCore.swift
+      - path: Sources/Shared/PageCore.swift
       # Seerr - the integration itself; views stay platform-specific.
       - path: Sources/Shared/SeerrModel.swift
       - path: Sources/Shared/SeerrMark.swift
       - path: Sources/Shared/SeerrBridge+Search.swift
       - path: Sources/Shared/SeerrBridge+Title.swift
       - path: Sources/Shared/SeerrEpisodes.swift
+      - path: Sources/Shared/EpisodesRowsLayout.swift
       - path: Sources/Shared/SeerrSeasonAdmin.swift
       - path: Sources/Shared/RequestDetailView.swift
       - path: Sources/Shared/DesktopArrivalStack.swift
@@ -358,14 +673,17 @@ targets:
       # Carries the platform's view class. VLCPlayer depends on it since there
       # is also an AppKit arm.
       - path: Sources/Shared/BaseView.swift
-      - path: Sources/Shared/HoldPill.swift
       - path: Sources/Shared/VLCPlayer.swift
+      - path: Sources/Shared/AppLog.swift
       - path: Sources/Shared/VLCPlayerView+Engine.swift
       - path: Sources/Shared/SubtitleOverlay.swift
       - path: Sources/Shared/SubtitleScript.swift
       - path: Sources/Shared/AetherPlayerEngine.swift
+      - path: Sources/Shared/LetterboxDetector.swift
+      - path: Sources/Shared/PictureModeStore.swift
       - path: Sources/Shared/PlaybackBackend.swift
       - path: Sources/Shared/StartTracks.swift
+      - path: Sources/Shared/AppClock.swift
       - path: Sources/Shared/ReportRoute.swift
       - path: Sources/Shared/CoreAetherPort.swift
       - path: Sources/Shared/CorePlaybackBackend.swift
@@ -406,6 +724,7 @@ targets:
       # The tones of a backdrop image - TV tints its detail pages with them,
       # iPhone the background below.
       - path: Sources/Shared/ImageTone.swift
+      - path: Sources/Shared/ImageMood.swift
       - path: Sources/tvOS
       # **Licenses come from one source**: `LICENSES/` (components.json and the
       # full texts) is copied into the bundle unchanged; `Lizenzbestand` reads
@@ -416,6 +735,7 @@ targets:
       - package: JellyfinKit
       - package: SwiftlyAether
       - package: SwiftlyCore
+      - package: SwiftlyDesign
       # The Top Shelf is a separate target and is embedded.
       - target: Swiftly-TopShelf
     info:
@@ -444,6 +764,7 @@ targets:
         # Xcode warns at build time and App Store Connect rejects the upload: an
         # extension's build number must match its app's.
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SwiftlyCommit: $(SWIFTLY_COMMIT)
         # Same reason as on iOS: the app does no encryption itself, it uses
         # HTTPS through system APIs.
         ITSAppUsesNonExemptEncryption: false
@@ -505,7 +826,7 @@ targets:
         # The Rust core (`Packages/SwiftlyCore`) is built for arm64 only. A generic build must not ask
         # for x86_64; Intel simulators are gone. Open for the Mac before release: add an x86_64 slice.
         "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
-        MARKETING_VERSION: "1.1.1"
+        MARKETING_VERSION: "1.1.2"
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly
         # Same reason as on iOS: without the access group the keychain refuses
         # writes (-34018) and the login would be lost on every launch.
@@ -572,7 +893,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.topshelf
-        MARKETING_VERSION: "1.1.1"
+        MARKETING_VERSION: "1.1.2"
         CODE_SIGN_ENTITLEMENTS: Sources/TopShelf/TopShelf.entitlements
 
   # **Comparison app for the Rust UI .** A separate app next to the real one, never a
@@ -659,8 +980,14 @@ targets:
       - path: Sources/Shared/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: Sources/Shared/AppModel.swift
+      - path: Sources/Shared/StartApplyGate.swift
+      - path: Sources/Shared/CurrentNetwork.swift
+      - path: Sources/Shared/PosterFallback.swift
+      - path: Sources/Shared/ItemRouting.swift
       - path: Sources/Shared/AppModel+Servers.swift
       - path: Sources/Shared/WatchersText.swift
+      - path: Sources/Shared/AskAtLaunchSetting.swift
+      - path: Sources/Shared/ServerNameCache.swift
       - path: Sources/Shared/SettingsSyncRun.swift
       - path: Sources/Shared/UnreadableAccounts.swift
       - path: Sources/Shared/SleepRemainingLabel.swift
@@ -681,6 +1008,8 @@ targets:
       - path: Sources/Shared/HomePageModel.swift
       - path: Sources/Shared/AppCore.swift
       - path: Sources/Shared/AccountsHost.swift
+      - path: Sources/Shared/LoginFlowRun.swift
+      - path: Sources/Shared/LoginPlexPinFixture.swift
       - path: Sources/Shared/ServerAdminHost.swift
       - path: Sources/Shared/ServerSearchHost.swift
       - path: Sources/Shared/ShuffleRunCore.swift
@@ -694,20 +1023,21 @@ targets:
       - path: Sources/Shared/RustHome.swift
       - path: Sources/Shared/RustDetail.swift
       - path: Sources/Shared/DetailCore.swift
-      - path: Sources/Shared/TroublePage.swift
+      - path: Sources/Shared/StatusLook.swift
       - path: Sources/Shared/SeriesCore.swift
+      - path: Sources/Shared/PageCore.swift
       # Seerr - the integration itself; views stay platform-specific.
       - path: Sources/Shared/SeerrModel.swift
       - path: Sources/Shared/SeerrMark.swift
       - path: Sources/Shared/SeerrBridge+Search.swift
       - path: Sources/Shared/SeerrBridge+Title.swift
       - path: Sources/Shared/SeerrEpisodes.swift
+      - path: Sources/Shared/EpisodesRowsLayout.swift
       - path: Sources/Shared/SeerrSeasonAdmin.swift
       - path: Sources/Shared/ArrivalMotion.swift
       - path: Sources/Shared/SeerrBridge+Home.swift
       - path: Sources/Shared/DesktopArrivalStack.swift
       - path: Sources/Shared/SeerrBridge+Admin.swift
-      - path: Sources/Shared/ProgressBar.swift
       - path: Sources/Shared/SeerrTile.swift
       - path: Sources/Shared/SeerrSetupFlow.swift
       # "Problem melden" / "Vom Server löschen": the core's entries and the two sheets, shared with iPhone.
@@ -736,9 +1066,18 @@ targets:
       - path: Sources/Shared/TechBadge.swift
       - path: Sources/Shared/NetworkImage.swift
       - path: Sources/Shared/Picture.swift
+      - path: Sources/Shared/TileApp.swift
+      - path: Sources/Shared/RowApp.swift
       - path: Sources/Shared/InTravel.swift
       - path: Sources/Shared/LibraryModel.swift
       - path: Sources/Shared/WatchlistModel.swift
+      # The iPad's top row (search field, profile picture) and the sidebar's bookmarks.
+      - path: Sources/Shared/PadChrome.swift
+      - path: Sources/Shared/ProofRow.swift
+      - path: Sources/Shared/ActionAnchor.swift
+      - path: Sources/Shared/TitleActionRow.swift
+      - path: Sources/Shared/ProfileGroups.swift
+      - path: Sources/Shared/AccountSwitchList.swift
       - path: Sources/Shared/Colors.swift
       # The generated design tokens (Desktop set): colours, radii, type, motion of the Mac read from here.
       - path: Sources/Shared/Tokens.generated.swift
@@ -760,19 +1099,18 @@ targets:
       - path: Sources/Shared/SupportGrowSheet.swift
       - path: Sources/Shared/SupportProfileParts.swift
       - path: Sources/Shared/PlayButton.swift
+      - path: Sources/Shared/RecentSearchesHeader.swift
       - path: Sources/Shared/LookAccentDots.swift
       - path: Sources/Shared/Motion.swift
       # The player's menu box and rows, the core-driven menu session and the glass of the top bar: the same files as iPhone.
-      - path: Sources/Shared/MenuBox.swift
-      - path: Sources/Shared/MenuRows.swift
-      - path: Sources/Shared/MenuSpec.swift
+      - path: Sources/Shared/MenuLook.swift
+      - path: Sources/Shared/OverlayLook.swift
       - path: Sources/Shared/PlayerMenuSession.swift
       - path: Sources/Shared/EpisodesBox.swift
       - path: Sources/Shared/EpisodesLoader.swift
       - path: Sources/Shared/PlayerMenuLayer.swift
+      - path: Sources/Shared/PlayerMenuSheets.swift
       - path: Sources/Shared/PlayerMenuWords+Text.swift
-      - path: Sources/Shared/PlayerGlass.swift
-      - path: Sources/Shared/HoldPill.swift
       # Name, sentence and mark of each server kind, and the state of the Plex/Emby sign-in;
       # the views on top are per platform.
       - path: Sources/Shared/ServerKindLook.swift
@@ -787,6 +1125,11 @@ targets:
       # Building blocks without platform dimensions - row title, badge, loader,
       # profile glyph. They used to exist three times.
       - path: Sources/Shared/Components.swift
+      - path: Sources/Shared/Loader.swift
+      - path: Sources/Shared/AppParts.swift
+      # The one button family's look (accent, grey, typeface) from the app's theme.
+      - path: Sources/Shared/ButtonLook.swift
+      - path: Sources/Shared/TabLook.swift
       - path: Sources/Shared/Keychain.swift
       - path: Sources/Shared/Marks.swift
       - path: Sources/Shared/Routes.swift
@@ -800,6 +1143,7 @@ targets:
       # the menu itself is excluded there, the Mac has its own in
       # Sources/macOS/TileMenuMac.swift.
       - path: Sources/Shared/TileMenu.swift
+      - path: Sources/Shared/TitleCover.swift
       # Derived info on a title - resume point, context line.
       # Container, codec, subtitles in the file excerpt - same info everywhere.
       # Which bitrates, skip lengths and languages are offered.
@@ -816,12 +1160,16 @@ targets:
       - path: Sources/Shared/LiveRun.swift
       - path: Sources/Shared/PasswordProof.swift
       - path: Sources/Shared/VLCPlayer.swift
+      - path: Sources/Shared/AppLog.swift
       - path: Sources/Shared/VLCPlayerView+Engine.swift
       - path: Sources/Shared/SubtitleOverlay.swift
       - path: Sources/Shared/SubtitleScript.swift
       - path: Sources/Shared/AetherPlayerEngine.swift
+      - path: Sources/Shared/LetterboxDetector.swift
+      - path: Sources/Shared/PictureModeStore.swift
       - path: Sources/Shared/PlaybackBackend.swift
       - path: Sources/Shared/StartTracks.swift
+      - path: Sources/Shared/AppClock.swift
       - path: Sources/Shared/ReportRoute.swift
       - path: Sources/Shared/CoreAetherPort.swift
       - path: Sources/Shared/CorePlaybackBackend.swift
@@ -867,6 +1215,7 @@ targets:
       # Account switch and the card from the badge: flow and curve are shared,
       # the stage is in `Sources/macOS/AccountSwitchStage.swift`.
       - path: Sources/Shared/AccountTransition.swift
+      - path: Sources/Shared/LaunchEntrance.swift
       - path: Sources/Shared/Licenses.swift
       - path: Sources/Shared/Transitions.swift
       - path: Sources/macOS
@@ -879,6 +1228,7 @@ targets:
       - package: JellyfinKit
       - package: SwiftlyAether
       - package: SwiftlyCore
+      - package: SwiftlyDesign
     info:
       path: Sources/macOS/Info.plist
       properties:
@@ -928,6 +1278,7 @@ targets:
         CFBundleIconFile: Swiftly
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SwiftlyCommit: $(SWIFTLY_COMMIT)
         # No light theme - the design is built for dark, and without this macOS
         # draws the window buttons light.
         NSRequiresAquaSystemAppearance: false
@@ -1022,6 +1373,61 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 
+  # **Swiftly Music UI tests** (`MusicUITests/`): the DEBUG app signed in to the public demo server; checks the
+  # accessibility tree, persistence and Reduce Motion of the Wiedergabe sheet.
+  SwiftlyMusic-iOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MusicUITests
+        optional: true # the running-app tests are not part of the public tree
+    dependencies:
+      - target: SwiftlyMusic-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.music.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+  # **Swiftly Music neighbour snapshots (gate C2)**: hosted in the Music iOS app, renders its pages offscreen into
+  # build/gates/ios (`Werkzeuge/gates/run-ios-snapshots.sh`, compared by `Werkzeuge/gates/neighbour-diff.swift`).
+  SwiftlyMusicGates-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/GatesMusicIOS
+        optional: true
+    dependencies:
+      - target: SwiftlyMusic-iOS
+      - package: SwiftlyMusicCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.music.gates
+        # The app's PRODUCT_NAME is SwiftlyMusic (its module too), so XcodeGen's default host path would be wrong.
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SwiftlyMusic.app/SwiftlyMusic"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+  # **Neighbour snapshots (gate C2)**: hosted in the iOS app, renders pages offscreen into build/gates/ios
+  # (`Werkzeuge/gates/run-ios-snapshots.sh`, compared by `Werkzeuge/gates/neighbour-diff.py`).
+  SwiftlyGates-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/GatesIOS
+        optional: true
+    dependencies:
+      - target: Swiftly-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.paulherter.swiftly.gates
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
   SwiftlyLiveTests-macOS:
     type: bundle.ui-testing
     platform: macOS
@@ -1061,6 +1467,18 @@ schemes:
       config: Debug
     archive:
       config: Release
+  SwiftlyMusic-iOS:
+    build:
+      targets:
+        SwiftlyMusic-iOS: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - SwiftlyMusic-iOSUITests
+    archive:
+      config: Release
   Swiftly-macOS:
     build:
       targets:
@@ -1077,6 +1495,32 @@ schemes:
       config: Debug
     archive:
       config: Release
+  SwiftlyMusic-macOS:
+    build:
+      targets:
+        SwiftlyMusic-macOS: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  SwiftlyMusicUI-iOS:
+    build:
+      targets:
+        SwiftlyMusic-iOS: all
+        SwiftlyMusic-iOSUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - SwiftlyMusic-iOSUITests
+  SwiftlyMusicGates-iOS:
+    build:
+      targets:
+        SwiftlyMusic-iOS: all
+        SwiftlyMusicGates-iOS: [test]
+    test:
+      config: Debug
+      targets:
+        - SwiftlyMusicGates-iOS
   SwiftlyLive-iOS:
     build:
       targets:
@@ -1086,6 +1530,15 @@ schemes:
       config: Debug
       targets:
         - SwiftlyLiveTests-iOS
+  SwiftlyGates-iOS:
+    build:
+      targets:
+        Swiftly-iOS: all
+        SwiftlyGates-iOS: [test]
+    test:
+      config: Debug
+      targets:
+        - SwiftlyGates-iOS
   SwiftlyLive-macOS:
     build:
       targets:

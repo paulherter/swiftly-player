@@ -12,6 +12,7 @@ swiftly-atomic = { path = "../swiftly-atomic" }
 swiftly-model = { path = "../swiftly-model" }
 swiftly-jellyfin = { path = "../swiftly-jellyfin", default-features = false }
 swiftly-playback = { path = "../swiftly-playback" }
+swiftly-rules = { path = "../swiftly-rules" }
 url = "2"
 zune-jpeg = "0.5.15"
 image-webp = "0.2.4"
@@ -24,9 +25,11 @@ workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]
 swiftly-plex = { path = "../swiftly-plex", default-features = false }
+swiftly-design = { path = "../swiftly-design" }
 serde_json = "1"
 jpeg-encoder = "0.7.1"
 divan = "0.1.21"
+proptest = "1"
 
 [lints]
 workspace = true

@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 // The sections "Meldungen" and "Server" of the management page (`MacManagementPage`). Same flows and the same core words
 // as on iPhone (`SeerrAdminFlow`, `ServerAdminModel`, `ServerLogsModel`); only the drawing is the Mac's, with the Mac's
@@ -27,37 +28,29 @@ struct MacIssuesContent: View {
     @ViewBuilder private var content: some View {
         if let info = flow.issues {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+                SwiftlyFlowLayout {
                     ForEach(info.pills, id: \.pill) { pill in
-                        Button { withAnimation(Theme.reveal) { flow.selectIssuePill(pill.pill) } } label: {
-                            Text(verbatim: "\(pill.title) \(pill.count)")
-                                .font(Theme.tile)
-                                .foregroundStyle(pill.selected ? Theme.reason : Theme.font)
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(pill.selected ? Theme.font : Theme.area, in: Capsule())
-                                .contentShape(Capsule())
+                        AppParts.chip("\(pill.title) \(pill.count.formatted())", selected: pill.selected) {
+                            withAnimation(Theme.reveal) { flow.selectIssuePill(pill.pill) }
                         }
-                        .buttonStyle(Theme.PressButton())
-                        .accessibilityAddTraits(pill.selected ? .isSelected : [])
                     }
-                    Spacer(minLength: 0)
                 }
                 if info.rows.isEmpty {
-                    EmptyState(symbol: "checkmark.circle", headerLine: "Keine Meldungen",
+                    SwiftlyStatusPage(symbol: "checkmark.circle", title: "Keine Meldungen",
                                text: "Was beim Schauen nicht stimmt, steht hier.")
                         .frame(minHeight: 320)
                 }
                 ForEach(info.rows) { row in
-                    Button { navigator.openIt(.issue(row.id), in: section) } label: { MacIssueRow(row: row) }
+                    Button { navigator.openIt(.issue(row.id), in: section) } label: { issueRow(row) }
                         .buttonStyle(Theme.PressRow())
                         .accessibilityIdentifier("issue-\(row.id)")
                         .transition(.opacity)
                 }
-                .padding(.top, 8)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
             }
             .animation(Theme.reveal, value: info.rows.map(\.id))
         } else if flow.settled {
-            EmptyState(symbol: "tray", headerLine: "Keine Meldungen",
+            SwiftlyStatusPage(symbol: "tray", title: "Keine Meldungen",
                        text: "Was beim Schauen nicht stimmt, steht hier.")
                 .frame(minHeight: 360)
         }
@@ -65,29 +58,20 @@ struct MacIssuesContent: View {
 }
 
 /// One problem: poster, title, "Bild · Staffel 2 · Folge 3 · bei 23:14", its state.
-private struct MacIssueRow: View {
-    let row: SwiftlyCore.SeerrIssueRow
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
-                .frame(width: 48, height: 72)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.title).growing(15, .semibold).foregroundStyle(Theme.font).lineLimit(2)
-                Text(verbatim: [row.kindWord, row.place, row.timeText].compactMap { $0 }.joined(separator: " · "))
-                    .font(Theme.small).foregroundStyle(Theme.fontQuiet).lineLimit(2)
-                Text(verbatim: [row.statusWord, row.reporter].compactMap { $0 }.joined(separator: " · "))
-                    .font(Theme.small)
-                    .foregroundStyle(row.isOpen ? Theme.warning : Theme.fontVeryQuiet)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
+@ViewBuilder
+@MainActor
+private func issueRow(_ row: SwiftlyCore.SeerrIssueRow) -> some View {
+    SwiftlyPosterRow(title: row.title, size: .compact, poster: {
+        Picture(url: row.poster.flatMap { URL(string: $0) }, corner: Theme.cornerTile)
+    }, lines: {
+        Text(verbatim: [row.kindWord, row.place, row.timeText].compactMap { $0 }.joined(separator: " · "))
+            .font(Theme.small).foregroundStyle(Theme.fontQuiet).lineLimit(2)
+        Text(verbatim: [row.statusWord, row.reporter].compactMap { $0 }.joined(separator: " · "))
+            .font(Theme.small)
+            .foregroundStyle(row.isOpen ? Theme.warning : Theme.fontVeryQuiet)
+            .lineLimit(1)
+    })
+    .accessibilityElement(children: .combine)
 }
 
 /// One problem opened: what was reported, the thread, a reply field, and "Erledigt" / "Wieder öffnen" as far as the
@@ -111,13 +95,13 @@ struct MacIssuePage: View {
                 content
                     .opacity(settled ? 1 : 0)
                     .animation(Theme.reveal, value: settled)
-                    .padding(.top, 18)
+                    .padding(.top, SwiftlyTokens.Spacing.lg)
             }
             .frame(maxWidth: Theme.readWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.never)
         .pagesScroll()
@@ -132,8 +116,8 @@ struct MacIssuePage: View {
 
     @ViewBuilder private var content: some View {
         if let detail {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.lg) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                     Text(verbatim: [detail.row.kindWord, detail.row.place, detail.row.timeText]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(Theme.body).foregroundStyle(Theme.fontQuiet)
@@ -143,9 +127,9 @@ struct MacIssuePage: View {
                 }
                 .accessibilityElement(children: .combine)
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                     ForEach(detail.messages) { message in
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                             Text(verbatim: [message.author, message.whenText].compactMap { $0 }.joined(separator: " · "))
                                 .font(Theme.small.weight(.semibold))
                                 .foregroundStyle(message.byAdmin ? Theme.accent : Theme.fontQuiet)
@@ -154,8 +138,8 @@ struct MacIssuePage: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(.horizontal, SwiftlyTokens.Spacing.md).padding(.vertical, SwiftlyTokens.Spacing.sm)
+                        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
                         .accessibilityElement(children: .combine)
                     }
                 }
@@ -163,31 +147,32 @@ struct MacIssuePage: View {
                     Text(verbatim: error).font(Theme.small).foregroundStyle(Theme.error)
                 }
                 if detail.canReply { replyField }
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     if detail.canResolve { verb("checkmark", "Erledigt", id: "issue-resolve") { await flow.resolve() } }
                     if detail.canReopen { verb("arrow.uturn.backward", "Wieder öffnen", id: "issue-reopen") { await flow.reopen() } }
                     Spacer(minLength: 0)
                 }
             }
         } else if settled {
-            EmptyState(symbol: "wifi.slash", headerLine: "Seerr antwortet gerade nicht",
+            SwiftlyStatusPage(.offline, symbol: "wifi.slash", title: "Seerr antwortet gerade nicht",
                        text: "Diese Meldung lässt sich gerade nicht lesen.")
                 .frame(minHeight: 360)
         }
     }
 
     private var replyField: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: SwiftlyTokens.Spacing.sm) {
             TextField("Antwort schreiben …", text: $reply, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Theme.body)
                 .lineLimit(1...4)
-                .padding(.horizontal, 14).padding(.vertical, 10)
+                .padding(.horizontal, SwiftlyTokens.Spacing.md).padding(.vertical, SwiftlyTokens.Spacing.sm)
                 .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
                 .onSubmit(send)
                 .accessibilityIdentifier("issue-reply-field")
             Button(action: send) {
                 Image(icon: "arrow.up.circle.fill", size: 28)
+                    // lint-components: allow desktop type role pending (Design)
                     .font(.app(size: 28))
                     .foregroundStyle(reply.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.fontVeryQuiet : Theme.accent)
                     .contentShape(Rectangle())
@@ -211,17 +196,7 @@ struct MacIssuePage: View {
 
     private func verb(_ symbol: String, _ text: LocalizedStringKey, id: String,
                       _ perform: @escaping () async -> Void) -> some View {
-        Button { Task { await perform() } } label: {
-            HStack(spacing: 5) {
-                Image(icon: symbol).font(.app(size: 11, weight: .semibold))
-                Text(text).font(Theme.tile)
-            }
-            .foregroundStyle(Theme.font)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Theme.area, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(Theme.PressButton())
+        SwiftlyButton(text, symbol: symbol, style: .secondary(stretches: false)) { Task { await perform() } }
         .accessibilityIdentifier(id)
     }
 }
@@ -326,27 +301,22 @@ struct MacServerContent: View {
     }
 
     private func notice(_ hint: String, retry: Bool) -> some View {
-        VStack(spacing: 18) {
+        VStack(spacing: SwiftlyTokens.Spacing.lg) {
             Text(verbatim: hint).font(Theme.body).foregroundStyle(Theme.fontQuiet).multilineTextAlignment(.center)
             if retry {
-                Button { admin?.send(.retry) } label: {
-                    Text("Nochmal").font(Theme.tile).foregroundStyle(Theme.font)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Theme.area, in: Capsule())
-                }
-                .buttonStyle(Theme.PressButton())
+                SwiftlyButton("Nochmal", style: .secondary(stretches: false)) { admin?.send(.retry) }
             }
         }
-        .padding(.top, 120)
+        .padding(.top, SwiftlyTokens.Size.desktopHeaderGapWide)
         .frame(maxWidth: .infinity)
     }
 
     private func group<Body: View>(_ title: String, @ViewBuilder _ body: () -> Body) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             Text(verbatim: title).font(Theme.section).tracking(-0.2).foregroundStyle(Theme.font)
             CardView { body() }
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private func pageBody(_ page: SwiftlyCore.ServerAdminPage) -> some View {
@@ -371,7 +341,7 @@ struct MacServerContent: View {
                 }
             }
             if let text = page.notice {
-                Text(verbatim: text).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, 12)
+                Text(verbatim: text).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, SwiftlyTokens.Spacing.md)
             }
         }
     }
@@ -383,7 +353,7 @@ struct MacServerContent: View {
                 .font(Theme.listTitle)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 14)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg).padding(.vertical, SwiftlyTokens.Spacing.md)
             if !page.counts.isEmpty { GroupLine(); MacServerNumbers(entries: page.counts) }
             if !page.resolutions.isEmpty {
                 GroupLine(); MacServerNumbers(entries: page.resolutions)
@@ -396,7 +366,7 @@ struct MacServerContent: View {
     }
 
     @ViewBuilder private func streams(_ page: SwiftlyCore.ServerAdminPage) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             Text(verbatim: page.streamsTitle).font(Theme.section).tracking(-0.2).foregroundStyle(Theme.font)
             if page.streams.isEmpty {
                 Text(verbatim: page.streamsEmpty).font(Theme.body).foregroundStyle(Theme.fontVeryQuiet)
@@ -409,7 +379,7 @@ struct MacServerContent: View {
                 .buttonStyle(Theme.PressButton())
             }
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
         .animation(Theme.reveal, value: page.streams.map(\.id))
     }
 
@@ -417,12 +387,12 @@ struct MacServerContent: View {
         VStack(spacing: 0) {
             if let load = page.load {
                 if load.cpu != nil || load.memory != nil {
-                    HStack(spacing: 28) {
+                    HStack(spacing: SwiftlyTokens.Spacing.pageWide) {
                         if let cpu = load.cpu { MacServerRing(meter: cpu) }
                         if let memory = load.memory { MacServerRing(meter: memory) }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 18)
+                    .padding(.vertical, SwiftlyTokens.Spacing.lg)
                 }
                 if let io = load.diskIo {
                     if load.cpu != nil || load.memory != nil { GroupLine() }
@@ -450,9 +420,8 @@ struct MacServerContent: View {
             case .restart: admin?.send(.askRestart)
             }
         } label: {
-            ValuesRow(symbol: symbol, title: Text(verbatim: action.title),
-                      under: action.under.map { Text(verbatim: $0) }, accent: action.accent,
-                      arrow: action.kind == .logs, hoverable: true)
+            SwiftlyRow(.navigation, symbol: symbol, title: Text(verbatim: action.title),
+                      under: action.under.map { Text(verbatim: $0) })
         }
         .buttonStyle(Theme.PressRow())
         .accessibilityIdentifier(action.kind == .logs ? "server-logs" : action.kind == .restart ? "server-restart" : "server-scan")
@@ -463,9 +432,9 @@ private struct MacServerNumbers: View {
     let entries: [SwiftlyCore.ServerNumber]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.sm) {
             ForEach(entries, id: \.label) { entry in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: entry.text).font(Theme.section).monospacedDigit().foregroundStyle(Theme.font)
                         .lineLimit(1).minimumScaleFactor(0.6)
                     Text(verbatim: entry.label).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
@@ -473,7 +442,7 @@ private struct MacServerNumbers: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg).padding(.vertical, SwiftlyTokens.Spacing.md)
         .accessibilityElement(children: .combine)
     }
 }
@@ -490,7 +459,7 @@ private struct MacServerBar: View {
             }
         }
         .frame(height: 4)
-        .animation(.linear(duration: 0.9), value: share)
+        .animation(Theme.tokenStandard, value: share)
     }
 }
 
@@ -501,7 +470,7 @@ private struct MacServerMeter: View {
     var warn = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: title).font(Theme.body).foregroundStyle(Theme.font).lineLimit(1)
                 Spacer(minLength: 8)
@@ -510,7 +479,7 @@ private struct MacServerMeter: View {
             }
             if let share { MacServerBar(share: share, tint: warn ? Theme.warning : Theme.accent) }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg).padding(.vertical, SwiftlyTokens.Spacing.md)
         .accessibilityElement(children: .combine)
     }
 }
@@ -525,7 +494,7 @@ private struct MacServerRing: View {
                 .trim(from: 0, to: min(max(meter.share, 0), 1))
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: 10, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.9), value: meter.share)
+                .animation(Theme.tokenStandard, value: meter.share)
             VStack(spacing: 0) {
                 Text(verbatim: meter.text).font(Theme.section).monospacedDigit().foregroundStyle(Theme.font)
                 Text(verbatim: meter.label).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
@@ -542,7 +511,7 @@ private struct MacServerTask: View {
     let stop: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: task.name).font(Theme.body).foregroundStyle(Theme.font)
                 Spacer(minLength: 8)
@@ -550,7 +519,7 @@ private struct MacServerTask: View {
                     Text(verbatim: text).font(Theme.tile).monospacedDigit().foregroundStyle(Theme.fontQuiet)
                 }
                 Button(action: stop) {
-                    Image(icon: "xmark.circle", size: 18).font(.app(size: 18)).foregroundStyle(Theme.fontQuiet)
+                    Image(icon: "xmark.circle", size: 18).font(.swiftly(SwiftlyTokens.TypeScale.labelField)).foregroundStyle(Theme.fontQuiet)
                         .frame(width: 32, height: 26).contentShape(Rectangle())
                 }
                 .buttonStyle(Theme.PressButton())
@@ -558,7 +527,7 @@ private struct MacServerTask: View {
             }
             MacServerBar(share: task.progress ?? 0, tint: Theme.accent)
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg).padding(.vertical, SwiftlyTokens.Spacing.md)
     }
 }
 
@@ -574,9 +543,9 @@ private struct MacServerStream: View {
                 .frame(width: 84)
                 .frame(maxHeight: .infinity)
                 .clipped()
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.sm) {
+                    VStack(alignment: .leading, spacing: 0) {
                         (Text(verbatim: stream.title).foregroundStyle(Theme.font)
                             + Text(verbatim: stream.addition.map { "  " + $0 } ?? "")
                             .font(Theme.tile).foregroundStyle(Theme.fontVeryQuiet))
@@ -589,32 +558,32 @@ private struct MacServerStream: View {
                     Text(verbatim: stream.userName).font(Theme.small).foregroundStyle(Theme.fontQuiet).lineLimit(1)
                 }
                 if !stream.badges.isEmpty {
-                    HStack(spacing: 5) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
                         ForEach(Array(stream.badges.enumerated()), id: \.offset) { _, badge in
                             Text(verbatim: badge.text)
                                 .font(Theme.small.weight(.semibold)).foregroundStyle(Theme.font).lineLimit(1)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Self.tint(badge.kind), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .padding(.horizontal, SwiftlyTokens.Spacing.sm).padding(.vertical, SwiftlyTokens.Spacing.xs)
+                                .background(Self.tint(badge.kind), in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.coverMini, style: .continuous))
                         }
                     }
                 }
                 Text(verbatim: stream.deviceLine).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).lineLimit(2)
                 Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Image(icon: stream.paused ? "pause.fill" : "play.fill", size: 11).font(.app(size: 11))
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                    Image(icon: stream.paused ? "pause.fill" : "play.fill", size: 11).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                         .foregroundStyle(Theme.fontQuiet)
                     Text(verbatim: stream.timeLine).font(Theme.small).monospacedDigit()
                         .foregroundStyle(Theme.fontQuiet).lineLimit(1).fixedSize()
-                    MacServerBar(share: stream.share, tint: Theme.fontQuiet).padding(.leading, 4)
+                    MacServerBar(share: stream.share, tint: Theme.fontQuiet).padding(.leading, SwiftlyTokens.Spacing.xs)
                 }
                 let tone = stream.cautionary ? Theme.warning : Theme.accent
                 Text(verbatim: stream.deliveryLine)
                     .font(Theme.small.weight(.semibold)).foregroundStyle(tone)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.sm)
                     .background(tone.opacity(0.16), in: Capsule())
                     .lineLimit(1)
             }
-            .padding(12)
+            .padding(SwiftlyTokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -673,14 +642,14 @@ struct MacServerLogsPage: View {
                     content
                         .opacity(isLoading ? 0 : 1)
                         .animation(Theme.reveal, value: isLoading)
-                        .padding(.top, 18)
+                        .padding(.top, SwiftlyTokens.Spacing.lg)
                     Color.clear.frame(height: 1).id("end")
                 }
                 .frame(maxWidth: Theme.readWidth, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.edgeSpacing)
                 .padding(.top, Theme.contentTop)
-                .padding(.bottom, 40)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             }
             .scrollIndicators(.never)
             .pagesScroll()
@@ -695,23 +664,21 @@ struct MacServerLogsPage: View {
         case .loading:
             Color.clear.frame(height: 400)
         case .files(let rows):
-            RowsGroup {
+            SettingGroup {
                 ForEach(Array(rows.enumerated()), id: \.element.name) { i, row in
-                    if i > 0 { GroupLine() }
                     Button { logs?.send(.open(name: row.name)) } label: {
-                        ValuesRow(symbol: "doc.text", title: Text(verbatim: row.name),
-                                  under: Text(verbatim: [row.day, row.sizeText].compactMap { $0 }.joined(separator: " · ")),
-                                  arrow: true, hoverable: true)
+                        SwiftlyRow(.navigation, symbol: "doc.text", title: Text(verbatim: row.name),
+                                  under: Text(verbatim: [row.day, row.sizeText].compactMap { $0 }.joined(separator: " · ")))
                     }
                     .buttonStyle(Theme.PressRow())
                 }
             }
         case .empty(let hint), .failed(let hint):
             Text(verbatim: hint).font(Theme.body).foregroundStyle(Theme.fontQuiet)
-                .multilineTextAlignment(.center).padding(.top, 120).frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center).padding(.top, SwiftlyTokens.Size.desktopHeaderGapWide).frame(maxWidth: .infinity)
         case .text(_, let text):
             Text(verbatim: text)
-                .font(.system(size: 11, design: .monospaced))
+                .font(Font.swiftly(SwiftlyTokens.TypeScale.captionSmall).monospaced())
                 .foregroundStyle(Theme.fontQuiet)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

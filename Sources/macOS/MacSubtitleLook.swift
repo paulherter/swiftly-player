@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Playback -> "Subtitle look" (Mac).** Same groups, rows, words and values as the
 /// iPhone page (`Sources/iOS/SubtitleLookView.swift`); the form follows the pointer: two
@@ -23,9 +24,9 @@ struct SubtitleLookView: View {
             SubpageHeader(title: "Untertitel", back: back)
                 .padding(.horizontal, Theme.edgeSpacing)
                 .padding(.top, Theme.contentTop)
-                .padding(.bottom, 14)
+                .padding(.bottom, SwiftlyTokens.Spacing.md)
             HStack(alignment: .top, spacing: Theme.edgeSpacing + 4) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                     SubtitlePreview(look: look, cornerRadius: Theme.cornerArea)
                     note(Text("Gilt für Untertitel aus Text. Die von Blu-rays sind Bilder und bleiben, wie sie sind."))
                     Spacer(minLength: 0)
@@ -37,7 +38,7 @@ struct SubtitleLookView: View {
                         fancy
                         resetGroup
                     }
-                    .padding(.bottom, 60)
+                    .padding(.bottom, SwiftlyTokens.Spacing.xl * 2 + SwiftlyTokens.Spacing.md)
                 }
                 .scrollIndicators(.never)
                 .pagesScroll()
@@ -71,25 +72,33 @@ struct SubtitleLookView: View {
                        choose: { value in set { $0.size = value } }) { size in
                 Text("A").font(.app(size: size.glyphSize, weight: .semibold))
             }
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
             segmentRow(symbol: "paintpalette", title: String(localized: "Farbe"),
                        options: SubtitleLook.Colour.allCases, value: look.colour, name: \.name,
                        choose: { value in set { $0.colour = value } }) { colour in
-                Text("A").font(.app(size: 17, weight: .semibold)).foregroundStyle(colour.color)
+                Text("A").font(.swiftly(SwiftlyTokens.TypeScale.headingCategory)).foregroundStyle(colour.color)
             }
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
             segmentRow(symbol: "character.textbox", title: String(localized: "Rand"),
                        options: SubtitleLook.Outline.allCases, value: look.outline, each: 70, name: \.name,
                        choose: { value in set { $0.outline = value } }) { outline in
                 Text(outline.name)
             }
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            ToggleRow(symbol: "shadow", title: Text("Schatten"),
-                      an: Binding(get: { look.shadow }, set: { value in set { $0.shadow = value } }))
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            ToggleRow(symbol: "rectangle.inset.filled", title: Text("Dunkler Hintergrund"),
-                      an: Binding(get: { look.background }, set: { value in set { $0.background = value } }))
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlyRow(.toggle, symbol: "shadow", title: Text("Schatten"),
+                      isOn: Binding(get: { look.shadow }, set: { value in set { $0.shadow = value } }))
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlyRow(.toggle, symbol: "rectangle.inset.filled", title: Text("Dunkler Hintergrund"),
+                      isOn: Binding(get: { look.background }, set: { value in set { $0.background = value } }))
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
+            if look.background {
+                segmentRow(symbol: "circle.lefthalf.filled", title: String(localized: "Deckkraft"),
+                           options: SubtitleLook.BoxOpacity.allCases, value: look.boxOpacity, each: 70, name: \.name,
+                           choose: { value in set { $0.boxOpacity = value } }) { step in
+                    Text(step.name)
+                }
+                SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
+            }
             segmentRow(symbol: "align.vertical.bottom", title: String(localized: "Position"),
                        options: SubtitleLook.Position.allCases, value: look.position, each: 70, name: \.name,
                        choose: { value in set { $0.position = value } }) { position in
@@ -101,22 +110,22 @@ struct SubtitleLookView: View {
     private var fancy: some View {
         SettingGroup(title: "Aufwendige Untertitel") {
             let adjustable = model.fileStyleAdjustable
-            ToggleRow(symbol: "doc.richtext", title: Text("Gestaltung aus der Datei übernehmen"),
+            SwiftlyRow(.toggle, symbol: "doc.richtext", title: Text("Gestaltung aus der Datei übernehmen"),
                       under: adjustable
                         ? Text(look.fileStyleLine)
                         : Text("Bei Plex-Servern kommt die Gestaltung immer aus der Datei."),
-                      an: Binding(get: { look.keepFileStyle || !adjustable },
+                      isOn: Binding(get: { look.keepFileStyle || !adjustable },
                                   set: { value in set { $0.keepFileStyle = value } }))
                 .disabled(!adjustable)
-                .animation(.easeInOut(duration: 0.10), value: look.keepFileStyle)
+                .animation(Theme.tokenQuick, value: look.keepFileStyle)
         }
     }
 
     private var resetGroup: some View {
         let locked = look.isStandard
-        return CardView {
+        return SettingGroup {
             Button(action: reset) {
-                HStack(spacing: 14) {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
                     Image(icon: "arrow.counterclockwise")
                         .font(Theme.body)
                         .frame(width: 20)
@@ -126,15 +135,15 @@ struct SubtitleLookView: View {
                 }
                 // Locked is quiet, not translucent (spec section 6).
                 .foregroundStyle(locked ? Theme.fontVeryQuiet : Theme.font)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 14)
+                .padding(.horizontal, SwiftlyTokens.Spacing.md)
+                .padding(.vertical, SwiftlyTokens.Spacing.md)
                 .frame(minHeight: 46)
                 .contentShape(Rectangle())
             }
             .buttonStyle(Theme.PressRow())
             .disabled(locked)
         }
-        .padding(.top, 26)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     /// A row with segments: title left, segments right; stacked when they do not fit.
@@ -143,9 +152,9 @@ struct SubtitleLookView: View {
         name: @escaping (Value) -> String, choose: @escaping (Value) -> Void,
         @ViewBuilder label: @escaping (Value) -> Label
     ) -> some View {
-        let strip = MacSegments(group: title, options: options, value: value, name: name,
+        let strip = AppParts.glyphSegments(group: title, options: options, value: value, name: name,
                                 choose: choose, each: each, label: label)
-        let head = HStack(spacing: 14) {
+        let head = HStack(spacing: SwiftlyTokens.Spacing.md) {
             Image(icon: symbol)
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
@@ -154,10 +163,10 @@ struct SubtitleLookView: View {
             Text(verbatim: title).font(Theme.listTitle).foregroundStyle(Theme.font)
         }
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { head; Spacer(minLength: 12); strip }
-                .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 46)
-            VStack(alignment: .leading, spacing: 8) { head; strip }
-                .padding(.horizontal, 12).padding(.vertical, 10)
+            HStack(spacing: SwiftlyTokens.Spacing.md) { head; Spacer(minLength: 12); strip }
+                .padding(.horizontal, SwiftlyTokens.Spacing.md).padding(.vertical, SwiftlyTokens.Spacing.sm).frame(minHeight: 46)
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) { head; strip }
+                .padding(.horizontal, SwiftlyTokens.Spacing.md).padding(.vertical, SwiftlyTokens.Spacing.sm)
         }
     }
 
@@ -200,82 +209,12 @@ struct SubtitleLookView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             .frame(width: 360, height: 48)
             .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-            .padding(.bottom, 16)
+            .padding(.bottom, SwiftlyTokens.Spacing.lg)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .accessibilityElement(children: .combine)
         }
-    }
-}
-
-/// **Segments drawn by the app, for the pointer:** 28 tall, one surface moved by an offset,
-/// the pointer lights a segment (white 6 %), and with the keyboard on it the left and right
-/// arrows step through. Each segment names itself to VoiceOver ("Size, Large").
-private struct MacSegments<Value: Hashable, Label: View>: View {
-    let group: String
-    let options: [Value]
-    let value: Value
-    let name: (Value) -> String
-    let choose: (Value) -> Void
-    let each: CGFloat
-    @ViewBuilder let label: (Value) -> Label
-
-    @State private var hovered: Value?
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        let index = options.firstIndex(of: value) ?? 0
-        HStack(spacing: 2) {
-            ForEach(options, id: \.self) { option in
-                Button {
-                    choose(option)
-                } label: {
-                    label(option)
-                        .font(.app(size: 13, weight: .semibold))
-                        .foregroundStyle(value == option ? Theme.font : Theme.fontQuiet)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .frame(width: each, height: 24)
-                        .background(hovered == option && value != option ? Theme.hoverArea : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { inside in
-                    if inside { hovered = option } else if hovered == option { hovered = nil }
-                }
-                .accessibilityLabel(Text(verbatim: "\(group), \(name(option))"))
-                .accessibilityAddTraits(value == option ? [.isButton, .isSelected] : .isButton)
-            }
-        }
-        .padding(2)
-        .background(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color(white: 0.29))
-                .frame(width: each, height: 24)
-                .offset(x: 2 + CGFloat(index) * (each + 2))
-        }
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-        .overlay {
-            // The keyboard's focus shows as a surface, not as a ring (spec section 7).
-            RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous)
-                .fill(Color.white.opacity(focused ? 0.12 : 0))
-                .allowsHitTesting(false)
-        }
-        .animation(Motion.select, value: index)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        .onKeyPress(.leftArrow) { step(-1, from: index) }
-        .onKeyPress(.rightArrow) { step(1, from: index) }
-    }
-
-    private func step(_ by: Int, from index: Int) -> KeyPress.Result {
-        let next = index + by
-        guard options.indices.contains(next) else { return .handled }
-        choose(options[next])
-        return .handled
     }
 }

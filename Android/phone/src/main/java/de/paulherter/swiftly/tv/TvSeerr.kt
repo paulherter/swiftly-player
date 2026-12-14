@@ -1,6 +1,7 @@
 package de.paulherter.swiftly.tv
 
 import androidx.compose.ui.graphics.graphicsLayer
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.smoothRoundedShape
 import de.paulherter.swiftly.sheetListFade
 import de.paulherter.swiftly.shared.Glyph
@@ -119,17 +120,19 @@ fun TvSeerrPage(app: SwiftlyApplication, back: () -> Unit) {
                             val toPassword: (() -> Unit)? = if (chosen.needsPassword) ({ toField(passwordFocus) }) else null
                             if (chosen.method == SignInMethod.LOCAL) TvField(email, { email = it }, chosen.userLabel ?: translated("E-Mail"),
                                                                           Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()),
-                                                                          keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, next = toPassword)
+                                                                          keyboardType = androidx.compose.ui.text.input.KeyboardType.Email, next = toPassword,
+                                                                          content = FieldContent.Username)
                             else if (chosen.method == SignInMethod.JELLYFIN) TvField(user, { user = it }, chosen.userLabel ?: translated("Benutzername"),
-                                                                          Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()), next = toPassword)
+                                                                          Modifier.fillMaxWidth().focusRequester(userFocus).then(firstOnce()), next = toPassword,
+                                                                          content = FieldContent.Username)
                             if (chosen.needsPassword) TvField(password, { password = it }, translated("Passwort"),
                                                               Modifier.fillMaxWidth().focusRequester(passwordFocus).then(firstOnce()),
-                                                              secret = true, imeAction = ImeAction.Done, keyboardAction = { signIn() })
+                                                              secret = true, content = FieldContent.Password, imeAction = ImeAction.Done, keyboardAction = { signIn() })
                         }
                         if (info.entry == SetupEntry.ASK_ADDRESS) TvAdvanced(headers)
                     }
                 }
-                val ready = info.entry != SetupEntry.NOT_SET_UP && host.methodsOf(info).isNotEmpty() && (info.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && password.isNotBlank()
+                val ready = info.entry != SetupEntry.NOT_SET_UP && host.methodsOf(info).isNotEmpty() && (info.entry != SetupEntry.ASK_ADDRESS || address.isNotBlank()) && (((host.methodsOf(info).firstOrNull { it.method == host.method } ?: host.methodsOf(info).firstOrNull())?.passwordRequired) != true || password.isNotBlank())
                 // No disabled button: it appears as soon as everything is there.
                 when {
                     info.busy != null -> Text(info.busy.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 18.dp))
@@ -249,7 +252,7 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                     }
                 }
                 if (i.similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvSection(a, "aehnliche", similarKind)) {
-                    items(i.similar, key = { it.key }) { t ->
+                    items(i.similar.distinctBy { it.key }, key = { it.key }) { t ->
                         TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f) { run.launch { openSeerrCard(app, t, open) } }
                     }
                 }

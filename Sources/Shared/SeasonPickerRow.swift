@@ -1,11 +1,12 @@
+import SwiftlyDesign
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
 
-/// One row of the season chooser: the selection row of `SelectionSheet` (check on the left, 17 pt, 60 high),
+/// One row of the season chooser: a list-entry `SwiftlyRow` (check on the left),
 /// and for a season the own server does not have yet the label turns very quiet and the tile's capsule
 /// stands at the end (`+`, `wartet`, `62 %`, `28. Nov.`).
-struct SeasonPickerRow: View {
+struct SeasonPickerEntry: View {
     let title: String
     var selected = false
     /// The core's badge for a season that is not on the server; `nil` for an own season.
@@ -15,30 +16,27 @@ struct SeasonPickerRow: View {
     let perform: () -> Void
 
     var body: some View {
-        Button(action: perform) {
-            HStack(spacing: 14) {
-                // The check's space is always reserved, so no label moves when the choice changes.
-                Image(icon: "checkmark", size: 17)
-                    .font(.app(size: 17, weight: .semibold))
-                    .foregroundStyle(selected ? Theme.font : .clear)
-                    .frame(width: 18)
+        SwiftlyRow(.listEntry, title: Text(verbatim: title), selected: selected, dimmed: badge != nil, action: perform) {
+            if let badge {
+                SeerrBadgeCapsule(symbol: badge.symbol, word: badge.word, tint: badge.kind.tint)
                     .accessibilityHidden(true)
-                Text(verbatim: title)
-                    .font(.app(size: 17, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Theme.font : (badge == nil ? Theme.fontQuiet : Theme.fontVeryQuiet))
-                Spacer(minLength: 0)
-                if let badge {
-                    SeerrBadgeCapsule(symbol: badge.symbol, word: badge.word, tint: badge.kind.tint)
-                        .accessibilityHidden(true)
-                }
             }
-            .padding(.horizontal, Theme.edgeSpacing)
-            .frame(minHeight: Theme.rowHeight)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(Theme.PressRow())
         .accessibilityLabel(Text(verbatim: label))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(Text(verbatim: value))
+        .accessibilityHint(Text(hint))
+        .disabled(inert)
+    }
+
+    /// A season that is not on the server and has neither a line nor a word still says so.
+    private var value: String {
+        guard let badge else { return "" }
+        return badge.line.isEmpty && badge.word.isEmpty ? String(localized: "nicht auf dem Server") : ""
+    }
+
+    private var hint: LocalizedStringKey {
+        if inert { return "Nicht wählbar" }
+        return badge != nil ? "Anfragen" : ""
     }
 
     private var label: String {
@@ -50,8 +48,8 @@ struct SeasonPickerRow: View {
 
 /// **"Staffel wählen", now also for a series with a single season** (when Seerr is connected). Own seasons
 /// switch the page as before; the others stand greyed in the same list, and a tap on one opens the request
-/// sheet with that season ticked. Without Seerr the rows are exactly the old `SelectionSheet`'s.
-struct SeasonPickerSheet: View {
+/// sheet with that season ticked. Without Seerr the rows are exactly the old `SwiftlySheet`'s.
+struct SeasonPickerHost: View {
     @Binding var opened: Bool
     let library: [SeasonRow]
     let selectedID: String?
@@ -65,13 +63,13 @@ struct SeasonPickerSheet: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) {
-                SheetCategory(text: Text("Staffel wählen"))
+            .swiftlySheet(opened: $opened) {
+                SwiftlySheetTitle(text: Text("Staffel wählen"))
                 ScrollView {
                     VStack(spacing: 0) {
                         if seerr.isEmpty {
                             ForEach(library) { season in
-                                SeasonPickerRow(title: season.name, selected: season.id == selectedID) {
+                                SeasonPickerEntry(title: season.name, selected: season.id == selectedID) {
                                     selectLibrary(season); opened = false
                                 }
                             }
@@ -81,22 +79,22 @@ struct SeasonPickerSheet: View {
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
-                .frame(height: min(contentHeight, Theme.sheetListMax))
+                .frame(height: min(contentHeight, SwiftlyPartsTheme.sheetListMax))
                 .scrollIndicators(.hidden)
-                .sheetListFade()
-                SheetLine()
-                SheetCancel { opened = false }
+                .swiftlySheetListFade()
+                SwiftlySheetLine()
+                SwiftlySheetEnd { opened = false }
             }
     }
 
     @ViewBuilder
     private func line(_ row: SwiftlyCore.SeerrSeasonRowInfo) -> some View {
         if row.onServer, let own = library.first(where: { $0.number == row.number }) {
-            SeasonPickerRow(title: own.name, selected: own.id == selectedID) {
+            SeasonPickerEntry(title: own.name, selected: own.id == selectedID) {
                 selectLibrary(own); opened = false
             }
         } else {
-            SeasonPickerRow(title: row.title, badge: row.badge, inert: !row.selectable) {
+            SeasonPickerEntry(title: row.title, badge: row.badge, inert: !row.selectable) {
                 guard row.selectable else { return }
                 opened = false
                 request(row.number)

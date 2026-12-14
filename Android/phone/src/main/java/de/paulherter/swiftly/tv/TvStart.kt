@@ -1,6 +1,7 @@
 package de.paulherter.swiftly.tv
 
 import de.paulherter.swiftly.KernRules
+import de.paulherter.swiftly.rustcore.RuleTileTarget
 
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Motion
@@ -367,12 +368,13 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                 app.rk.home(e.newAccessDisconnected, e.startRails.toTypedArray(), e.startOut.toTypedArray(),
                                     app.store.rememberValue("bibliothek-movies").orEmpty(), app.store.rememberValue("bibliothek-tvshows").orEmpty(),
                                     e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson(),
-                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong()).await()
+                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong(), e.continueAndNextUpOneRow).await()
             }
         }.onSuccess { json ->
             // A reload the core started (`followListsStale`) never takes an answer that says the server is away: the rows stay.
             if (quiet && de.paulherter.swiftly.homeDisturbed(json)) return@onSuccess
             val answered = railsRead(json)
+            adoptResolvedLibraryNames(e, answered)
             val why = de.paulherter.swiftly.homeFailure(json)
             // **A silent server over rows that are already there**: an answer that says "no answer" has no rows of its own, and
             // taking it blanked the page. The rows stay (as on tvOS) and the notice stands above them.
@@ -678,6 +680,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                     }
                                 }
                             }
+                            key("live-on-now") { TvLiveOnNowRail() }
                             // Two placeholder rows, not one: the first landscape like "Continue watching", the second
                             // portrait like the rest. Nothing changes shape when the rows arrive.
                             // No rows during an account switch; staggered in after landing.
@@ -717,12 +720,12 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                                          // Menu key or long OK: the same tile menu as on the phone.
                                                          lengthy = {
                                                              de.paulherter.swiftly.tileMenuPanel(app, de.paulherter.swiftly.TileMenuRequest(
-                                                                 k.id, k.name, k.type, null, r.landscape, k.detailsRow, continueWatching = r.landscape)) { z ->
+                                                                 k.id, k.name, k.type, null, r.landscape, k.detailsRow, continueWatching = r.landscape, resumeSeconds = k.positionSeconds)) { z ->
                                                                  if (z.id == k.id) openWithPreOff(k) else open(z)
                                                              }
                                                          }) {
                                                     // "Continue watching" plays directly, as on tvOS.
-                                                    if (r.landscape) run.launch { if (!de.paulherter.swiftly.continueWatchingAsking(app, k.id)) openWithPreOff(k) }
+                                                    if (KernRules.tileTarget(r.key, k.type) == RuleTileTarget.PLAY) run.launch { if (!de.paulherter.swiftly.continueWatchingAsking(app, k.id)) openWithPreOff(k) }
                                                     else openWithPreOff(k)
                                                 }
                                             }

@@ -1,3 +1,5 @@
+import SwiftlyCore
+import SwiftlyDesign
 import JellyfinKit
 import SwiftUI
 
@@ -23,7 +25,7 @@ struct OfferingBadge: View {
             ContentBody(symbol: symbol, label: label, under: value,
                    counter: count > 1 ? count : nil)
         }
-        .buttonStyle(BadgeStyle(otherDevice: true))
+        .buttonStyle(.tvBadge(otherDevice: true))
         .accessibilityLabel(label)
         .accessibilityValue(Text(verbatim: value))
     }
@@ -50,10 +52,10 @@ struct OfferingBadge: View {
         @Environment(\.isFocused) private var focus
 
         var body: some View {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                 Image(icon: symbol)
                     .font(Theme.tile)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 0) {
                     label
                         .font(Theme.button)
                     if focus {
@@ -66,14 +68,10 @@ struct OfferingBadge: View {
                 }
                 if let counter {
                     // Like the counter on iPhone: accent color, at rest and focused.
-                    Text(verbatim: "\(counter)")
-                        .font(Theme.badge.monospacedDigit())
-                        .foregroundStyle(Theme.onAccent)
-                        .frame(minWidth: 34, minHeight: 34)
-                        .background(Theme.accent, in: Capsule())
+                    AppParts.counter(counter)
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
             .frame(height: focus ? 76 : 64)
         }
     }
@@ -119,8 +117,8 @@ struct TVSharedPanel: View {
     private func panel<ContentBody: View>(close: @escaping () -> Void,
                                      @ViewBuilder content: () -> ContentBody) -> some View {
         ZStack {
-            VStack(spacing: 34) { content() }
-                .padding(48)
+            VStack(spacing: SwiftlyTokens.TV.Spacing.lg) { content() }
+                .padding(SwiftlyTokens.TV.Spacing.xl)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Menu closes, as everywhere on the TV.
@@ -128,7 +126,7 @@ struct TVSharedPanel: View {
     }
 
     private func header(_ title: Text, _ under: String) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
             title
                 .font(Theme.subpageTitle)
                 .tracking(Theme.lockSubpage)
@@ -145,7 +143,7 @@ struct TVSharedPanel: View {
     @ViewBuilder
     private func create(_ title: Item) -> some View {
         header(Text("Gemeinsam schauen"), SharedModel.titleLine(title))
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
             Text("Name der Gruppe")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
@@ -154,11 +152,11 @@ struct TVSharedPanel: View {
                 .font(Theme.small)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xs)
         }
         .frame(width: 760)
         .focusSection()
-        ButtonPair(main: Text("Gruppe öffnen"), locked: gemeinsam.works,
+        ActionPair(main: Text("Gruppe öffnen"), locked: gemeinsam.works,
                   perform: { Task { await gemeinsam.create(name: name, title: title) } },
                   cancel: { gemeinsam.createFor = nil })
     }
@@ -168,7 +166,7 @@ struct TVSharedPanel: View {
     @ViewBuilder
     private func join(_ g: SharedGroup) -> some View {
         header(Text(verbatim: g.name), g.who)
-        VStack(spacing: 8) {
+        VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
             if let condition = g.stateText {
                 Text(verbatim: condition)
                     .font(Theme.small)
@@ -178,7 +176,7 @@ struct TVSharedPanel: View {
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
         }
-        ButtonPair(main: Text("Beitreten"), locked: gemeinsam.works,
+        ActionPair(main: Text("Beitreten"), locked: gemeinsam.works,
                   perform: { Task { await gemeinsam.join(g) } },
                   cancel: { gemeinsam.sheet = nil })
     }
@@ -198,7 +196,7 @@ struct TVSharedPanel: View {
         Text("Läuft gerade")
             .font(Theme.subpageTitle)
             .tracking(Theme.lockSubpage)
-        VStack(spacing: 14) {
+        VStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             ForEach(continueWatching) { s in
                 row(key: "s" + s.id, symbol: s.devicesCharacter,
                       title: s.deviceName ?? String(localized: "Gerät"),
@@ -217,7 +215,7 @@ struct TVSharedPanel: View {
         }
         .focusSection()
         Button("Abbrechen") { gemeinsam.sheet = nil }
-            .buttonStyle(BadgeStyle())
+            .buttonStyle(.tvBadge())
     }
 
     /// The top row of the picker, where focus starts.
@@ -229,11 +227,11 @@ struct TVSharedPanel: View {
     private func row(key: String, symbol: String, title: String, under: String, action: Text,
                        perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            HStack(spacing: 20) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                 Image(icon: symbol)
-                    .font(.app(size: 28, weight: .medium))
+                    .font(.app(size: 28, weight: .medium))  // lint-components: allow tv type role pending (Design)
                     .frame(width: 40)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: title)
                         .font(Theme.listTitle)
                     Text(verbatim: under)
@@ -245,19 +243,19 @@ struct TVSharedPanel: View {
                 action
                     .font(Theme.small.weight(.semibold))
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
             .frame(height: 88)
             .frame(maxWidth: 760)
         }
         // As in the handover picker: cool tint, because it plays elsewhere.
-        .buttonStyle(BadgeStyle(otherDevice: true))
+        .buttonStyle(.tvBadge(otherDevice: true))
         .focused($selectionFocus, equals: key)
     }
 }
 
 /// The main action and "Abbrechen" side by side. Focus starts on the main action; see
 /// ``TVGemeinsamtafeln``.
-private struct ButtonPair: View {
+private struct ActionPair: View {
     let main: Text
     let locked: Bool
     let perform: () -> Void
@@ -265,13 +263,13 @@ private struct ButtonPair: View {
     @FocusState private var atMain: Bool
 
     var body: some View {
-        HStack(spacing: 24) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
             Button(action: perform) { main }
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(.tv())
                 .disabled(locked)
                 .focused($atMain)
             Button("Abbrechen", action: cancel)
-                .buttonStyle(ThemedButtonStyle())
+                .buttonStyle(.tv())
         }
         .focusSection()
         .defaultFocus($atMain, true)
@@ -293,21 +291,21 @@ struct TVReturnPathStrip: View {
     var body: some View {
         VStack {
             Spacer(minLength: 0)
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Text("\(name) verlassen")
                     .font(Theme.body)
                     .foregroundStyle(Theme.font)
                     .lineLimit(1)
                 Button(action: join) {
                     Text("Wieder beitreten")
-                        .padding(.horizontal, 28)
+                        .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
                         .frame(height: 64)
                 }
-                .buttonStyle(BadgeStyle(otherDevice: true))
+                .buttonStyle(.tvBadge(otherDevice: true))
             }
-            .padding(.leading, 36)
-            .padding(.trailing, 12)
-            .padding(.vertical, 12)
+            .padding(.leading, SwiftlyTokens.TV.Spacing.lg)
+            .padding(.trailing, SwiftlyTokens.TV.Spacing.xs)
+            .padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
             .background(Theme.raised, in: Capsule())
             .frame(maxWidth: .infinity)
             .focusSection()
@@ -320,12 +318,12 @@ struct TVReturnPathStrip: View {
 
 /// "Filmabend · mit Anna und Ben" under the title, where season and episode usually go. The
 /// name takes the accent color because being in a group is a state.
-struct TVGroupsRow: View {
+struct TVGroupsEntry: View {
     let name: String
     let withWhom: String
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
             Image(icon: "person.2.fill")
                 .foregroundStyle(Theme.accent)
             // Name and participants come from the server, shown verbatim.
@@ -344,18 +342,37 @@ struct TVGroupsEvent: View {
     let text: String
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             Image(icon: symbol)
-                .font(.app(size: 28, weight: .medium))
+                .font(.app(size: 28, weight: .medium))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.accent)
             Text(verbatim: text)
                 .font(Theme.body)
                 .foregroundStyle(Theme.font)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 30)
+        .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg)
         .frame(minHeight: 76)
         .background(Theme.area, in: Capsule())
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - The "…" panel of a title page
+
+extension TitleAction {
+    /// **The core's menu with "Gesehen" in it**, for the "…" panel of the TV detail and series pages. The row there is only
+    /// main button, watchlist and "…" (element-28 Änderungen 1), so from start, watched and watch together
+    /// are entries here, under the trailer. "Gesehen" is the host's toggle (not in the core's menu): it stands before
+    /// "Gemeinsam schauen", or last when there is none.
+    @MainActor
+    static func withWatched(_ menu: [MenuEntry], watched: Bool, toggle: @escaping () -> Void,
+                            entry: (MenuEntry) -> TitleAction) -> [TitleAction] {
+        var actions = menu.map(entry)
+        let watchedEntry = TitleAction(symbol: watched ? "eye.slash" : "checkmark.circle",
+                                       text: watched ? "Als ungesehen markieren" : "Als gesehen markieren", perform: toggle)
+        let at = menu.firstIndex { $0.kind == .together } ?? actions.count
+        actions.insert(watchedEntry, at: at)
+        return actions
     }
 }

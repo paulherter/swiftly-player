@@ -1,14 +1,22 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **"Gesehen von"** on movie and series pages: a row of round avatars with a progress ring.
 /// The focused avatar shows name and "2 × · gestern" below it. Completely absent without the
 /// plugin, with the switch off, or when nobody has watched the title.
 struct WatchersStrip: View {
     let model: AppModel
-    let item: Item
+    let item: Item?
     /// The core's own list (detail pages); `nil` fetches it here (other pages).
     var fromCore: [Watcher]? = nil
+
+    init(model: AppModel, item: Item?, fromCore: [Watcher]? = nil) {
+        self.model = model; self.item = item; self.fromCore = fromCore
+    }
+
+    /// The shared detail page hands over the core's list, as the iPhone's row takes it.
+    init(model: AppModel, list: [Watcher]) { self.init(model: model, item: nil, fromCore: list) }
     @State private var fetched: [Watcher] = []
     private var list: [Watcher] { fromCore ?? fetched }
 
@@ -30,15 +38,16 @@ struct WatchersStrip: View {
                 .transition(.opacity)
             }
         }
-        .task(id: "\(item.id)\(model.watchersShown)") {
+        .task(id: "\(item?.id ?? "")\(model.watchersShown)") {
             guard fromCore == nil else { return }
+            guard let item else { return }
             let found = await model.watchers(of: item)
             withAnimation(Theme.reveal) { fetched = found }
         }
     }
 }
 
-private struct WatcherTile: View {
+private struct WatcherTile: View {  // lint-components: allow tv composer with own look, package tv mode pending (name shared with other platforms)
     let watcher: Watcher
     let image: URL?
     @Environment(\.isFocused) private var focus
@@ -56,7 +65,8 @@ private struct WatcherTile: View {
                     .stroke(Theme.accent, style: StrokeStyle(lineWidth: line, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 ZStack {
-                    Theme.raised
+                    // See-through like the buttons, not an opaque grey disc (element-28 Änderungen 2).
+                    Color.white.opacity(SwiftlyPartsTheme.tvButtonRest)
                     Text(verbatim: watcher.initial)
                         .font(.app(size: inner * 0.42, weight: .semibold))
                         .foregroundStyle(Theme.font)
@@ -70,7 +80,7 @@ private struct WatcherTile: View {
             .frame(width: size, height: size)
 
             // Reserved height, so the row does not change size with focus.
-            VStack(spacing: 2) {
+            VStack(spacing: 0) {
                 Text(verbatim: watcher.name)
                     .font(Theme.tile)
                     .foregroundStyle(Theme.font)
@@ -80,7 +90,7 @@ private struct WatcherTile: View {
                     .foregroundStyle(Theme.fontQuiet)
                     .lineLimit(1)
             }
-            .padding(.top, 14)
+            .padding(.top, SwiftlyTokens.TV.Spacing.sm)
             .frame(width: 260, height: 70, alignment: .top)
             .opacity(focus ? 1 : 0)
             .animation(Theme.focusAnimation, value: focus)

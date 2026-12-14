@@ -3,7 +3,7 @@
 //!
 //! Launch time and watched seconds live in the settings file under the core's keys, so they survive a restart.
 //! "Unterstützen" opens the supporter web page (no in-app purchase on Windows and Linux), "Nicht jetzt" hides the card
-//! for 30 days (`SupportPromptHistory.snooze_card`).
+//! once shown, it rests for 60 days (`SupportPromptHistory::record_notice_shown`).
 
 use std::sync::Arc;
 use swiftly_l10n::whats_new::{LAST_SEEN_KEY, WhatsNewDecision, WhatsNewEntry, bundled, decide};
@@ -132,29 +132,26 @@ impl SupportCard {
         SupportPlatform::AppleTv
     }
 
-    /// The watched hours when the card is due now (`None`: no card). Never while a video plays, never in the first
-    /// minute, only after two hours watched and three days of use, never for supporters.
-    pub fn due(&self, playing: bool, now: Timestamp) -> Option<i64> {
+    /// Whether the notice is due now (the core's rule: 14 days after the first launch, then every 60 days; never
+    /// while a video plays, never in the first minute, never for supporters).
+    pub fn due(&self, playing: bool, now: Timestamp) -> bool {
         let history = self.store.prompt_history();
-        let usage = self.store.usage();
         let context = PromptContext {
             now,
             status: self.store.status(),
-            usage,
+            usage: self.store.usage(),
             history: &history,
             is_playing: playing,
             seconds_since_launch: now - self.launched,
             platform: Self::platform(),
         };
-        SupportPrompt::decide(&context, Calendar::UTC)
-            .shows_card
-            .then(|| self.counter.watched_hours())
+        SupportPrompt::decide(&context, Calendar::UTC).shows_card
     }
 
-    /// "Nicht jetzt": hides the card for 30 days.
-    pub fn snooze(&self, now: Timestamp) {
+    /// The notice appeared: the next one comes 60 days later at the earliest.
+    pub fn shown(&self, now: Timestamp) {
         let mut history = self.store.prompt_history();
-        history.snooze_card(now);
+        history.record_notice_shown(now);
         let _ = self.store.set_prompt_history(&history);
     }
 
@@ -185,36 +182,22 @@ mod tests {
         )
     }
 
-    fn watch(c: &mut SupportCard, seconds: f64, from: f64) {
-        let mut t = from;
-        while t < from + seconds {
-            c.feed(true, t);
-            t += 5.0;
-        }
-        c.stopped(t);
-    }
-
     #[test]
-    fn the_card_waits_for_two_hours_three_days_and_a_quiet_minute() {
+    fn the_notice_waits_for_fourteen_days_and_a_quiet_minute_then_rests_sixty_days() {
         let dir = std::env::temp_dir().join(format!("support-card-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let t0 = 1_800_000_000.0;
-        let mut c = card(&dir, t0);
-        // Day 4, but nothing watched: no card.
-        assert_eq!(c.due(false, t0 + 4.0 * DAY), None);
-        watch(&mut c, 2.0 * 3_600.0 + 60.0, t0 + 100.0);
-        // Watched enough, three days not over yet.
-        assert_eq!(c.due(false, t0 + 2.0 * DAY), None);
-        // Day 4, quiet: the card, naming 2 hours; not while a video plays.
-        assert_eq!(c.due(false, t0 + 4.0 * DAY), Some(2));
-        assert_eq!(c.due(true, t0 + 4.0 * DAY), None);
-        // "Nicht jetzt": gone for 30 days.
-        c.snooze(t0 + 4.0 * DAY);
-        assert_eq!(c.due(false, t0 + 5.0 * DAY), None);
-        assert_eq!(c.due(false, t0 + 40.0 * DAY), Some(2));
-        // Hours survive a restart; the first launch stays the first.
+        let c = card(&dir, t0);
+        assert!(!c.due(false, t0 + 13.0 * DAY));
+        // Day 14, quiet: due; not while a video plays.
+        assert!(c.due(false, t0 + 14.0 * DAY));
+        assert!(!c.due(true, t0 + 14.0 * DAY));
+        c.shown(t0 + 14.0 * DAY);
+        assert!(!c.due(false, t0 + 15.0 * DAY));
+        assert!(c.due(false, t0 + 74.0 * DAY));
+        // The record survives a restart; the first launch stays the first.
         let again = card(&dir, t0 + 50.0 * DAY);
-        assert_eq!(again.due(false, t0 + 50.0 * DAY + 120.0), Some(2));
+        assert!(!again.due(false, t0 + 50.0 * DAY + 120.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

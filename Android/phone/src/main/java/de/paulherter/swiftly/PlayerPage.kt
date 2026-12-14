@@ -257,7 +257,7 @@ data class PlayPlan(val url: String, val lossless: Boolean, val method: String, 
                      val audioCodec: String? = null)
 
 /** Manual track choice per series or movie; same keys as `TrackMemory` in the package. */
-private const val AUDIO_JE_TITLE = "tonJeTitel"
+internal const val AUDIO_JE_TITLE = "tonJeTitel"
 private const val UT_JE_TITLE = "utJeTitel"
 /** The subtitle offset per title (title id to milliseconds), kept like the track choices. */
 private const val UT_OFFSET_JE_TITLE = "utVersatzJeTitel"
@@ -341,6 +341,13 @@ internal suspend fun episodesPreload(app: SwiftlyApplication, seriesIdentifier: 
         app.episodesCache[season.id] = episodes
     } catch (e: CancellationException) { throw e } catch (_: Exception) {}
 }
+
+/**
+ * The player's episode strip from the series page's cached rows: without placeholders for missing episodes
+ * ("Fehlende Folgen zeigen"), the same rule as the core's `playerEpisodes`, which the player fetches. The player
+ * never writes its rows into `app.episodesCache`, so the series page keeps its placeholders. Also used by `tv/TvPlayer.kt`.
+ */
+internal fun playerStrip(cached: List<Episode>?): List<Episode>? = cached?.filterNot { it.missing }
 
 /** 1:23:45 or 23:45, with tabular digits so the line does not jitter while running. Also used by `tv/TvPlayer.kt`. */
 internal fun timeText(seconds: Double): String {
@@ -504,7 +511,7 @@ class PlayItem(
     var hint by mutableStateOf<String?>(null)
     var techFixed by mutableStateOf<List<TechRow>>(emptyList()); private set
     var techLive by mutableStateOf<JSONObject?>(null); private set
-    var fillFrame by mutableStateOf(app.store.rememberValue("bildfuellend") == "1"); private set
+    var fillFrame by mutableStateOf(app.store.rememberValue("bildformat") == "fill" || app.store.rememberValue("bildfuellend") == "1"); private set
     /**
      * **Whether VLC is buffering although it should be playing.** Counterpart to `stalls` in
      * `Sources/tvOS/PlayerScreen.swift`: VLCKit on Apple has no `Buffering` event, so tvOS measures the
@@ -1659,6 +1666,7 @@ class PlayItem(
         fillFrame = new
         player.fillFrameSet(new)
         app.store.remember("bildfuellend", if (new) "1" else "0")
+        app.store.remember("bildformat", if (new) "fill" else "original")
     }
 
     /** The sleep timer lives in the core: this only sends the choice (0 = off) and reads back what the core holds. */
@@ -1778,8 +1786,34 @@ class PlayItem(
 
     /** Chosen by hand: applies at once and to the whole series. */
     fun audioFromHand(id: Int) {
+        if (serverAudio().isNotEmpty()) { audioFromServerList(id); return }
         player.audioTrack = id
         app.store.remember(AUDIO_JE_TITLE, app.rk.audioFromHand(tracksJson(true), id.toLong(), app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}"))
+    }
+
+    /** The audio tracks of the server for the open title (empty for a copy on the device: the player's own list then). */
+    private fun serverAudio(): List<ServerAudio> = serverAudioRead(app.rk.audioServerList())
+
+    /** The id the audio menu shows as chosen: the server's track index, or the player's id without a server list. */
+    fun audioSelectedId(): Int = audioSelectedOf(serverAudio()).takeIf { it >= 0 } ?: if (serverAudio().isEmpty()) player.audioTrack else -1
+
+    /**
+     * A row of the server list was picked (`index` is the server's stream index). A track the player holds itself is selected
+     * there (Direct Play); any other one is asked of the server and the title reloads at the position, as for a quality change,
+     * so a transcode delivers it too.
+     */
+    private fun audioFromServerList(index: Int) {
+        val memory = app.store.rememberValue(AUDIO_JE_TITLE) ?: "{}"
+        when (val pick = audioPick(index, app.rk.audioPlayerTrack(tracksJson(true), index.toLong()))) {
+            is AudioPick.Direct -> {
+                player.audioTrack = pick.playerId
+                app.store.remember(AUDIO_JE_TITLE, app.rk.audioFromHand(tracksJson(true), pick.playerId.toLong(), memory))
+            }
+            is AudioPick.Reload -> {
+                app.store.remember(AUDIO_JE_TITLE, app.rk.audioReloadOrder(pick.serverIndex.toLong(), memory))
+                run.launch { qualitySwitch() }
+            }
+        }
     }
 
     /** `-1` means off; that also applies to the whole series, the next episode stays without. */
@@ -1818,6 +1852,8 @@ class PlayItem(
 
     /** Audio "Deutsch · AAC · 5.1", subtitles with format, "Erzwungen", "Hörgeschädigt", "Datei", instead of libVLC's "Track 1 - [English]". */
     fun trackList(audio: Boolean): List<Pair<Int, String>> {
+        // Audio: the server's own list, so tracks the device cannot decode are there too (picking one reloads the stream).
+        if (audio) serverAudio().takeIf { it.isNotEmpty() }?.let { list -> return list.map { it.index to it.text } }
         val names = runCatching { JSONObject(app.rk.trackNames(tracksJson(true), tracksJson(false))) }.getOrNull() ?: return emptyList()
         val a = names.optJSONArray(if (audio) "ton" else "untertitel") ?: return emptyList()
         return (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
@@ -1993,7 +2029,8 @@ class PlayItem(
             if (answer.optBoolean("spurenAnwenden")) languagesApply()
             // After a seek the core returns the target position until VLC is there.
             if (!atPush && answer.has("position")) position = answer.getDouble("position")
-            if (!restoring || length > 0) duration = length
+            // A file whose header has no length (a cue-less MKV) reports none: the core's answer then carries the item's known runtime.
+            if (!restoring || length > 0) duration = if (length > 0) length else answer.optDouble("dauer", 0.0).takeIf { it > 0 } ?: length
             tickPace = answer.optLong("tickMs", 250L).coerceIn(250L, 10_000L)
             // Paused for the core's idle timeout: the media foreground service ends (it returns on play).
             if (answer.optBoolean("idle")) PlaybackService.from(context)
@@ -2208,7 +2245,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     // shows there.
     val offeringPresent = mediaWork.offeringArt != CoreWords.Angebot.NOBODY && mediaWork.offerText.isNotEmpty() && mediaWork.imageFree && openLayer == null
         && !sheetOpen && !smallWindow && !mediaWork.switches && !mediaWork.atPush
-        && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsPresent && mediaWork.offeringArt == CoreWords.Angebot.NEXT))
+        && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsPresent && mediaWork.offeringArt == CoreWords.Angebot.NEXT && !app.settings.hideNextButton))
     val cardPresent = mediaWork.cardsSwitch != null || (offeringPresent && mediaWork.overlay == CoreWords.Einblendung.CARD)
     val buttonPresent = offeringPresent && mediaWork.overlay != CoreWords.Einblendung.CARD && mediaWork.cardsSwitch == null
     val cardScrim by animateFloatAsState(if (cardPresent && mediaWork.cardsSwitch == null) 1f else 0f,
@@ -2591,7 +2628,8 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
             PlayerLockOverlay(unlock = { screenLocked = false })
         }
         LaunchedEffect(menuSession.isOpen, menuSession.kind) {
-            if (menuSession.isOpen && menuSession.kind != null) { menuSession.audioSelected = mediaWork.player.audioTrack; menuSession.subtitleSelected = mediaWork.player.spuTrack }
+            menuSession.tracksArrived = { mediaWork.player.tracksArrived }
+            if (menuSession.isOpen && menuSession.kind != null) { menuSession.audioSelected = mediaWork.audioSelectedId(); menuSession.subtitleSelected = mediaWork.player.spuTrack }
         }
 
         // **The standing title** (mirrors `stateTitle`). With the episode layer it lies above and stays,
@@ -2937,9 +2975,8 @@ private fun TimeRow(app: SwiftlyApplication, position: () -> Double, duration: D
             }
         }
         val rest = (duration - shown).coerceAtLeast(0.0)
-        val context = LocalContext.current
         val end = if (asEnd) translated("Endet um %@",
-            android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(System.currentTimeMillis() + (rest * 1000).toLong()))) else null
+            clockText(System.currentTimeMillis() + (rest * 1000).toLong())) else null
         Text(end ?: ("−" + timeText(rest)), style = digits, color = Theme.fontQuiet, maxLines = 1,
              modifier = Modifier.semantics { contentDescription = end ?: translated("Restzeit") })
     }
@@ -2991,7 +3028,7 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     val preloaded = remember(seriesIdentifier) { app.seriesCache[seriesIdentifier] }
     var seasons by remember(seriesIdentifier) { mutableStateOf(preloaded?.seasons.orEmpty()) }
     var selected by remember(seriesIdentifier) { mutableStateOf(preloaded?.let { matching(it.seasons, it.selected) }) }
-    var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { app.episodesCache[it] }.orEmpty()) }
+    var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { playerStrip(app.episodesCache[it]) }.orEmpty()) }
     var seasonListOpen by remember { mutableStateOf(false) }
     var seasonSwitched by remember { mutableStateOf(false) }
     val reveal = remember { Animatable(1f) }
@@ -3004,8 +3041,8 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     suspend fun episodesRefresh() {
         val g = selected ?: return
         try {
-            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, g).await() })
-            if (selected == g) { episodes = f; app.episodesCache[g] = f }
+            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
+            if (selected == g) episodes = f
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -3017,9 +3054,9 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
             seasons = s.seasons
             if (selected == null || seasons.none { it.id == selected }) selected = matching(seasons, s.selected)
             val g = selected ?: return@LaunchedEffect
-            if (episodes.isEmpty()) app.episodesCache[g]?.let { episodes = it }
-            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, g).await() })
-            if (selected == g) { episodes = f; app.episodesCache[g] = f }
+            if (episodes.isEmpty()) playerStrip(app.episodesCache[g])?.let { episodes = it }
+            val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, g).await() })
+            if (selected == g) episodes = f
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -3028,11 +3065,11 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
         if (new == selected) return
         selected = new
         seasonSwitched = true
-        app.episodesCache[new]?.let { episodes = it }
+        playerStrip(app.episodesCache[new])?.let { episodes = it }
         run.launch {
             try {
-                val f = episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(seriesIdentifier, new).await() })
-                if (selected == new) { episodes = f; app.episodesCache[new] = f }
+                val f = episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, new).await() })
+                if (selected == new) episodes = f
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         }
     }

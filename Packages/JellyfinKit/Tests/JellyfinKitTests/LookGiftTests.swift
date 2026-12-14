@@ -231,8 +231,8 @@ struct LookGiftTests {
     func logoColor() {
         #expect(LookPalette.original.markColor.css == "#50D5DA")
         #expect(LookSelection(lookID: "halloween").palette.markColor.css == "#FF8A2B")
-        // Neon Night's two tones meet in the middle.
-        #expect(LookSelection(lookID: "neonNight").palette.markColor.css == "#8E63FF")
+        // Neon's three tones: the middle one (looks list round 3).
+        #expect(LookSelection(lookID: "neonNight").palette.markColor.css == "#9D79FF")
         var state = LookTryOn()
         state.claim(.halloween)
         #expect(state.shown.palette.markColor.css == "#FF8A2B")
@@ -245,7 +245,7 @@ struct LookGiftTests {
         #expect(palette.iconName == "AppIcon-Halloween")
         #expect(palette.glow == .soft)
         #expect(Look.halloween.isGift)
-        #expect(Look.free == [.original, .halloween])
+        #expect(Look.free == [.original, .winter, .halloween])
         #expect(LookAccent.pumpkin.warning != nil)
         #expect(LookAccent.teal.warning == nil)
         // Accent against its text tone, as for every other accent.

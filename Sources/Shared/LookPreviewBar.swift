@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 #if os(iOS)
 extension GiftFlow {
@@ -16,35 +17,36 @@ struct LookPreviewBar: View {
     var body: some View {
         let look = store.selection.look
         HStack(spacing: 0) {
+            // The way out: the family's compact X (as on every sheet); it ends the preview and goes back.
+            SwiftlyButton("Schließen", symbol: "xmark", symbolSize: 13, style: .icon(area: Theme.raised, size: .compact)) {
+                GiftFlow.shared.close()
+            }
             chevron("chevron.left", label: Text("Voriger Look")) { move(-1) }
-            LookTile(look: look, size: 40)
+            SwiftlyLookCard(look: look, size: 40)
             VStack(alignment: .leading, spacing: 0) {
                 Text(look.name)
                     .growing(15, .semibold)
                     .foregroundStyle(Theme.font)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.8)
                 Text("Vorschau")
                     .growing(12)
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .lineLimit(1)
             }
-            .padding(.leading, 8)
+            .padding(.leading, SwiftlyTokens.Spacing.sm)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             chevron("chevron.right", label: Text("Nächster Look")) { move(1) }
             Button { SupportFlow.shared.keep() } label: { Text("Freischalten") }
-                .buttonStyle(PlayButtonStyle(compact: true))
+                .buttonStyle(.play(stretches: false, size: .compact))
                 .fixedSize()
-                .padding(.leading, 2)
+                .padding(.leading, SwiftlyTokens.Spacing.xs)
         }
-        .padding(.leading, 2)
-        .padding(.trailing, 8)
+        .padding(.leading, SwiftlyTokens.Spacing.xs)
+        .padding(.trailing, SwiftlyTokens.Spacing.sm)
         .frame(height: 60)
-        .background(Color(white: 0.118).opacity(0.96), in: Capsule())
+        .background(SwiftlyTokens.Colors.surfaceControl.color.opacity(0.96), in: Capsule())
         .overlay { Capsule().strokeBorder(Theme.font.opacity(0.12), lineWidth: 1) }
-        .padding(.horizontal, 20)
-        // Above the tab bar.
-        .padding(.bottom, Theme.stripHeight + 12)
         .contentShape(Capsule())
         .highPriorityGesture(
             DragGesture(minimumDistance: 24)
@@ -52,16 +54,32 @@ struct LookPreviewBar: View {
                     guard abs(value.translation.width) > abs(value.translation.height) else { return }
                     move(value.translation.width < 0 ? 1 : -1)
                 })
+        // Small and centred on a wide window, like the now-playing bar.
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, SwiftlyTokens.Spacing.page)
+        // Above the tab bar. The touch shape is the capsule itself, set before this room: the padding below must not
+        // take the tab bar's touches.
+        .padding(.bottom, Theme.stripHeight + 12)
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: Text("Nächster Look")) { move(1) }
         .accessibilityAction(named: Text("Voriger Look")) { move(-1) }
         .tint(Theme.accent)
+        // A preview ends on its own: this long after the last look that was tried on, the look goes back.
+        .task(id: store.selection) {
+            try? await Task.sleep(for: .seconds(Self.previewSpan))
+            guard !Task.isCancelled else { return }
+            GiftFlow.shared.close()
+        }
     }
+
+    /// Seconds a preview stays up without a new look being tried.
+    private static let previewSpan: Double = 12
 
     private func chevron(_ icon: String, label: Text, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(icon: icon, size: 13)
-                .font(.app(size: 13, weight: .bold))
+                .font(.app(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .bold))
                 .foregroundStyle(Theme.fontQuiet)
                 .frame(width: 30, height: 44)
                 .contentShape(Rectangle())
@@ -76,7 +94,7 @@ struct LookPreviewBar: View {
         guard looks.count > 1,
               let index = looks.firstIndex(of: store.selection.look) else { return }
         let next = looks[(index + step + looks.count) % looks.count]
-        UISelectionFeedbackGenerator().selectionChanged()
+        SwiftlyHaptics.select()
         let selection = store.selection.switching(to: next)
         Motion.recolor {
             if store.mayWear(selection) {

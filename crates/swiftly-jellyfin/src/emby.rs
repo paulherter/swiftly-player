@@ -8,6 +8,11 @@ use crate::ServerKind;
 ///
 /// Without a user there is nothing to build a user path from, so the path stays.
 pub fn rewrite_path(path: &str, user_id: Option<&str>) -> String {
+    // Emby serves the display preferences under its `/emby` root, with or without a user in the path.
+    // [verify] on a real Emby (the shape is tested against the fixture only).
+    if path.starts_with("DisplayPreferences/") {
+        return format!("emby/{path}");
+    }
     let Some(user_id) = user_id.filter(|u| !u.is_empty()) else {
         return path.to_string();
     };
@@ -33,13 +38,45 @@ pub fn rewrite_path(path: &str, user_id: Option<&str>) -> String {
     }
 }
 
+/// The path (with query) of the settings document `swiftly` of `user_id`: the one the settings sync reads and writes.
+pub fn display_preferences_path(kind: ServerKind, user_id: &str) -> String {
+    let path = format!("DisplayPreferences/swiftly?userId={user_id}&client=Swiftly");
+    match kind {
+        ServerKind::Emby => rewrite_path(&path, Some(user_id)),
+        _ => path,
+    }
+}
+
+/// What the server's answer to a display-preferences call means for the settings sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefsReply {
+    /// The call worked.
+    Ok,
+    /// The server has no such document or no way to save it (404, 405, 501): "Server kann nicht abgleichen".
+    NoCapability,
+    /// The server knows the call but this user may not write (401/403 on a write).
+    ReadOnly,
+    /// Anything else: try again later.
+    Unreachable,
+}
+
+/// Classifies the HTTP status of a display-preferences read (`write == false`) or write.
+pub fn classify_prefs_status(status: u16, write: bool) -> PrefsReply {
+    match status {
+        200..=299 => PrefsReply::Ok,
+        404 | 405 | 501 => PrefsReply::NoCapability,
+        401 | 403 if write => PrefsReply::ReadOnly,
+        _ => PrefsReply::Unreachable,
+    }
+}
+
 /// The query name that carries the token in an address the player or the image loader
 /// opens without headers (`EmbyPaths.tokenName`, Emby/EmbyPaths.swift:48).
 pub fn token_name(kind: ServerKind) -> &'static str {
     match kind {
         ServerKind::Emby => "api_key",
         ServerKind::Plex => "X-Plex-Token",
-        ServerKind::Jellyfin => "ApiKey",
+        ServerKind::Jellyfin | ServerKind::Swiftly => "ApiKey",
     }
 }
 
@@ -153,6 +190,50 @@ mod tests {
         }
         assert_eq!(rewrite_path("UserViews", None), "UserViews");
         assert_eq!(rewrite_path("UserViews", Some("")), "UserViews");
+    }
+
+    // [verify] Emby's DisplayPreferences shape: tested against the fixture only, until a real Emby is at hand.
+    #[test]
+    fn emby_prefs_path_has_the_emby_prefix_with_and_without_a_user() {
+        assert_eq!(
+            rewrite_path("DisplayPreferences/swiftly", Some("u1")),
+            "emby/DisplayPreferences/swiftly"
+        );
+        assert_eq!(
+            rewrite_path("DisplayPreferences/swiftly", None),
+            "emby/DisplayPreferences/swiftly"
+        );
+        assert_eq!(
+            display_preferences_path(ServerKind::Emby, "u1"),
+            "emby/DisplayPreferences/swiftly?userId=u1&client=Swiftly"
+        );
+        assert_eq!(
+            display_preferences_path(ServerKind::Jellyfin, "u1"),
+            "DisplayPreferences/swiftly?userId=u1&client=Swiftly"
+        );
+    }
+
+    #[test]
+    fn emby_prefs_answers_mean_something() {
+        use PrefsReply::{NoCapability, Ok, ReadOnly, Unreachable};
+        for (status, write, want) in [
+            (200, false, Ok),
+            (204, true, Ok),
+            (404, false, NoCapability),
+            (405, true, NoCapability),
+            (501, false, NoCapability),
+            (403, true, ReadOnly),
+            (401, true, ReadOnly),
+            (403, false, Unreachable),
+            (500, false, Unreachable),
+            (503, true, Unreachable),
+        ] {
+            assert_eq!(
+                classify_prefs_status(status, write),
+                want,
+                "{status} {write}"
+            );
+        }
     }
 
     // EmbyTests.swift:96 tokenSpelling (names part)

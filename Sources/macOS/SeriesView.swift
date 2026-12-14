@@ -1,6 +1,8 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// Series page. Same header as the movie page, with three sections below:
 /// Episodes, Cast, Similar.
@@ -22,8 +24,14 @@ struct SeriesView: View {
     @Environment(\.section) private var section
     @Environment(PlayControls.self) private var controls
 
-    /// The page's data owner, the core's `SeriesVm` (`SeriesCore`); `nil` when there is no account.
-    @State private var page: SeriesCore?
+    /// The page's data owner, the core's `SeriesVm` (`SeriesCore`); `nil` when there is no account. Made once per page
+    /// identity on the first read (`PageCore`), never in `init`: a re-init would build a new Rust view model each time.
+    @State private var cores = PageCore<SeriesCore>()
+    private var page: SeriesCore? {
+        cores(account: model.session?.storageAccount) {
+            SeriesCore(app: model, item: series, startSeasonID: startSeasonID, startSeasonNumber: startSeasonNumber)
+        }
+    }
     @State private var tab: PageTab = .episodes
     @State private var seasonOpen = false
     @State private var seasonPanelOpen = false
@@ -45,8 +53,6 @@ struct SeriesView: View {
         self.startSeasonID = startSeasonID
         self.startSeasonNumber = startSeasonNumber
         self.back = back
-        _page = State(initialValue: SeriesCore(
-            app: model, item: series, startSeasonID: startSeasonID, startSeasonNumber: startSeasonNumber))
     }
 
     private var current: Item { page?.item ?? series }
@@ -151,10 +157,10 @@ struct SeriesView: View {
                     // The header draws above what comes after it (the More menu over the tabs).
                     .zIndex(1)
 
-                WatchersRow(model: model, item: series,
+                WatchersStrip(model: model, item: series,
                             fromCore: (more?.watchers ?? []).map(Watcher.init(core:)))
                     .padding(.horizontal, DetailPageMetric.left)
-                    .padding(.top, 34)
+                    .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
 
                 TabRail(pick: $tab, cases: extras.isEmpty ? [.episodes, .cast, .similarOne]
                                                                     : SeriesView.PageTab.allCases,
@@ -166,18 +172,18 @@ struct SeriesView: View {
                         onReselect: {
                             if seasonsOffered { withAnimation(Theme.leap) { seasonOpen.toggle() } }
                         })
-                    .padding(.top, 34)
+                    .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
 
                 segmentContent
                     .padding(.horizontal, DetailPageMetric.left)
-                    .padding(.top, 14)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             // The color of the header image under the page; it scrolls with the header.
             .background(alignment: .top) {
                 StretchedMood(url: model.headerImageURL(for: series), state: headerState)
             }
-            .environment(\.onImageTint, true)
+            .environment(\.onImageTint, true).environment(\.swiftlyOnImage, true)
             .environment(\.imageColorSource, model.headerImageURL(for: series))
             // The download panels live in the content, so the page keeps scrolling while they are open and
             // they scroll along with the button they belong to. They open under that button, on the left.
@@ -236,14 +242,9 @@ struct SeriesView: View {
                          mood: model.headerImageURL(for: series))
         }
         // The core loads seasons, the open season's episodes, cast, extras, similar and watchers, and keeps the
-        // page current. Cancelled (page covered) is not a failure; the task restarts on return.
-        .task {
-            if page == nil {
-                page = SeriesCore(app: model, item: series, startSeasonID: startSeasonID,
-                                  startSeasonNumber: startSeasonNumber)
-            }
-            await page?.run(app: model)
-        }
+        // page current. Cancelled (page covered) is not a failure; the task restarts on return. Keyed on the core being
+        // there: with no account when the page opened, the core is made on sign-in and the task starts then.
+        .task(id: page == nil) { await page?.run(app: model) }
         // After the player closes the page refreshes (it is a layer above, so `.task` does not rerun).
         .onChange(of: model.pagesRefresh) { _, _ in page?.model.refresh() }
         .onChange(of: model.watchersShown) { _, _ in page?.send(options: model) }
@@ -264,7 +265,7 @@ struct SeriesView: View {
                     SeasonSelection(seasons: seasons, selected: seasonBinding,
                                 opened: $seasonOpen, showsPill: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, SwiftlyTokens.Spacing.md)
                         // The open list sits above the episodes.
                         .zIndex(10)
                 }
@@ -276,18 +277,18 @@ struct SeriesView: View {
             if folks.isEmpty {
                 if more?.similarLoads == true {
                     // The row's final shape (round pictures, name lines), not a blank gap.
-                    HStack(alignment: .top, spacing: 22) {
+                    HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.xl) {
                         ForEach(0 ..< 6, id: \.self) { _ in
-                            VStack(spacing: 8) {
-                                LoadField(corner: 42).frame(width: 84, height: 84)
-                                LoadField(corner: 4).frame(width: 64, height: 12)
+                            VStack(spacing: SwiftlyTokens.Spacing.sm) {
+                                SwiftlySkeleton(corner: 42).frame(width: 84, height: 84)
+                                SwiftlySkeleton(corner: 4).frame(width: 64, height: 12)
                             }
                         }
                     }
                     .frame(height: 200, alignment: .top)
                     .accessibilityHidden(true)
                 } else {
-                    EmptyHint(text: "Keine Besetzung hinterlegt.")
+                    SwiftlyStatusPage(placement: .inline, text: "Keine Besetzung hinterlegt.")
                         .frame(height: 200)
                 }
             } else {
@@ -301,7 +302,7 @@ struct SeriesView: View {
             if similar.isEmpty, more?.similarLoads == true {
                 HStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(0 ..< 5, id: \.self) { _ in
-                        LoadField().frame(width: Theme.tileWidth, height: 200)
+                        SwiftlySkeleton().frame(width: Theme.tileWidth, height: 200)
                     }
                 }
                 .frame(height: 200, alignment: .top)
@@ -310,19 +311,19 @@ struct SeriesView: View {
                 DisturbHint(model: model) { page?.model.refresh() }
                     .frame(height: 200)
             } else if similar.isEmpty {
-                EmptyHint(text: "Nichts Ähnliches gefunden")
+                SwiftlyStatusPage(placement: .inline, text: "Nichts Ähnliches gefunden")
                     .frame(height: 200)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.tileWidth,
                                                        maximum: Theme.tileWidth),
                                              spacing: Theme.tileSpacing,
                                              alignment: .topLeading)],
-                          alignment: .leading, spacing: 20) {
+                          alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                     ForEach(similar, id: \.rowKey) { tile in
                         let entryRecord = Item(rust: tile)
                         let look = looks[entryRecord.id]
                         Button { navigator.openIt(.title(entryRecord), in: section) } label: {
-                            PosterCell(title: look?.title ?? entryRecord.name,
+                            SwiftlyTile(poster: look?.title ?? entryRecord.name,
                                          secondLine: look != nil ? look?.subtitle : entryRecord.productionYear.map { "\($0)" },
                                          image: look?.image ?? model.imageURL(for: entryRecord, portrait: true),
                                          symbolText: "tv")
@@ -354,7 +355,7 @@ struct SeriesView: View {
                 DisturbHint(model: model) { page?.model.retryEpisodes() }
                     .frame(height: 200)
             case .empty:
-                EmptyHint(text: seasonRows.isEmpty ? "Keine Folgen" : "Keine Folgen in dieser Staffel")
+                SwiftlyStatusPage(placement: .inline, text: seasonRows.isEmpty ? "Keine Folgen" : "Keine Folgen in dieser Staffel")
                     .frame(height: 200)
             case .ready:
                 episodeRows(part?.rows ?? [], more: part?.moreAvailable ?? false)
@@ -362,15 +363,15 @@ struct SeriesView: View {
                 // Three rows in their final shape instead of a spinner.
                 VStack(spacing: 0) {
                     ForEach(0 ..< 3, id: \.self) { _ in
-                        HStack(spacing: 16) {
-                            LoadField().frame(width: 160, height: 90)
-                            VStack(alignment: .leading, spacing: 8) {
-                                LoadField(corner: 3).frame(width: 220, height: 14)
-                                LoadField(corner: 3).frame(width: 90, height: 11)
+                        HStack(spacing: SwiftlyTokens.Spacing.lg) {
+                            SwiftlySkeleton().frame(width: 160, height: 90)
+                            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                                SwiftlySkeleton(corner: 3).frame(width: 220, height: 14)
+                                SwiftlySkeleton(corner: 3).frame(width: 90, height: 11)
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.vertical, 10)
+                        .padding(.vertical, SwiftlyTokens.Spacing.sm)
                     }
                 }
                 .transition(.opacity)
@@ -384,19 +385,27 @@ struct SeriesView: View {
         // would jump. Lazy only for very long seasons.
         let list = ForEach(rows, id: \.id) { row in
             let episode = items[row.id] ?? Item(id: row.id, name: row.title, type: "Episode")
-            EpisodesRow(model: model, episode: episode,
-                        action: { _ in startEpisode(row.id) },
-                        download: { withAnimation(Theme.leap) { selectionOpen.toggle() } },
-                        look: RustEpisodeLook(row: row))
-                // Right-click: the tile menu, as on every tile.
-                .tileMenu(episode, model: model, afterwards: { page?.model.refresh() })
+            if row.missing {
+                // A placeholder the server knows without a file (the missing-episodes switch): dimmed, no click, no menu.
+                EpisodesPane(model: model, episode: episode, action: { _ in }, look: RustEpisodeLook(row: row))
+                    .disabled(true)
+                    .opacity(0.55)
+                    .accessibilityValue(Text("Nicht auf dem Server"))
+            } else {
+                EpisodesPane(model: model, episode: episode,
+                            action: { _ in startEpisode(row.id) },
+                            download: { withAnimation(Theme.leap) { selectionOpen.toggle() } },
+                            look: RustEpisodeLook(row: row))
+                    // Right-click: the tile menu, as on every tile.
+                    .tileMenu(episode, model: model, afterwards: { page?.model.refresh() })
+            }
         }
         return VStack(alignment: .leading, spacing: 0) {
             Group {
                 if rows.count > 60 {
-                    LazyVStack(spacing: 6) { list }
+                    LazyVStack(spacing: SwiftlyTokens.Spacing.sm) { list }
                 } else {
-                    VStack(spacing: 6) { list }
+                    VStack(spacing: SwiftlyTokens.Spacing.sm) { list }
                 }
             }
             // The image lines up with the page edge; only the hover fill reaches past it.
@@ -406,9 +415,9 @@ struct SeriesView: View {
                     withAnimation(Theme.leap) { page?.model.moreEpisodes() }
                 } label: {
                     Text("Mehr Folgen")
-                        .font(.app(size: 14, weight: .semibold))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelActionSmall))
                         .foregroundStyle(Theme.accent)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, SwiftlyTokens.Spacing.md)
                 }
                 .buttonStyle(Theme.PressButton())
             }
@@ -465,7 +474,7 @@ struct TabRail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 28) {
+            HStack(spacing: SwiftlyTokens.Spacing.pageWide) {
                 ForEach(cases, id: \.self) { fall in
                     let isFirst = fall == cases.first
                     TabButton(label: fall.label,
@@ -487,6 +496,7 @@ struct TabRail: View {
     }
 }
 
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct TabButton: View {
     let label: LocalizedStringKey
     let active: Bool
@@ -503,11 +513,11 @@ struct TabButton: View {
             // **One weight, and the line in white.** Semibold is wider than regular, and in
             // a horizontal row that shifts every neighbor to its right. Accent carries
             // state, never rank; "this tab is selected" is rank.
-            HStack(spacing: 5) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 if let verbatim { Text(verbatim: verbatim) } else { Text(label) }
                 if chevron {
                     Image(icon: chevronOpen ? "chevron.up" : "chevron.down", size: 11)
-                        .font(.app(size: 11, weight: .semibold))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelIndex))
                         .accessibilityHidden(true)
                 }
             }
@@ -515,7 +525,7 @@ struct TabButton: View {
                 .foregroundStyle(active ? Theme.font
                                  : (hovers ? Theme.font : Theme.fontQuiet))
                 // 11 as in `Reiter` on the iPhone. Previously 8 as stack spacing.
-                .padding(.bottom, 11)
+                .padding(.bottom, SwiftlyTokens.Spacing.md)
                 // **The line is an overlay, not a sibling below.**
                 //
                 // As the second child of a `VStack`, a `Rectangle` takes any width it is
@@ -547,36 +557,6 @@ struct TabButton: View {
 
 // MARK: - Season picker
 
-/// The season pill. Opens the list **in place**, no `Menu`, no sheet. A `Menu`
-/// would be the obvious choice and is wrong for that reason: it brings system
-/// metrics, system corners and a system material.
-/// The season button of the design: 34 high, radius 8, surface fill, name 15/600 and a caret.
-struct SeasonPill: View {
-    let label: String
-    let opened: Bool
-    let pick: () -> Void
-    @State private var hovers = false
-
-    var body: some View {
-        Button(action: pick) {
-            HStack(spacing: 6) {
-                Text(verbatim: label).font(.app(size: 15, weight: .semibold))
-                Image(icon: opened ? "chevron.up" : "chevron.down", size: 11)
-                    .font(.app(size: 11, weight: .semibold))
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(Theme.font)
-            .padding(.horizontal, 11)
-            .frame(height: 34)
-            .background(hovers ? Theme.raised : Theme.area,
-                        in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .onHover { hovers = $0 }
-    }
-}
-
 struct SeasonSelection: View {
     let seasons: [Item]
     @Binding var selected: Item?
@@ -596,7 +576,7 @@ struct SeasonSelection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if showsPill {
-                SeasonPill(label: selected?.name ?? String(localized: "Staffel"), opened: opened) {
+                AppParts.chip(selected?.name ?? String(localized: "Staffel"), caret: AppParts.caret(open: opened), shape: .rounded, height: 34) {
                     withAnimation(Theme.leap) { opened.toggle() }
                 }
             }
@@ -630,10 +610,10 @@ struct SeasonSelection: View {
                             if let id = selected?.id { reader.scrollTo(id, anchor: .center) }
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, SwiftlyTokens.Spacing.xs)
                     .frame(width: 220, alignment: .leading)
                     .background(listBackground)
-                    .padding(.top, 8)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
                         // Window height from the content view; 24 stays free at the bottom.
                         let bottom = NSApp.keyWindow?.contentView?.bounds.height ?? 0
@@ -642,10 +622,10 @@ struct SeasonSelection: View {
                     .transition(.expand(from: .topLeading))
                 } else {
                     rows
-                        .padding(.vertical, 4)
+                        .padding(.vertical, SwiftlyTokens.Spacing.xs)
                         .frame(width: 220, alignment: .leading)
                         .background(listBackground)
-                        .padding(.top, 8)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
                         .transition(.expand(from: .topLeading))
                 }
             }
@@ -686,6 +666,7 @@ struct SeasonSelection: View {
     }
 }
 
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 struct SeasonRow: View {
     let season: Item
     let selected: Bool
@@ -695,7 +676,7 @@ struct SeasonRow: View {
 
     var body: some View {
         Button(action: pick) {
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 // **Selected means white, not accent.**
                 Text(verbatim: season.name)
                     .font(Theme.body)
@@ -712,7 +693,7 @@ struct SeasonRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.md)
             .frame(height: Theme.rowHeight)
             .background(hovers ? Theme.hoverArea : .clear)
             .contentShape(Rectangle())
@@ -731,7 +712,7 @@ struct SeasonRow: View {
 /// On the iPhone, watchlist, watched and play sit under one swipe gesture. A
 /// pointer cannot swipe, so the same actions appear on hover. The reason is the
 /// input method, not taste.
-struct EpisodesRow: View {
+struct EpisodesPane: View {
     let model: AppModel
     let episode: Item
     /// **What a click on the row does, if set, instead of `PlayControls.starte`.**
@@ -769,7 +750,7 @@ struct EpisodesRow: View {
             // image and text; the hover icons stay outside, because a button inside a
             // button swallows the click (see `TileWrapper`).
             Button { if let action { action(episode) } else { controls.launch(episode) } } label: {
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.lg) {
                     // **The episode's own image, not the series'.** `landscapeImageURL` uses
                     // `item.seriesId ?? item.id`, which would give every row the same image.
                     //
@@ -780,8 +761,8 @@ struct EpisodesRow: View {
                                 progress: watched ? 1 : progress,
                                 symbolText: "tv")
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
+                        HStack(spacing: SwiftlyTokens.Spacing.sm) {
                             Text(verbatim: headerLine)
                                 .font(Theme.listTitle)
                                 .foregroundStyle(Theme.font)
@@ -789,14 +770,18 @@ struct EpisodesRow: View {
                             // **In progress: the remaining time instead of the runtime.**
                             if let look, !look.secondaryLine.isEmpty {
                                 Text(verbatim: look.secondaryLine)
-                                    .font(.app(size: 12))
+                                    .font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                                     .foregroundStyle(Theme.fontVeryQuiet)
                                     .lineLimit(1)
+                                    .fixedSize()
+                                    .layoutPriority(1)
                             } else if look == nil, let line = (watched ? nil : episode.remainingTimeText) ?? runtimeLine(episode.runtimeSeconds) {
                                 Text(verbatim: line)
-                                    .font(.app(size: 12))
+                                    .font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                                     .foregroundStyle(Theme.fontVeryQuiet)
                                     .lineLimit(1)
+                                    .fixedSize()
+                                    .layoutPriority(1)
                             }
                             if watched {
                                 Image(icon: "checkmark.circle.fill", size: 14)
@@ -807,7 +792,7 @@ struct EpisodesRow: View {
                         // Cleaned up; episode overviews often contain `<br>` in the raw text.
                         if let text = episode.description, !text.isEmpty {
                             Text(verbatim: text)
-                                .font(.app(size: 13))
+                                .font(.swiftly(SwiftlyTokens.TypeScale.captionDefault))
                                 .foregroundStyle(Theme.fontQuiet)
                                 .lineLimit(3)
                                 .multilineTextAlignment(.leading)
@@ -825,16 +810,16 @@ struct EpisodesRow: View {
 
             // **Download and More appear under the pointer** (a pointer cannot swipe). Always in
             // the layout, only faded, so the text does not reflow on hover.
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 if let download {
                     Button(action: download) {
-                        Image(icon: "arrow.down.circle", size: 18).font(.app(size: 18))
+                        Image(icon: "arrow.down.circle", size: 18).font(.swiftly(SwiftlyTokens.TypeScale.labelField))
                     }
                     .buttonStyle(Theme.PressButton())
                     .help(Text("Laden"))
                     .accessibilityLabel(Text("Laden"))
                 }
-                Menu {
+                SwiftlyPopupMenu {
                     Button("Abspielen") {
                         if let action { action(episode) } else { controls.launch(episode) }
                     }
@@ -846,7 +831,7 @@ struct EpisodesRow: View {
                         }
                     }
                 } label: {
-                    Image(icon: "ellipsis", size: 18).font(.app(size: 18))
+                    Image(icon: "ellipsis", size: 18).font(.swiftly(SwiftlyTokens.TypeScale.labelField))
                 }
                 .menuStyle(.button)
                 .buttonStyle(Theme.PressButton())
@@ -855,19 +840,18 @@ struct EpisodesRow: View {
                 .accessibilityLabel(Text("Mehr"))
             }
             .foregroundStyle(Theme.fontQuiet)
-            .padding(.leading, 12)
-            .padding(.top, 2)
+            .padding(.leading, SwiftlyTokens.Spacing.md)
             .opacity(hovers ? 1 : 0)
             .allowsHitTesting(hovers)
         }
-        .padding(10)
+        .padding(SwiftlyTokens.Spacing.sm)
         // **Fixed row height.** A `LazyVStack` builds only what is visible and estimates the
         // rest; with a fixed height there is nothing to estimate. 90 for the image, 10 margin
         // twice; title and text stay below that with their line limits.
         .frame(height: imageHeight + 20)
         .frame(maxWidth: 820)
         .background(hovers ? Theme.groupsArea : .clear,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
         .contentShape(Rectangle())
         .onHover { hovers = $0 }
         .animation(Theme.timeFloat, value: hovers)

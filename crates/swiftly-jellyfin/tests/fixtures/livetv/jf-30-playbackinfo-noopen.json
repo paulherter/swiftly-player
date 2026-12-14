@@ -1,0 +1,72 @@
+{
+ "MediaSources": [
+  {
+   "Protocol": "Http",
+   "Id": "f99bd79d0cd2b7c2d297e46a67d77a68",
+   "Path": "http://source.example/hls/ch1/index.m3u8",
+   "Type": "Default",
+   "IsRemote": false,
+   "ReadAtNativeFramerate": false,
+   "IgnoreDts": true,
+   "IgnoreIndex": false,
+   "GenPtsInput": false,
+   "SupportsTranscoding": true,
+   "SupportsDirectStream": false,
+   "SupportsDirectPlay": false,
+   "IsInfiniteStream": true,
+   "UseMostCompatibleTranscodingProfile": true,
+   "RequiresOpening": true,
+   "OpenToken": "e2329f4997b378e64ccf8fa396deb76e_LiveTvChannel_3a33085b4974d822ae39eadb3da70de3_f99bd79d0cd2b7c2d297e46a67d77a68",
+   "RequiresClosing": true,
+   "BufferMs": 1500,
+   "RequiresLooping": false,
+   "SupportsProbing": true,
+   "MediaStreams": [
+    {
+     "VideoRange": "SDR",
+     "VideoRangeType": "SDR",
+     "AudioSpatialFormat": "None",
+     "DisplayTitle": "SDR",
+     "IsInterlaced": true,
+     "IsDefault": false,
+     "IsForced": false,
+     "IsHearingImpaired": false,
+     "IsOriginal": false,
+     "Type": "Video",
+     "Index": -1,
+     "IsExternal": false,
+     "IsTextSubtitleStream": false,
+     "SupportsExternalStream": false
+    },
+    {
+     "VideoRange": "Unknown",
+     "VideoRangeType": "Unknown",
+     "AudioSpatialFormat": "None",
+     "DisplayTitle": "",
+     "IsInterlaced": false,
+     "IsDefault": false,
+     "IsForced": false,
+     "IsHearingImpaired": false,
+     "IsOriginal": false,
+     "Type": "Audio",
+     "Index": -1,
+     "IsExternal": false,
+     "IsTextSubtitleStream": false,
+     "SupportsExternalStream": false
+    }
+   ],
+   "MediaAttachments": [],
+   "Formats": [],
+   "FallbackMaxStreamingBitrate": 30000000,
+   "RequiredHttpHeaders": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+   },
+   "TranscodingUrl": "/videos/3a33085b-4974-d822-ae39-eadb3da70de3/master.m3u8?DeviceId=swiftly-lt-1&MediaSourceId=f99bd79d0cd2b7c2d297e46a67d77a68&VideoCodec=h264&AudioCodec=aac&AudioStreamIndex=-1&VideoBitrate=19616000&AudioBitrate=384000&SegmentContainer=ts&SegmentLength=2&MinSegments=1&PlaySessionId=4b9a39c2e9d04b099e22b565de37e68d&ApiKey=TOKEN&TranscodingMaxAudioChannels=2&RequireAvc=false&EnableAudioVbrEncoding=true&TranscodeReasons=VideoCodecNotSupported,AudioCodecNotSupported,ContainerBitrateExceedsLimit",
+   "TranscodingSubProtocol": "hls",
+   "TranscodingContainer": "ts",
+   "DefaultAudioStreamIndex": -1,
+   "HasSegments": false
+  }
+ ],
+ "PlaySessionId": "4b9a39c2e9d04b099e22b565de37e68d"
+}

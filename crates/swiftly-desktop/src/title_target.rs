@@ -3,7 +3,24 @@
 //! page for a single episode), and everything else (a Movie, a Season, a Playlist...) opens the item page of the tile
 //! itself. The Mac's Home rows never contain a Season tile (`last_added` groups episodes per series in the shared core).
 
-use swiftly_vm::{SeriesSpec, Tile};
+use swiftly_rules::tile_target::{HomeRail, TileTarget, tile_target};
+use swiftly_vm::{RailKind, SeriesSpec, Tile};
+
+/// What a tap on `tile` in a row of `kind` does: the core's rule (`swiftly_rules::tile_target`).
+#[must_use]
+pub fn tap_of(kind: RailKind, tile: &Tile) -> TileTarget {
+    let rail = match kind {
+        RailKind::ContinueWatching => HomeRail::ContinueWatching,
+        RailKind::NextEpisode => HomeRail::NextUp,
+        _ => HomeRail::Other,
+    };
+    tile_target(
+        rail,
+        tile.facts.kind.as_deref(),
+        tile.facts.series_id.is_some(),
+        None,
+    )
+}
 
 /// The page a tile leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +42,11 @@ pub struct Target {
 pub fn target_of(tile: &Tile) -> Target {
     let kind = tile.facts.kind.as_deref().unwrap_or_default();
     let is = |k: &str| kind.eq_ignore_ascii_case(k);
-    let from = tile.facts.series_id.clone().filter(|_| is("Episode"));
+    let from = tile
+        .facts
+        .series_id
+        .clone()
+        .filter(|_| tap_of(RailKind::NewArrivals, tile) == TileTarget::OpenSeries);
     if let Some(series) = from {
         return Target {
             series: true,
@@ -111,6 +132,13 @@ mod tests {
     }
 
     #[test]
+    fn a_collection_tile_keeps_its_box_set_kind_for_the_collection_page() {
+        let target = target_of(&tile("c1", "BoxSet", TileFacts::default()));
+        assert!(!target.series);
+        assert_eq!((target.id.as_str(), target.kind.as_str()), ("c1", "BoxSet"));
+    }
+
+    #[test]
     fn movies_and_series_open_themselves() {
         let movie = target_of(&tile("m1", "Movie", TileFacts::default()));
         assert!(!movie.series);
@@ -126,5 +154,18 @@ mod tests {
         let target = target_of(&tile("e1", "Episode", TileFacts::default()));
         assert!(!target.series);
         assert_eq!(target.id, "e1");
+    }
+
+    #[test]
+    fn taps_follow_the_core_rule() {
+        let facts = TileFacts {
+            series_id: Some("s1".into()),
+            ..TileFacts::default()
+        };
+        let ep = tile("e1", "Episode", facts);
+        assert_eq!(tap_of(RailKind::ContinueWatching, &ep), TileTarget::Play);
+        assert_eq!(tap_of(RailKind::NextEpisode, &ep), TileTarget::OpenSeries);
+        let movie = tile("m1", "Movie", TileFacts::default());
+        assert_eq!(tap_of(RailKind::NewMovies, &movie), TileTarget::OpenTitle);
     }
 }

@@ -27,6 +27,7 @@ pub enum ServerKind {
     Jellyfin,
     Emby,
     Plex,
+    Swiftly,
 }
 
 #[uniffi::remote(Record)]
@@ -51,6 +52,8 @@ pub struct HomePrefs {
     pub next_up_skip_rewatched: bool,
     #[uniffi(default = None)]
     pub next_up_max_days: Option<i64>,
+    #[uniffi(default = false)]
+    pub one_row: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -110,6 +113,7 @@ pub enum RailKind {
     NextEpisode,
     NewMovies,
     NewSeries,
+    NewAnime,
     NewArrivals,
     Genre,
 }
@@ -241,6 +245,31 @@ pub fn home_row_order(
     swiftly_library::StartOrder::applicable_for(&stored, disconnected, &libs, seerr, form)
 }
 
+/// [`home_row_order`] with the rows of the switchable features: with `live` (Live TV is on) the row `live:now`
+/// ("Läuft gerade") is part of the list, behind Continue watching and Next episode until the user places it.
+#[uniffi::export]
+pub fn home_row_order_with_live(
+    stored: Vec<String>,
+    disconnected: bool,
+    libraries: Vec<HomeLibraryChoice>,
+    seerr: bool,
+    form: HomeForm,
+    live: bool,
+) -> Vec<String> {
+    let libs: Vec<_> = libraries
+        .iter()
+        .map(|c| swiftly_library::StartLibrary::new(&c.id, &c.name, c.collection))
+        .collect();
+    swiftly_library::StartOrder::applicable_with_live(&stored, disconnected, &libs, seerr, form, live)
+}
+
+/// Where "Läuft gerade" (Live TV) goes among the rows a host draws (`rows`, in display order): the index right behind
+/// "Weiterschauen" and "Nächste Folge", so what the person was watching stays the first thing on the page.
+#[uniffi::export]
+pub fn home_live_place(rows: Vec<String>) -> u32 {
+    swiftly_library::StartOrder::after_watching(&rows) as u32
+}
+
 /// The one-time carry-over of the old per-kind order: with no combined order stored, the old `startReihen` fixed rows
 /// (`old_fixed`) as the list to store under `startReihenfolge`; empty when there is nothing to store (an order is stored
 /// already, or nothing old). Call it before [`home_row_order`] and store a non-empty answer.
@@ -306,6 +335,12 @@ impl HomeVm {
         RailsPart::clone(&self.vm.rails())
     }
 
+    /// The pictures of the rows the first screen shows (Continue Watching, Next Up, newest series), `per_rail` tiles
+    /// each: load these before the launch screen goes (the rows come from the stored preview of the last session).
+    pub fn launch_pictures(&self, per_rail: u32) -> Vec<ImageRef> {
+        self.vm.launch_pictures(per_rail as usize)
+    }
+
     /// The hint the page raised by itself (a refused removal from Continue Watching): show `message` once, then send
     /// `HomeIntent::DismissNotice`.
     pub fn notice(&self) -> NoticePart {
@@ -346,6 +381,17 @@ impl HomeVm {
     /// updates at once. Empty: the old order.
     pub fn set_row_order(&self, order: Vec<String>) {
         self.vm.set_row_order(order);
+    }
+
+    /// The titles downloaded to this device, newest first, each in the server's own wire format (bad ones are skipped).
+    /// While the server does not answer they are the first row ("Geladen").
+    pub fn set_downloaded(&self, items_json: Vec<String>) {
+        self.vm.set_downloaded(
+            items_json
+                .iter()
+                .filter_map(|j| serde_json::from_str::<swiftly_model::Item>(j).ok())
+                .collect(),
+        );
     }
 
     /// Returns at once when the view model is newer than `seen`, else waits (changes coalesce).

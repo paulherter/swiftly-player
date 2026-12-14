@@ -1,5 +1,8 @@
 import JellyfinKit
+import func SwiftlyCore.ratingText
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - Focus in custom button styles
 
@@ -13,77 +16,6 @@ import SwiftUI
 /// The detour through an inner view is needed: `makeBody` is a function, not a view, and
 /// `@Environment` read there stays empty.
 
-/// The button: a muted surface at rest, white when focused.
-///
-/// The focused look is character for character the iPhone's `PrimaryButtonStyle`. That is the
-/// translation key: what means "this is the main action" there means "the remote is here"
-/// on the TV.
-struct ThemedButtonStyle: ButtonStyle {
-    /// Without a label, only a symbol: square instead of wide.
-    var onlySymbol = false
-    /// **Lower where the button is not the main thing.**
-    ///
-    /// The season pill sits next to a row title, not in the header's button row; at the
-    /// full 76 it looked heavy there. Colors and focus behavior stay the same, which is why
-    /// it uses this style at all.
-    var height: CGFloat = Theme.buttonHeight
-    /// **When active, only the symbol takes the accent**, as on iPhone (watchlist on): no
-    /// surface of its own, the surface stays like the neighbors'. Not when focused: on the
-    /// white focus surface the symbol uses `reason`.
-    var active = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, onlySymbol: onlySymbol, height: height, active: active)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        let onlySymbol: Bool
-        let height: CGFloat
-        let active: Bool
-        @Environment(\.isFocused) private var focus
-        @Environment(\.isEnabled) private var released
-
-        var body: some View {
-            configuration.label
-                .font(Theme.button)
-                // A button that wraps grows taller than its neighbors and skews the whole
-                // row. Keep labels short.
-                .lineLimit(1)
-                .foregroundStyle(foreground)
-                .padding(.horizontal, onlySymbol ? 0 : (height < Theme.buttonHeight ? 28 : 40))
-                .frame(width: onlySymbol ? height : nil, height: height)
-                .background(background, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                // Focus lifts the pill, the same step as the tile. Layout is unaffected:
-                // `scaleEffect` applies after layout and moves no neighbor, so a smaller
-                // step would just make the button react less than everything around it.
-                .lift(focus)
-                .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusMagnifier : 1))
-                .animation(Theme.focusAnimation, value: focus)
-        }
-
-        /// Disabled means muted, not translucent, same as on iOS: white at 40 percent looks
-        /// like a button that is still waiting rather than one that does not respond.
-        private var foreground: Color {
-            guard released else { return Theme.fontVeryQuiet }
-            if focus { return Theme.reason }
-            // The watchlist button stays white when active: its filled symbol says it, and
-            // Direct Play remains the only colored mark on the page.
-            return Theme.font
-        }
-
-        private var background: Color {
-            guard released else { return Theme.area }
-            if focus { return .white }
-            // **A symbol alone has no surface at rest**, like the heart in the bar: a gray
-            // square around every icon read as a ring. Focus brings the white one.
-            // Design: icon buttons in the 76 button row carry the same .10 fill as the
-            // labelled ones; the smaller bar icons (below 76) stay bare.
-            return onlySymbol && height < Theme.buttonHeight ? .clear : Color.white.opacity(0.10)
-        }
-    }
-}
-
 /// The tile: it grows when focused. Nothing else.
 ///
 /// Two earlier attempts were off, an accent ring and then a gray surface around it. Both
@@ -94,22 +26,28 @@ struct ThemedButtonStyle: ButtonStyle {
 /// that needs no decoration, and the design says the artwork should be the only color in
 /// the room.
 ///
-/// Explicitly not `.buttonStyle(.card)`: Apple's card brings shadow, parallax and a flash.
-struct TileStyle: ButtonStyle {
+/// Explicitly not `.buttonStyle(.card)`: Apple's card brings shadow, parallax and a flash. Tiles show focus with
+/// their own growth (1.10), edge of light and sheen sweep, drawn by `SwiftlyTile` (`.tv`).
+struct TileStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    /// For labels that are not a `SwiftlyTile` (look and plan choices): they have no focused look of their own,
+    /// so the style lifts and magnifies them as before.
+    var lifts = false
+
     func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration)
+        ContentBody(configuration: configuration, lifts: lifts)
     }
 
     private struct ContentBody: View {
         let configuration: ButtonStyleConfiguration
+        let lifts: Bool
         @Environment(\.isFocused) private var focus
         @Environment(\.tilePreload) private var preload
 
         var body: some View {
             configuration.label
-                // A soft shadow under the focused tile only: it stands closer, it adds no edge.
-                .lift(focus)
-                .scaleEffect(focus ? Theme.focusMagnifier : 1)
+                // The focused look (scale, soft shadow, caption) is the tile's own (`SwiftlyTile`, size .tv).
+                .lift(lifts && focus)
+                .scaleEffect(lifts && focus ? Theme.focusMagnifier : 1)
                 .animation(Theme.focusAnimation, value: focus)
                 // **Fetch the series state before the click**, debounced: swiping through a
                 // row triggers nothing, while someone resting 150 ms on a tile usually has
@@ -141,7 +79,7 @@ extension TVSpec {
 }
 
 extension View {
-    /// **Focus on a picture (profile pictures, round or square): no ring, anywhere** (Paul, 17.11.).
+    /// **Focus on a picture (profile pictures, round or square): no ring, anywhere**.
     /// The same two signals the tiles give, lift (the soft shadow) and growth, and instead of an outline the picture
     /// brightens: it rests under a dark veil of `dim` strength that opens when focus arrives. One place for the profile
     /// picker, the header picture and the account strip; `TVSpec.pictureDimIdle` is the quiet rest level of the small
@@ -160,301 +98,12 @@ extension EnvironmentValues {
     @Entry var tilePreload: (@MainActor () async -> Void)? = nil
 }
 
-/// Tab of the top bar. Three states instead of two: resting, selected, focused. iOS has no
-/// middle one because the finger is where it points.
-struct TabStyle: ButtonStyle {
-    let selected: Bool
-    /// Only for the debug focus dump (`-fokus`); never shown.
-    var name = ""
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, selected: selected, name: name)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        let selected: Bool
-        let name: String
-        @Environment(\.isFocused) private var focus
-
-        var body: some View {
-            configuration.label
-                // **Focus does not carry the selection.** On the TV, color shows what is
-                // selected, and VoiceOver does not see color. Without this, the open tab
-                // sounds like any other.
-                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-                .font(.app(size: 30, weight: .semibold))
-                .foregroundStyle(foreground)
-                .padding(.horizontal, Theme.tabPadding)
-                .frame(height: Theme.tabHeight)
-                // **Focus is the white pill with dark text**, the same jump as every other
-                // control. The click switches, not the focus, so the open tab keeps its own
-                // mark: the accent line below.
-                .background {
-                    if focus {
-                        Capsule().fill(.white)
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    // Design: left/right 28, bottom 2, 4 high; dark on the white focus pill so
-                    // the open tab keeps its mark while focused.
-                    if selected && !focus {
-                        Capsule().fill(Theme.accent)
-                            .frame(height: 4)
-                            .padding(.horizontal, Theme.tabPadding)
-                            .padding(.bottom, 2)
-                    }
-                }
-                .scaleEffect(focus ? Theme.focusMagnifier : 1)
-                .animation(Theme.focusAnimation, value: focus)
-                #if DEBUG
-                // Focus dump for the proof: the accent line shows only on the open tab while it is NOT focused.
-                .onChange(of: focus, initial: true) { _, now in
-                    if DebugLaunch.has("-fokus") { NSLog("tabfocus tab=%@ selected=%@ focused=%@ accentLine=%@", name, "\(selected)", "\(now)", "\(selected && !now)") }
-                }
-                #endif
-        }
-
-        private var foreground: Color {
-            if focus { return Theme.reason }
-            if selected { return Theme.font }
-            return Theme.fontQuiet
-        }
-    }
-}
-
-/// Filter chip. The only place where focus and selection meet, so the focused, selected
-/// chip additionally gets the ring.
-struct ChipStyle: ButtonStyle {
-    let an: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, an: an)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        let an: Bool
-        @Environment(\.isFocused) private var focus
-
-        var body: some View {
-            configuration.label
-                // **Focus does not carry the selection.** On the TV, color shows what is
-                // selected, and VoiceOver does not see color. Without this, the open tab
-                // sounds like any other.
-                .accessibilityAddTraits(an ? [.isButton, .isSelected] : .isButton)
-                // **One weight, two fills**, as on iPhone.
-                //
-                // Selected used to be `reason` on a white surface, character for character
-                // the main button. On a page with several chips that means several fully
-                // filled objects, and the brand rules allow exactly one. The weight change
-                // was also a problem: semibold is wider, and in a horizontal row that
-                // shifts every neighbor to the right.
-                //
-                // The border goes too. A surface says "you can press here"; focus says the
-                // rest.
-                .font(Theme.tile)
-                .foregroundStyle(an ? Theme.reason : Theme.fontQuiet)
-                .padding(.horizontal, 22)
-                .frame(height: Theme.chipHeight)
-                .background(area, in: Capsule())
-                .scaleEffect(focus ? Theme.focusMagnifier : 1)
-                .animation(Theme.focusAnimation, value: focus)
-        }
-
-        /// **Selection carries the accent here, and that is an exception.**
-        ///
-        /// This first used `Theme.font`, a white surface, which was right while the text
-        /// on it was `reason`. Then the text switched to white while the surface stayed:
-        /// **white on white**, and the selected filter was unreadable.
-        ///
-        /// Next came one step up, `erhoeht` against `area`, as on iPhone. Readable, but
-        /// the two tones (#303030 against #262626) are distinguishable at a desk and not at
-        /// three meters.
-        ///
-        /// **Distance is why the TV may deviate.** A brightness step does not survive three
-        /// meters, a color change does. The selected chip is therefore an accent capsule
-        /// with `reason` on it (10.8:1), and the color appears nowhere else in the row.
-        ///
-        /// Focus loses nothing: it is not a white surface here but a light veil plus 6
-        /// percent size. On the selected chip the light accent replaces the veil, so it
-        /// also brightens on focus instead of standing still.
-        private var area: Color {
-            if an { return focus ? Theme.accentLight : Theme.accent }
-            return focus ? Theme.focusArea : Theme.area
-        }
-    }
-}
-
-/// **The divider between the choice and its settings** in a capsule row: library | filter,
-/// sort on movies and series, genre | sort on the watchlist. Defined once so both rows
-/// carry the same divider.
-struct CapsuleSeparator: View {
-    var body: some View {
-        Rectangle()
-            .fill(Theme.margin)
-            .frame(width: 2, height: 32)
-            .accessibilityHidden(true)
-    }
-}
-
-/// **A capsule that opens something**: library and sort in the library's chip row.
-///
-/// Same shape as `ChipStyle` so the row has one shape. What sets it apart from an unselected
-/// filter: semibold text and the arrow. The arrow belongs in the style, not in every label.
-///
-/// The arrow uses opacity, not its own color, so it follows the text. With a fixed color it
-/// vanished in the sort button on the white focus surface.
-struct CapsuleStyle: ButtonStyle {
-    /// **A leading symbol instead of the trailing arrow**, like `ValuePill` on iPhone.
-    /// Filter and sort appear there as a pill with symbol and value, without an arrow; the
-    /// arrow only belongs to the library choice at the title. `nil` means the arrow as
-    /// before.
-    var symbol: String? = nil
-    /// The trailing arrow: down because the capsule opens something, right where it leads
-    /// to a page (for example "Teil der Sammlung").
-    var arrow = "chevron.down"
-    /// Painted like focus while its panel is open (design: the opening pill stays white).
-    var active = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, symbol: symbol, arrow: arrow, active: active)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        let symbol: String?
-        let arrow: String
-        let active: Bool
-        @Environment(\.isFocused) private var isFocused
-        private var focus: Bool { isFocused || active }
-
-        var body: some View {
-            HStack(spacing: 12) {
-                if let symbol {
-                    // Quieter than the value, as on iPhone (`schriftLeise` against
-                    // `font`). Via opacity so it also follows the text on the focus
-                    // surface.
-                    Image(icon: symbol)
-                        .font(.app(size: 22, weight: .medium))
-                        .opacity(0.6)
-                        .accessibilityHidden(true)
-                }
-                configuration.label
-                    .lineLimit(1)
-                if symbol == nil {
-                    Image(icon: arrow)
-                        // Semibold, not bold: bold appears exactly once, on the page title.
-                        .font(.app(size: 22, weight: .semibold))
-                        .opacity(0.6)
-                        .accessibilityHidden(true)
-                }
-            }
-            // Same step as the neighboring `ChipStyle`; it is the same chip.
-            .font(.app(size: 26, weight: .semibold))
-            .foregroundStyle(focus ? Theme.reason : Theme.font)
-            .padding(.horizontal, 24)
-            .frame(height: Theme.chipHeight)
-            .background(focus ? Color.white : Color.white.opacity(0.10), in: Capsule())
-            .lift(focus)
-            .scaleEffect(configuration.isPressed ? 0.97 : (focus ? Theme.focusMagnifier : 1))
-            .animation(Theme.focusAnimation, value: focus)
-        }
-    }
-}
-
-/// A row of the action panel (design "menu"): 72 high, 20 padding, r16, 30/500 #CCC; the
-/// selected one white 600, focus a white surface with dark text.
-struct MenuRowStyle: ButtonStyle {
-    var selected = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, selected: selected)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        let selected: Bool
-        @Environment(\.isFocused) private var focus
-
-        var body: some View {
-            configuration.label
-                .font(.app(size: 30, weight: focus || selected ? .semibold : .medium))
-                .foregroundStyle(focus ? Theme.reason : (selected ? Theme.font : Theme.fontQuiet))
-                .padding(.horizontal, 20)
-                .frame(height: 72)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(focus ? Color.white : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .animation(Theme.focusAnimation, value: focus)
-        }
-    }
-}
-
-/// Row in a picker list: track choice, settings.
-struct RowsStyle: ButtonStyle {
-    /// **A secondary action: quieter, but only while resting.**
-    ///
-    /// "Verlauf loeschen" and similar rows used to be tinted gray at the call site, also
-    /// when focused. On the focus surface (white 12 %), `schriftSehrLeise` has only 3.59:1,
-    /// so the row you are standing on was the least readable one. It belongs here because
-    /// only the style knows about focus.
-    var quiet = false
-    /// Intrinsic width instead of the full row, and the press answers with 0.97: a single
-    /// switch standing alone (the profile picker's "Immer fragen").
-    var compact = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, quiet: quiet, compact: compact)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        let quiet: Bool
-        let compact: Bool
-        @Environment(\.isFocused) private var focus
-        @Environment(\.isEnabled) private var released
-
-        var body: some View {
-            configuration.label
-                .font(.app(size: 30, weight: focus ? .semibold : .medium))
-                .foregroundStyle(foreground)
-                .padding(.horizontal, 26)
-                .frame(height: Theme.rowsHeight)
-                .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
-                // **Padding and height first, then the surface.** The other way round, the
-                // surface wraps the text instead of the row: the outline sticks to the text
-                // and the padding ends up outside. On the wide settings rows this is hardly
-                // noticeable, in the narrow action panel immediately.
-                //
-                // The same calm surface as everywhere else, not white. White stays reserved
-                // for action buttons.
-                .background(focus ? Theme.focusArea : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-                .scaleEffect(compact && configuration.isPressed ? 0.97 : 1)
-                .animation(Theme.focusAnimation, value: focus)
-                .animation(Theme.pressCurve(configuration.isPressed), value: configuration.isPressed)
-        }
-
-        /// **Disabled means muted**, the same rule as `ThemedButtonStyle` next to it. It was
-        /// missing here: rows such as Immer Direct Play in Playback and the bitrate row
-        /// are disabled but looked like any other row. Whoever navigates to them gets no
-        /// focus and no explanation, which made the section's initial focus jump into
-        /// nothing.
-        private var foreground: Color {
-            guard released else { return Theme.fontVeryQuiet }
-            if focus { return Theme.font }
-            return quiet ? Theme.fontQuiet : Theme.font
-        }
-    }
-}
-
 // MARK: - Profile picker
 
 /// **A large profile picture in the cold-start picker.** Focus is the tile's lift and magnification and the picture
 /// brightening (``View/pictureFocus(_:shape:dim:grow:)``); at rest it is dimmed. No ring, never the accent: see the header
 /// rule in `Style.swift`.
-struct ProfilePickerStyle: ButtonStyle {
+struct ProfilePickerStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         ContentBody(configuration: configuration)
     }
@@ -479,142 +128,23 @@ struct ProfilePickerStyle: ButtonStyle {
 
 // MARK: - Tile
 
-/// The content of a tile: image, title, subtitle.
-///
-/// Deliberately **not** a button: a tile sometimes leads to a page (`NavigationLink`) and
-/// sometimes starts playback immediately (`Button`). The user picks the trigger and puts
-/// `TileStyle()` over it.
-struct TileContent: View {
-    let image: URL?
-    let title: String
-    var subline: String?
-    /// Horizontal 16:9 instead of portrait 2:3, only for "Weiterschauen".
-    var landscape = false
-    var progress: Double?
-    /// In the grid the tile carries only its title; the subtitle would be a line of noise
-    /// times fourteen.
-    var withUnderRow = true
-    /// What appears at the top right: watched, open episodes, season count.
-    ///
-    /// **Three states, three symbols.** Until now there was only the bar, and for a series
-    /// it says nothing because it shows the progress of the episode that was started.
-    var mark: TileMark?
-    /// **Watched: image dimmed, title quiet**, the same visual language as the episode row
-    /// on iPhone. The checkmark comes via `mark`.
-    var watched = false
-    /// **A replacement for the image**, only for a collection without a poster of its own.
-    /// `nil` everywhere else, and then the image is exactly as before.
-    ///
-    /// The type is fixed instead of `AnyView`: there is only this one replacement, and
-    /// SwiftUI can diff instead of rebuilding every cell.
-    var substitute: CollectionMosaic? = nil
-    /// The symbol shown when there is no image: `Item.tileCharacter`.
-    var symbolText: String? = nil
-    /// The picture's BlurHash from the core: the slot shows it in final size until the sharp picture replaces it in place.
-    var blur: String? = nil
-    /// The picture's place in a row that fills in index order (the episode stills).
-    var slot: ArrivalSlot? = nil
-    /// The tile's button: focus is set on it, and the label below reads it.
-    @Environment(\.isFocused) private var focus
-
-    private var width: CGFloat { landscape ? Theme.landscapeWidth : Theme.posterWidth }
-    private var height: CGFloat { landscape ? Theme.landscapeHeight : Theme.posterHeight }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Group {
-                if let substitute {
-                    substitute
-                } else {
-                    Picture(url: image, width: width, height: height, progress: progress,
-                         blur: blur, slot: slot, symbolText: symbolText)
-                }
-            }
-                // **Multiplied, not translucent**, like `Gesehenhaken` on iPhone. With
-                // `opacity` the background showed through, and on a series page tinted by
-                // its image every watched still picked up that tint. This only darkens.
-                .colorMultiply(Color(white: watched ? 0.45 : 1))
-                .overlay(alignment: .topTrailing) {
-                    if let mark { TileBadge(mark: mark) }
-                }
-
-            // **Only the focused tile's title is white and semibold**; the others step back to
-            // light gray, so the row reads as images with one named.
-            // Design: caption mt 18, 26/500 #CCC; focused it drops 14, white 600.
-            // Like iPhone: title medium in every state (focus shows in color and drop, a
-            // heavier weight would shift the width), gap 2 scaled for TV = 4, fixed line
-            // heights so every tile ends at the same height and no second line is cut off.
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(Theme.tile)
-                    .foregroundStyle(focus ? Theme.font : Theme.fontQuiet)
-                    .lineLimit(1)
-                    .frame(height: Theme.captionLine, alignment: .topLeading)
-
-                if withUnderRow, let subline {
-                    Text(subline)
-                        .font(Theme.small)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .lineLimit(1)
-                        .frame(height: 30, alignment: .topLeading)
-                }
-            }
-            .padding(.top, Theme.captionTop)
-            .offset(y: focus ? Theme.captionDrop : 0)
-            .animation(Theme.focusAnimation, value: focus)
-        }
-        .frame(width: width, alignment: .leading)
-        // **A tile is one statement, not three.** Without this, VoiceOver reads title and
-        // subtitle as separate pieces and the progress bar drops out entirely, since it is
-        // a drawing in the image.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(label))
-        .accessibilityValue(progressText.map(Text.init) ?? Text(""))
-    }
-
-    private var label: String {
-        var parts = [title]
-        if withUnderRow, let subline { parts.append(subline) }
-        // The mark is a drawing in the image and would otherwise drop out for speech
-        // output, the same consideration as for the bar.
-        if let mark {
-            switch mark {
-            case .watched: parts.append(String(localized: "gesehen"))
-            case .opened(let n): parts.append(String(localized: "\(n) offen"))
-            case .seasons(let n): parts.append(n == 1 ? String(localized: "1 Staffel")
-                                                       : String(localized: "\(n) Staffeln"))
-            }
-        }
-        return parts.joined(separator: ", ")
-    }
-
-    /// The bar in words. Only from one percent: below that nobody has watched anything, and
-    /// "zero percent watched" is no information.
-    private var progressText: String? {
-        guard let progress, progress >= 0.01 else { return nil }
-        return String(localized: "\(Int(progress * 100)) Prozent gesehen")
+extension SwiftlyTile where Content == ItemImage {
+    /// The content of a tile: image, title, subtitle. Deliberately **not** a button: a tile sometimes leads to a page
+    /// (`NavigationLink`) and sometimes starts playback (`Button`); the caller puts `TileStyle()` over it. In the grid
+    /// the tile carries only its title (`withUnderRow` false). Watched: picture dimmed, title quiet.
+    init(image: URL?, title: String, subline: String? = nil, landscape: Bool = false, progress: Double? = nil,
+         withUnderRow: Bool = true, mark: TileMark? = nil, watched: Bool = false, substitute: CollectionMosaic? = nil,
+         symbolText: String? = nil, blur: String? = nil, slot: ArrivalSlot? = nil) {
+        let under = withUnderRow ? subline : nil
+        self.init(mode: landscape ? .landscape : .poster, url: image, symbolText: symbolText, blur: blur, slot: slot,
+                  mosaic: substitute.map { ($0.model, $0.collection, $0.art) }, title: title, subtitle: under,
+                  progress: progress, mark: mark, watched: watched,
+                  accessibilityLabel: [title, under].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
 // MARK: - Top bar
 
-/// The four sections, at the top rather than the bottom. On tvOS navigation is at the top,
-/// and a bar at the bottom edge would be unreachably far from the eye.
-enum Region: Int, CaseIterable, Identifiable {
-    case start, movies, seriesList, watchlist, search
-    var id: Int { rawValue }
-
-    var name: LocalizedStringKey {
-        switch self {
-        case .start:     "Start"
-        case .movies:     "Filme"
-        case .seriesList:    "Serien"
-        case .watchlist: "Merkliste"
-        case .search:     "Suche"
-        }
-    }
-}
 
 /// Tabs on the left, profile (and the offer badge and heart) on the right.
 ///
@@ -624,6 +154,8 @@ enum Region: Int, CaseIterable, Identifiable {
 struct HeaderBar: View {
     @Binding var section: Region
     let model: AppModel
+    /// Whether the core's tab list has Live TV (`AppTabsVm`); the tab sits after Serien.
+    var liveShown = false
     var onProfile: () -> Void
     /// What is playing on other devices.
     var takeover: [RemoteSession] = []
@@ -637,31 +169,49 @@ struct HeaderBar: View {
     /// profile picture, and a press opens the profile again, so the profile is reachable
     /// right away.
     var profileFocus = 0
+    /// Increments when Menu is pressed in the content of a root page: focus then goes up to the open tab
+    /// (Apple: Menu in content = to the tab bar, Menu in the tab bar = out to the Apple TV home).
+    var tabFocus = 0
+    /// Whether focus is on a bar control right now; Menu there must fall through to the system.
+    @Binding var inBar: Bool
 
     /// Which tab currently has focus, `nil` once it is in the content.
     @FocusState private var atTab: Region?
     @FocusState private var atBadge: Bool
     @FocusState private var atProfile: Bool
+    /// The watchlist's bookmark button (it is no tab).
+    @FocusState private var atMark: Bool
     @State private var profileCatchUp: Task<Void, Never>?
     /// Disabled as soon as another page lies on top (`barPresent`), so re-claiming focus no
     /// longer pulls it back.
     @Environment(\.isEnabled) private var released
 
     var body: some View {
-        HStack(spacing: 48) {
-            HStack(spacing: 8) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.xl) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 // **The watchlist is a tab again.** It was briefly a round button next to
                 // the profile picture, but two circles side by side looked muddy, so it
                 // came back. As a word in the bar it sits among the other sections, where
                 // people look for it.
                 // Switched off in Appearance, the watchlist has no tab.
-                ForEach(Region.allCases.filter { $0 != .watchlist || model.watchlistShown }) { b in
-                    Button { section = b } label: { Text(b.name) }
-                        .buttonStyle(TabStyle(selected: section == b, name: String(describing: b)))
+                // The watchlist is no tab: it is the filled symbol at the right, as on the iPhone (element-28).
+                ForEach(Region.tvBar(liveShown: liveShown)) { b in
+                    Button { section = b } label: {
+                        HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
+                            b.glyph(selected: section == b)
+                                .resizable().renderingMode(.template).scaledToFit()
+                                .frame(width: Theme.tabGlyph, height: Theme.tabGlyph)
+                                .accessibilityHidden(true)
+                            Text(b.name)
+                        }
+                    }
+                        .buttonStyle(.tvTopTab(selected: section == b))
                         .focused($atTab, equals: b)
                 }
             }
             .focusSection()
+            // Focus entering the bar lands on the open tab, never on the first one.
+            .defaultFocus($atTab, section)
             // **The click switches, not the focus.** The other way round was built for a
             // while because it is common on tvOS, but it assumes focus reliably lands on
             // the open tab when coming from below. It does not: tvOS searches
@@ -682,10 +232,11 @@ struct HeaderBar: View {
             // between the tabs and this group, which is too much between badge, heart and
             // profile picture. They belong together; apart, it looked as if the badge had not
             // found room.
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 if !takeover.isEmpty || !groups.isEmpty {
                     OfferingBadge(continueWatching: takeover, groups: groups,
                                       action: badgePressed)
+                        .frame(maxWidth: SwiftlyTokens.TV.Size.tvBadgeMax)
                         .focused($atBadge)
                         // The panel grows from here (`BadgeOrigin`).
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
@@ -695,19 +246,20 @@ struct HeaderBar: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
 
-                // The supporter heart, as on iPhone: white and filled, a destination rather
-                // than a state. It opens the support page.
-                Button {
-                    SupportModel.shared.open()
-                } label: {
-                    Image(icon: "heart.fill", size: 30)
-                        .font(.app(size: 30))
-                        .frame(width: 60, height: 60)
-                        .contentShape(Circle())
+                // **The watchlist, as on the iPhone: only the filled symbol, no surface at rest**. No heart in the bar: the TV shows no support entry here (E:5, E:153).
+                if model.watchlistShown {
+                    Button { section = .watchlist } label: {
+                        Image(icon: "bookmark.fill", size: Theme.tabGlyph)
+                            .foregroundStyle(section == .watchlist ? Theme.accent : Theme.font)
+                            .frame(width: 60, height: 60)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(SymbolStyle())
+                    .focused($atMark)
+                    .accessibilityLabel(Text("Merkliste"))
+                    .accessibilityAddTraits(section == .watchlist ? [.isButton, .isSelected] : .isButton)
+                    .focusSection()
                 }
-                .buttonStyle(SymbolStyle())
-                .accessibilityLabel(Text(SupportCopy.supportSwiftly.localized))
-                .focusSection()
 
                 Button(action: onProfile) {
                     let image = model.userImageURL()
@@ -739,9 +291,14 @@ struct HeaderBar: View {
         // edge inset otherwise. The first tab would then sit 80 pt further in than the
         // content below.
         .ignoresSafeArea(edges: [.top, .horizontal])
-        .animation(Theme.motion(.easeInOut(duration: 0.25)), value: takeover.map(\.id))
-        .animation(Theme.motion(.easeInOut(duration: 0.25)), value: groups.map(\.id))
+        .animation(Theme.motion(SwiftlyMotion.standard), value: takeover.map(\.id))
+        .animation(Theme.motion(SwiftlyMotion.standard), value: groups.map(\.id))
         .onChange(of: badgeFocus) { _, _ in atBadge = true }
+        .onChange(of: tabFocus) { _, _ in
+            // Menu in the watchlist goes to its bookmark button, which is no tab.
+            if section == .watchlist { atMark = true } else { atTab = section }
+        }
+        .onChange(of: atTab != nil || atBadge || atProfile || atMark) { _, now in inBar = now }
         #if DEBUG
         // `-fokus reiter`: focus on the "Filme" tab (design: start-reiter).
         .task {
@@ -786,63 +343,6 @@ struct HeaderBar: View {
 // question of what it does, and pressing it would accidentally pause the film on the other
 // device.
 
-/// The same rest-to-focus jump as everywhere on the TV: a calm surface at rest, the light
-/// one when focused.
-///
-/// **Cool when it comes from another device.** The badge used to be gray, the same tone as
-/// "Abbrechen", although it is the only one that says "something plays elsewhere". All
-/// versions now use `Theme.accent` for it.
-///
-/// **Opaque, not translucent.** The tint first lay directly on whatever was below. On a
-/// dark background that worked, but over the home page's backdrop image the image showed
-/// through and the text got lost. Now the same tint lies on the page background: no new
-/// color value, but a surface that looks the same over any image.
-///
-/// Round, as a capsule, instead of the button's corner.
-struct BadgeStyle: ButtonStyle {
-    var otherDevice = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, otherDevice: otherDevice)
-    }
-
-    private struct ContentBody: View {
-        let configuration: Configuration
-        let otherDevice: Bool
-        @Environment(\.isFocused) private var focus
-
-        var body: some View {
-            configuration.label
-                .foregroundStyle(foreground)
-                .background { reason }
-                .overlay {
-                    Capsule().strokeBorder(.white.opacity(focus || otherDevice ? 0 : 0.18))
-                }
-                // The wide step: this style carries the badge over the backdrop image
-                // **and** the 760 pt wide device rows, where six percent is 45 pt.
-                .scaleEffect(focus ? Theme.focusMagnifierWide : 1)
-                .animation(Theme.motion(.easeOut(duration: 0.16)), value: focus)
-        }
-
-        private var foreground: Color {
-            if focus { return Theme.reason }
-            return otherDevice ? Theme.accent : .white
-        }
-
-        @ViewBuilder
-        private var reason: some View {
-            if focus {
-                Capsule().fill(.white)
-            } else if otherDevice {
-                Capsule().fill(Theme.accent.opacity(0.18))
-                    .background(Theme.reason, in: Capsule())
-            } else {
-                Capsule().fill(Theme.raised)
-            }
-        }
-    }
-}
-
 // `ProfileCharacter` now lives in `Sources/Shared/Components.swift` and takes the size as a
 // parameter: `ProfileCharacter(name:image:size: 60)`.
 //
@@ -852,47 +352,12 @@ struct BadgeStyle: ButtonStyle {
 // of a fixed 27). To keep the old look, the three values would need to become parameters of
 // the shared component, as `Badge` already does.
 
-// MARK: - Cast
-
-/// One actor: image, name, role.
-struct CastTile: View {
-    let image: URL?
-    let name: String
-    let role: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Half the edge length means a circle: not a step of the corner ladder but the
-            // shape itself, as on iPhone with `corner: 38` at 76.
-            Picture(url: image, width: 208, height: 208, corner: 208 / 2)
-
-            Text(name)
-                .font(Theme.tile)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .frame(height: Theme.captionLine, alignment: .topLeading)
-                .padding(.top, 14)
-
-            if let role, !role.isEmpty {
-                Text(role)
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(1)
-                    .frame(height: 30, alignment: .topLeading)
-                    .padding(.top, 4)
-            }
-        }
-        .frame(width: 208, alignment: .leading)
-    }
-}
-
-
 /// Focus on the profile picture.
 ///
 /// `TileStyle` alone is not enough here: `focusMagnifier` (1.06) on 60 pt is four points, which is invisible from three
 /// meters. Hence `focusMagnifierSmall`, and because an image cannot brighten like a tile surface, the picture rests under a
 /// light veil that opens on focus (``View/pictureFocus(_:shape:dim:grow:)``). No ring, no accent.
-struct ProfileStyle: ButtonStyle {
+struct ProfileStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         ContentBody(configuration: configuration)
     }
@@ -913,7 +378,7 @@ struct ProfileStyle: ButtonStyle {
 ///
 /// The heart used to borrow `ProfileStyle`, and its accent ring around a bare symbol
 /// looked like a badge rather than a key.
-struct SymbolStyle: ButtonStyle {
+struct SymbolStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     func makeBody(configuration: Configuration) -> some View {
         ContentBody(configuration: configuration)
     }
@@ -934,170 +399,6 @@ struct SymbolStyle: ButtonStyle {
 
 // MARK: - Action panel
 
-/// The entries behind the More button.
-///
-/// **It opens at the trigger, not from the bottom.** On iPhone this is a sheet taking half
-/// the screen; there the thumb is at the bottom and the way is short. On the TV the trigger
-/// sits in the middle of the picture, and a panel sliding in from below would have nothing
-/// to do with it. Three to five rows also cover no screen, which stays reserved for whole
-/// views.
-///
-/// What is in it is **not** this view's business: the list comes in as `[TitleAction]`
-/// and is the same everywhere.
-struct ActionPanel: View {
-    let actions: [TitleAction]
-    @Binding var opened: Bool
-    /// **Which row is selected: it carries the accent.**
-    ///
-    /// Panels with a selection (filter, sort, library) used to show it only through the
-    /// symbol: filled checkmark against empty circle, both in white. That is a shape step,
-    /// and it survives three meters as little as a brightness step does, the same reason
-    /// the selected filter chip carried the accent (see `ChipStyle`). Since the chip's
-    /// choice moved into this panel, the accent came with it.
-    ///
-    /// `nil` means a list of actions, no selection.
-    var selected: Int? = nil
-    /// **A heading before a row**: a divider with the title below. In the title menu of
-    /// movies and series, "Bibliotheken" stands above the individual libraries, set apart
-    /// from "Alle" and "Sammlungen", which are not libraries. The same heading as in
-    /// `SelectionSheet` on iPhone.
-    var category: (Int) -> LocalizedStringKey? = { _ in nil }
-
-    /// **The row focus starts on, and the list scrolls to.** The first one unless the caller
-    /// knows better: with ten seasons the panel opens on the running one, which may sit
-    /// below the edge. Unlike `selected` it changes nothing about how a row looks.
-    var start = 0
-
-    /// Focus has to move in when the panel opens. tvOS does not move it by itself while the
-    /// trigger stays, and it does.
-    @FocusState private var focus: Int?
-    /// How far down the page the panel may reach, set by `panel(under:)`.
-    @Environment(\.panelRoom) private var room
-
-    var body: some View {
-        // **Scrolls only when it has to.** A short list is laid out as before; once it is
-        // taller than the room under the trigger, the same rows go into a scroll view that
-        // ends at the title-safe edge. Focus then pulls the off-screen rows in by itself.
-        Group {
-            if contentHeight <= max(0, (room ?? .infinity) - 2 * Self.inset) {
-                rows
-            } else {
-                ScrollViewReader { reader in
-                    ScrollView(showsIndicators: false) { rows }
-                        .task { reader.scrollTo(start, anchor: .center) }
-                }
-                .frame(height: max(0, (room ?? 0) - 2 * Self.inset))
-            }
-        }
-        .frame(width: panelWidth)
-        .padding(Self.inset)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        // **Hairline, no shadow.** Depth comes from surface brightness: `erhoeht` is
-        // already one step above the background. With radius 40 the shadow was the largest
-        // in the app, contradicts the brand rule "no shadows, anywhere", and turns to mud
-        // at three meters anyway.
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        // Like the iPhone sheets: a 1 pt hairline (`margin`) instead of a shadow.
-        .overlay(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous)
-            .strokeBorder(Theme.margin, lineWidth: 1).allowsHitTesting(false))
-        .focusSection()
-        .task { focus = start }
-        .onExitCommand { opened = false }
-    }
-
-    /// Rows are 72 high; a heading adds about 80.
-    private var contentHeight: CGFloat {
-        CGFloat(actions.count) * 72 + CGFloat(actions.indices.filter { category($0) != nil }.count) * 80
-    }
-
-    private var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // **By position, not by `TitleAction.id`.** That id is a fresh UUID every time the
-            // list is built, and the page builds it on every redraw (the play-on poll redraws it
-            // every few seconds). New ids mean new rows, inserted mid slide-up, and an inserted
-            // row does not ride along with the card: it stands at its end place and fades in.
-            ForEach(Array(actions.enumerated()), id: \.offset) { pair in
-                if let over = category(pair.offset) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        SeparatorLine()
-                        Text(over)
-                            .font(Theme.group)
-                            .tracking(Theme.lockGroup)
-                            .textCase(.uppercase)
-                            .foregroundStyle(Theme.fontVeryQuiet)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Self.categoryInset)
-                            .padding(.top, Theme.railsHeaderPadding)
-                            .padding(.bottom, 8)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                }
-                Button {
-                    // Close first, then act: several actions open something themselves, and
-                    // a sheet above an open sheet would be wrong.
-                    opened = false
-                    pair.element.perform()
-                } label: {
-                    let row = HStack(spacing: selected != nil ? 20 : 22) {
-                        if selected != nil {
-                            // Design: a 30 check in a 32 slot for the selected row, empty otherwise.
-                            Image(icon: "checkmark", size: 30)
-                                .opacity(pair.offset == selected ? 1 : 0)
-                                .frame(width: 32)
-                        } else {
-                            Image(icon: pair.element.symbol)
-                                .frame(width: 38)
-                        }
-                        pair.element.label
-                        Spacer(minLength: 0)
-                    }
-                    if pair.element.cautionary {
-                        row.foregroundStyle(Theme.warning)
-                    } else {
-                        row
-                    }
-                }
-                .buttonStyle(MenuRowStyle(selected: pair.offset == selected))
-                .accessibilityAddTraits(pair.offset == selected ? .isSelected : [])
-                .focused($focus, equals: pair.offset)
-                .id(pair.offset)
-            }
-        }
-        .frame(width: panelWidth)
-    }
-
-    /// Selection menus (sort, filter, library) are 420 wide in the design; action lists with
-    /// longer labels keep the wide panel.
-    private var panelWidth: CGFloat { (selected != nil ? Self.menuWidth : Self.width) - 2 * Self.inset }
-    static let menuWidth: CGFloat = 420
-    static let inset: CGFloat = 10
-
-    /// **The width is fixed, the position is not.**
-    ///
-    /// Three to five rows with symbol and text need it; narrower, the longer labels wrap.
-    /// The placement relies on it, so it lives here and not as a number in the `frame`.
-    static let width: CGFloat = 620
-
-    /// Space between trigger and panel.
-    static let padding: CGFloat = 16
-
-    /// The inset of the heading: the same as a row's text (`RowsStyle`) and the
-    /// `SeparatorLine`, so everything sits on one edge.
-    static let categoryInset: CGFloat = 26
-
-    /// **Which edge the panel hangs from under its trigger.**
-    ///
-    /// It aligns to the trigger's left edge. If the trigger is so far right that the panel
-    /// would run out, it aligns to the right edge instead, which is what a menu on the Mac
-    /// does. Finally it is clamped into the area: on the TV its edge is the title-safe
-    /// area, and nothing beyond it is drawn.
-    static func left(firer: CGRect, in area: CGSize) -> CGFloat {
-        let left = firer.minX + width <= area.width
-            ? firer.minX
-            : firer.maxX - width
-        return min(max(0, left), max(0, area.width - width))
-    }
-}
 
 // MARK: - Panels hang from their trigger
 
@@ -1108,7 +409,7 @@ private struct PanelRoom: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    fileprivate var panelRoom: CGFloat? {
+    var panelRoom: CGFloat? {
         get { self[PanelRoom.self] }
         set { self[PanelRoom.self] = newValue }
     }
@@ -1159,10 +460,10 @@ extension View {
             GeometryReader { area in
                 if let name, let section = anchor[name] {
                     let firer = area[section]
-                    let top = firer.maxY + ActionPanel.padding
+                    let top = firer.maxY + TVActionPanel.padding
                     content()
                         .environment(\.panelRoom, max(0, area.size.height - top))
-                        .offset(x: ActionPanel.left(firer: firer,
+                        .offset(x: TVActionPanel.left(firer: firer,
                                                         in: area.size),
                                 y: top)
                 }
@@ -1172,14 +473,14 @@ extension View {
 }
 
 /// The More button. The page itself puts the panel on its header; see `Handlungstafel`.
-struct MoreButton: View {
+struct MoreAction: View {
     @Binding var opened: Bool
 
     var body: some View {
         Button { opened.toggle() } label: {
             Image(icon: "ellipsis").font(Theme.button)
         }
-        .buttonStyle(ThemedButtonStyle(onlySymbol: true))
+        .buttonStyle(.tv(onlySymbol: true))
         // Without a label the button would be unnamed for VoiceOver.
         .accessibilityLabel(Text("Mehr"))
     }
@@ -1215,8 +516,44 @@ struct HeaderInfo<End: View>: View {
     var series: Item?
     /// Only set on detail pages: only then can "title as logo" apply.
     var logoModel: AppModel?
+    /// Detail pages only: opens the whole description. Set, the description becomes a focus target
+    /// **only while it is cut off**; a short one stays unfocusable. Home leaves it `nil`.
+    var onMore: (() -> Void)? = nil
+    /// Reports whether the description is cut off, so the page can treat the header as focusable.
+    var cut: Binding<Bool>? = nil
     /// What comes last: "Direct Play" on the detail page, nothing otherwise.
     @ViewBuilder var closing: () -> End
+
+    @State private var fullHeight: CGFloat = 0
+    @State private var cutHeight: CGFloat = 0
+    private var truncated: Bool { fullHeight > cutHeight + 1 }
+
+    private var descriptionText: some View {
+        let text = item.description ?? ""
+        return Button { onMore?() } label: {
+            Text(text)
+                .font(Theme.body)
+                .lineSpacing(Theme.descriptionPadding)
+                .foregroundStyle(Theme.fontQuiet)
+                // Two lines (design body 30/400, line-height 1.45), so the block keeps its fixed height.
+                .lineLimit(2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cutHeight = $0 }
+                // The same text without a limit, only to know whether the two lines were enough.
+                .background(alignment: .topLeading) {
+                    Text(text)
+                        .font(Theme.body)
+                        .lineSpacing(Theme.descriptionPadding)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                }
+        }
+        .buttonStyle(DescriptionMoreStyle())
+        .disabled(onMore == nil || !truncated)
+        .accessibilityHidden(text.isEmpty)
+        .accessibilityHint(Text("Mehr"))
+        .onChange(of: truncated, initial: true) { cut?.wrappedValue = truncated && onMore != nil }
+    }
 
     /// Whose details are in the line; see `series`.
     private var detailsFrom: Item? {
@@ -1238,11 +575,11 @@ struct HeaderInfo<End: View>: View {
                     // opacity changes its effect once something lies below, and here a hero
                     // image does.
                     // Design: 30/600 #CCC, mt 8, 36 high.
-                    .font(.app(size: 30, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TV.Metrics.body, weight: .semibold))
                     .foregroundStyle(Theme.fontQuiet)
                     .lineLimit(1)
                     .frame(height: 36, alignment: .leading)
-                    .padding(.top, 8)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.xs)
             }
 
             // Year, runtime, stars, rating, proof: one component; see `DetailsRail`.
@@ -1253,13 +590,7 @@ struct HeaderInfo<End: View>: View {
             // **The cleaned text, not the raw one.** Jellyfin returns descriptions as the
             // provider had them, with `<br>`, `<p>` and `&amp;`. At three meters that
             // appeared literally on screen.
-            Text(item.description ?? "")
-                .font(Theme.body)
-                .lineSpacing(Theme.descriptionPadding)
-                .foregroundStyle(Theme.fontQuiet)
-                // Two lines (design body 30/400, line-height 1.45), so the block keeps its
-                // fixed height.
-                .lineLimit(2)
+            descriptionText
                 .padding(.top, secondLine == nil ? 22 : 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -1277,6 +608,98 @@ struct HeaderInfo<End: View>: View {
                alignment: .topLeading)
     }
 
+}
+
+/// Focus look of the cut description: flat at rest, the calm fill of every row when focused. The fill hangs
+/// outside the layout, so the text does not move.
+private struct DescriptionMoreStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    func makeBody(configuration: Configuration) -> some View {
+        ContentBody(configuration: configuration)
+    }
+
+    private struct ContentBody: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isFocused) private var focus
+
+        var body: some View {
+            configuration.label
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(SwiftlyTokens.TV.Spacing.xs)
+                .background(focus ? Theme.focusArea : Color.clear,
+                            in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                .padding(-SwiftlyTokens.TV.Spacing.xs)
+                .animation(Theme.focusAnimation, value: focus)
+        }
+    }
+}
+
+/// The whole description in a dimmed full-screen page. It scrolls by focus (every paragraph is a target);
+/// Menu closes it.
+struct DescriptionFullView: View {
+    let title: String
+    let text: String
+    @State private var shown = false
+    @FocusState private var focusedParagraph: Int?
+
+    /// Longest part of a paragraph (characters); a longer paragraph is split at sentence ends,
+    /// so every part fits the screen and can take focus.
+    private static let chunkLimit = 600
+
+    private var paragraphs: [String] {
+        text.split(separator: "\n", omittingEmptySubsequences: true).flatMap { Self.chunks(String($0)) }
+    }
+
+    private static func chunks(_ paragraph: String) -> [String] {
+        guard paragraph.count > chunkLimit else { return [paragraph] }
+        var sentences: [String] = []
+        paragraph.enumerateSubstrings(in: paragraph.startIndex..., options: .bySentences) { sub, _, _, _ in
+            if let sub { sentences.append(sub) }
+        }
+        var result: [String] = []
+        var current = ""
+        for sentence in sentences {
+            if !current.isEmpty, current.count + sentence.count > chunkLimit {
+                result.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            }
+            current += sentence
+        }
+        if !current.isEmpty { result.append(current.trimmingCharacters(in: .whitespaces)) }
+        return result
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.9).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
+                Text(verbatim: title)
+                    .font(Theme.rail)
+                    .foregroundStyle(Theme.font)
+                    .lineLimit(1)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
+                        ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                            Text(verbatim: paragraph)
+                                .font(Theme.body)
+                                .lineSpacing(Theme.descriptionPadding)
+                                .foregroundStyle(focusedParagraph == index ? Theme.font : Theme.fontQuiet)
+                                .animation(Theme.focusAnimation, value: focusedParagraph)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .focusable()
+                                .focused($focusedParagraph, equals: index)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            .frame(maxWidth: Theme.detailWidth, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, Theme.contentTop)
+        }
+        .opacity(shown ? 1 : 0)
+        .transition(.opacity)
+        .onAppear { withAnimation(Theme.reveal) { shown = true } }
+    }
 }
 
 /// **The details line: one component, one order, everywhere.**
@@ -1300,16 +723,27 @@ struct DetailsRail<End: View>: View {
         HStack(alignment: .center, spacing: Theme.detailsSpacing) {
             if let title, Self.hasDetails(title) {
                 HStack(alignment: .center, spacing: Theme.detailsSpacing) {
+                    // Year, runtime, rating and age are plain words, alike on Start and on the detail page (element-28:
+                    // "2025  2 Std. 17 Min.  ★ 7,5  FSK 12"; pruefer round 1: Start showed plain text, the detail page
+                    // chips, so the line jumped between the two). Only the playback mark (`closing`) keeps its shell.
                     if let year = title.productionYear {
-                        ProofMark(word: Text(verbatim: String(year)), color: Theme.fontQuiet)
-                            .monospacedDigit()
+                        Text(verbatim: String(year)).font(Theme.markFont).foregroundStyle(Theme.fontQuiet)
+                            .monospacedDigit().lineLimit(1)
                     }
                     if let line = runtimeLine(title.runtimeSeconds) {
-                        ProofMark(word: Text(verbatim: line), color: Theme.fontQuiet)
-                            .monospacedDigit()
+                        Text(verbatim: line).font(Theme.markFont).foregroundStyle(Theme.fontQuiet)
+                            .monospacedDigit().lineLimit(1)
                     }
-                    ProofMarks(rating: title.communityRating,
-                                sharing: title.ageRating)
+                    if let rating = title.communityRating {
+                        HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
+                            Image(icon: "star.fill")
+                            Text(verbatim: ratingText(value: rating, language: AppCore.language)).monospacedDigit()
+                        }
+                        .font(Theme.markFont).foregroundStyle(Theme.fontQuiet).lineLimit(1)
+                    }
+                    if let age = title.ageRating {
+                        Text(verbatim: age).font(Theme.markFont).foregroundStyle(Theme.fontQuiet).lineLimit(1)
+                    }
                 }
                 // **A title change is a cut, not a movement.** When focus moves from title
                 // to title on the home page, the change arrived in an animated transaction,
@@ -1342,19 +776,19 @@ struct RemainingTimeMark: View {
     var body: some View {
         if let rest = item.remainingTimeText {
             // Design: 24/600 accent, clock 24, gap 8.
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Image(icon: "clock", size: 24)
                 Text(verbatim: rest)
             }
-                .font(.app(size: 24, weight: .semibold))
+                .font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .lineLimit(1)
         } else if item.isWatched {
-            HStack(spacing: 8) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                 Image(icon: "checkmark", size: 24)
                 Text("Gesehen")
             }
-                .font(.app(size: 24, weight: .semibold))
+                .font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold))
                 .foregroundStyle(Theme.accent)
                 .lineLimit(1)
         }
@@ -1466,7 +900,7 @@ struct Backdrop: View {
             BackdropImage.shared.remember(loaded, for: url)
             // A stand-in is replaced by a short ease-out dissolve; an empty backdrop fades in slowly.
             let hasStandIn = standIn != nil || blur != nil
-            withAnimation(Theme.motion(hasStandIn ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.4))) {
+            withAnimation(Theme.motion(hasStandIn ? SwiftlyMotion.toggle : SwiftlyMotion.spring(SwiftlyTokens.Motion.glowFade))) {
                 image = loaded
             }
         }
@@ -1477,91 +911,10 @@ struct Backdrop: View {
         }
         .frame(width: 1180, height: 700)
         .clipped()
-        .backdropsFade()
+        .swiftlyBackdropFade(.side)
         .padding(.trailing, -Theme.edgePage)
         .allowsHitTesting(false)
     }
-}
-/// **The backdrop fade, once, for home page and detail page.**
-///
-/// It existed twice and the two differed: masked here, painted over with gradients of
-/// `Theme.reason` there. When going from the home page to a detail page, SwiftUI cross-faded
-/// one version into the other, and hard edges were visible mid-fade because the old version
-/// had them.
-///
-/// Now both sides show the same image with the same fade. A cross-fade between two
-/// identical things is invisible.
-///
-/// **Masked, not painted over.** Painting over assumes the background is exactly `#0B0B0D`;
-/// as soon as it is tinted, the painted area shows as a patch. With a mask the image's own
-/// opacity falls, and whatever lies behind shows through, whatever its color.
-///
-/// **One falloff, not two.** Here used to be a horizontal and a vertical mask on top of
-/// each other. Together they form a rectangular falloff: each is soft on its own, but their
-/// product still traces the two straight lines, and the corner gets doubly dark. See
-/// `ImageTone.rundeBlende`.
-
-struct BackdropsFade: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            // **The original curve, only as a mask instead of a paint.** The good part was
-            // never the technique but the curve, and it is kept unchanged.
-            //
-            // Translated: the old version painted `Theme.reason` with opacity `o` **over**
-            // the image, so `1 - o` stayed visible. Exactly those values are now the mask:
-            //
-            // Horizontally, o is 1.00 / 0.78 / 0.16 / 0 at 0 / 0.26 / 0.62 / 1, so
-            // visibility is 0 / 0.22 / 0.84 / 1.
-            //
-            // Vertically, over the lower 320 of 700 (from 0.543), o is 0 / 0.75 / 1.00, so
-            // visibility is 1 / 0.25 / 0.
-            //
-            // **The only difference is what it fades into.** A paint ends in opaque #0B0B0D
-            // and so assumes the background is exactly that; as soon as it is tinted, the
-            // painted area shows as a patch. That was the hard vertical seam. A mask ends
-            // in transparency, and whatever lies behind shows through, whatever its color.
-            //
-            // Everything tried in between (longer ramps, a circle in the corner, the
-            // minimum of two ramps) changed the curve instead of only its technique, so
-            // each was worse than this.
-            //
-            // **The same anchors, more sample points.** The hard part was not the values
-            // but their number: between 0.26 and 0.62 visibility jumped from 22 to 84
-            // percent, and the slope kinked at both points. A kink reads as an edge.
-            //
-            // The four anchors of the original are unchanged (0 / 0.22 / 0.84 / 1 and 1 /
-            // 0.25 / 0); between them are now intermediate points that carry the transition
-            // instead of taking it in one go. The curve stays the same, it just has no
-            // corners.
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .white.opacity(0.00), location: 0),
-                    .init(color: .white.opacity(0.05), location: 0.15),
-                    .init(color: .white.opacity(0.22), location: 0.29),
-                    .init(color: .white.opacity(0.50), location: 0.45),
-                    .init(color: .white.opacity(0.75), location: 0.57),
-                    .init(color: .white.opacity(0.90), location: 0.70),
-                    .init(color: .white.opacity(0.98), location: 0.85),
-                    .init(color: .white.opacity(1.00), location: 1),
-                ], startPoint: .leading, endPoint: .trailing)
-            }
-            .mask {
-                LinearGradient(stops: [
-                    .init(color: .white.opacity(1.00), location: 0),
-                    .init(color: .white.opacity(1.00), location: 0.50),
-                    .init(color: .white.opacity(0.88), location: 0.60),
-                    .init(color: .white.opacity(0.62), location: 0.70),
-                    .init(color: .white.opacity(0.34), location: 0.80),
-                    .init(color: .white.opacity(0.14), location: 0.89),
-                    .init(color: .white.opacity(0.04), location: 0.95),
-                    .init(color: .white.opacity(0.00), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            }
-    }
-}
-
-extension View {
-    func backdropsFade() -> some View { modifier(BackdropsFade()) }
 }
 
 /// **A quiet shadow under the top bar.**
@@ -1619,27 +972,6 @@ struct HeaderShadow: View {
 
 // MARK: - Season picker
 
-/// The pill next to "Folgen".
-///
-/// From the design: 60 high, corner radius 30, `Theme.erhoeht` with a quiet
-/// border. No `Menu`: Apple's dropdown brings its own design, and the app uses no standard
-/// control anywhere. The list comes as a `Handlungstafel`, the same one the More button
-/// opens.
-struct SeasonPill: View {
-    let name: String
-    @Binding var opened: Bool
-
-    var body: some View {
-        // Design: the same pill as the library rail (h56, pad 24, 26/600, .10, white on focus).
-        Button { opened.toggle() } label: {
-            // One chevron only: `CapsuleStyle` draws the trailing arrow itself (a second one here showed up as a doubled chevron).
-            Text(name)
-        }
-        .buttonStyle(CapsuleStyle())
-        .accessibilityLabel(Text("Staffel wählen, \(name)"))
-    }
-}
-
 /// Focus on the season pill: the calm surface, as for rows and chips. White stays reserved
 /// for action buttons.
 
@@ -1667,8 +999,8 @@ struct TVTakeoverSelection: View {
     /// (``Herkunftsauftritt``, as on iPhone).
     var body: some View {
         ZStack {
-            VStack(spacing: 34) {
-                VStack(spacing: 10) {
+            VStack(spacing: SwiftlyTokens.TV.Spacing.lg) {
+                VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text("Wo weiterschauen?")
                         .font(Theme.subpageTitle)
                         .tracking(Theme.lockSubpage)
@@ -1678,14 +1010,14 @@ struct TVTakeoverSelection: View {
                         .multilineTextAlignment(.center)
                 }
 
-                VStack(spacing: 14) {
+                VStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                     ForEach(sessions) { s in
                         Button { select(s) } label: {
-                            HStack(spacing: 20) {
+                            HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
                                 Image(icon: s.devicesCharacter)
-                                    .font(.app(size: 28, weight: .medium))
+                                    .font(.app(size: 28, weight: .medium))  // lint-components: allow tv type role pending (Design)
                                     .frame(width: 40)
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 0) {
                                     // The fallback is our word, the name is not: without
                                     // `String(localized:)`, "Gerät" appeared in German in
                                     // every language, the same trap as on iPhone, same form
@@ -1702,22 +1034,22 @@ struct TVTakeoverSelection: View {
                                     .font(Theme.small.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 28)
+                            .padding(.horizontal, SwiftlyTokens.TV.Spacing.titleGap)
                             .frame(height: 88)
                             .frame(maxWidth: 760)
                         }
                         // Each row is a different device, so it is cool like the badge that
                         // led here. "Abbrechen" below stays gray.
-                        .buttonStyle(BadgeStyle(otherDevice: true))
+                        .buttonStyle(.tvBadge(otherDevice: true))
                         .focused($focus, equals: s.id)
                     }
                 }
                 .focusSection()
 
                 Button("Abbrechen", action: cancel)
-                    .buttonStyle(BadgeStyle())
+                    .buttonStyle(.tvBadge())
             }
-            .padding(48)
+            .padding(SwiftlyTokens.TV.Spacing.xl)
         }
         // Menu closes, as everywhere on the TV.
         .onExitCommand(perform: cancel)
@@ -1727,184 +1059,6 @@ struct TVTakeoverSelection: View {
 }
 
 
-// MARK: - Placeholder instead of a spinner
-
-/// A surface in the shape of what is about to come.
-///
-/// **Why no spinning ring.** A ring says "wait"; a placeholder says *what* is coming and
-/// how much: the page is already there, only empty. At three meters that counts double: a
-/// ring is a dot, a grid is an announcement.
-struct LoadField: View {
-    var corner: CGFloat = Theme.cornerTile
-    @State private var bright = false
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: corner, style: .continuous)
-            .fill(Theme.area)
-            .opacity(bright ? 1 : 0.5)
-            .onAppear {
-                // **No endless pulsing against the system setting.** On an empty library
-                // the whole grid would otherwise pulse, and `accessibilityHidden` does not
-                // help: whoever does not want to see motion sees it anyway. The surface
-                // then stands still and light; the shape is the message, not the motion.
-                // The iOS version does the same.
-                guard !Theme.motionReduced else { bright = true; return }
-                withAnimation(Theme.pulsate) {
-                    bright = true
-                }
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-/// A poster with two text lines below, all as placeholders.
-struct TilePlaceholder: View {
-    var landscape = false
-
-    private var width: CGFloat { landscape ? Theme.landscapeWidth : Theme.posterWidth }
-    private var height: CGFloat { landscape ? Theme.landscapeHeight : Theme.posterHeight }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            LoadField().frame(width: width, height: height)
-            LoadField(corner: Theme.cornerBar).frame(width: width * 0.8, height: 20).padding(.top, 14)
-            LoadField(corner: Theme.cornerBar).frame(width: width * 0.4, height: 16).padding(.top, 6)
-        }
-        .frame(width: width, alignment: .leading)
-    }
-}
-
-/// A grid of poster placeholders, as wide as the real one.
-struct GridPlaceholder: View {
-    var columns: Int = Theme.gridColumns
-    var rails: Int = 2
-
-    var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
-                                 count: max(columns, 1)),
-                  alignment: .leading, spacing: Theme.railsSpacing) {
-            ForEach(0 ..< (max(columns, 1) * rails), id: \.self) { _ in
-                TilePlaceholder()
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Laedt")
-    }
-}
-
-/// A row of poster placeholders, for the home page.
-struct RailsPlaceholder: View {
-    var landscape = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            LoadField(corner: Theme.cornerBar).frame(width: 300, height: 30)
-            HStack(spacing: Theme.tileSpacing) {
-                ForEach(0 ..< 5, id: \.self) { _ in TilePlaceholder(landscape: landscape) }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Laedt")
-    }
-}
-
-/// How many titles this library holds.
-///
-/// **A statement, not an action**: quiet text, no box.
-struct CountMark: View {
-    let count: Int
-
-    var body: some View {
-        Text(verbatim: count.formatted())
-            .font(Theme.small)
-            .monospacedDigit()
-            .foregroundStyle(Theme.fontVeryQuiet)
-            .accessibilityLabel(Text("\(count) Titel"))
-    }
-}
-
-/// The badge at the top right of a tile.
-///
-/// **White on dark, not in the accent.** On the TV the accent also carries the focus ring,
-/// and a second accent surface next to it takes away its meaning. Which information is
-/// shown is decided by `DisplayRules.tileMark` in the package.
-struct TileBadge: View {
-    let mark: TileMark
-
-    var body: some View {
-        // **The iPhone's sizes, doubled**: symbol 10, text `Theme.badge`, padding 5/6 by
-        // 3, outer padding 6. This used to be a half-adopted version: 15 bold and 17
-        // semibold are neither iPhone steps nor TV steps, and the padding was only enlarged
-        // by eye.
-        // Design: "N offen" is 36 high, padding 12, radius 10, 20/600 with .5 spacing, 14 from
-        // the corner. The seen badge is a 44 square, radius 12, check 26, 16 from the corner.
-        Group {
-            if mark == .watched {
-                Image(icon: "checkmark", size: 26)
-                    .font(.app(size: 26, weight: .semibold))
-                    .foregroundStyle(Theme.font)
-                    .frame(width: 44, height: 44)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(red: 16 / 255, green: 16 / 255, blue: 16 / 255).opacity(0.7)))
-                    .padding(16)
-            } else if let text = wording {
-                Text(verbatim: text)
-                    .font(.app(size: 20, weight: .semibold))
-                    .tracking(0.5)
-                    .foregroundStyle(Theme.font)
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(red: 16 / 255, green: 16 / 255, blue: 16 / 255).opacity(0.72)))
-                    .padding(14)
-            }
-        }
-    }
-
-    private var wording: String? {
-        switch mark {
-        case .watched: nil
-        case .opened(let n): String(localized: "\(n) offen")
-        case .seasons(let n): n == 1 ? String(localized: "1 Staffel")
-                                      : String(localized: "\(n) Staffeln")
-        }
-    }
-}
-
-/// **The Quick Connect code, one field per character.**
-///
-/// It existed twice in the app, in different forms: on the Quick Connect page as fields at
-/// 92 pt, when adding a server as one line at 80 with letter spacing 14. The same code, the
-/// same task (someone copies it onto another device), and two looks.
-///
-/// The fields win, and the reasoning was already there: set apart, you do not miscount
-/// while copying. That applies doubly on the TV, because you read across the room with the
-/// phone in hand.
-///
-/// 92 pt is deliberately outside the type ladder. The ladder orders text; this is not a
-/// step in the layout but legibility at three meters, the same reason the ladder is doubled
-/// on the TV at all, thought one step further.
-struct CodeFields: View {
-    let code: String
-
-    var body: some View {
-        HStack(spacing: 20) {
-            ForEach(Array(code.enumerated()), id: \.offset) { pair in
-                Text(String(pair.element))
-                    .font(.app(size: 92, weight: .bold).monospacedDigit())
-                    .foregroundStyle(Theme.font)
-                    .frame(width: 120, height: 160)
-                    .background(Theme.raised,
-                                in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            }
-        }
-        // A code is a character sequence, not a word; otherwise VoiceOver reads "ABCD" as a
-        // syllable instead of four characters.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Code"))
-        .accessibilityValue(Text(verbatim: code.map(String.init).joined(separator: " ")))
-    }
-}
 
 
 #if DEBUG
@@ -1923,17 +1077,19 @@ enum DebugLaunch {
 extension View {
     /// For a list that sits under a header and has `scrollClipDisabled` (the focus ring needs room outside the
     /// rows): the list starts `height` below the header and fades out in that strip, so a scrolled row never runs
-    /// over the header. Sides and bottom stay open for the ring.
-    func fadesUnderHeader(_ height: CGFloat = 36) -> some View {
+    /// over the header. Sides and bottom stay open for the ring (`bottom`: how far; a list inside a box must not run past the box).
+    func fadesUnderHeader(_ height: CGFloat = 36, bottom: CGFloat = Theme.edgePage, top: CGFloat = 0) -> some View {
         padding(.top, height)
             .mask {
                 VStack(spacing: 0) {
+                    Rectangle().fill(.black).frame(height: top)
                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                         .frame(height: height)
                     Rectangle().fill(.black)
                 }
                 .padding(.horizontal, -Theme.edgePage)
-                .padding(.bottom, -Theme.edgePage)
+                .padding(.top, -top)
+                .padding(.bottom, -bottom)
             }
     }
 }
@@ -1943,8 +1099,8 @@ extension View {
 /// **How a title page enters.** Pushing a page is instant (see `MainView.stack`); what fades in is decided here, per page.
 ///
 /// - Opened from the root of Home: the hero above already shows backdrop, title, details and description of the focused
-///   title, and the page draws them at the same place (same layers, measured equal). They stay put; only what is new
-///   below the header fades in.
+/// title, and the page draws them at the same place (same layers, measured equal). They stay put; only what is new
+/// below the header fades in.
 /// - Opened from anywhere else (Movies, Series, Search, a rail on a page): the whole page fades in.
 /// - Going back never fades: the page underneath was there all along.
 @MainActor enum PageEntry {
@@ -1970,5 +1126,14 @@ extension View {
                 withAnimation(Theme.reveal) { revealed.wrappedValue = true }
             }
         }
+    }
+}
+
+extension AppParts {
+    /// The pill next to "Folgen": the season's name and a chevron; the list opens as the panel of the page.
+    static func seasonPill(name: String, opened: Binding<Bool>) -> some View {
+        SwiftlyChip(name, trailing: Image(icon: "chevron.down"), device: .tv) { opened.wrappedValue.toggle() }
+            .appParts()
+            .accessibilityLabel(Text("Staffel wählen, \(name)"))
     }
 }

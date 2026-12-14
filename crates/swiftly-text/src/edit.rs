@@ -151,6 +151,10 @@ impl TextEditor {
         self.password = true;
         self
     }
+    /// Masks or shows the text of an existing editor (the eye of a password field).
+    pub fn set_password(&mut self, on: bool) {
+        self.password = on;
+    }
     /// Limits the text to `n` graphemes.
     #[must_use]
     pub fn max_len(mut self, n: usize) -> TextEditor {

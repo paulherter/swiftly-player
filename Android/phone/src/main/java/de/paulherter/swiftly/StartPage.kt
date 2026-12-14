@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.rustcore.RuleTileTarget
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -98,6 +99,50 @@ data class Rail(val title: String, val key: String?, val landscape: Boolean, val
                  /** The row id in the core's Home order (`StartOrder`): a fixed row's raw value or `library:<id>`; empty for genre rows. */
                  val id: String = "")
 
+/**
+ * **Cold start (roadmap SP-022): the rows of the last session at once, with their pictures.** The last answer of `Kern.home`
+ * lives in the app's private no-backup folder (the addresses carry the session, so never in the settings or a backup), one
+ * file per account. It is only a preview: the load right after replaces it, and a later account never reads another's.
+ */
+internal object StartPreview {
+    /** The first screen's rows: how many rows and tiles are preloaded. */
+    private const val ROWS = 4
+    private const val TILES = 6
+
+    private fun file(app: SwiftlyApplication): java.io.File? {
+        val account = app.accountId().ifEmpty { return null }
+        // A stable file name from the account id (FNV-1a, as `HomeStore.file_name` does); no id in the name.
+        var h = -0x340d631b7bdddcdbL
+        for (b in account.toByteArray()) { h = (h xor (b.toLong() and 0xff)) * 0x100000001b3L }
+        return java.io.File(app.noBackupFilesDir, "startseite-vorschau-${java.lang.Long.toHexString(h)}.json")
+    }
+
+    fun write(app: SwiftlyApplication, json: String) {
+        val f = file(app) ?: return
+        runCatching { val t = java.io.File(f.path + ".tmp"); t.writeText(json); t.renameTo(f) }
+    }
+
+    /** The stored rows, or `null` (nothing stored, unreadable, or without a tile); preloads their pictures. */
+    fun read(app: SwiftlyApplication): List<Rail>? {
+        val f = file(app) ?: return null
+        val rails = runCatching { if (f.isFile) railsRead(f.readText()) else null }.getOrNull() ?: return null
+        if (rails.none { it.tiles.isNotEmpty() }) return null
+        preload(app, rails)
+        return rails
+    }
+
+    /** The first tiles of the first rows go to Coil now, so its memory cache has them when the tiles draw. */
+    fun preload(app: SwiftlyApplication, rails: List<Rail>) {
+        val loader = coil3.SingletonImageLoader.get(app)
+        for (rail in rails.take(ROWS)) for (k in rail.tiles.take(TILES)) {
+            val address = (if (rail.landscape) k.landscape ?: k.poster else k.poster) ?: continue
+            loader.enqueue(coil3.request.ImageRequest.Builder(app).data(address).build())
+        }
+    }
+
+    fun delete(app: SwiftlyApplication) { file(app)?.delete() }
+}
+
 /** Reads the answer of `Kern.home`; the rows are already finished there. */
 internal fun railsRead(json: String): List<Rail> {
     val rails = JSONObject(json).getJSONArray("reihen")
@@ -150,7 +195,16 @@ internal fun SwiftlyApplication.continueHiddenAfterLoad(fresh: List<Rail>) {
 
 /** What the home rows depend on in the settings; the same key on the phone and the TV. */
 internal fun startKey(e: Settings): String =
-    listOf(e.newAccessDisconnected, e.startRails, e.startOut, e.startGenres, e.genreChips, e.startLibraries.map { it.id }, e.librariesOff).joinToString("|")
+    listOf(e.newAccessDisconnected, e.startRails, e.startOut, e.startGenres, e.genreChips, e.startLibraries.map { it.id }, e.librariesOff, e.continueAndNextUpOneRow).joinToString("|")
+
+/** The home answer carries the server's current names of the pinned rows; keep them for the settings (ids stay the stored truth). */
+internal fun adoptResolvedLibraryNames(e: Settings, answered: List<Rail>) {
+    val renamed = e.startLibraries.map { library ->
+        answered.firstOrNull { it.library == library.id && it.title.isNotEmpty() }
+            ?.let { library.copy(name = it.title) } ?: library
+    }
+    if (renamed != e.startLibraries) e.startLibraries = renamed
+}
 
 /**
  * **Coming back to the home page** (section change, a page closing): fetch only when what is on hand is
@@ -178,7 +232,7 @@ internal suspend fun continueWatchingAsking(app: SwiftlyApplication, id: String)
 @Composable
 fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
               libraryJump: (String, String) -> Unit = { _, _ -> }, toDownloads: (() -> Unit)? = null) {
-    var rails by remember { mutableStateOf(app.startRails) }
+    var rails by remember { mutableStateOf(app.startRails ?: StartPreview.read(app)) }
     val run = rememberCoroutineScope()
     var starts by remember { mutableStateOf(false) }
     fun continueWatching(k: Tile) {
@@ -188,6 +242,13 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             if (!continueWatchingAsking(app, k.id)) open(Destination(k.id, k.name, k.type))
             starts = false
         }
+    }
+    // Live TV shelf: the store of this account (built off the main thread), loaded for the shelf only.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var liveHome by remember { mutableStateOf<LiveStore?>(null) }
+    androidx.compose.runtime.DisposableEffect(app.accountId()) {
+        val job = run.launch { liveHome = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.openChannels() } }
+        onDispose { job.cancel() }
     }
     var error by remember { mutableStateOf<String?>(null) }
     // Why the core says the page has no answer (`homeFailure`): the page's one load state, not a guess from empty rows.
@@ -209,11 +270,12 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
                 app.rk.home(e.newAccessDisconnected, e.startRails.toTypedArray(), e.startOut.toTypedArray(),
                                     app.store.rememberValue("bibliothek-movies").orEmpty(), app.store.rememberValue("bibliothek-tvshows").orEmpty(),
                                     e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson(),
-                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong()).await()
+                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong(), e.continueAndNextUpOneRow).await()
             }
             // A reload the core started (`followListsStale`) never takes an answer that says the server is away: the rows stay.
             if (quiet && homeDisturbed(json)) return
             val answered = railsRead(json)
+            adoptResolvedLibraryNames(e, answered)
             val why = homeFailure(json)
             // **A silent server over rows that are already there**: an answer that says "no answer" has no rows of its own, and
             // taking it blanked the page. The rows stay (the same as the iPhone's stored page) and the notice stands above them.
@@ -221,6 +283,7 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             if (!keeps) rails = answered.also { app.startRails = it; app.continueHiddenAfterLoad(it) }
             failure = why
             // An answer that says "no answer" is not fresh: coming back to the page asks again (as `TvStartPage` does).
+            if (failure == null && !keeps && answered.any { it.tiles.isNotEmpty() }) withContext(Dispatchers.IO) { StartPreview.write(app, json) }
             if (failure == null) { app.startLoaded = System.currentTimeMillis(); app.startKey = key } else app.startKey = ""
             error = null
         } catch (e: Throwable) {
@@ -353,27 +416,33 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             if (rails == null && !switches) items(3, key = { "platzhalter$it" }) { i ->
                 RailsPlaceholder(landscape = i == 0, Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = Motion.reveal()))
             }
+            val shown = if (switches || seerr.holdsPage()) emptyList() else (rails ?: emptyList()).withoutRemoved(app.continueHidden.value)
+            // The rare support notice at the very top, only when the package says so (`SupportPrompt`); one tap closes it.
+            if (app.support.noticeOpen.value && shown.isNotEmpty()) item(key = "unterstuetzen") {
+                Box(Modifier.animateItem(fadeInSpec = androidx.compose.animation.core.tween(200), placementSpec = moveSpec, fadeOutSpec = androidx.compose.animation.core.tween(120))) { de.paulherter.swiftly.support.SupportHomeCard(app) }
+            }
             // Genres either as chips or as rows, never both; the facade then omits the rows.
             if (e.genreChips && e.startGenres.isNotEmpty() && !switches) item(key = "gattungschips") {
                 Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null).railEntrance(0)) { GenreChips(e.startGenres) { g -> open(Destination(g, g, "Genre")) } }
             }
             // The rows in the core's Home order (`startReihenfolge`): Seerr's two sections stand where the user put them, and the
             // block holds its room (skeleton cards) until Seerr answers, so the rows below never move.
-            val shown = if (switches || seerr.holdsPage()) emptyList() else (rails ?: emptyList()).withoutRemoved(app.continueHidden.value)
             val layout = if (switches || seerr.holdsPage()) emptyList() else homeLayout(app, shown, seerr)
+            // "Läuft gerade" / "Weiter auf <Sender>": the Live TV shelf, only where the core's tabs list Live TV.
+            if (liveHome?.tabs?.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV) == true && !switches) item(key = "live-jetzt") {
+                Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) {
+                    LiveNowShelf(liveHome) { id -> liveHome?.select(id); context.startActivity(android.content.Intent(context, LivePlayerActivity::class.java)) }
+                }
+            }
             items(layout, key = { row -> when (row) {
                 is HomeRowItem.RailRow -> (row.rail.library?.let { "bib$it" } ?: row.rail.title)
                 is HomeRowItem.SeerrRow -> "seerr-${row.part}"
             } }) { row ->
                 when (row) {
                     is HomeRowItem.SeerrRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) { SeerrHomePartView(app, seerr, row.part, open) }
-                    is HomeRowItem.RailRow -> RailView(row.rail, open, libraryJump, if (row.rail.landscape) { k -> continueWatching(k) } else null, afterwards,
+                    is HomeRowItem.RailRow -> RailView(row.rail, open, libraryJump, { k -> if (KernRules.tileTarget(row.rail.key, k.type) == RuleTileTarget.PLAY) continueWatching(k) else open(Destination(k.id, k.name, k.type)) }, afterwards,
                         Modifier.animateItem(fadeInSpec = Motion.reveal(), placementSpec = moveSpec, fadeOutSpec = null).railEntrance(row.index + 1))
                 }
-            }
-            // "Support Swiftly" at the very end, only when the package says so (`SupportPrompt`).
-            if (shown.isNotEmpty()) item(key = "unterstuetzen") {
-                Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null).padding(top = 4.dp)) { de.paulherter.swiftly.support.SupportHomeCard(app) }
             }
         }
         }
@@ -438,7 +507,7 @@ private fun TileView(k: Tile, landscape: Boolean, continueWatching: Boolean, aft
     val subline = (if (continueWatching) k.continueWatchingRow else null) ?: k.subline
     val touch = Modifier.tilePress({
         TileMenuRequest(k.id, k.name, k.type, if (landscape) k.landscape ?: k.poster else k.poster, landscape, k.detailsRow,
-                          continueWatching = continueWatching, afterwards = afterwards)
+                          continueWatching = continueWatching, resumeSeconds = k.positionSeconds, afterwards = afterwards)
     }, perform)
     // **A tile is ONE element for TalkBack**, not picture plus two text lines separately, otherwise
     // three swipes would be needed to reach the next one.

@@ -1,0 +1,10 @@
+{
+  "deviceId": "fixture-device",
+  "deviceName": "Fixture TV",
+  "parentalRating": null,
+  "user": {
+    "id": "00000000000000000000000000001011",
+    "isAdmin": false,
+    "name": "alice"
+  }
+}

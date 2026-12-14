@@ -6,6 +6,7 @@ import de.paulherter.swiftly.rustcore.PlayerEngineEvent
 import de.paulherter.swiftly.rustcore.PlayerEngineState
 import de.paulherter.swiftly.rustcore.PlayerLoad
 import de.paulherter.swiftly.rustcore.PlayerPip
+import de.paulherter.swiftly.rustcore.PlayerPictureMode
 import de.paulherter.swiftly.rustcore.PlayerRect
 import de.paulherter.swiftly.rustcore.PlayerSubtitleRoute
 import de.paulherter.swiftly.rustcore.PlayerTrack
@@ -44,7 +45,10 @@ class Media3EngineHost(
     private var ticking = false
     private var lastState: PlayerEngineState? = null
 
-    private fun emit(e: PlayerEngineEvent) { sink?.invoke(e) }
+    private fun emit(e: PlayerEngineEvent) {
+        if (e !is PlayerEngineEvent.Clock) AppLog.writeOut("[LiveTV] engine event -> core: $e")
+        sink?.invoke(e)
+    }
     private fun state(s: PlayerEngineState) { if (s != lastState) { lastState = s; emit(PlayerEngineEvent.State(s)) } }
 
     init {
@@ -135,7 +139,8 @@ class Media3EngineHost(
                 // The core hands the files in the order of their engine track ids; the server index sits in the name.
                 (subtitleOrder.getOrNull(i) ?: (-1L - i)) to s.url
             }
-            engine.openMedia3(request.url, request.start, files)
+            // A live channel has no start and no probe of a duration: the engine plays it from its live edge.
+            engine.openMedia3(request.url, if (request.live != null) null else request.start, files)
             emit(PlayerEngineEvent.LoadFinished(n.toUInt()))
         }
     }
@@ -165,9 +170,13 @@ class Media3EngineHost(
     }
 
     override fun setFill(on: Boolean) = engine.fillFrameSet(on)
+    /** Zoom (cutting burnt-in bars) is not on Android yet: it shows the whole picture. */
+    override fun setPicture(mode: PlayerPictureMode) = engine.fillFrameSet(mode == PlayerPictureMode.FILL)
     /** The Android surface fills its own frame; the layout decides the place (the Compose side). */
     override fun place(rect: PlayerRect) {}
     override fun stop(resetDisplay: Boolean) { ticking = false; engine.stopMedia3(); }
     /** Picture in picture belongs to the activity (`PlayerActivity`), which reports `PipActive` itself. */
     override fun pip(command: PlayerPip) {}
+    /** Back to the live edge of the running channel (the engine's default position). */
+    override fun liveEdge() = engine.liveEdgeMedia3()
 }

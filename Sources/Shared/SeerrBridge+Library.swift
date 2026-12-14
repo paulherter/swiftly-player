@@ -52,7 +52,7 @@ final class JellyfinSeerrLibrary: SwiftlyCore.SeerrLibrary, @unchecked Sendable 
 /// The two arrival settings, in one place for the Home block and the settings page.
 ///
 /// `seerrArrivalHint` follows the account through the settings sync (core key of the same name, on by
-/// default); the dismissed arrivals stay on the device (`seerrArrivalDismissed`, request ids as text).
+/// default); the dismissed arrivals follow the account too (`seerrArrivalDismissed`, request ids as text, merged by the core).
 /// The Home block passes both to the core with every load (`SeerrListsScreen.loadHome`), and the core
 /// does not look for arrivals at all while the hint is off.
 enum SeerrArrival {

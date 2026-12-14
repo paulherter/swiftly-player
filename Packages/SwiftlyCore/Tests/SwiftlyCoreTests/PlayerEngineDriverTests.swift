@@ -42,6 +42,7 @@ final class RecordingPort: PlayerEnginePort {
     func place(_ rect: PlayerRect) { calls.append("place") }
     func stop(resetDisplay: Bool) { calls.append("stop \(resetDisplay)") }
     func pip(_ command: PlayerPip) { calls.append("pip") }
+    func liveEdge() { calls.append("live-edge") }
 
     static let audio = [
         PlayerTrack(id: 1, codec: "ac3", language: "eng", name: "English", channels: 6, isDefault: true, isForced: false),
@@ -68,6 +69,16 @@ final class RecordingPort: PlayerEnginePort {
         let seeks = port.calls.filter { $0.hasPrefix("seek ") }
         #expect(seeks == (0..<200).map { "seek \(Double($0))" })
         #expect(port.calls.suffix(2) == ["pause", "rate 1.5"])
+    }
+
+    @Test @MainActor func theLiveEdgeCommandReachesThePortInOrder() async throws {
+        let port = RecordingPort()
+        let driver = PlayerEngineDriver(port: port)
+        driver.pause()
+        driver.liveEdge()
+        driver.play()
+        #expect(await eventuallyOnMain { port.calls.last == "play" })
+        #expect(port.calls.suffix(3) == ["pause", "live-edge", "play"])
     }
 
     @Test @MainActor func answeringCommandsUseTheListsTheEngineReported() async throws {
@@ -224,6 +235,6 @@ final class RecordingPort: PlayerEnginePort {
     private func loadRequest() -> PlayerLoad {
         PlayerLoad(
             url: "https://tv.example.test/v", headers: [], start: nil, audioServerIndex: nil, subtitleServerIndex: -1,
-            externalSubtitles: [], softwareDecode: false, bufferLevel: .normal, frameRateMatch: false)
+            externalSubtitles: [], softwareDecode: false, bufferLevel: .normal, frameRateMatch: false, live: nil)
     }
 }

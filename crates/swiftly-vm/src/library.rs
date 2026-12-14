@@ -99,6 +99,8 @@ pub struct LibraryStatusPart {
     pub status: LibraryStatus,
     /// The order in use.
     pub sorting: Sorting,
+    /// The direction in use: the one the user picked, else the order's own.
+    pub descending: bool,
     /// The filter in use.
     pub filter: LibraryFilter,
     /// Only titles produced in these years (`None`: all years).
@@ -132,6 +134,11 @@ pub enum LibraryIntent {
     SetSorting {
         /// The order.
         sorting: Sorting,
+    },
+    /// Another direction for the order in use; reloads. Remembered per library next to the order.
+    SetDescending {
+        /// `true`: descending.
+        descending: bool,
     },
     /// Another filter; reloads.
     SetFilter {
@@ -227,7 +234,7 @@ struct Section {
 /// from the slim whole list that the "By name" order already holds.
 const JUMP_DETAIL: usize = PAGES_SIZE * 3;
 
-struct Live<T: HttpTransport> {
+struct Live<T: HttpTransport + 'static> {
     /// The generation of what is on screen: bumped when the account changes and when the page is pointed at another
     /// source. Every answer of a fetch carries the generation it was asked in and is dropped when it is not the
     /// current one (u6a-2: a late answer of "All" landed in the library picked meanwhile).
@@ -243,6 +250,8 @@ struct Live<T: HttpTransport> {
     client: Option<Arc<Client<T>>>,
     /// A Plex account toggles through this client (the host builds it).
     plex: Option<Arc<PlexClient<Shared<T>>>>,
+    /// A Swiftly Engine account: the v1 layer next to `client`.
+    engine: Option<Arc<crate::engine_source::EngineSource<T>>>,
     state: LibraryState,
     more_running: bool,
     toggle_error: Option<String>,
@@ -258,7 +267,7 @@ struct Live<T: HttpTransport> {
     languages: Option<(String, Arc<LanguageIndex>)>,
 }
 
-struct Inner<T: HttpTransport> {
+struct Inner<T: HttpTransport + 'static> {
     transport: Arc<T>,
     host: Host,
     words: Words,
@@ -296,6 +305,8 @@ impl<T: HttpTransport + 'static> Clone for LibraryVm<T> {
 enum Kind<T: HttpTransport + 'static> {
     Jelly(Arc<Client<T>>),
     Plex(Arc<Plex<T>>),
+    /// A Swiftly Engine account: the Jellyfin client and the v1 layer over it (the plain lists).
+    Engine(Arc<Client<T>>, Arc<crate::engine_source::EngineSource<T>>),
 }
 
 /// Why the last request failed (the group), shared by the backends of one page; `None` after a success-free start.
@@ -320,6 +331,7 @@ impl<T: HttpTransport + 'static> Clone for Kind<T> {
     fn clone(&self) -> Self {
         match self {
             Self::Jelly(c) => Self::Jelly(Arc::clone(c)),
+            Self::Engine(c, e) => Self::Engine(Arc::clone(c), Arc::clone(e)),
             Self::Plex(c) => Self::Plex(Arc::clone(c)),
         }
     }
@@ -412,13 +424,14 @@ impl<T: HttpTransport + 'static> Backend<T> {
 impl<T: HttpTransport + 'static> Kind<T> {
     fn tile(&self, item: &Item, words: &Words) -> Tile {
         match self {
-            Self::Jelly(c) => grid_tile(item, &**c, words),
+            Self::Jelly(c) | Self::Engine(c, _) => grid_tile(item, &**c, words),
             Self::Plex(c) => plex_grid_tile(item, &**c, words),
         }
     }
 
     async fn items(&self, query: &ItemsQuery) -> Result<ItemsResponse, ErrorKind> {
         match self {
+            Self::Engine(_, e) => e.items(query).await,
             Self::Jelly(c) => c.items(query).await,
             Self::Plex(c) => c.items_page(query).await.map_err(|e| e.into_kind()),
         }
@@ -436,7 +449,7 @@ impl<T: HttpTransport + 'static> Kind<T> {
         libraries: Option<&[Item]>,
     ) -> Result<ItemsResponse, ErrorKind> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 swiftly_library::client_ext::remembered_items(
                     &**c,
                     types,
@@ -471,7 +484,7 @@ impl<T: HttpTransport + 'static> Kind<T> {
         languages: Option<&LanguageIndex>,
     ) -> Result<TitleFilter, ErrorKind> {
         match self {
-            Self::Jelly(c) => title_filter_narrowed(&**c, source, filter, languages).await,
+            Self::Jelly(c) | Self::Engine(c, _) => title_filter_narrowed(&**c, source, filter, languages).await,
             Self::Plex(c) => {
                 MediaServer::title_filter(
                     &**c,
@@ -486,14 +499,14 @@ impl<T: HttpTransport + 'static> Kind<T> {
 
     async fn years(&self, source: &ShelfSource) -> Result<Vec<i32>, ErrorKind> {
         match self {
-            Self::Jelly(c) => year_options(&**c, source).await,
+            Self::Jelly(c) | Self::Engine(c, _) => year_options(&**c, source).await,
             Self::Plex(_) => Err(ErrorKind::Decoding("plex: no year facet".into())),
         }
     }
 
     async fn language_index(&self, source: &ShelfSource) -> Result<LanguageIndex, ErrorKind> {
         match self {
-            Self::Jelly(c) => language_index(&**c, source).await,
+            Self::Jelly(c) | Self::Engine(c, _) => language_index(&**c, source).await,
             Self::Plex(_) => Err(ErrorKind::Decoding("plex: no language facet".into())),
         }
     }
@@ -510,7 +523,7 @@ impl<T: HttpTransport + 'static> Kind<T> {
         types: &[&str],
     ) -> Result<Vec<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) => {
+            Self::Jelly(c) | Self::Engine(c, _) => {
                 natural_list(
                     &**c, collator, parent_id, sort_order, filters, is_watched, recursive, types,
                 )
@@ -541,7 +554,7 @@ impl<T: HttpTransport + 'static> Kind<T> {
         count: usize,
     ) -> Result<ItemsResponse, ErrorKind> {
         match self {
-            Self::Jelly(c) => natural_page(&**c, list, since, count).await,
+            Self::Jelly(c) | Self::Engine(c, _) => natural_page(&**c, list, since, count).await,
             Self::Plex(c) => c
                 .natural_page(
                     list,
@@ -560,7 +573,13 @@ impl<T: HttpTransport + 'static> Live<T> {
         self.plex
             .clone()
             .map(Kind::Plex)
-            .or_else(|| self.client.clone().map(Kind::Jelly))
+            .or_else(|| {
+                let client = self.client.clone()?;
+                Some(match self.engine.clone() {
+                    Some(engine) => Kind::Engine(client, engine),
+                    None => Kind::Jelly(client),
+                })
+            })
             .map(|kind| Backend {
                 kind,
                 note: Arc::clone(&self.failure),
@@ -590,11 +609,13 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
         let (client, plex) = clients(&transport, &host, account.as_ref())?;
         let state = LibraryState::new(spec.remember_name.as_deref(), &*kv);
         let first_sorting = state.sorting;
+        let first_descending = state.bearing(&spec.source) == "Descending";
         let live = Live {
             switch: 1,
             want: 0,
             windowed: std::collections::HashSet::new(),
             scope: account.as_ref().map(crate::cache::ViewCache::scope),
+            engine: crate::detail::engine_layer(&transport, &host, account.as_ref(), client.as_ref()),
             client,
             plex,
             state,
@@ -614,6 +635,7 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
                 version: 1,
                 status: LibraryStatus::Loading,
                 sorting: first_sorting,
+                descending: first_descending,
                 filter: LibraryFilter::All,
                 years: None,
                 language: None,
@@ -851,7 +873,7 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
     }
 
     /// The kind the Merkliste page last showed (`WatchlistModel.genre`, key `gattung.merkliste`): `All` before anything
-    /// was chosen. Rust hosts only (the page is not on the uniffi surface).
+    /// was chosen.
     pub fn remembered_kind(&self) -> RememberGenre {
         RememberGenre::toward(self.inner.kv.get(WATCHLIST_KIND_KEY).as_deref())
     }
@@ -905,15 +927,21 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
     /// The letter strip of the list on screen: the whole "By name" list when it was fetched, else the strip stored
     /// with the page cache (the last whole list's), else the loaded titles.
     pub fn alphabet(&self) -> AlphabetIndex {
-        let (sorting, filter, switch, loaded) = {
+        let source = self.inner.source();
+        let (sorting, filter, switch, loaded, reversed) = {
             let live = self.inner.live();
             (
                 live.state.sorting,
                 live.state.list_filter(),
                 live.switch,
                 live.state.items.clone(),
+                live.state.bearing(&source) != source.bearing(live.state.sorting),
             )
         };
+        // A strip describes the order's own direction; with the other one it is left out.
+        if reversed {
+            return library_list::alphabet(&[], sorting);
+        }
         if let Some(known) = self.known_strip(sorting, &filter, switch) {
             return known;
         }
@@ -925,11 +953,17 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
     /// the orders that have none. A host puts it up together with the first tiles and asks `load_alphabet` for the
     /// fresh one.
     pub fn alphabet_known(&self) -> Option<AlphabetIndex> {
-        let (sorting, filter, switch) = {
+        let source = self.inner.source();
+        let (sorting, filter, switch, reversed) = {
             let live = self.inner.live();
-            (live.state.sorting, live.state.list_filter(), live.switch)
+            (
+                live.state.sorting,
+                live.state.list_filter(),
+                live.switch,
+                live.state.bearing(&source) != source.bearing(live.state.sorting),
+            )
         };
-        if sorting != Sorting::Name {
+        if sorting != Sorting::Name || reversed {
             return None;
         }
         self.known_strip(sorting, &filter, switch)
@@ -1181,6 +1215,19 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
                 writes.replay(&*inner.kv);
                 Inner::start_load(inner);
             }
+            LibraryIntent::SetDescending { descending } => {
+                let writes = Writes::default();
+                {
+                    let source = inner.source();
+                    let mut live = inner.live();
+                    if (live.state.bearing(&source) == "Descending") == descending {
+                        return;
+                    }
+                    live.state.set_descending(Some(descending), &writes);
+                }
+                writes.replay(&*inner.kv);
+                Inner::start_load(inner);
+            }
             LibraryIntent::SetFilter { filter } => {
                 let writes = Writes::default();
                 {
@@ -1411,6 +1458,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let rest = (
             status,
             s.sorting,
+            s.bearing(&self.source()) == "Descending",
             s.filter,
             (
                 s.narrowing.years,
@@ -1428,6 +1476,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             != (
                 old.status,
                 old.sorting,
+                old.descending,
                 old.filter,
                 (old.years, old.language.clone(), old.sheet_stamp),
                 old.more_available,
@@ -1459,6 +1508,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             let (
                 status,
                 sorting,
+                descending,
                 filter,
                 (years, language, sheet_stamp),
                 more_available,
@@ -1471,6 +1521,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 version,
                 status,
                 sorting,
+                descending,
                 filter,
                 years,
                 language,
@@ -1642,6 +1693,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.scope = account.as_ref().map(crate::cache::ViewCache::scope);
             (live.client, live.plex) =
                 clients(&self.transport, &self.host, account.as_ref()).unwrap_or((None, None));
+            live.engine = crate::detail::engine_layer(
+                &self.transport,
+                &self.host,
+                account.as_ref(),
+                live.client.as_ref(),
+            );
             // A fresh state: a stale page of the old account can no longer reach it.
             live.state = fresh;
             live.more_running = false;
@@ -1724,6 +1781,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 LibraryCommand::FetchPage {
                     run,
                     sorting,
+                    descending,
                     filter,
                     since,
                     count,
@@ -1732,7 +1790,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     // and is stored after it (stale-while-revalidate).
                     let sifts = self.live().state.sifts(source);
                     let remembered = (mode == Mode::Load && since == 0 && !sifts)
-                        .then(|| self.remember(switch, sorting, &filter, count))
+                        .then(|| self.remember(switch, sorting, descending, &filter, count))
                         .flatten();
                     let mut painted = false;
                     if let Some(memory) = &remembered
@@ -1740,7 +1798,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     {
                         // The strip stored with the page goes up in the same publish as the tiles.
                         let strip = (sorting == Sorting::Name)
-                            .then(|| self.remember(switch, sorting, &filter, 0))
+                            .then(|| self.remember(switch, sorting, descending, &filter, 0))
                             .flatten()
                             .and_then(|slot| slot.read_strip());
                         let mut live = self.live();
@@ -1761,7 +1819,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         }
                     }
                     let page = self
-                        .fetch_page(client, switch, sorting, &filter, since, count)
+                        .fetch_page(client, switch, sorting, descending, &filter, since, count)
                         .await;
                     let changed = match (&remembered, &page) {
                         (Some(memory), Some(page)) => memory.write(page),
@@ -1808,6 +1866,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         &self,
         switch: u64,
         sorting: Sorting,
+        descending: Option<bool>,
         filter: &ListFilter,
         count: usize,
     ) -> Option<Remembered> {
@@ -1830,7 +1889,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             } else {
                 sorting.input_field()
             },
-            source.bearing(sorting),
+            source.bearing_in(sorting, descending),
             filter.raw_value(),
         );
         Some(Remembered {
@@ -1847,6 +1906,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         client: &Backend<T>,
         switch: u64,
         sorting: Sorting,
+        descending: Option<bool>,
         filter: &ListFilter,
         since: usize,
         count: usize,
@@ -1862,7 +1922,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .remembered_items(
                     &types,
                     sorting.input_field(),
-                    sorting.bearing(),
+                    match descending {
+                        Some(true) => "Descending",
+                        Some(false) => "Ascending",
+                        None => sorting.bearing(),
+                    },
                     since,
                     count,
                     None,
@@ -1875,7 +1939,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
             });
         }
         if sorting == Sorting::Name && self.collator.is_some() {
-            let list = self.natural(client, switch, filter, since == 0).await?;
+            let held = self.natural(client, switch, filter, since == 0).await?;
+            // The held list is ascending; the other direction reads it from the end.
+            let list: Arc<Vec<Item>> = if descending == Some(true) {
+                Arc::new(held.iter().rev().cloned().collect())
+            } else {
+                held
+            };
             // A jump far down: the stretch before the last few pages comes slim from the held list, only the end
             // (where the target is) is fetched in full.
             let end = (since + count).min(list.len());
@@ -1902,7 +1972,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 limit: i64::try_from(count).unwrap_or(i64::MAX),
                 start_index: i64::try_from(since).unwrap_or(i64::MAX),
                 sort_by: sorting.input_field().into(),
-                sort_order: source.bearing(sorting).into(),
+                sort_order: source.bearing_in(sorting, descending).into(),
                 filters: filter.jellyfin_filter(),
                 is_watched: filter.is_watched(),
                 years: filter.years(),
@@ -1960,7 +2030,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         }
         let collator = self.collator.as_ref()?;
         let types = self.types();
-        let slot = self.remember(switch, Sorting::Name, filter, 0);
+        let slot = self.remember(switch, Sorting::Name, None, filter, 0);
         let list = if let Some(genre) = &self.spec.genre {
             let answer = client
                 .items(&ItemsQuery {

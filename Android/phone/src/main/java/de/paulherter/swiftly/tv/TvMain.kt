@@ -73,7 +73,7 @@ import androidx.lifecycle.Lifecycle
  * Mirrors tvOS `Region`: navigation at the top, not the bottom. A bar at the bottom edge would
  * be too far from where people look. Watchlist has its own section; there are no downloads on TV.
  */
-enum class TvSection(val title: String) { Start("Start"), Movies("Filme"), Series("Serien"), Watchlist("Merkliste"), Search("Suche") }
+enum class TvSection(val title: String) { Start("Start"), Movies("Filme"), Series("Serien"), Watchlist("Merkliste"), Search("Suche"), Live("Live TV") }
 
 /**
  * What the home screen already knows about a title when it is opened (tvOS passes the same
@@ -132,6 +132,7 @@ val headerBottom = TvTheme.edgeTop + TvTheme.stripHeight + 12.dp
 @Composable
 fun TvMain(app: SwiftlyApplication) {
     var section by rememberSaveable { mutableStateOf(TvSection.Start) }
+    TvLiveSetup(app)
     val stack = remember { mutableStateMapOf<TvSection, List<Destination>>() }
     // Account switch: under the freeze frame, stack and section jump back without animation.
     val backState = remember { de.paulherter.swiftly.AccountSwitchTransition.back }
@@ -229,6 +230,7 @@ fun TvMain(app: SwiftlyApplication) {
             "movies" -> section = TvSection.Movies
             "series" -> section = TvSection.Series
             "search" -> section = TvSection.Search
+            "live" -> section = TvSection.Live
             "watchlist" -> section = TvSection.Watchlist
             "profile" -> open(Destination("profil", translated("Profil"), "Profil"))
             "settings" -> open(Destination("einstellungen", translated("Einstellungen"), "Einstellungen"))
@@ -295,6 +297,7 @@ fun TvMain(app: SwiftlyApplication) {
                                 TvSection.Series -> TvLibrary(app, "tvshows", de.paulherter.swiftly.offeredFilters(listOf("alle", "angefangen", "merkliste"), app.settings.watchlist), open)
                                 TvSection.Watchlist -> TvWatchlist(app, open)
                                 TvSection.Search -> TvSearch(app, open)
+                                TvSection.Live -> TvLiveHost()
                             }
                             // Mirrors `HeaderHistory` in `MainView`. Not on Start, where nothing scrolls under the bar
                             // any more (fixed hero zone); on the other root pages it does (the chip/filter row
@@ -339,12 +342,16 @@ fun TvMain(app: SwiftlyApplication) {
                         // happened on Movies, Series, Watchlist and Search. First the geometric search, else
                         // the first spot on the page.
                         if (e.type != KeyEventType.KeyDown || e.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                        // Live TV: Down lands on the guide cell (the chip row is reached with Up from the first row).
+                        val grid = if (section == TvSection.Live) TvLiveHolder.grid else null
+                        if (grid != null && runCatching { grid.requestFocus() }.isSuccess) return@onPreviewKeyEvent true
                         if (!focusManager.moveFocus(FocusDirection.Down)) runCatching { content.requestFocus() }
                         true
                     }) {
                 HeaderBar(app, section, { section = it }, app.offerings.value) { open(Destination("profil", translated("Profil"), "Profil")) }
             }
         }
+        TvLiveOverlay()
         // "Leave movie night · Rejoin" after the player closes.
         if (play == null) TvReturnPathStrip(app)
         // A group message: the same strip as on the pages; in the player, the player shows it.
@@ -503,7 +510,7 @@ private fun TvBackdropsLayer(image: String?, shadow: Boolean) {
 /** The routing rule from `targetPlace`; pages that exist only on the phone come from there. */
 @Composable
 private fun TvSubpage(app: SwiftlyApplication, target: Destination, open: (Destination) -> Unit, back: () -> Unit) {
-    when (target.type) {
+    when (KernRules.pageType(target.type)) {
         "Series", "Episode" -> TvSeries(app, target, open)
         "Person" -> TvPerson(app, target, open)
         "Genre" -> TvGenre(app, target, open)
@@ -531,6 +538,7 @@ private fun TvSubpage(app: SwiftlyApplication, target: Destination, open: (Desti
         "Verwaltung" -> TvManagementPage(app, open, back)
         "EigeneKoepfe" -> { androidx.activity.compose.BackHandler(onBack = back); TvOwnHeadersPage(app, back) }
         "Lizenzen" -> TvLicenses(app, back)
+        "ProtokollLink" -> TvLogLinkPage(app, back)
         "Seerrtitel" -> TvSeerrDetailPage(app, target, open, back)
         "Genrewahl" -> GenreSelectionPage(app, back)
         "Merkliste" -> TvWatchlist(app, open)
@@ -554,7 +562,7 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
         verticalAlignment = Alignment.CenterVertically) {
         Row(horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGap)) {
             // Switched off in Appearance, the watchlist has no tab.
-            TvSection.entries.filter { it != TvSection.Watchlist || app.settings.watchlist }
+            TvSection.entries.filter { (it != TvSection.Watchlist || app.settings.watchlist) && (it != TvSection.Live || TvLiveHolder.tabOn) }
                 .forEach { b -> PageTab(translated(b.title), b == active) { select(b) } }
         }
         Spacer(Modifier.weight(1f))

@@ -1,3 +1,4 @@
+import SwiftlyDesign
 import JellyfinKit
 import SwiftUI
 
@@ -30,6 +31,8 @@ struct MacKindPicker: View {
     let pick: (ServerKind) -> Void
     /// The arrow in `.addServer`.
     var back: () -> Void = {}
+    /// Only the three cards: the sign-in flow draws the question and the arrow itself.
+    var bare = false
 
     @FocusState private var focus: ServerKind?
 
@@ -37,6 +40,9 @@ struct MacKindPicker: View {
 
     var body: some View {
         Group {
+            if bare {
+                cards
+            } else {
             switch purpose {
             case .firstStart:
                 VStack(spacing: 0) {
@@ -45,13 +51,13 @@ struct MacKindPicker: View {
                         .font(Theme.titleLarge)
                         .tracking(Theme.lockTitle)
                         .foregroundStyle(Theme.font)
-                        .padding(.top, 40)
+                        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
                         .accessibilityAddTraits(.isHeader)
                     Text("Weitere Server kannst du später dazunehmen, auch gemischt.")
                         .font(Theme.body)
                         .foregroundStyle(Theme.fontQuiet)
-                        .padding(.top, 8)
-                    cards.padding(.top, 28)
+                        .padding(.top, SwiftlyTokens.Spacing.sm)
+                    cards.padding(.top, SwiftlyTokens.Spacing.pageWide)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .addServer:
@@ -62,8 +68,8 @@ struct MacKindPicker: View {
                         .lineSpacing(3)
                         .foregroundStyle(Theme.fontQuiet)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 14)
-                    cards.padding(.top, 26)
+                        .padding(.top, SwiftlyTokens.Spacing.md)
+                    cards.padding(.top, SwiftlyTokens.Spacing.xl)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: Theme.formWidth, alignment: .leading)
@@ -71,13 +77,14 @@ struct MacKindPicker: View {
                 .padding(.horizontal, Theme.edgeSpacing)
                 .padding(.top, Theme.contentTop)
             }
+            }
         }
         .onAppear { focus = order.first }
         .onExitCommand { if purpose == .addServer { back() } }
     }
 
     private var cards: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: SwiftlyTokens.Spacing.sm) {
             ForEach(ServerKind.pickerOrder, id: \.self) { kind in card(kind) }
         }
         .frame(width: Theme.formWidth)
@@ -111,6 +118,7 @@ struct MacKindPicker: View {
 /// One card: mark, name as text, one sentence, a chevron. Hover and focus change the
 /// surface; a disabled card goes quiet but keeps its surface, so it reads as "not yet",
 /// not as broken.
+// lint-components: allow own hover/press visual, no package part mode yet (see report)
 private struct KindCard: View {
     let kind: ServerKind
     let open: Bool
@@ -122,11 +130,11 @@ private struct KindCard: View {
 
     var body: some View {
         Button(action: pick) {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 ServerKindMark(kind: kind, size: 34, color: open ? nil : Theme.fontVeryQuiet)
                     .frame(width: 44, height: 44)
                     .breathing(preparing)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                     Text(verbatim: kind.shownName)
                         .font(Theme.listTitle)
                         .foregroundStyle(open ? Theme.font : Theme.fontVeryQuiet)
@@ -147,14 +155,14 @@ private struct KindCard: View {
                 Spacer(minLength: 0)
                 if open {
                     Image(icon: "chevron.right")
-                        .font(.app(size: 13, weight: .semibold))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
                         .foregroundStyle(Theme.fontVeryQuiet)
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 16)
-            .padding(.vertical, 16)
+            .padding(.leading, SwiftlyTokens.Spacing.md)
+            .padding(.trailing, SwiftlyTokens.Spacing.lg)
+            .padding(.vertical, SwiftlyTokens.Spacing.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(focused ? Theme.raised : hovers && open ? Theme.pressedArea : Theme.groupsArea,
                         in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))

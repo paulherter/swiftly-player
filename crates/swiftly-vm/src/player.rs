@@ -6,10 +6,10 @@
 //! (seconds on any consistent clock). The host
 //! * feeds [`EngineEvent`]s through [`PlayerVm::engine_event`],
 //! * calls [`PlayerVm::tick`] every 500 ms and [`PlayerVm::display_tick`] on the 250 ms in
-//!   between (Swift `PlaybackTick.displayTick`; the half tick only moves the shown time),
+//! between (Swift `PlaybackTick.displayTick`; the half tick only moves the shown time),
 //! * sends [`PlayerIntent`]s, and
 //! * drains [`PlayerVm::take_effects`] (close the screen, switch the episode, fetch the next
-//!   plan, prebuffer).
+//! plan, prebuffer).
 //!
 //! Engine commands go out through the [`PlaybackEngine`] trait (all return `()`, results come
 //! back as events). Reports go to a [`Reporter`] on the Swift cadence: start once the first
@@ -23,10 +23,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::collections::HashMap;
 
 use swiftly_jellyfin::{PlayMethod, ReportPlan, TrackIndices};
+use swiftly_livetv::{ChannelId, LiveLostCause, SeekInfo};
 use swiftly_playback::decoder_choice::AudioOutputMode;
 use swiftly_playback::engine::{
-    EngineEvent, EngineLoad, EngineState, PipCmd, PlaybackEngine, Rect, SubtitleRoute,
+    EngineEvent, EngineLoad, EngineState, LiveKind, LiveLoad, PictureMode, PipCmd, PlaybackEngine,
+    Rect, SubtitleRoute, ZapProfile,
 };
+use swiftly_playback::live_state::LivePlayback;
 use swiftly_playback::offering_layer::{OfferingLayer, OfferingPresentation, Opening};
 use swiftly_playback::player_state::{Command, EngineRequest, HoldBoost, Intent, PlayerState};
 use swiftly_playback::sections::{ButtonOffering, SectionLogic, Segment};
@@ -46,11 +49,12 @@ use crate::next_card::{NextCard, NextCardEvent};
 use crate::player_controls::{ChainEvent, Controls, ControlsEvent, SeekChain, Side};
 use crate::player_extra::{
     AfterPlay, Failure, HINT_SECONDS, Nudge, ORIGINAL_QUALITY_HINT, Quality, RELOAD_FAILED_HINT,
-    STILL_WATCHING_HINT, SWITCH_FAILED_HINT, TrackMemoryStore, counts_as_ready,
+    STALL_HINT_SECONDS, STALL_LOADER_SECONDS, STILL_WATCHING_HINT, SWITCH_FAILED_HINT,
+    TrackMemoryStore, counts_as_ready,
 };
 use crate::player_menu::{self, PlayerMenu};
 use crate::player_more::{PlayerExtra, SMALL_WINDOW_TEXT, StreamReading};
-use crate::player_report::{ReportKind, ReportMessage, Reporter};
+use crate::player_report::{ReportKind, ReportMessage, ReportOutcome, Reporter};
 use crate::player_stage::{PlayerStage, StageEvent, Surface, SurfaceEvent};
 use crate::player_switch::{Back, Switch, SwitchEvent};
 use crate::progress_beat::ProgressBeat;
@@ -132,6 +136,40 @@ pub struct PlayerSpec {
     pub track_title: Option<String>,
     /// The file is a download: no quality choice.
     pub downloaded: bool,
+    /// A film or episode (`Vod`) or a live channel (`Live`). Every guard for live reads this one field.
+    pub playback: Playback,
+}
+
+/// What kind of playback a [`PlayerSpec`] is. A channel never behaves like a film: where the two differ the
+/// code asks [`Playback::live`] and has an explicit arm for each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Playback {
+    /// A film, episode or download: has a length, a resume point and a watched state.
+    Vod,
+    /// A live channel.
+    Live(LiveInfo),
+}
+
+impl Playback {
+    /// Whether this is a live channel.
+    pub fn live(&self) -> bool {
+        matches!(self, Self::Live(_))
+    }
+}
+
+/// What the player needs to know about the live channel it plays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveInfo {
+    /// The channel.
+    pub channel: ChannelId,
+    /// The generation of the opened stream; `LiveSession` drops events of an older one.
+    pub handle_gen: u64,
+    /// How far back the stream can be stepped.
+    pub seek: SeekInfo,
+    /// Seconds of back buffer the engine keeps; 0 = none.
+    pub dvr_seconds: u32,
+    /// The handle the reports carry (Jellyfin `LiveStreamId`, Plex tune session); `None` before the stream is open.
+    pub live_stream_id: Option<String>,
 }
 
 /// The panels over the picture.
@@ -154,6 +192,11 @@ pub enum PlayerIntent {
     TogglePlay,
     /// Seek to a position (timeline, remote `jumpOn`); in a group a request.
     SeekTo(f64),
+    /// Jump to the live edge of a channel; ignored for a film.
+    LiveEdge,
+    /// Stop the picture at once without closing the screen (a zap: the next channel loads into the same
+    /// player). Live session only.
+    StopPicture,
     /// Skip by the configured seconds forward (`scrub(forwardSeconds)`).
     Forward,
     /// Skip by the configured seconds back.
@@ -206,8 +249,10 @@ pub enum PlayerIntent {
     Mute,
     /// Arrow up/down or the wheel: a step in shares (0.05 is 5 %).
     VolumeStep(f64),
-    /// Fill the frame.
+    /// Fill the frame (`true`) or show the whole picture; the short form of [`PlayerIntent::Picture`].
     Fill(bool),
+    /// The picture format: original, zoom or fill.
+    Picture(PictureMode),
     /// Sleep timer in minutes; `None` off.
     Sleep(Option<u32>),
     /// Sleep timer "Ende dieser Folge": pauses when the running episode ends (at the current speed).
@@ -258,11 +303,17 @@ pub enum PlayerIntent {
     Woke,
 }
 
+/// Called with the cause of every lost live channel.
+type LiveLostHook = Arc<dyn Fn(LiveLostCause) + Send + Sync>;
+
 /// Something only the host can do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEffect {
     /// Leave the screen.
     Close,
+    /// The live channel stopped delivering (the stream ended, the engine lost it, or it was torn down): the live
+    /// session retunes. Never sent for a film.
+    LiveLost(LiveLostCause),
     /// Switch to this episode: fetch its plan, then call [`PlayerVm::load_title`]. The stop of
     /// the old title is reported already.
     StartEpisode {
@@ -327,10 +378,59 @@ pub enum Phase {
     Playing,
     /// Paused.
     Paused,
+    /// The picture is there but the engine loads or seeks for longer than a plain jump (stalled stream).
+    Waiting(Stall),
     /// The film is over.
     Ended,
     /// The start or the stream failed.
     Failed,
+}
+
+/// What a stall after the first picture shows ([`Phase::Waiting`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+    /// The loader at the play/pause spot (after [`STALL_LOADER_SECONDS`]).
+    Loader,
+    /// Loader and the connection hint (after [`STALL_HINT_SECONDS`]).
+    Hint,
+}
+
+/// Where a stall after the first picture stands; one value instead of a "since" and a "shown" flag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wait {
+    /// The engine plays, pauses, or the picture is not there yet (the start veil covers that).
+    Idle,
+    /// The engine waits since this player-clock second; nothing shows yet, or the stall it has reached.
+    Since(f64, Option<Stall>),
+}
+
+impl Wait {
+    /// The one transition: `waits` is the engine's own loading/seeking after the first picture.
+    fn step(self, waits: bool, now: f64) -> Self {
+        if !waits {
+            return Self::Idle;
+        }
+        let since = match self {
+            Self::Idle => now,
+            Self::Since(since, _) => since,
+        };
+        let held = now - since;
+        let shown = if held >= STALL_HINT_SECONDS {
+            Some(Stall::Hint)
+        } else if held >= STALL_LOADER_SECONDS {
+            Some(Stall::Loader)
+        } else {
+            None
+        };
+        Self::Since(since, shown)
+    }
+
+    fn shown(self) -> Option<Stall> {
+        match self {
+            Self::Idle => None,
+            Self::Since(_, shown) => shown,
+        }
+    }
 }
 
 /// Position, duration and what the picture area shows.
@@ -369,6 +469,19 @@ pub struct TransportPart {
     /// The notice over the empty picture while it plays in the small window
     /// ("Läuft im kleinen Fenster"); `None` otherwise.
     pub small_window: Option<&'static str>,
+    /// Where a live channel stands; `None` for a film. A live `duration` stays 0, the shells read this instead.
+    pub live: Option<LiveSnap>,
+}
+
+/// The live part of the transport: distance to the live edge, length of the seekable window and the state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveSnap {
+    /// Seconds behind the live edge.
+    pub behind: f64,
+    /// Length of the seekable window in seconds.
+    pub window_secs: f64,
+    /// Where the channel stands.
+    pub state: LivePlayback,
 }
 
 impl TransportPart {
@@ -466,6 +579,42 @@ pub struct TracksPart {
     pub audio_delay_ms: i64,
     /// Subtitle delay in ms.
     pub subtitle_delay_ms: i64,
+}
+
+/// **A numbered placeholder is no name**: files and servers fill nameless chapters with
+/// "Chapter 3", "Kapitel 03", "Part 1", a bare number or the start time. Plex, Infuse and the Apple TV app show such a
+/// chapter by its picture and start alone; so do we (`ChapterRow::name` is `None`).
+pub fn generic_chapter_name(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() {
+        return true;
+    }
+    // "00:05:00", "5:00.000": the start written out.
+    if n.chars()
+        .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
+    {
+        return true;
+    }
+    const WORDS: [&str; 12] = [
+        "chapter",
+        "kapitel",
+        "part",
+        "teil",
+        "chapitre",
+        "capítulo",
+        "capitulo",
+        "capitolo",
+        "hoofdstuk",
+        "scene",
+        "szene",
+        "ch.",
+    ];
+    WORDS.iter().any(|w| {
+        n.strip_prefix(w).is_some_and(|rest| {
+            let rest = rest.trim_start_matches([' ', '.', '#', '-', '_']);
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+        })
+    })
 }
 
 /// One row of the chapter list.
@@ -568,6 +717,8 @@ struct Live {
     /// The "still watching" line was said for this title (the held chain asks every tick, the line comes once).
     held_said: bool,
     watchdog: Option<(u32, f64)>,
+    /// A stall after the first picture (`Phase::Waiting`).
+    wait: Wait,
     paused_since: Option<f64>,
     reported_paused: bool,
     tracks: TrackIndices,
@@ -615,7 +766,8 @@ enum Op {
     SubtitleDelay(i32),
     SelectAudio(i32),
     SelectSubtitle(i32),
-    Fill(bool),
+    LiveEdge,
+    Picture(PictureMode),
     Place(Rect),
     Stop(bool),
     Pip(PipCmd),
@@ -661,7 +813,8 @@ impl<E: PlaybackEngine> Outbox<E> {
                 Op::SelectSubtitle(i) => {
                     self.engine.select_subtitle(i);
                 }
-                Op::Fill(on) => self.engine.set_fill(on),
+                Op::Picture(mode) => self.engine.set_picture(mode),
+                Op::LiveEdge => self.engine.live_edge(),
                 Op::Place(r) => self.engine.place(r),
                 Op::Stop(reset) => self.engine.stop(reset),
                 Op::Pip(c) => self.engine.pip(c),
@@ -708,7 +861,13 @@ impl<E: PlaybackEngine> PlaybackEngine for Outbox<E> {
         SubtitleRoute::Cues
     }
     fn set_fill(&self, on: bool) {
-        self.push(Op::Fill(on));
+        self.push(Op::Picture(if on { PictureMode::Fill } else { PictureMode::Original }));
+    }
+    fn set_picture(&self, mode: PictureMode) {
+        self.push(Op::Picture(mode));
+    }
+    fn live_edge(&self) {
+        self.push(Op::LiveEdge);
     }
     fn place(&self, rect: Rect) {
         self.push(Op::Place(rect));
@@ -745,10 +904,36 @@ pub struct PlayerVm<E: PlaybackEngine, R: Reporter> {
     labels: Arc<dyn LabelText + Send + Sync>,
     bell: Arc<Bell>,
     live: Mutex<Live>,
+    /// The start report of the live handle, kept over reloads of the title (see [`LiveStart`]).
+    live_start: Arc<Mutex<LiveStart>>,
+    /// Told every lost channel (the live session), after the player's lock is released.
+    live_lost: Mutex<Option<LiveLostHook>>,
+}
+
+/// What became of the `Start` report of a channel's handle. It belongs to the view model, not to one loaded title: an
+/// audio or subtitle change reloads the title with the same handle and must not send a second `Start`, and the answer
+/// of an old handle's `Start` must never mark the handle that replaced it.
+#[derive(Default)]
+struct LiveStart {
+    /// The handle whose `Start` went out.
+    handle: Option<u64>,
+    /// The server took that `Start`.
+    acked: bool,
+    /// Told the handle whenever its `Start` is acknowledged (the live session).
+    hook: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
 fn new_state(spec: &PlayerSpec) -> PlayerState {
-    PlayerState::new(spec.request.clone(), spec.audio_index, spec.subtitle_index)
+    let mut state = PlayerState::new(spec.request.clone(), spec.audio_index, spec.subtitle_index);
+    state.set_growing_duration(spec.plan.method != PlayMethod::DirectPlay);
+    if let Playback::Live(info) = &spec.playback {
+        state.set_live(LiveLoad {
+            kind: LiveKind::Hls,
+            dvr_seconds: info.dvr_seconds,
+            zap: ZapProfile::Fast,
+        });
+    }
+    state
 }
 
 impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
@@ -771,6 +956,8 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             labels,
             bell: Bell::new(),
             live: Mutex::new(live),
+            live_start: Arc::default(),
+            live_lost: Mutex::new(None),
         }
     }
 
@@ -791,6 +978,39 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     /// Position, state, notices.
     pub fn transport(&self) -> TransportPart {
         self.parts().transport
+    }
+
+    /// Whether the server acknowledged this channel's start report (always `false` for a film, and while the start
+    /// is out or failed). The live session reads it to choose its one close: `Stopped` after an acknowledged start,
+    /// else a stream close.
+    pub fn live_start_acked(&self) -> bool {
+        self.live_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .acked
+    }
+
+    /// Whether the engine showed the first frame of what is loaded now.
+    pub fn picture_shown(&self) -> bool {
+        self.lock().state.picture_shown()
+    }
+
+    /// Calls `hook(handle_gen)` when the server acknowledges the `Start` of the current channel handle. An answer that
+    /// comes after a newer handle was loaded is dropped here and never reaches the hook.
+    pub fn on_live_start_acked(&self, hook: impl Fn(u64) + Send + Sync + 'static) {
+        self.live_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hook = Some(Arc::new(hook));
+    }
+
+    /// Calls `hook(cause)` whenever the live channel is lost (`LiveLost` / `LiveEnded` of the engine, a torn-down
+    /// stream, a stale stream), after the player's lock is released. The effect stays in [`Self::take_effects`].
+    pub fn on_live_lost(&self, hook: impl Fn(LiveLostCause) + Send + Sync + 'static) {
+        *self
+            .live_lost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(hook));
     }
 
     /// The finer lifecycle state (start, restore, switch, hand-over, failure); `transport().phase` is
@@ -907,7 +1127,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             .enumerate()
             .map(|(i, c)| ChapterRow {
                 index: i,
-                name: Some(c.name.clone()).filter(|n| !n.is_empty()),
+                name: Some(c.name.clone()).filter(|n| !generic_chapter_name(n)),
                 number: i as i64 + 1,
                 start: c.from,
                 preview: l.trickplay.as_ref().and_then(|tp| tp.tile(c.from)),
@@ -935,14 +1155,15 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     /// Every menu of the player (options, tracks, timing, episodes, handoff ...): ONE structure for every host.
     /// `inputs` carries what only the host knows (group, subtitle look, seasons, device list).
     pub fn menus(&self, inputs: &player_menu::MenuInputs) -> player_menu::PlayerMenus {
-        let (tempo, fill, sleep_end, has_chapters, series) = {
+        let (tempo, picture, sleep_end, has_chapters, series, live) = {
             let l = self.lock();
             (
                 l.state.tempo(),
-                l.state.fill_on(),
+                l.state.picture(),
                 l.sleep_end,
                 !l.chapters.is_empty(),
                 l.spec.series_id.is_some(),
+                l.spec.playback.live(),
             )
         };
         let parts = self.parts();
@@ -955,11 +1176,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             &player_menu::MenuState {
                 tempo,
                 sleep,
-                fill,
+                picture,
                 quality: parts.controls.quality,
                 series,
                 has_chapters,
                 tracks: parts.tracks,
+                live,
             },
             inputs,
         )
@@ -1162,6 +1384,14 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     pub fn load_title(&self, spec: PlayerSpec, now: f64) {
         // A plan that arrives after the player was closed does not open it again.
         self.update(|vm, l| {
+            // A live session keeps one player for every channel it tunes: after a Stop (`Close`) the next channel's
+            // load must open it again, or the engine never loads and the old "picture shown" stays (black screen).
+            if l.closed && matches!(spec.playback, Playback::Live(_)) {
+                l.closed = false;
+                l.stage = PlayerStage::Opening;
+                l.surface = Surface::Inline;
+                l.state.reopen();
+            }
             if !l.closed {
                 // A reload of the same title (a picture subtitle on a transcode, or a quality choice) comes back in
                 // the transport the old stream left in: a paused title stays paused. The next episode starts playing.
@@ -1275,7 +1505,8 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     pub fn engine_event(&self, event: EngineEvent, now: f64) {
         self.update(|vm, l| {
             match &event {
-                EngineEvent::State(EngineState::Ended) => {
+                // A channel never ends: its end is a lost channel (`Command::LiveLost`), the screen stays up.
+                EngineEvent::State(EngineState::Ended) if !l.live() => {
                     l.ended = true;
                     l.stage = l.stage.reduce(StageEvent::Ended);
                     // The last title stays open on its last frame, so its bar must be there to replay or close (the bar
@@ -1292,6 +1523,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             let loaded = matches!(event, EngineEvent::LoadFinished { .. });
             let cmds = l.state.apply(event);
             vm.run(l, cmds, now);
+            Self::wait_step(l, now);
             // A stream rebuilt after wake-up stays paused if it was paused.
             if loaded && std::mem::take(&mut l.extra.pause_after_load) {
                 let cmds = l.state.intent(Intent::Pause);
@@ -1307,6 +1539,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 return;
             }
             l.expire(now);
+            Self::wait_step(l, now);
             let reported = if l.restoring {
                 l.state.last_good()
             } else {
@@ -1340,7 +1573,17 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     fn update(&self, f: impl FnOnce(&Self, &mut Live)) {
         let mut l = self.lock();
+        let before = l.effects.len();
         f(self, &mut l);
+        let lost: Vec<LiveLostCause> = l
+            .effects
+            .iter()
+            .skip(before)
+            .filter_map(|e| match e {
+                PlayerEffect::LiveLost(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
         let new = self.build(&l);
         let old = l.parts.replace(new.clone());
         drop(l);
@@ -1366,6 +1609,16 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         }
         if !changed.is_empty() {
             self.bell.bump(&changed);
+        }
+        if !lost.is_empty() {
+            let hook = self
+                .live_lost
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(hook) = hook {
+                lost.into_iter().for_each(|c| hook(c));
+            }
         }
     }
 
@@ -1417,17 +1670,33 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                     l.watchdog = Some((attempt, now + seconds));
                 }
                 Command::CancelStartWatchdog => l.watchdog = None,
+                Command::LiveLost(cause) => l.effects.push(PlayerEffect::LiveLost(cause)),
                 _ => {}
             }
         }
     }
 
     fn report(&self, l: &Live, kind: ReportKind, seconds: f64) {
+        // A channel reports its session with position 0 and never a stop: the live session closes the stream. Without
+        // the handle's stream id there is nothing to report: the film path would send the channel id as a film.
+        let (seconds, live_stream_id) = match &l.spec.playback {
+            Playback::Live(info) => {
+                if matches!(kind, ReportKind::Stop) {
+                    return;
+                }
+                let Some(id) = info.live_stream_id.clone() else {
+                    return;
+                };
+                (0.0, Some(id))
+            }
+            Playback::Vod => (seconds, None),
+        };
         let tracks = TrackIndices {
             audio: l.state.audio_index().or(l.tracks.audio),
             subtitle: Some(l.state.subtitle_index()),
         };
-        self.reporter.report(ReportMessage {
+        let message = ReportMessage {
+            live_stream_id,
             kind,
             item_id: l.spec.item_id.clone(),
             plan: l.spec.plan.clone(),
@@ -1436,7 +1705,47 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             // Plex timelines carry the title's length in every report (`PlexClient.milliseconds(of: plan)`).
             runtime_ms: (l.spec.request.runtime > 0.0)
                 .then_some((l.spec.request.runtime * 1000.0) as i64),
-        });
+        };
+        // The start of a channel tells whether the server took it: the live session's close depends on it. It goes
+        // out once per handle, whatever reloads the title (a track change) or restarts its ticks.
+        if let Playback::Live(info) = &l.spec.playback
+            && matches!(kind, ReportKind::Start)
+        {
+            let handle = info.handle_gen;
+            {
+                let mut book = self
+                    .live_start
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if book.handle == Some(handle) {
+                    return;
+                }
+                book.handle = Some(handle);
+                book.acked = false;
+            }
+            let book = Arc::clone(&self.live_start);
+            self.reporter.report_acked(
+                message,
+                Box::new(move |outcome| {
+                    if outcome != ReportOutcome::Sent {
+                        return;
+                    }
+                    let hook = {
+                        let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
+                        if book.handle != Some(handle) {
+                            return;
+                        }
+                        book.acked = true;
+                        book.hook.clone()
+                    };
+                    if let Some(hook) = hook {
+                        hook(handle);
+                    }
+                }),
+            );
+        } else {
+            self.reporter.report(message);
+        }
     }
 
     // MARK: Tick
@@ -1445,6 +1754,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         if l.closed {
             return;
         }
+        Self::wait_step(l, now);
         // Every hint goes after the same time, whatever set it (`notify`: the line stays 3 s, then it goes).
         if l.hint.as_ref().is_some_and(|(_, until)| now >= *until) {
             l.hint = None;
@@ -1472,7 +1782,11 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             running: l.state.is_playing(),
             has_audio_tracks: l.has_audio_tracks,
         };
-        let job = tick::compute(&mut l.snap, &reading, l.restoring, l.at_push, l.opened, now);
+        let mut job = tick::compute(&mut l.snap, &reading, l.restoring, l.at_push, l.opened, now);
+        // A channel has no duration, which `compute` needs before it reports: it takes the same rules here.
+        if l.live() && l.snap.duration <= 0.0 {
+            tick::live_report(&mut l.snap, &mut job);
+        }
         if l.snap.first_image_present {
             let go = l.snap.running;
             l.stage = l
@@ -1512,7 +1826,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             return;
         }
         // Prepare the next episode while this one plays (not in a group).
+        // A channel has no next title: no prebuffer and no advance (place 4).
+        let channel = l.live();
         if let Some(next) = l.spec.next.clone()
+            && !channel
             && l.group.is_none()
             && !l.prepared
             && prebuffer::now(
@@ -1530,6 +1847,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         }
         // Advance by itself at the end: through the card, or without one while "Next episode automatically" is on.
         if l.layer.next_at_end_with(l.prefs.next_automatic)
+            && !channel
             && l.spec.next.is_some()
             && episodes_end::advance(
                 l.snap.position,
@@ -1589,7 +1907,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     fn offering(l: &Live) -> ButtonOffering {
-        if l.switch.busy() {
+        if l.switch.busy() || l.live() {
             return ButtonOffering::Nobody;
         }
         SectionLogic::offering_with_tail(
@@ -1601,7 +1919,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     }
 
     fn offering_catch_up(&self, l: &mut Live, elapsed: f64) -> bool {
-        if l.switch.busy() {
+        if l.switch.busy() || l.live() {
             return false;
         }
         let (p, d) = (l.snap.position, l.snap.duration);
@@ -1736,7 +2054,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 
     /// `AppModel.doneWatch`: a title watched to the end counts for the prompts.
     fn count_finished(&self, l: &mut Live) {
-        if l.finished_counted || !counts_as_ready(l.snap.position, l.snap.duration) {
+        if l.live() || l.finished_counted || !counts_as_ready(l.snap.position, l.snap.duration) {
             return;
         }
         let Some(after) = l.after.as_ref() else {
@@ -1821,7 +2139,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
     fn scrub(&self, l: &mut Live, seconds: i64, now: f64) {
         let target = tick::target_by(seconds as f64, &l.snap);
         let mut target = target.max(0.0);
-        if l.snap.duration > 0.0 {
+        if let Some(w) = l.state.live_window().filter(|_| l.live()) {
+            // A channel steps inside its seekable window, never past the live edge or before its start.
+            target = (l.state.position() + seconds as f64).clamp(w.start, w.end);
+        } else if l.live() {
+            target = l.snap.position;
+        } else if l.snap.duration > 0.0 {
             target = target.min(l.snap.duration);
         }
         self.seek(l, target, now);
@@ -1945,6 +2268,10 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 self.jumped(l, t, now);
             }
             PlayerIntent::SeekTo(t) => self.seek(l, t, now),
+            PlayerIntent::LiveEdge => {
+                let cmds = l.state.intent(Intent::LiveEdge);
+                self.run(l, cmds, now);
+            }
             PlayerIntent::Forward => {
                 // Nothing lies ahead of the last frame: on an ended title a jump forward would only reopen the
                 // stream at its end (p5-fwd1). Going back (or the Next button) is how it continues.
@@ -2035,9 +2362,14 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 }
             }
             PlayerIntent::Retry => {
+                // A stream that broke off mid-film resumes where it was, not at the title's start point.
+                let start = if l.error.is_some() && l.snap.first_image_present {
+                    l.state.last_good()
+                } else {
+                    l.spec.start_at
+                };
                 l.error = None;
                 l.stage = l.stage.reduce(StageEvent::Begin);
-                let start = l.spec.start_at;
                 let cmds = l.state.intent(Intent::Start(start));
                 self.run(l, cmds, now);
             }
@@ -2121,7 +2453,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             PlayerIntent::StreamTornDown => {
                 let (position, duration) = (l.snap.position, l.snap.duration);
                 let shown = l.snap.first_image_present;
-                if let Some(r) = l.extra.check.torn_down(position, duration, shown) {
+                if l.live() {
+                    // A channel is never rebuilt like a film: the live session retunes it.
+                    l.state.live_torn_down();
+                    l.effects
+                        .push(PlayerEffect::LiveLost(LiveLostCause::Network));
+                } else if let Some(r) = l.extra.check.torn_down(position, duration, shown) {
                     self.rebuild(l, r, now);
                 }
             }
@@ -2156,11 +2493,16 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 let cmds = l.state.intent(Intent::SetFill(on));
                 self.run(l, cmds, now);
             }
+            PlayerIntent::Picture(mode) => {
+                let cmds = l.state.intent(Intent::SetPicture(mode));
+                self.run(l, cmds, now);
+            }
             PlayerIntent::Sleep(m) => {
                 l.sleep = m.map(|m| (m, now + f64::from(m) * 60.0));
                 l.sleep_wall = m.map(|m| wall_ms() + i64::from(m) * 60_000);
                 l.sleep_end = false;
             }
+            PlayerIntent::SleepEndOfEpisode if l.live() => {}
             PlayerIntent::SleepEndOfEpisode => {
                 let left = (l.snap.duration - l.snap.position).max(0.0)
                     / f64::from(l.state.tempo().max(0.1));
@@ -2196,6 +2538,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
                 }
             }
             PlayerIntent::Pip(c) => self.engine.pip(c),
+            PlayerIntent::StopPicture => {
+                let cmds = l.state.intent(Intent::Stop {
+                    reset_display: false,
+                });
+                self.run(l, cmds, now);
+            }
             PlayerIntent::Close => self.close(l, now),
         }
     }
@@ -2243,6 +2591,14 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         l.effects.push(PlayerEffect::Close);
     }
 
+    /// Moves the stall on: the engine's own loading/seeking counts once the picture is there and nothing failed or
+    /// ended (before the first picture the start veil shows its own loader).
+    fn wait_step(l: &mut Live, now: f64) {
+        let waits =
+            l.snap.first_image_present && l.error.is_none() && !l.ended && l.state.engine_waits();
+        l.wait = l.wait.step(waits, now);
+    }
+
     // MARK: Parts
 
     fn build(&self, l: &Live) -> Parts {
@@ -2252,6 +2608,8 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             Phase::Ended
         } else if !l.snap.first_image_present {
             Phase::Loading
+        } else if let Some(stall) = l.wait.shown() {
+            Phase::Waiting(stall)
         } else if l.snap.running {
             Phase::Playing
         } else {
@@ -2264,6 +2622,14 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             running: l.snap.running,
             leap: l.snap.leap.map(|j| j.target),
             duration: l.snap.duration,
+            live: l.live().then(|| {
+                let w = l.state.live_window();
+                LiveSnap {
+                    behind: w.map_or(0.0, |w| w.behind),
+                    window_secs: w.map_or(0.0, |w| w.end - w.start),
+                    state: l.state.live_playback(),
+                }
+            }),
             buffering: !l.snap.first_image_present && l.error.is_none(),
             tempo: l.state.tempo(),
             holding: l.state.hold() == HoldBoost::On,
@@ -2271,7 +2637,12 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             chapter: ChapterBar::chapter_at(l.snap.position, &l.chapters).map(|c| c.name.clone()),
             hint: l.hint.as_ref().map(|(text, _)| text.clone()),
             error: l.error.clone(),
-            failure: l.error.is_some().then_some(Failure::START),
+            // After the first picture the stream broke off: same page, its own words, retry at the last good second.
+            failure: l.error.is_some().then_some(if l.snap.first_image_present {
+                Failure::MID
+            } else {
+                Failure::START
+            }),
             subtitle: cues.text,
             pip: l.state.pip(),
             small_window: l.state.pip().1.then_some(SMALL_WINDOW_TEXT),
@@ -2369,6 +2740,11 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
 }
 
 impl Live {
+    /// Whether a live channel plays (the one guard every place asks).
+    fn live(&self) -> bool {
+        self.spec.playback.live()
+    }
+
     fn new(spec: PlayerSpec, prefs: PlayerPrefs, now: f64) -> Self {
         let state = new_state(&spec);
         // The shown time starts at the resume point, as the Mac and iPhone screens seed theirs: before the first
@@ -2421,6 +2797,7 @@ impl Live {
             autoplay: AutoplayChain::default(),
             held_said: false,
             watchdog: None,
+            wait: Wait::Idle,
             paused_since: None,
             reported_paused: false,
             hint: None,
@@ -2469,4 +2846,36 @@ pub fn sleep_remaining_text(deadline_ms: i64, now_ms: i64) -> Option<String> {
         "noch %lld Min.",
         &[swiftly_l10n::Arg::Int(minutes)],
     ))
+}
+
+#[cfg(test)]
+mod generic_chapter_name_tests {
+    use super::generic_chapter_name;
+
+    #[test]
+    fn numbered_placeholders_are_no_name() {
+        for n in [
+            "Chapter 3",
+            "Kapitel 03",
+            "Part 01",
+            "chapter-12",
+            "Ch. 4",
+            "Chapitre 2",
+            "7",
+            "00:05:00.000",
+            "",
+            "  ",
+        ] {
+            assert!(generic_chapter_name(n), "{n}");
+        }
+        for n in [
+            "Opening",
+            "Chapter One",
+            "The Heist",
+            "Part of the Plan",
+            "Kapitel 3: Der Brief",
+        ] {
+            assert!(!generic_chapter_name(n), "{n}");
+        }
+    }
 }

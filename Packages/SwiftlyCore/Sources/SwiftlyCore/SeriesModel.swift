@@ -9,6 +9,8 @@ public final class SeriesModel {
     public private(set) var episodes: EpisodesPart
     public private(set) var button: SeriesButtonPart
     public private(set) var more: MorePart
+    /// The next episode's versions, kept current like the parts (see `DetailModel.versionList`).
+    public private(set) var nextVersionList: [VersionOption] = []
 
     @ObservationIgnored private let vm: SeriesVm
     @ObservationIgnored private let seen: UInt64
@@ -23,6 +25,7 @@ public final class SeriesModel {
         self.episodes = vm.episodes()
         self.button = vm.button()
         self.more = vm.more()
+        self.nextVersionList = vm.versionsNext()
     }
 
     public func load() { vm.send(intent: .load) }
@@ -98,6 +101,8 @@ public final class SeriesModel {
             if change.parts & episodesBit != 0 { episodes = vm.episodes() }
             if change.parts & buttonBit != 0 { button = vm.button() }
             if change.parts & moreBit != 0 { more = vm.more() }
+            let versions = vm.versionsNext()
+            if versions != nextVersionList { nextVersionList = versions }
         }
     }
 }

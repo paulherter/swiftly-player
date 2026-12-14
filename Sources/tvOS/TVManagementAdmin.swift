@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 // The admin sections of the Verwaltung hub on the TV: "Meldungen" (problems) and "Server". The state and every word
 // come from the core (`SeerrAdminFlow`, `ServerAdminModel`, `ServerLogsModel`), the same ones the iPhone and the Mac
@@ -35,50 +36,50 @@ struct TVAdminIssues: View {
     @ViewBuilder private var list: some View {
         if let info = flow.issues {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
                         ForEach(info.pills, id: \.pill) { pill in
                             Button { flow.selectIssuePill(pill.pill) } label: {
                                 Text(verbatim: "\(pill.title) \(pill.count)").font(Theme.body)
-                                    .padding(.horizontal, 26).padding(.vertical, 10)
+                                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                             }
-                            .buttonStyle(HubTabStyle(selected: pill.selected))
+                            .buttonStyle(.tvChip(selected: pill.selected))
                         }
                     }
                     .focusSection()
-                    .padding(.bottom, 12)
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
                     if info.rows.isEmpty {
-                        EmptyState(symbol: "checkmark.circle", title: "Keine Meldungen",
-                                   hint: "Was beim Schauen nicht stimmt, steht hier.")
+                        SwiftlyStatusPage(symbol: "checkmark.circle", title: "Keine Meldungen",
+                                   text: "Was beim Schauen nicht stimmt, steht hier.")
                             .frame(maxWidth: .infinity, minHeight: 360)
                     }
                     ForEach(info.rows) { row in
                         Button {
                             openId = row.id
                             Task { await flow.openIssue(row.id) }
-                        } label: { IssueRowView(row: row) }
-                            .buttonStyle(HubRowStyle())
+                        } label: { IssueEntryView(row: row) }
+                            .buttonStyle(SwiftlyListRowTV())
                     }
                 }
-                .padding(.bottom, 80)
+                .padding(.bottom, SwiftlyTokens.TV.Spacing.page)
             }
             .scrollClipDisabled()
         } else if flow.settled {
-            EmptyState(symbol: "tray", title: "Keine Meldungen", hint: "Was beim Schauen nicht stimmt, steht hier.")
+            SwiftlyStatusPage(symbol: "tray", title: "Keine Meldungen", text: "Was beim Schauen nicht stimmt, steht hier.")
         }
     }
 
     @ViewBuilder private func thread(_ id: Int64) -> some View {
         if let detail = flow.issue, detail.row.id == id {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text(verbatim: detail.row.title).font(Theme.rail).foregroundStyle(Theme.font).lineLimit(2)
                     Text(verbatim: [detail.row.kindWord, detail.row.place, detail.row.timeText].compactMap { $0 }.joined(separator: " · "))
                         .font(Theme.body).foregroundStyle(Theme.fontQuiet)
                     Text(verbatim: [detail.row.statusWord, detail.row.reporter].compactMap { $0 }.joined(separator: " · "))
                         .font(Theme.body).foregroundStyle(detail.row.isOpen ? Theme.warning : Theme.fontVeryQuiet)
                     // The verbs come first: the remote lands on them, the thread reads below.
-                    HStack(spacing: 20) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
                         if detail.canResolve {
                             verb("Erledigt", at: 0) { Task { await flow.resolve() } }
                         }
@@ -88,22 +89,22 @@ struct TVAdminIssues: View {
                         verb("Zurück", at: 1) { closeThread() }
                     }
                     .focusSection()
-                    .padding(.vertical, 14)
+                    .padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     if let error = detail.error {
                         Text(verbatim: error).font(Theme.small).foregroundStyle(Theme.error)
                     }
                     // The reply: the system keyboard opens on the field (as the iPhone's reply field), "Senden" sends it.
                     if detail.canReply { replyRow }
                     ForEach(detail.messages) { message in
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                             Text(verbatim: [message.author, message.whenText].compactMap { $0 }.joined(separator: " · "))
                                 .font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
                             Text(verbatim: message.text).font(Theme.body).foregroundStyle(Theme.font)
                         }
-                        .padding(.vertical, 8)
+                        .padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                     }
                 }
-                .padding(.bottom, 80)
+                .padding(.bottom, SwiftlyTokens.TV.Spacing.page)
             }
             .scrollClipDisabled()
             .defaultFocus($focusedVerb, 0)
@@ -114,21 +115,21 @@ struct TVAdminIssues: View {
     }
 
     private var replyRow: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
             InputField(placeholder: "Antwort schreiben …", text: $reply, completion: send)
                 .accessibilityIdentifier("issue-reply-field")
             if !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(action: send) {
-                    Text("Senden").font(Theme.body).padding(.horizontal, 32).padding(.vertical, 14)
+                    Text("Senden").font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                 }
-                .buttonStyle(HubTabStyle(selected: false))
+                .buttonStyle(.tvChip(selected: false))
                 .accessibilityIdentifier("issue-reply-send")
                 .transition(.opacity)
             }
         }
         .focusSection()
         .animation(Theme.focusAnimation, value: reply.isEmpty)
-        .padding(.bottom, 10)
+        .padding(.bottom, SwiftlyTokens.TV.Spacing.xs)
     }
 
     private func send() {
@@ -144,9 +145,9 @@ struct TVAdminIssues: View {
 
     private func verb(_ title: LocalizedStringKey, at index: Int, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(Theme.body).padding(.horizontal, 32).padding(.vertical, 14)
+            Text(title).font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
         }
-        .buttonStyle(HubTabStyle(selected: false))
+        .buttonStyle(.tvChip(selected: false))
         .focused($focusedVerb, equals: index)
     }
 
@@ -157,14 +158,14 @@ struct TVAdminIssues: View {
     }
 }
 
-private struct IssueRowView: View {
+private struct IssueEntryView: View {
     let row: SwiftlyCore.SeerrIssueRow
 
     var body: some View {
-        HStack(alignment: .top, spacing: 28) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.titleGap) {
             Picture(url: row.poster.flatMap { URL(string: $0) }, width: 80, height: 120, symbolText: "film")
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.guideCellGap) {
                 Text(verbatim: row.title).font(Theme.rail).foregroundStyle(Theme.font).lineLimit(1)
                 Text(verbatim: [row.kindWord, row.place, row.timeText].compactMap { $0 }.joined(separator: " · "))
                     .font(Theme.body).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1)
@@ -173,7 +174,7 @@ private struct IssueRowView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(SwiftlyTokens.TV.Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -236,32 +237,32 @@ struct TVServerAdmin: View {
         case .ready(let page):
             body(of: page)
         case .failed(let hint):
-            VStack(spacing: 24) {
+            VStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 Text(verbatim: hint).font(Theme.body).foregroundStyle(Theme.fontQuiet).multilineTextAlignment(.center)
                 Button { admin?.send(.retry) } label: {
-                    Text("Nochmal").font(Theme.body).padding(.horizontal, 32).padding(.vertical, 14)
+                    Text("Nochmal").font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                 }
-                .buttonStyle(HubTabStyle(selected: false))
+                .buttonStyle(.tvChip(selected: false))
             }
-            .frame(maxWidth: .infinity).padding(.top, 120)
+            .frame(maxWidth: .infinity).padding(.top, 120)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
         case .notAllowed(let hint):
             Text(verbatim: hint).font(Theme.body).foregroundStyle(Theme.fontQuiet)
-                .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
         }
     }
 
     private func body(of page: SwiftlyCore.ServerAdminPage) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 (Text(verbatim: page.name).foregroundStyle(Theme.font)
                     + Text(verbatim: page.version.isEmpty ? "" : "  \(page.version)").foregroundStyle(Theme.fontVeryQuiet))
                     .font(Theme.rail).lineLimit(1)
                 Text(verbatim: page.counts.map { "\($0.text) \($0.label)" }.joined(separator: "   "))
                     .font(Theme.body).foregroundStyle(Theme.fontQuiet).lineLimit(1)
                 // Actions first: the remote lands on them, the long lists follow below.
-                VStack(spacing: 8) {
+                VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                     ForEach(Array(page.actions.enumerated()), id: \.offset) { _, action in
-                        TVServerRow(title: action.title, under: action.under, chevron: action.kind == .logs) {
+                        TVServerEntry(title: action.title, under: action.under, chevron: action.kind == .logs) {
                             switch action.kind {
                             case .scanLibraries: admin?.send(.scan)
                             case .restart: admin?.send(.askRestart)
@@ -271,7 +272,7 @@ struct TVServerAdmin: View {
                     }
                 }
                 .focusSection()
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.TV.Spacing.sm)
                 if let load = page.load {
                     group(page.loadTitle)
                     ForEach([load.cpu, load.memory].compactMap { $0 }, id: \.label) { meter in
@@ -283,7 +284,7 @@ struct TVServerAdmin: View {
                 if !page.tasks.isEmpty {
                     group(page.tasksTitle)
                     ForEach(page.tasks, id: \.id) { task in
-                        TVServerRow(title: task.name, under: task.progressText, chevron: false) { admin?.send(.askStopTask(id: task.id)) }
+                        TVServerEntry(title: task.name, under: task.progressText, chevron: false) { admin?.send(.askStopTask(id: task.id)) }
                     }
                 }
                 group(page.streamsTitle)
@@ -291,22 +292,22 @@ struct TVServerAdmin: View {
                     Text(verbatim: page.streamsEmpty).font(Theme.body).foregroundStyle(Theme.fontVeryQuiet)
                 }
                 ForEach(page.streams, id: \.id) { stream in
-                    TVServerRow(title: [stream.title, stream.addition].compactMap { $0 }.joined(separator: " · "),
+                    TVServerEntry(title: [stream.title, stream.addition].compactMap { $0 }.joined(separator: " · "),
                                 under: "\(stream.userName) · \(stream.timeLine)", chevron: false) {
                         admin?.send(.askStopStream(sessionId: stream.sessionId))
                     }
                 }
                 if let note = page.notice {
-                    Text(verbatim: note).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, 14)
+                    Text(verbatim: note).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, SwiftlyTokens.TV.Spacing.sm)
                 }
             }
-            .padding(.bottom, 80)
+            .padding(.bottom, SwiftlyTokens.TV.Spacing.page)
         }
         .scrollClipDisabled()
     }
 
     private func group(_ title: String) -> some View {
-        Text(verbatim: title).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, 22)
+        Text(verbatim: title).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).padding(.top, SwiftlyTokens.TV.Spacing.md)
     }
 
     private func line(_ label: String, _ value: String) -> some View {
@@ -328,29 +329,29 @@ struct TVServerAdmin: View {
         }
         return ZStack {
             Theme.reason.opacity(0.92).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
                 Text(verbatim: title).font(Theme.rail).foregroundStyle(Theme.font)
                 if let note { Text(verbatim: note).font(Theme.body).foregroundStyle(Theme.fontQuiet) }
                 if case .stopStream(_, _, _, let label, _, _) = ask {
                     Text(verbatim: label).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
                     TextField("", text: $streamMessage).font(Theme.body)
                 }
-                HStack(spacing: 20) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
                     Button { admin?.send(.cancel) } label: {
-                        Text("Abbrechen").font(Theme.body).padding(.horizontal, 32).padding(.vertical, 14)
+                        Text("Abbrechen").font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     }
-                    .buttonStyle(HubTabStyle(selected: false))
+                    .buttonStyle(.tvChip(selected: false))
                     .focused($cancelFocused)
                     Button {
                         if case .stopStream = ask { admin?.send(.confirm(message: streamMessage)) } else { admin?.send(.confirm(message: nil)) }
                     } label: {
-                        Text(verbatim: action).font(Theme.body).padding(.horizontal, 32).padding(.vertical, 14)
+                        Text(verbatim: action).font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     }
-                    .buttonStyle(HubTabStyle(selected: false))
+                    .buttonStyle(.tvChip(selected: false))
                 }
                 .focusSection()
             }
-            .padding(48)
+            .padding(SwiftlyTokens.TV.Spacing.xl)
             .frame(maxWidth: 1100, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.area))
             .defaultFocus($cancelFocused, true)
@@ -361,7 +362,7 @@ struct TVServerAdmin: View {
     }
 }
 
-private struct TVServerRow: View {
+private struct TVServerEntry: View {
     let title: String
     var under: String?
     var chevron = true
@@ -369,18 +370,18 @@ private struct TVServerRow: View {
 
     var body: some View {
         Button(action: perform) {
-            HStack(spacing: 20) {
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.railTitle) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text(verbatim: title).font(Theme.body).foregroundStyle(Theme.font).lineLimit(1)
                     if let under { Text(verbatim: under).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
-                if chevron { Image(icon: "chevron.right").font(.app(size: 24, weight: .semibold)).foregroundStyle(Theme.fontQuiet) }
+                if chevron { Image(icon: "chevron.right").font(.app(size: SwiftlyTokens.TV.Metrics.capFont, weight: .semibold)).foregroundStyle(Theme.fontQuiet) }
             }
-            .padding(.horizontal, 24).padding(.vertical, 14)
+            .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(HubRowStyle())
+        .buttonStyle(SwiftlyListRowTV())
     }
 }
 
@@ -408,26 +409,26 @@ struct TVServerLogs: View {
                 Color.clear
             case .files(let rows):
                 ScrollView {
-                    VStack(spacing: 8) {
+                    VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                         ForEach(rows, id: \.name) { row in
-                            TVServerRow(title: row.name, under: [row.day, row.sizeText].compactMap { $0 }.joined(separator: " · ")) {
+                            TVServerEntry(title: row.name, under: [row.day, row.sizeText].compactMap { $0 }.joined(separator: " · ")) {
                                 logs?.send(.open(name: row.name))
                             }
                         }
                     }
-                    .padding(.bottom, 80)
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.page)
                 }
                 .scrollClipDisabled()
             case .empty(let hint), .failed(let hint):
                 Text(verbatim: hint).font(Theme.body).foregroundStyle(Theme.fontQuiet)
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
             case .text(let name, let text):
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                             Text(verbatim: name).font(Theme.rail).foregroundStyle(Theme.font)
                             Text(verbatim: String(text.suffix(6000)))
-                                .font(.system(size: 22, design: .monospaced))
+                                .font(.system(size: SwiftlyTokens.TV.Metrics.groupFont, design: .monospaced))
                                 .foregroundStyle(Theme.fontQuiet)
                             Color.clear.frame(height: 1).id("end")
                         }

@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Once per install: Swiftly has a Discord.**
 ///
@@ -14,8 +15,8 @@ struct DiscordHint: View {
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .sheet(opened: $opened) {
-                SheetCategory(text: Text("Swiftly hat einen Discord"))
+            .swiftlySheet(opened: $opened) {
+                SwiftlySheetTitle(text: Text("Swiftly hat einen Discord"))
                 Text("Da kannst du Fragen stellen und Fehler melden. Neue Builds stehen da auch zuerst.")
                     // Body text from the type scale instead of a one-off size.
                     .font(Theme.body)
@@ -23,25 +24,25 @@ struct DiscordHint: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Theme.edgeSpacing)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
                 Button {
                     opened = false
                     open(Community.discord)
                 } label: {
-                    HStack(spacing: 14) {
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
                         Image(icon: "bubble.left.and.bubble.right", size: 17)
-                            .font(.app(size: 17))
+                            .font(.app(size: SwiftlyTokens.TypeScale.labelField.size))
                             .frame(width: 20)
                         Text("Discord beitreten")
-                            // **17 and 52 like any other row in a sheet** - the same values `ActionSheet`
-                            // and `SelectionSheet` use. It used 15 and a fixed height of 50: same role,
+                            // **17 and 52 like any other row in a sheet** - the same values `SwiftlySheet`
+                            // and `SwiftlySheet` use. It used 15 and a fixed height of 50: same role,
                             // a few points off, and with a larger system font the fixed height would
                             // have clipped the text.
                             //
-                            // The component itself does not fit: `ActionSheet` only knows a heading
+                            // The component itself does not fit: `SwiftlySheet` only knows a heading
                             // and rows, while here an explanatory paragraph sits in between. So only
                             // the metrics are reused, not the container.
-                            .font(.app(size: 17))
+                            .font(.app(size: SwiftlyTokens.TypeScale.labelField.size))
                         Spacer(minLength: 0)
                     }
                     .foregroundStyle(Theme.font)
@@ -50,8 +51,8 @@ struct DiscordHint: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(Theme.PressRow())
-                SheetLine()
-                SheetCancel { opened = false }
+                SwiftlySheetLine()
+                SwiftlySheetCancel { opened = false }
             }
     }
 }

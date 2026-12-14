@@ -1,9 +1,10 @@
 #if DEBUG
 import SwiftUI
+import SwiftlyDesign
 
 /// A stand-in player for the menu box, with made-up data: `-menuPreview tracks45|tracks2|settings|offset|speed`.
 /// It draws the real box, rows and buttons so size, scrolling and motion can be checked without a server.
-struct PlayerMenuPreview: View {
+struct PlayerPreviewHost: View {
     let scene: String
     @State private var session = PlayerMenuSession()
     @State private var anchors = PlayerMenuAnchors()
@@ -23,24 +24,25 @@ struct PlayerMenuPreview: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Color(white: 0.18).ignoresSafeArea()
+            SwiftlyTokens.Colors.surfaceRaised.color.ignoresSafeArea()
             Text(verbatim: "Video").foregroundStyle(.white.opacity(0.2)).frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 Spacer()
-                IconButton(symbol: "captions.bubble", label: "Audio & Untertitel", mass: mass,
-                           open: session.isOpen && session.kind == .tracks) { toggle(.tracks) }
+                SwiftlyButton("Audio & Untertitel", symbol: "captions.bubble", symbolSize: mass.symbol,
+                              style: .icon(filled: false, open: session.isOpen && session.kind == .tracks)) { toggle(.tracks) }
                     .menuAnchor(.tracks, into: $anchors)
-                IconButton(symbol: "slider.horizontal.3", label: "Einstellungen", mass: mass,
-                           open: session.isOpen && session.kind == .settings) { toggle(.settings) }
+                SwiftlyButton("Einstellungen", symbol: "slider.horizontal.3", symbolSize: mass.symbol,
+                              style: .icon(filled: false, open: session.isOpen && session.kind == .settings)) { toggle(.settings) }
                     .menuAnchor(.settings, into: $anchors)
-                IconButton(symbol: "xmark", label: "Schließen", mass: mass) {}
+                SwiftlyButton("Schließen", symbol: "xmark", symbolSize: mass.symbol, style: .icon(filled: false)) {}
             }
-            .padding(.horizontal, 16).padding(.top, 8)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg).padding(.top, SwiftlyTokens.Spacing.sm)
             if let kind = session.kind {
-                MenuPresenter(isOpen: session.isOpen, anchor: anchors.frames[kind] ?? .zero, navigator: session.navigator,
+                SwiftlyMenuPresenter(isOpen: session.isOpen, anchor: anchors.frames[kind] ?? .zero, navigator: session.navigator,
                               close: { session.close() }, root: {
-                    MenuLevelView(spec: root(kind)) { act($0) }
-                }, pushed: { id in MenuLevelView(spec: pushed(id)) { act($0) } })
+                    SwiftlyMenuLevelView(spec: root(kind)) { act($0) }
+                }, pushed: { id in SwiftlyMenuLevelView(spec: pushed(id)) { act($0) } })
+                .appMenuLook()
             }
         }
         .task {
@@ -95,7 +97,7 @@ struct PlayerMenuPreview: View {
     private func act(_ action: MenuAction) {
         switch action {
         case .back: session.navigator.pop()
-        case let .segment(id): withAnimation(Motion.menuOpen) { tab = id }
+        case let .segment(id): withAnimation(SwiftlyMenuMotion.open) { tab = id }
         case let .select(id):
             if ["speed", "offset"].contains(id) { session.navigator.push(id) } else if id.hasPrefix("sub:") { selected = id }
         case let .step(ms): offsetMs += ms

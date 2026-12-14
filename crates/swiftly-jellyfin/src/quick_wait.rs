@@ -8,6 +8,7 @@
 //! [`QuickConnectWait`] is pure: it gets the time and the answers and says what to show and
 //! when to ask. [`JellyfinClient::quick_connect_wait`] is the thin loop over a [`WaitClock`].
 
+use swiftly_model::code_wait::{CodeEffect, CodeEvent, CodeWait, PollAnswer, WaitState};
 use swiftly_net::HttpTransport;
 
 use crate::client::JellyfinClient;
@@ -33,12 +34,13 @@ pub struct WaitStep {
     pub ask: bool,
 }
 
-/// The state machine.
+/// The state machine. The timing (beat, back-off after a failed question, give-up after five in a
+/// row, the deadline) is a [`CodeWait`]; this type keeps the sentences of the Quick Connect screen.
 #[derive(Debug, Clone)]
 pub struct QuickConnectWait {
-    end: f64,
-    poll: f64,
-    last_query: f64,
+    wait: CodeWait,
+    now: f64,
+    ticket: u32,
     last: QuickConnectState,
     finished: bool,
 }
@@ -55,10 +57,16 @@ impl QuickConnectWait {
 
     /// Different timing, for tests.
     pub fn with(now: f64, deadline: f64, poll: f64) -> Self {
+        let mut wait = CodeWait::new(poll);
+        wait.reduce(CodeEvent::Started {
+            code: String::new(),
+            now,
+            expires_at: now + deadline,
+        });
         Self {
-            end: now + deadline,
-            poll,
-            last_query: now,
+            wait,
+            now,
+            ticket: 0,
             last: QuickConnectState::Opened,
             finished: false,
         }
@@ -66,7 +74,7 @@ impl QuickConnectWait {
 
     /// The first event, before the first sleep.
     pub fn first(&self, now: f64) -> WaitEvent {
-        WaitEvent::Rest(Self::remaining(self.end - now))
+        WaitEvent::Rest(self.wait.seconds_left(now))
     }
 
     /// Has the wait ended (an `End` or `Released` was returned)?
@@ -82,8 +90,9 @@ impl QuickConnectWait {
                 ask: false,
             };
         }
-        let rest = Self::remaining(self.end - now);
-        if rest <= 0 {
+        self.now = now;
+        let effect = self.wait.reduce(CodeEvent::Tick { now });
+        if *self.wait.state() == WaitState::Expired {
             self.finished = true;
             let last = if self.last == QuickConnectState::Failed {
                 QuickConnectState::Failed
@@ -95,12 +104,14 @@ impl QuickConnectWait {
                 ask: false,
             };
         }
-        let ask = now - self.last_query >= self.poll;
-        if ask {
-            self.last_query = now;
-        }
+        let ask = if let Some(CodeEffect::Poll { ticket }) = effect {
+            self.ticket = ticket;
+            true
+        } else {
+            false
+        };
         WaitStep {
-            event: Some(WaitEvent::Rest(rest)),
+            event: Some(WaitEvent::Rest(self.wait.seconds_left(now))),
             ask,
         }
     }
@@ -108,22 +119,33 @@ impl QuickConnectWait {
     /// The answer to the question a tick asked for.
     pub fn answer(&mut self, state: QuickConnectState) -> Option<WaitEvent> {
         self.last = state;
-        match state {
-            QuickConnectState::Released => {
+        let answer = match state {
+            QuickConnectState::Released => PollAnswer::Approved,
+            QuickConnectState::Expired => PollAnswer::Gone,
+            QuickConnectState::Failed => PollAnswer::Net,
+            _ => PollAnswer::Pending,
+        };
+        self.wait.reduce(CodeEvent::Answer {
+            ticket: self.ticket,
+            now: self.now,
+            answer,
+        });
+        match self.wait.state() {
+            WaitState::Approved => {
                 self.finished = true;
                 Some(WaitEvent::Released)
             }
-            QuickConnectState::Expired => {
+            WaitState::Expired => {
                 self.finished = true;
                 Some(WaitEvent::End(QuickConnectState::Expired))
             }
+            // Five questions in a row failed: the wait is over, the closing sentence says "failed".
+            WaitState::GaveUp => {
+                self.finished = true;
+                Some(WaitEvent::End(QuickConnectState::Failed))
+            }
             _ => None,
         }
-    }
-
-    /// Rounded up: "0:01" shows until the deadline has really passed.
-    fn remaining(d: f64) -> i64 {
-        if d <= 0.0 { 0 } else { d.ceil() as i64 }
     }
 }
 

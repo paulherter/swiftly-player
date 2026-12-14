@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import UIKit
+import SwiftlyDesign
 
 /// The frame around everything: four sections and the bar at the **top**.
 ///
@@ -69,6 +70,9 @@ struct MainView: View {
     ///
     /// So the request lives in the frame and the player on top of everything.
     @State private var play: PlayRequest?
+    /// Live TV: the core's facade for the signed-in account (`nil` until the session exists) and the player on top.
+    @State private var live: TVLiveModel?
+    @State private var livePlaying = false
     #if DEBUG
     /// `-SwiftlyLiveLookPage`: the subtitle look page, opened by the live run for a shot.
     @State private var liveLookPage = false
@@ -88,9 +92,10 @@ struct MainView: View {
         // `onExitCommand`, but only receives it if this handler does not intercept the command
         // first. `nil` lets it through.
         guard !panelOpen else { return nil }
-        guard section != .start, paths[section.rawValue].isEmpty,
-              play == nil else { return nil }
-        return { section = .start }
+        guard paths[section.rawValue].isEmpty, play == nil else { return nil }
+        // Apple: Menu in the content goes up to the tab bar; Menu in the bar falls through to the Apple TV home.
+        guard !inBar else { return nil }
+        return { tabFocus += 1 }
     }
 
     /// Starts a title from the Top Shelf directly. `false` if that is not possible; the
@@ -121,7 +126,7 @@ struct MainView: View {
     private func badgePressed() {
         if groupsOfferings.isEmpty {
             if takeover.multiplePresent { fromEmblem = true; selectionOpen = true }
-            else if let a = takeover.offering { hereContinueWatching(a) }
+            else if let a = takeover.offering { remoteOpen = a }
         } else if takeover.offerings.isEmpty, groupsOfferings.count == 1,
                   let g = groupsOfferings.first {
             fromEmblem = true
@@ -188,6 +193,8 @@ struct MainView: View {
     @State private var panelOpen = false
     /// What is playing on another device.
     @State private var takeover = TakeoverModel()
+    /// The session whose remote player is open (the badge's second step: see it, steer it, or continue here).
+    @State private var remoteOpen: RemoteSession?
     /// If something plays on several devices, ask instead of guessing.
     @State private var selectionOpen = false
     /// The running takeover; only one counts. Choosing twice before the first answer
@@ -204,6 +211,9 @@ struct MainView: View {
     /// Counts up when focus belongs on the profile image at the top after an account
     /// switch; see `Kopfleiste`.
     @State private var profileFocus = 0
+    @State private var tabFocus = 0
+    @State private var fromProfileButton = false
+    @State private var inBar = false
 
     // The bar deliberately does not scroll away. Apple's guideline allows it ("people can
     // scroll the tab bar offscreen when the current tab contains a single main view") and it
@@ -237,9 +247,17 @@ struct MainView: View {
                     .zIndex(2.9)
             }
 
+            if let session = remoteOpen {
+                RemotePlayerScreen(model: model, takeover: takeover, sessionID: session.id, first: session,
+                                   close: { remoteOpen = nil },
+                                   here: { remoteOpen = nil; hereContinueWatching(session) })
+                    .transition(panelEntrance)
+                    .zIndex(3.5)
+            }
+
             if selectionOpen {
                 TVTakeoverSelection(sessions: takeover.offerings,
-                                  select: { hereContinueWatching($0) },
+                                  select: { selectionOpen = false; remoteOpen = $0 },
                                   cancel: { selectionOpen = false })
                     .transition(panelEntrance)
                     .zIndex(3)
@@ -263,6 +281,12 @@ struct MainView: View {
                     .zIndex(4)
             }
 
+            if livePlaying, let live {
+                TVLivePlayerView(live: live) { livePlaying = false }
+                    .transition(.opacity)
+                    .zIndex(5)
+            }
+
             if let wish = play {
                 PlayerScreen(model: model, item: wish.item, plan: wish.plan,
                              startAt: wish.startAt, tracks: wish.tracks) { play = nil }
@@ -278,12 +302,14 @@ struct MainView: View {
             }
         }
         .environment(\.playRequest, $play)
+        .environment(\.liveTv, live)
+        .environment(\.liveTune, { @MainActor @Sendable in livePlaying = true })
         .environment(\.panelOpen, $panelOpen)
         // The same fade as on iPhone and Mac.
-        .animation(Theme.motion(.easeInOut(duration: 0.3)), value: play?.id)
-        .animation(fromEmblem ? Theme.spring : Theme.motion(.easeInOut(duration: 0.2)),
+        .animation(Theme.motion(SwiftlyMotion.spring(SwiftlyTokens.Motion.emphasizedLand)), value: play?.id)
+        .animation(fromEmblem ? Theme.spring : Theme.motion(SwiftlyMotion.select),
                    value: selectionOpen)
-        .animation(fromEmblem ? Theme.spring : Theme.motion(.easeInOut(duration: 0.2)),
+        .animation(fromEmblem ? Theme.spring : Theme.motion(SwiftlyMotion.select),
                    value: sharedPanel)
         .animation(Theme.reveal, value: gemeinsam.lastLeave)
         // Closing returns to the trigger. If the sheet came from the badge, focus is back there;
@@ -295,6 +321,14 @@ struct MainView: View {
             if play == nil { badgeFocus += 1 }
         }
         .task { gemeinsam.start(model) }
+        #if DEBUG
+        // Proof hook (`-SwiftlyProofRemote`): opens the remote player on the first session the server lists.
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyProofRemote") else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if let first = try? await model.remoteServer?.remoteSessionAnswer().sessions.first { remoteOpen = first }
+        }
+        #endif
         // The group starts the player, not the page: whoever creates, whoever joins, and when
         // someone in the group sets a new title, it always arrives as a queue from the server.
         // What a tile menu orders: "Play" and "Resume" start here in the frame, like any other
@@ -345,6 +379,10 @@ struct MainView: View {
         .onDisappear { takeover.finish() }
         // u1-4: another account is active: the takeover flow follows (core `rebind`).
         .onChange(of: model.session?.accountKey) { _, _ in takeover.accountChanged(model) }
+        .task(id: model.session?.accountKey) { live = TVLiveModel.make(app: model) }
+        // Only a tab that was shown and went away sends the page home; a freshly made model starts without
+        // the tab list, which must not undo a jump to Live TV.
+        .onChange(of: live?.showsTab) { was, shown in if was == true, shown == false, section == .liveTv { section = .start } }
         #if DEBUG
         .task { await debugJump() }
         .task {
@@ -357,8 +395,8 @@ struct MainView: View {
         #endif
         #if DEBUG
         .task { LiveRun.start(model, open: { play = $0 }, close: { play = nil }, look: { liveLookPage = $0 }) }
-        .fullScreenCover(isPresented: $liveLookPage) { TVSubtitleLookView(model: model) { liveLookPage = false } }
-        .fullScreenCover(isPresented: $liveLicences) { TVLicensesView { liveLicences = false } }
+        .fullScreenCover(isPresented: $liveLookPage) { TVSubtitleLookView(model: model) { liveLookPage = false } }  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
+        .fullScreenCover(isPresented: $liveLicences) { TVLicensesView { liveLicences = false } }  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
         // Proof hook: `-SwiftlyOpenLicences` opens the licence page once the home page stands.
         .task {
             guard ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenLicences") else { return }
@@ -370,7 +408,29 @@ struct MainView: View {
             try? await Task.sleep(for: .seconds(6))
             paths[section.rawValue].append(ProfileRoute())
         }
-        .fullScreenCover(item: $liveHub) { route in TVManagementHub(model: model, route: route) { liveHub = nil } }
+        // Proof hook: `-SwiftlyLiveOpenGenre <name>` / `-SwiftlyLiveOpenPlaylist <id>` push those pages on Start.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            try? await Task.sleep(for: .seconds(5))
+            if let at = args.firstIndex(of: "-SwiftlyLiveOpenGenre"), at + 1 < args.count {
+                paths[Region.start.rawValue].append(GenreRoute(name: args[at + 1]))
+            } else if args.contains("-SwiftlyLiveOpenPlaylist") {
+                paths[Region.start.rawValue].append(PlaylistRoute(playlist: Item(id: "pl1", name: "Abendprogramm", type: "Playlist"), art: nil))
+            }
+        }
+        // Proof hook: `-SwiftlyLiveOpenDetail <item id>` opens that title's detail page once the home page stands.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let at = args.firstIndex(of: "-SwiftlyLiveOpenDetail"), at + 1 < args.count else { return }
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .seconds(1))
+                if let item = await model.item(id: args[at + 1]) {
+                    paths[Region.start.rawValue].append(item)
+                    return
+                }
+            }
+        }
+        .fullScreenCover(item: $liveHub) { route in TVManagementHub(model: model, route: route) { liveHub = nil } }  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
         .task {
             guard ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenManagement") else { return }
             let flow = ManagementEntryFlow()
@@ -507,25 +567,31 @@ struct MainView: View {
             // behind the bar, and a shade there read as a bar of its own. On Suche only the hits scroll;
             // the keyboard beside them stays clear of it.
             if (barPresent || anRoot), section == .movies || section == .seriesList || section == .search {
-                // Only a quiet shadow: the look's glow lies behind the page and must shine through.
-                HeaderHistory(soft: true).zIndex(1)
-                    .frame(width: section == .search
-                           ? Theme.screenWidth - (SearchLayout.historyLeft - SearchLayout.columnTrim) : nil)
+                // The strong stepped curve (.9 down to the tab strip's bottom edge): a poster title that scrolls
+                // under the tabs must not stay readable next to the tab names. The soft curve left it at about
+                // half and the titles ran through the tab labels. It only shows once the grid has moved.
+                HeaderHistory().zIndex(1)
+                    .accessibilityIdentifier("top-scrim")
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .opacity(barPresent && LibraryScroll.shared.scrolled ? 1 : 0)
-                    .animation(Theme.motion(.easeInOut(duration: 0.2)), value: LibraryScroll.shared.scrolled)
+                    // On Search the system's field and keyboard scroll with the hits, so the veil is full width and always on.
+                    .opacity(barPresent && (section == .search || LibraryScroll.shared.scrolled) ? 1 : 0)
+                    .animation(Theme.motion(SwiftlyMotion.select), value: LibraryScroll.shared.scrolled)
             }
 
             if barPresent || anRoot {
                 HeaderBar(section: $section, model: model,
+                           liveShown: live?.showsTab ?? false,
                            onProfile: {
+                               fromProfileButton = true
                                paths[section.rawValue].append(ProfileRoute())
                            },
                            takeover: takeover.offerings,
                            groups: groupsOfferings,
                            badgePressed: { badgePressed() },
                            badgeFocus: badgeFocus,
-                           profileFocus: profileFocus)
+                           profileFocus: profileFocus,
+                           tabFocus: tabFocus,
+                           inBar: $inBar)
                 // Without its own section, focus does not jump cleanly from the content into the bar
                 // but looks for the horizontally nearest button.
                 .focusSection()
@@ -535,29 +601,44 @@ struct MainView: View {
                 .opacity(barPresent ? 1 : 0)
                 // Hidden, it is no longer a target: focus should not jump into something that is
                 // disappearing. Likewise while a sheet is open; see `panelOpen`.
-                .disabled(!barPresent || panelOpen)
+                .disabled(!barPresent || panelOpen || livePlaying)
             }
         }
         // The change runs here in its own transaction; the path itself is deliberately set
         // without animation, see `stack`.
+        .onChange(of: anRoot) { _, now in
+            guard now else { return }
+            // Back from the settings (opened with the profile button): focus returns to that button, not to a tile.
+            if fromProfileButton {
+                fromProfileButton = false
+                TVFocusMemory.shared.last = ""
+                profileFocus += 1
+            } else {
+                TVFocusMemory.shared.returned += 1
+            }
+        }
+        // Closing the player: the page below asks its remembered element (episode tile, play button) for focus again.
+        .onChange(of: play == nil) { _, closed in
+            if closed, !anRoot { TVFocusMemory.shared.returned += 1 }
+        }
         .onChange(of: anRoot, initial: true) { _, now in
-            withAnimation(Theme.motion(.easeInOut(duration: 0.26))) { barPresent = now }
+            withAnimation(Theme.motion(SwiftlyMotion.standard)) { barPresent = now }
         }
         // Make server errors visible. `AppModel` collects them in `errorMessage`; on tvOS
         // nobody read it so far.
         .overlay(alignment: .top) {
             if let error = model.errorMessage {
-                HintStrip(text: error) { model.errorMessage = nil }
+                SwiftlyToast(text: error) { model.errorMessage = nil }
                     .padding(.top, Theme.barBottom + 20)
                     .zIndex(3)
             } else if let message = tileRequest.message {
                 // What a tile menu has to say; the same place.
-                HintStrip(text: message) { tileRequest.message = nil }
+                SwiftlyToast(text: message) { tileRequest.message = nil }
                     .padding(.top, Theme.barBottom + 20)
                     .zIndex(3)
             } else if let error = gemeinsam.error {
                 // What went wrong with "Watch together": its own message, the same place.
-                HintStrip(text: error) { gemeinsam.error = nil }
+                SwiftlyToast(text: error) { gemeinsam.error = nil }
                     .padding(.top, Theme.barBottom + 20)
                     .zIndex(3)
             }
@@ -578,8 +659,8 @@ struct MainView: View {
         // On subpages the navigation stack handles it first, being closer to focus. The player
         // likewise; it has its own handling.
         .onExitCommand(perform: backStart)
-        .animation(Theme.motion(.easeInOut(duration: 0.2)), value: model.errorMessage)
-        .animation(Theme.motion(.easeInOut(duration: 0.2)), value: gemeinsam.error)
+        .animation(Theme.motion(SwiftlyMotion.select), value: model.errorMessage)
+        .animation(Theme.motion(SwiftlyMotion.select), value: gemeinsam.error)
     }
 
     #if DEBUG
@@ -597,6 +678,7 @@ struct MainView: View {
             case "filme":  section = .movies
             case "serien": section = .seriesList
             case "suche":  section = .search
+            case "live":   section = .liveTv
             default:       break
             }
             visited.insert(section)
@@ -820,9 +902,12 @@ struct MainView: View {
             Group {
                 switch b {
                 case .start:
-                    HomeView(model: model)
+                    // The system keeps 80 free on each side; the page adds its own margin, so it steps out of it.
+                    HomeView(model: model).ignoresSafeArea(.container, edges: .horizontal)
                 case .movies:
                     LibraryView(model: model, art: "movies")
+                case .liveTv:
+                    if let live { TVLiveGuideView(live: live, onTune: { livePlaying = true }, playing: livePlaying).ignoresSafeArea(.container, edges: .horizontal) }
                 case .seriesList:
                     // Without "Unwatched": the server filter works at episode level there and hides
                     // partly watched series. "Watchlist" is back, as on iPhone, since it no longer has its
@@ -830,9 +915,11 @@ struct MainView: View {
                     LibraryView(model: model, art: "tvshows",
                                    filter: [.all, .begun, .watchlist])
                 case .watchlist:
-                    WatchlistView(model: model)
+                    WatchlistView(model: model).padding(.horizontal, -80)
                 case .search:
                     SearchView(model: model, active: section == .search)
+                default:
+                    EmptyView() // downloads and requests have no place on the TV
                 }
             }
             .targetPlace(model: model)
@@ -864,34 +951,36 @@ extension View {
             // already show.
             .navigationDestination(for: Item.self) { item in
                 if item.type == "Series" {
-                    SeriesView(model: model, series: item)
+                    SeriesDetailView(model: model, series: item).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
                 } else if item.type == "Episode" {
                     SeasonTarget(model: model, episode: item)
                 } else if item.type == "Playlist" {
-                    PlaylistView(model: model, playlist: item, art: nil)
-                } else if item.type == "BoxSet" {
+                    PlaylistView(model: model, playlist: item, art: nil).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                } else if item.opensCollection {
                     // A collection from search or watchlist: without a section, so everything in it, as on
                     // iPhone.
                     LibraryView(model: model, collection: item)
                 } else {
-                    DetailView(model: model, item: item)
+                    ItemDetailView(model: model, item: item)
+                        .environment(\.swiftlyTypeScale, TVSpec.typeScale)
+                        .ignoresSafeArea()
                 }
             }
             .navigationDestination(for: SeasonRoute.self) { route in
-                SeriesView(model: model, series: route.series,
-                           startSeasonID: route.season.id)
+                SeriesDetailView(model: model, series: route.series,
+                                 startSeasonID: route.season.id).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
             }
             .navigationDestination(for: ProfileRoute.self) { _ in
                 ProfileView(model: model)
             }
             .navigationDestination(for: PersonRoute.self) { route in
-                PersonView(model: model, route: route)
+                PersonView(model: model, route: route).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
             }
             .navigationDestination(for: GenreRoute.self) { route in
-                GenreView(model: model, name: route.name)
+                GenreView(model: model, name: route.name).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
             }
             .navigationDestination(for: PlaylistRoute.self) { route in
-                PlaylistView(model: model, playlist: route.playlist, art: route.art)
+                PlaylistView(model: model, playlist: route.playlist, art: route.art).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
             }
             .navigationDestination(for: CollectionRoute.self) { route in
                 LibraryView(model: model, art: route.art, collection: route.collection)

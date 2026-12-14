@@ -14,7 +14,8 @@ use swiftly_jellyfin::{
 };
 use swiftly_model::MediaStream;
 use swiftly_playback::engine::{
-    self as eng, AudioDelivery, CueBody, EngineEvent, EngineState, PipCmd, Route,
+    self as eng, AudioDelivery, CueBody, EngineEvent, EngineState, PictureMode as EngPicture, PipCmd,
+    Route,
 };
 use swiftly_playback::player_state::EngineRequest;
 use swiftly_playback::sections::{Art, Segment};
@@ -28,7 +29,7 @@ use swiftly_vm::{
     AccountRef, AfterPlay, Change, Clock, GroupHook, Host, NextEpisode, Nudge, OfferView,
     PendingSink, Phase, PlayerEffect, PlayerIntent as VmIntent, PlayerLayer, PlayerPrefs,
     PlayerSpec, Quality, REPORT_DEADLINE, ReportDesk, ReportKind, ReportMessage, ReportOutcome,
-    Shared, SystemClock, TrackMemoryStore,
+    Shared, Stall, SystemClock, TrackMemoryStore,
 };
 
 use crate::core::Platform;
@@ -112,6 +113,21 @@ pub struct PlayerLoad {
     pub software_decode: bool,
     pub buffer_level: PlayerBuffer,
     pub frame_rate_match: bool,
+    /// `Some` for a live channel: no start, no duration, the engine uses its live profile.
+    pub live: Option<PlayerLive>,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerLiveKind {
+    Hls,
+    Ts,
+}
+
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq)]
+pub struct PlayerLive {
+    pub kind: PlayerLiveKind,
+    /// Seconds of back buffer for stepping behind live; 0 = none.
+    pub dvr_seconds: u32,
 }
 
 #[derive(uniffi::Record, Clone, Copy, Debug, PartialEq)]
@@ -154,12 +170,16 @@ pub trait PlayerEngine: Send + Sync {
     /// `-1` off.
     fn select_subtitle(&self, server_index: i32) -> PlayerSubtitleRoute;
     fn set_fill(&self, on: bool);
+    /// The picture format; `Zoom` cuts burnt-in bars away.
+    fn set_picture(&self, mode: PlayerPictureMode);
     fn place(&self, rect: PlayerRect);
     fn stop(&self, reset_display: bool);
     fn pip(&self, command: PlayerPip);
+    /// Jump to the live edge of a channel.
+    fn live_edge(&self);
 }
 
-struct EngineAdapter(Arc<dyn PlayerEngine>, crate::forwarder::ForwarderSlot);
+pub(crate) struct EngineAdapter(Arc<dyn PlayerEngine>, crate::forwarder::ForwarderSlot);
 
 impl eng::PlaybackEngine for EngineAdapter {
     fn load(&self, r: eng::EngineLoad) {
@@ -191,7 +211,17 @@ impl eng::PlaybackEngine for EngineAdapter {
                 BufferLevel::VeryBad => PlayerBuffer::VeryBad,
             },
             frame_rate_match: r.frame_rate_match,
+            live: r.live.map(|l| PlayerLive {
+                kind: match l.kind {
+                    eng::LiveKind::Hls => PlayerLiveKind::Hls,
+                    eng::LiveKind::Ts => PlayerLiveKind::Ts,
+                },
+                dvr_seconds: l.dvr_seconds,
+            }),
         });
+    }
+    fn live_edge(&self) {
+        self.0.live_edge();
     }
     fn play(&self) {
         self.0.play();
@@ -226,6 +256,9 @@ impl eng::PlaybackEngine for EngineAdapter {
     }
     fn set_fill(&self, on: bool) {
         self.0.set_fill(on);
+    }
+    fn set_picture(&self, mode: EngPicture) {
+        self.0.set_picture(mode.into());
     }
     fn place(&self, r: eng::Rect) {
         self.0.place(PlayerRect {
@@ -622,11 +655,14 @@ impl GroupHook for GroupAdapter {
 }
 
 /// Lets the vm hold either reporter (Jellyfin or Plex).
-struct AnyReporter(Arc<dyn swiftly_vm::Reporter>);
+pub(crate) struct AnyReporter(Arc<dyn swiftly_vm::Reporter>);
 
 impl swiftly_vm::Reporter for AnyReporter {
     fn report(&self, message: swiftly_vm::ReportMessage) {
         self.0.report(message);
+    }
+    fn report_acked(&self, message: swiftly_vm::ReportMessage, on_outcome: swiftly_vm::OutcomeFn) {
+        self.0.report_acked(message, on_outcome);
     }
 }
 
@@ -697,6 +733,8 @@ impl From<PlayerStart> for PlayerSpec {
             series_id: s.series_id,
             track_title: s.track_title,
             downloaded: s.downloaded,
+            // The shells start live channels through `LiveSessionVm` (wave H/I), not through `PlayerStart`.
+            playback: swiftly_vm::Playback::Vod,
         }
     }
 }
@@ -737,6 +775,8 @@ pub enum PlayerIntent {
     SeekTo {
         seconds: f64,
     },
+    /// Jump to the live edge of a channel.
+    LiveEdge,
     Forward,
     Back,
     ScrubStart,
@@ -792,6 +832,10 @@ pub enum PlayerIntent {
     Fill {
         on: bool,
     },
+    /// The picture format: original, zoom or fill.
+    Picture {
+        mode: PlayerPictureMode,
+    },
     Sleep {
         minutes: Option<u32>,
     },
@@ -821,11 +865,40 @@ pub enum PlayerIntent {
     },
 }
 
+/// The picture format as the hosts have it.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerPictureMode {
+    Original,
+    Zoom,
+    Fill,
+}
+
+impl From<PlayerPictureMode> for EngPicture {
+    fn from(m: PlayerPictureMode) -> Self {
+        match m {
+            PlayerPictureMode::Original => Self::Original,
+            PlayerPictureMode::Zoom => Self::Zoom,
+            PlayerPictureMode::Fill => Self::Fill,
+        }
+    }
+}
+
+impl From<EngPicture> for PlayerPictureMode {
+    fn from(m: EngPicture) -> Self {
+        match m {
+            EngPicture::Original => Self::Original,
+            EngPicture::Zoom => Self::Zoom,
+            EngPicture::Fill => Self::Fill,
+        }
+    }
+}
+
 impl From<PlayerIntent> for VmIntent {
     fn from(i: PlayerIntent) -> Self {
         match i {
             PlayerIntent::TogglePlay => Self::TogglePlay,
             PlayerIntent::SeekTo { seconds } => Self::SeekTo(seconds),
+            PlayerIntent::LiveEdge => Self::LiveEdge,
             PlayerIntent::Forward => Self::Forward,
             PlayerIntent::Back => Self::Back,
             PlayerIntent::ScrubStart => Self::ScrubStart,
@@ -854,6 +927,7 @@ impl From<PlayerIntent> for VmIntent {
             PlayerIntent::Tempo { tempo } => Self::Tempo(tempo),
             PlayerIntent::Volume { percent } => Self::Volume(percent),
             PlayerIntent::Fill { on } => Self::Fill(on),
+            PlayerIntent::Picture { mode } => Self::Picture(mode.into()),
             PlayerIntent::Sleep { minutes } => Self::Sleep(minutes),
             PlayerIntent::SleepEndOfEpisode => Self::SleepEndOfEpisode,
             PlayerIntent::PressOffering => Self::PressOffering,
@@ -880,8 +954,19 @@ pub enum PlayerPhase {
     Loading,
     Playing,
     Paused,
+    /// A stall after the first picture: the loader, after 8 s with the connection hint.
+    Waiting {
+        stall: PlayerStall,
+    },
     Ended,
     Failed,
+}
+
+/// What a stall after the first picture shows.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerStall {
+    Loader,
+    Hint,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
@@ -1401,6 +1486,7 @@ impl PlayReporter {
         subtitle: Option<i64>,
     ) -> ReportMessage {
         ReportMessage {
+            live_stream_id: None,
             kind,
             item_id,
             plan: ReportPlan {
@@ -1512,10 +1598,10 @@ fn outcome_of(outcome: ReportOutcome) -> PlayReportOutcome {
     }
 }
 
-type Vm = swiftly_vm::PlayerVm<EngineAdapter, AnyReporter>;
+pub(crate) type Vm = swiftly_vm::PlayerVm<EngineAdapter, AnyReporter>;
 
 struct Inner {
-    vm: Vm,
+    vm: Arc<Vm>,
     /// Wall time (seconds since the Unix epoch) when the model was built: the clock base.
     epoch: f64,
     /// The last time handed out, so the clock never runs backwards when the device clock is set back.
@@ -1576,19 +1662,16 @@ impl PlayerVm {
                 start.runtime,
             )?),
         };
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |d| d.as_secs_f64());
         let forwarder = crate::forwarder::ForwarderSlot::default();
-        let source = Mutex::new(start.source_json.clone());
-        let vm = swiftly_vm::PlayerVm::new(
+        let source = start.source_json.clone();
+        let vm = Arc::new(swiftly_vm::PlayerVm::new(
             Arc::new(EngineAdapter(engine, forwarder.clone())),
             Arc::new(AnyReporter(reporter)),
             Arc::new(swiftly_vm::LabelWords::new(host.locale.clone())),
             prefs,
             start.into(),
             0.0,
-        );
+        ));
         vm.set_memory(Some(Arc::new(KvMemory(Arc::clone(kv)))));
         vm.set_after_play(Some(Arc::new(AfterPlay::new(
             Arc::new(TextKeys(Arc::clone(kv))),
@@ -1596,12 +1679,78 @@ impl PlayerVm {
             false,
         ))));
         platform.log("player: created".to_owned());
+        Ok(Self::assemble(vm, host, forwarder, source))
+    }
+
+    /// The player a live session plays into (`LiveTv::live_tv_vm`): no title yet, the session loads each channel.
+    /// Returns the core model for the session and the exported object for the shell; both are one player.
+    pub(crate) fn build_live(
+        host: &Host,
+        kv: &Arc<dyn KeyValueStore>,
+        prefs: PlayerPrefs,
+        engine: Arc<dyn PlayerEngine>,
+        reporter: Arc<dyn swiftly_vm::Reporter>,
+    ) -> (Arc<Vm>, Arc<Self>) {
+        let forwarder = crate::forwarder::ForwarderSlot::default();
+        let spec = swiftly_vm::PlayerSpec {
+            item_id: String::new(),
+            title: String::new(),
+            plan: ReportPlan {
+                play_session_id: None,
+                media_source_id: None,
+                method: PlayMethod::Transcode,
+            },
+            request: EngineRequest {
+                item_id: String::new(),
+                streams: Vec::new(),
+                runtime: 0.0,
+                subtitle_files: Vec::new(),
+                url: String::new(),
+                headers: Vec::new(),
+                software_decode: false,
+                buffer_level: BufferLevel::Normal,
+                frame_rate_match: false,
+                external_track_id_base: 1000,
+            },
+            start_at: 0.0,
+            audio_index: None,
+            subtitle_index: -1,
+            next: None,
+            series_id: None,
+            track_title: None,
+            downloaded: false,
+            playback: swiftly_vm::Playback::Vod,
+        };
+        let vm = Arc::new(swiftly_vm::PlayerVm::new(
+            Arc::new(EngineAdapter(engine, forwarder.clone())),
+            Arc::new(AnyReporter(reporter)),
+            Arc::new(swiftly_vm::LabelWords::new(host.locale.clone())),
+            prefs,
+            spec,
+            0.0,
+        ));
+        vm.set_memory(Some(Arc::new(KvMemory(Arc::clone(kv)))));
+        let object = Self::assemble(Arc::clone(&vm), host, forwarder, None);
+        // No `start` here: the spec has no address, so a start would load "" into the engine at app start (a
+        // network error before any channel is tuned). The session's `load_title` starts each channel's load.
+        (vm, object)
+    }
+
+    fn assemble(
+        vm: Arc<Vm>,
+        host: &Host,
+        forwarder: crate::forwarder::ForwarderSlot,
+        source: Option<String>,
+    ) -> Arc<Self> {
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
         let inner = Arc::new(Inner {
             vm,
             epoch,
             last: Mutex::new(0.0),
             forwarder,
-            source,
+            source: Mutex::new(source),
         });
         // The clock of the player: a display tick every 250 ms, a full tick on every second one.
         let weak = Arc::downgrade(&inner);
@@ -1618,7 +1767,7 @@ impl PlayerVm {
                 }
             }
         }));
-        Ok(Arc::new(Self { inner }))
+        Arc::new(Self { inner })
     }
 }
 
@@ -1635,6 +1784,12 @@ impl PlayerVm {
                 Phase::Loading => PlayerPhase::Loading,
                 Phase::Playing => PlayerPhase::Playing,
                 Phase::Paused => PlayerPhase::Paused,
+                Phase::Waiting(stall) => PlayerPhase::Waiting {
+                    stall: match stall {
+                        Stall::Loader => PlayerStall::Loader,
+                        Stall::Hint => PlayerStall::Hint,
+                    },
+                },
                 Phase::Ended => PlayerPhase::Ended,
                 Phase::Failed => PlayerPhase::Failed,
             },
@@ -1978,50 +2133,54 @@ impl PlayerVm {
             .vm
             .take_effects()
             .into_iter()
-            .map(|e| match e {
-                PlayerEffect::Close => PlayerEffectOut::Close,
-                PlayerEffect::StartEpisode {
-                    id,
-                    from_card,
-                    since,
-                    paused,
-                } => PlayerEffectOut::StartEpisode {
-                    id,
-                    from_card,
-                    since,
-                    paused,
-                },
-                PlayerEffect::ReloadForSubtitle {
-                    id,
-                    subtitle,
-                    since,
-                    paused,
-                } => PlayerEffectOut::ReloadForSubtitle {
-                    id,
-                    subtitle,
-                    since,
-                    paused,
-                },
-                PlayerEffect::QualityChosen(Quality { direct_play, limit }) => {
-                    PlayerEffectOut::QualityChosen { direct_play, limit }
-                }
-                PlayerEffect::ForgetPrepared => PlayerEffectOut::ForgetPrepared,
-                PlayerEffect::Nudge(n) => PlayerEffectOut::Nudge {
-                    rating: n == Nudge::Rating,
-                },
-                PlayerEffect::PrepareNext(id) => PlayerEffectOut::PrepareNext { id },
-                PlayerEffect::HandOver { subtitle, reason } => {
-                    PlayerEffectOut::HandOver { subtitle, reason }
-                }
-                PlayerEffect::StreamRebuilt {
-                    position,
-                    paused,
-                    reason,
-                } => PlayerEffectOut::StreamRebuilt {
-                    position,
-                    paused,
-                    reason,
-                },
+            // A lost live channel reaches the shells through the live session (wave H/I), not as a player effect.
+            .filter_map(|e| {
+                Some(match e {
+                    PlayerEffect::LiveLost(_) => return None,
+                    PlayerEffect::Close => PlayerEffectOut::Close,
+                    PlayerEffect::StartEpisode {
+                        id,
+                        from_card,
+                        since,
+                        paused,
+                    } => PlayerEffectOut::StartEpisode {
+                        id,
+                        from_card,
+                        since,
+                        paused,
+                    },
+                    PlayerEffect::ReloadForSubtitle {
+                        id,
+                        subtitle,
+                        since,
+                        paused,
+                    } => PlayerEffectOut::ReloadForSubtitle {
+                        id,
+                        subtitle,
+                        since,
+                        paused,
+                    },
+                    PlayerEffect::QualityChosen(Quality { direct_play, limit }) => {
+                        PlayerEffectOut::QualityChosen { direct_play, limit }
+                    }
+                    PlayerEffect::ForgetPrepared => PlayerEffectOut::ForgetPrepared,
+                    PlayerEffect::Nudge(n) => PlayerEffectOut::Nudge {
+                        rating: n == Nudge::Rating,
+                    },
+                    PlayerEffect::PrepareNext(id) => PlayerEffectOut::PrepareNext { id },
+                    PlayerEffect::HandOver { subtitle, reason } => {
+                        PlayerEffectOut::HandOver { subtitle, reason }
+                    }
+                    PlayerEffect::StreamRebuilt {
+                        position,
+                        paused,
+                        reason,
+                    } => PlayerEffectOut::StreamRebuilt {
+                        position,
+                        paused,
+                        reason,
+                    },
+                })
             })
             .collect()
     }

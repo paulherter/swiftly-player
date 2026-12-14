@@ -85,7 +85,7 @@ final class AccountSwitchEntrance {
 /// **The flying profile picture and the ring**, following
 /// ``Kontowechselflug/Kurve``: the same three springs, landing and ring as on
 /// iPhone. Takes no clicks.
-struct AccountSwitchImage: View {
+struct AccountSwapImage: View {
     @State private var stage = AccountSwitchEntrance.shared
     /// Global origin of the very view the image is positioned in. This used to be the
     /// origin of a `GeometryReader` with `.ignoresSafeArea()`: its content was still

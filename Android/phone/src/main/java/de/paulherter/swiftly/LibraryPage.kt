@@ -384,7 +384,10 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
                                && state.total >= AlphabetRailMinimumTitles && state.letters.size > 1) state.letters else emptyList()
         val lane = if (shownLetters.isEmpty()) Theme.edgeSpacing else maxOf(Theme.edgeSpacing, AlphabetRailWidth)
         // `Theme.columns(usableNow:)`: three on every phone.
-        val count = Theme.columns((maxWidth - Theme.edgeSpacing - lane).value)
+        val posterCount = Theme.columns((maxWidth - Theme.edgeSpacing - lane).value)
+        // Landscape collection tiles (the core sent `breit`): two thirds of the poster columns, never fewer than two.
+        val landscapeCollections = state.listSelected && state.collectionList.any { it.wide != null }
+        val count = if (landscapeCollections) maxOf(2, posterCount * 2 / 3) else posterCount
         // Load more once the third-to-last row appears (`ListRules.postLoadSection`).
         LaunchedEffect(grid, count) {
             snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to state.items.size }
@@ -410,7 +413,7 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
                 // Collections in the same grid with the same tile. Under the name, instead of the year, shows
                                 // how many movies or series it holds.
                 items(state.collectionList, key = { "sammlung" + it.rowKey }, contentType = { "sammlung" }) { s ->
-                    CollectionTileView(app, s, art) { open(collectionTarget(s.id, s.name, art)) }
+                    CollectionTileView(app, s, art, landscape = landscapeCollections) { open(collectionTarget(s.id, s.name, art)) }
                 }
             } else {
                 // Placeholder instead of a spinner: the grid already has its shape.

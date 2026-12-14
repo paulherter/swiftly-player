@@ -65,6 +65,8 @@ pub enum Step {
     Key(String),
     /// Toggle fullscreen.
     Fullscreen,
+    /// Runs a menu command (`command cmd.live_tv`), like its Ctrl shortcut.
+    Command(String),
     /// Ask the window manager for this inner size in points (`resize WxH`: a step of a scripted edge drag).
     Resize(u32, u32),
     /// Fill the rest of the image page (a long session's worth of pictures).
@@ -106,6 +108,18 @@ fn is_key_name(name: &str) -> bool {
             | "m"
             | "t"
             | "f"
+            | "l"
+            | "0"
+            | "1"
+            | "2"
+            | "3"
+            | "4"
+            | "5"
+            | "6"
+            | "7"
+            | "8"
+            | "9"
+            | "."
     )
 }
 
@@ -160,6 +174,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 _ => return Err(bad()),
             },
             "fullscreen" => Step::Fullscreen,
+            "command" if rest.trim().starts_with("cmd.") => Step::Command(rest.trim().to_owned()),
             "resize" => {
                 let (w, h) = rest.trim().split_once('x').ok_or_else(bad)?;
                 Step::Resize(

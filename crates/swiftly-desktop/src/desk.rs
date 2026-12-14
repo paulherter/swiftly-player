@@ -687,6 +687,8 @@ pub enum Go {
     Watchlist,
     /// The downloads page.
     Downloads,
+    /// The Live TV page.
+    Live,
     /// A tab row of the sidebar was tapped (while a page is pushed the sidebar still belongs to the tabs).
     Tab(usize),
     /// The offer row ("Hier weiterschauen", "Gemeinsam schauen", "Läuft gerade") was tapped.
@@ -784,6 +786,24 @@ impl Card {
     }
 }
 
+/// The chosen interface size in percent (`oberflaecheGroesse`); 100 = as the OS scale factor says.
+static UI_PERCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// The factor the chosen interface size multiplies onto the OS scale factor (an unknown value counts as 100 %).
+pub fn ui_factor() -> f32 {
+    swiftly_settings::options::ui_scale_factor(i64::from(
+        UI_PERCENT.load(std::sync::atomic::Ordering::Relaxed),
+    ))
+}
+
+/// Sets [`ui_factor`] (the settings choice, and the stored value when the settings open).
+pub fn set_ui_percent(percent: i64) {
+    UI_PERCENT.store(
+        u32::try_from(percent).unwrap_or(100),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// Whether the Downloads feature is switched on (`downloadsAn`). Without it the sidebar has no "Downloads" row and no
 /// download button shows (`AppModel.swift:228`). The demo app shows them.
 pub fn downloads_on() -> bool {
@@ -802,11 +822,13 @@ thread_local! {
     static GO: std::cell::Cell<Option<Go>> = const { std::cell::Cell::new(None) };
     static DOWNLOADS_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SETTINGS_FRONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static MINE: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((true, true)) };
+    static MINE: std::cell::Cell<(bool, bool, u8)> = const { std::cell::Cell::new((true, true, 0)) };
     static LIST_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static HINTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static LOADS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static REPORTS: std::cell::RefCell<Vec<(String, Option<f64>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TOGETHERS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TOGETHER_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REPORT_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DELETES: std::cell::RefCell<Vec<(String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     static DELETE_OFFERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -827,6 +849,28 @@ pub fn take_download_requests() -> Vec<String> {
 /// More menu without): the suite reads the title's place and opens the report sheet over whatever is in front.
 pub fn request_report(item_id: &str, seconds: Option<f64>) {
     REPORTS.with(|r| r.borrow_mut().push((item_id.to_owned(), seconds)));
+}
+
+/// "Gemeinsam schauen" was picked in the player's menu for library item `item_id`, whose create panel names it `line`
+/// (the Mac's `SharedModel.createFor = title`): the suite opens the create panel over the player.
+pub fn request_together(item_id: &str, line: &str) {
+    TOGETHERS.with(|r| r.borrow_mut().push((item_id.to_owned(), line.to_owned())));
+}
+
+/// The start-together requests since the last call, oldest first.
+pub fn take_together_requests() -> Vec<(String, String)> {
+    TOGETHERS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
+/// The suite tells the player whether this account may start watching together (the hub's `may_create`): only then
+/// does the player's menu list "Gemeinsam schauen" outside a group.
+pub fn set_together_offered(on: bool) {
+    TOGETHER_OFFERED.with(|o| o.set(on));
+}
+
+/// Whether "Gemeinsam schauen" may be started from the player (see [`set_together_offered`]).
+pub fn together_offered() -> bool {
+    TOGETHER_OFFERED.with(std::cell::Cell::get)
 }
 
 /// The report requests since the last call, oldest first.
@@ -905,7 +949,16 @@ pub fn set_settings_front(on: bool) {
 /// The app tells the sidebars which "Meins" rows exist: the Merkliste and the Downloads, each only when its setting is on
 /// (`Region.mineGroup(downloads:watchlist:)`).
 pub fn set_mine(watchlist: bool, downloads: bool) {
-    MINE.with(|m| m.set((watchlist, downloads)));
+    MINE.with(|m| m.set((watchlist, downloads, m.get().2)));
+}
+
+/// The app tells the sidebars whether the Live TV row exists (the server offers it) and whether its page is in front:
+/// 0 no row, 1 a row, 2 a row and the page in front.
+pub fn set_live_row(state: u8) {
+    MINE.with(|m| {
+        let (w, d, _) = m.get();
+        m.set((w, d, state));
+    });
 }
 
 /// The app tells the sidebars what the offer row shows (`None`: no row).
@@ -923,7 +976,7 @@ pub fn offer() -> Option<Offer> {
 }
 
 /// The "Meins" rows that exist now: (Merkliste, Downloads).
-pub fn mine() -> (bool, bool) {
+pub fn mine() -> (bool, bool, u8) {
     MINE.with(std::cell::Cell::get)
 }
 
@@ -957,6 +1010,8 @@ pub fn note_tap(a: &Action) {
         GO.with(|g| g.set(Some(Go::Watchlist)));
     } else if *a == Action::from("go:downloads") {
         GO.with(|g| g.set(Some(Go::Downloads)));
+    } else if *a == Action::from("go:live") {
+        GO.with(|g| g.set(Some(Go::Live)));
     } else if *a == Action::from("go:offer") {
         GO.with(|g| g.set(Some(Go::Offer)));
     } else if let Some(i) = (0..4).find(|i| *a == Action::from(format!("tab:{i}").as_str())) {

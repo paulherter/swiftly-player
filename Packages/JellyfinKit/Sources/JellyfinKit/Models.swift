@@ -887,7 +887,14 @@ extension MediaSource {
     /// The track number the playback engine knows a stream under, for the server's `Index` of it: the stream's place in
     /// the file (Plex numbers its streams by id), else the `Index` itself (Jellyfin, Emby, a downloaded file).
     public func engineTrackIndex(forServerIndex index: Int) -> Int {
-        (mediaStreams ?? []).first { $0.index == index }?.engineIndex ?? index
+        let streams = mediaStreams ?? []
+        guard let stream = streams.first(where: { $0.index == index }) else { return index }
+        if let place = stream.containerIndex { return place }
+        // Jellyfin lists external subtitle files too (first, on current servers), so its `Index` is shifted against the
+        // file's own streams: the place in the file is the number of the file's own streams with a lower `Index`.
+        // Same rule as `assign_container_places` in the Rust core (swiftly-model); nothing changes without external files.
+        guard stream.isExternal != true, streams.contains(where: { $0.isExternal == true }) else { return stream.engineIndex ?? index }
+        return streams.filter { $0.isExternal != true && ($0.index ?? Int.max) < index }.count
     }
 }
 

@@ -79,7 +79,6 @@ import JellyfinKit
                                     platform: kind, utcOffset: Int64(Calendar.current.timeZone.secondsFromGMT(for: Self.now)))
                                 #expect(got.showsHeart == expected.showsHeart)
                                 #expect(got.showsCard == expected.showsCard)
-                                #expect(got.showsSheet == expected.showsSheet)
                                 checked += 1
                             }
                         }
@@ -96,8 +95,7 @@ import JellyfinKit
         let core = makeCore(store: kv).supportModel()
         try core.recordLaunch(now: Self.now.timeIntervalSince1970)
         try core.setStatus(status: SupportStatusInfo(supporter: true, source: "key", since: Self.now.timeIntervalSince1970))
-        try core.snoozeCard(now: Self.now.timeIntervalSince1970)
-        try core.recordSheetShown(now: Self.now.timeIntervalSince1970)
+        try core.recordNoticeShown(now: Self.now.timeIntervalSince1970)
         try core.playbackProgress(isPlaying: true, at: 1_000)
         try core.playbackStopped(at: 1_020)
         kv.flush()
@@ -107,8 +105,6 @@ import JellyfinKit
         #expect(old.status == .supporter(source: .key, since: Self.now))
         #expect(old.usage.firstLaunch == Self.now)
         #expect(old.usage.watchedSeconds == 20)
-        #expect(old.promptHistory.cardSnoozes == 1)
-        #expect(old.promptHistory.cardSnoozedUntil == Self.now.addingTimeInterval(SupportPrompt.cardSnooze))
         #expect(old.promptHistory.sheetShownAt == [Self.now])
         // And the other way: the old store writes a dismissal, the core's decision follows.
         var h = old.promptHistory

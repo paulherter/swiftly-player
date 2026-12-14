@@ -62,8 +62,8 @@
 - F-oracle-G02 | domain `trailer_choice` (web cases 1, 2, 3, 5, 17, 26, 27, 54) | status open, cosmetic
 - F-oracle-G03 | domain `trailer_choice` (web cases 13, 21, 24, 51) | status open, cosmetic
 - F-oracle-H06 | domain `settings_sync` (3743 cases, both Rust copies: `swiftly-settings::sync` and `swiftly-sync::settings`) | status fixed in `swiftly-sync/src/settings.rs`
-- F-oracle-L01 | domain `syncplay_time` (`SyncPlay.timeText`, 1516 cases, 120 pinned) | status open, swift-bug, cosmetic
-- F-oracle-L01b | domain `syncplay_time` (`SyncPlay.timeText`, 1516 cases, 120 pinned) | status open, swift-bug, cosmetic
+- F-oracle-L01 | domain `syncplay_time` (`SyncPlay.timeText`, 1516 cases, 108 pinned) | status open, swift-bug, cosmetic
+- F-oracle-L01b | domain `syncplay_time` (`SyncPlay.timeText`, 1516 cases, 108 pinned) | status open, swift-bug, cosmetic
 - F-oracle-L02 | domains `syncplay_read` (4834 cases, 97 pinned) | status open, cosmetic, pinned.
 - F-oracle-L03 | domain `syncplay_read` (cases 16, 17, 18) | status open, pinned
 - F-oracle-Q02 | domain `login_error` | status pinned
@@ -79,3 +79,9 @@
 - F-oracle-u7-2-fallback | domain `login_kind` | 825 cases, all op fallback | class: address fallback narrowed on purpose (u7-2 6fd9f0a53): only a refused connection (-1004) tries the other scheme, never a certificate/TLS failure or any other kind | Swift: true for everything except timeout, DNS, offline, cancel | Rust: false | status pinned (decision: intended, credentials never go over http after a TLS error)
 - F-oracle-u1-8d-episode-order | domain `download_rules` | 259 cases, ops grouped (series episode order and title of a series row), next_episode, episode_post, following | class: offline episode order and next episode use the one core rule on purpose (u1-8d 7522dad5d5): season then number; an unnumbered episode sits at its list position; an episode without a season is not a special; specials only next to specials | Swift (legacy `DownloadRules`, `(season ?? 0, episode ?? 0, id)`): puts a no-season episode among the specials and sorts unnumbered ones first | Rust: the core rule | status pinned (decision: intended; every case checked against an independent model of that rule)
 - u6b-4-merken-is-plex-watchlist | domain `requests_plex` | class: Merken on a Plex account is the account's plex.tv Watchlist (discover add/removeFromWatchlist, heart from userState, Merkliste mapped by guid) instead of a PUT /:/rate rating 10 / -1 and a userRating>>9 filter on the server | Swift: the rating requests | Rust: the Watchlist requests | status pinned (decision: intended, 28.11.; the old way overwrote the user's star rating)
+- F-oracle-T01 | domain `timestamp` | class: a timestamp without a zone reads as UTC (Jellyfin's own format) | Swift: nil | Rust: the instant | status pinned (decision: intended, guide)
+- F-oracle-L04 | domain `syncplay_read` | class: a zone-less When/LastUpdatedAt reads as UTC (same rule as F-oracle-T01) | Swift: nil | Rust: the instant | status pinned (decision: intended, guide)
+- F-oracle-Q06 | domain `login_http` | class: Quick Connect Initiate answered 401 reads as "Quick Connect is turned off on this server" (Jellyfin answers 401 when it is off) | Swift: wrong username or password | Rust: the Quick Connect text | status pinned (decision: intended)
+- F-oracle-D06 | domain `server_factory` | class: the Emby client now has the settingsSync capability | Swift: absent | Rust: present | status pinned (decision: intended)
+- F-oracle-R10 | domain `model_decode`, `download_rules` | class: a title marked played with a position above zero is a rewatch in progress, not watched (828b7c94c, 10.12.) | Swift: played | Rust: not played | status pinned (decision: intended)
+- F-oracle-R11 | domain `section_logic` | class: the automatic skip also acts on ads (Commercial) sections, not only intro and outro (78a3b1571, B25, 11.12.) | Swift: no automatic skip | Rust: skip the ads section | status pinned (decision: intended)

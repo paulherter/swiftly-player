@@ -20,8 +20,10 @@ pub fn size_locale(identifier: &str) -> String {
 /// "18,6 GB" with `decimal_separator` "," or "18.6 GB" with ".".
 pub fn size(bytes: i64, decimal_separator: &str) -> String {
     let bytes = bytes.max(0);
+    // Under one kB the same unit as everything else (an empty store read "0 bytes", in English, beside the profile's
+    // "0 kB"): nothing is "0 kB", a few bytes round up to "1 kB".
     if bytes < 1000 {
-        return format!("{bytes} bytes");
+        return if bytes == 0 { "0 kB".to_owned() } else { "1 kB".to_owned() };
     }
     const UNITS: [&str; 6] = ["kB", "MB", "GB", "TB", "PB", "EB"];
     let mut value = bytes as f64 / 1000.0;

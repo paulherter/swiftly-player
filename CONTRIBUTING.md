@@ -6,8 +6,7 @@ Every file plays as Direct Play or Direct Stream. A change that makes the server
 transcode will not be merged.
 
 Code, comments, file names and documentation are English. The user interface is
-translated; the German wording is currently the key of the string catalogue
-(see "Texts" below).
+translated; all texts live in `translations/` (see "Translations" below).
 
 ## Layout
 
@@ -66,9 +65,93 @@ Desktop packages: `Werkzeuge/package-desktop.sh`.
   FFmpeg builds must be LGPL (no `--enable-gpl`, no `--enable-nonfree`).
 - **Tests:** logic comes with a test. `cargo test --workspace` and, for Swift
   changes, `swift test` in `Packages/JellyfinKit` must stay green.
-- **Texts:** a new user-visible text goes into the string catalogue in every
-  language, the German wording being the key. `Werkzeuge/catalog-check.py` checks
-  that none is missing.
+
+## How pull requests are merged
+
+- Open the pull request against `main`. `main` always has the code of the newest
+  beta: each TestFlight build is published here as one commit, tagged
+  `vX.Y.Z-beta.N`. Releases are tagged `vX.Y.Z`.
+- Please leave **"Allow edits by maintainers"** on. If a small change is needed
+  before the merge, a maintainer adds it as a separate commit on your branch, and
+  your own commits stay as they are.
+- Pull requests are merged with a merge commit, so your commits keep your name
+  and you show up as a contributor. The change then ships with the next beta.
+
+## Translations
+
+All user-visible texts live in `translations/`, one folder per language. You do
+not need to know the code to fix or add a language.
+
+```
+translations/en/app.json      texts of all apps (English, the source)
+translations/en/direct.json   texts that only exist in the direct-download builds
+translations/en/system.json   texts the system shows (permission prompts, app name)
+translations/de/ ru/ ...      the same three files per language
+translations/notes.json       hints for translators (key -> note)
+```
+
+**Format.** Flat JSON, one line per entry, sorted by key, so a pull request shows
+exactly the lines that changed. A text is a string. A text with a number is an
+object with one value per plural category of the language (CLDR: `zero`, `one`,
+`two`, `few`, `many`, `other`). Placeholders (`%@`, `%lld`, `%1$@`, `%2$lld`)
+must stay exactly as in the English text; their order may change only when you
+use the numbered form (`%1$@`).
+
+**Keys.** The key is a stable ID, not a text to show. Today it is the German
+wording of the text. Do not change keys; translate the value from `en/`.
+`translations/notes.json` explains keys whose meaning is not clear from the
+English text alone.
+
+**Language.** The apps follow the language of the operating system and never
+force one. A text that is missing in a language is shown in English.
+
+**Fix a wrong text.** Edit the value in `translations/<lang>/app.json` (or
+`direct.json`, `system.json`) and open a pull request. Change only values.
+
+**Add a text (code contributors).** Add the key to `translations/en/app.json` and
+`translations/de/app.json`, use it in the code, then run `generate` (below). The
+maintainers fill in the other languages afterwards.
+
+**Add a language.** Copy `translations/en/` to `translations/<code>/` (a BCP 47
+code such as `fr` or `pt-BR`), translate the values in all three files, give
+plural texts the forms your language needs, and open a pull request. The
+maintainer decides whether a new language is added.
+
+**The tool.** One command does everything; run it from the repository root:
+
+```
+cargo run -q -p swiftly-l10n --features supporter-key --bin l10n -- check --strict
+```
+
+Replace `check --strict` with another command:
+
+- `check` reports problems (`--strict` also fails on texts in code that bypass
+  translation). Exit code 1 means the gate fails.
+- `generate` rewrites the generated files from `translations/`.
+- `sync` imports keys that Xcode added to the Apple catalogues into `translations/`.
+- `fill` translates missing and stale entries for the maintainers; `--dry-run`
+  lists the work.
+- `export` is a one-time move of the old Apple sources into `translations/`.
+
+`check` reports: `missing` (a key of `en/` is absent), `extra` (a key `en/` does
+not have), `placeholders` (differ from English), `plural` (a form your language
+needs is missing), `german-in-foreign` (a German text in another language),
+`stale` (the English text changed after the translation), `generated` (a
+generated file is out of date), `code-key` (code uses a text `en/` does not
+have) and `untranslated-literal` (a visible string in code that bypasses
+translation). The last two only fail with `--strict`.
+
+**Generated files.** Never edit these by hand; `generate` writes them:
+`Sources/Shared/*.xcstrings`, the `.lproj` folders of `Packages/JellyfinKit`,
+`Android/shared/src/main/assets/texts/*.json`,
+`Android/phone/src/direct/assets/texts/*.json` and
+`crates/swiftly-l10n/src/catalog_data.rs`. Commit them together with the change
+to `translations/`. A pull request that only touches `translations/` is also
+fine; the maintainers regenerate the rest.
+
+The CI check (`.github/workflows/check.yml`, also `Werkzeuge/l10n-check.sh`)
+runs `check --strict` on every pull request that touches `translations/` or
+`crates/swiftly-l10n/`.
 
 ## Reporting bugs
 

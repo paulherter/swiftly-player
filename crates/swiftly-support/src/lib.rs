@@ -11,10 +11,12 @@
 //! - [`licenses`]: the typed `LICENSES/components.json`.
 
 pub mod copy;
+pub mod crash_report;
 pub mod discord;
 pub mod gift;
 pub mod gift_flow;
 pub mod licenses;
+pub mod log_link;
 pub mod log_ring;
 pub mod look;
 pub mod look_store;

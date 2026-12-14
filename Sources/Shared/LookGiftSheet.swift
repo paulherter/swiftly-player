@@ -4,6 +4,7 @@ import struct SwiftlyCore.GiftEvalInput
 import func SwiftlyCore.giftClaimMs
 import func SwiftlyCore.lookSeasonActive
 import SwiftUI
+import SwiftlyDesign
 #if os(iOS)
 import UIKit
 #endif
@@ -201,9 +202,11 @@ final class GiftFlow {
                 let store = LookStore.shared
                 let next = store.saved.switching(to: look)
                 guard !store.mayWear(next) else { return }
+                var shown = next
+                if shown.glow == nil || shown.glow == .off { shown.glow = .soft }
                 Motion.recolor {
                     store.beginPreview()
-                    store.tryOn(next)
+                    store.tryOn(shown)
                 }
             }
         }
@@ -256,7 +259,17 @@ final class GiftFlow {
         // Pulled down or X on the looks sheet: the icon follows what is worn, as on "Use".
         // A look only previewed (not allowed) goes back first.
         if core.dismiss() {
-            if LookStore.shared.isPreviewing {
+            // **The stage goes first, then the preview ends.** The other way round there was a moment with the panel still
+            // open and no preview any more, and the looks panel came up for it: the preview ends in a transaction of its own, which SwiftUI works off
+            // before the stage's change.
+            var stageFirst = true
+            #if DEBUG
+            // Proof: `SWIFTLY_PROOF_GIFT_OLD_ORDER` runs the order from before, for the log line below.
+            if ProcessInfo.processInfo.environment["SWIFTLY_PROOF_GIFT_OLD_ORDER"] != nil { stageFirst = false }
+            #endif
+            let previewing = LookStore.shared.isPreviewing
+            if stageFirst { sync() }
+            if previewing {
                 Motion.recolor { LookStore.shared.endPreview() }
             }
             let icon = LookStore.shared.palette.iconName
@@ -310,6 +323,26 @@ final class GiftFlow {
                 shared.show(.offer(.halloween))
             case "looks":
                 shared.openLooks()
+            case "previewclose":
+                // The looks panel, then a look that may not be worn (the preview bar), then the bar's X.
+                shared.openLooks()
+                try? await Task.sleep(for: .seconds(3))
+                let store = LookStore.shared
+                let look = store.pickerLooks().first { !store.mayWear(store.selection.switching(to: $0)) && !($0.isGift && !store.owned.contains($0.id)) }
+                NSLog("GiftProof: preview of %@", look.map { "\($0.id)" } ?? "no look that may not be worn")
+                if let look {
+                    Motion.recolor {
+                        if !store.isPreviewing { store.beginPreview() }
+                        store.tryOn(store.selection.switching(to: look))
+                    }
+                }
+                try? await Task.sleep(for: .seconds(4))
+                #if os(iOS)
+                NSLog("GiftProof: X, bar shown %d", shared.showsPreviewBar ? 1 : 0)
+                #endif
+                shared.close()
+                try? await Task.sleep(for: .seconds(2))
+                NSLog("GiftProof: end, stage open %d", shared.presented ? 1 : 0)
             default:
                 break
             }
@@ -387,6 +420,8 @@ private struct GiftPresentation: ViewModifier {
                 #if DEBUG
                 GiftFlow.debugLaunch()
                 #endif
+                // A season's look whose window is over goes quietly back to the look worn before it.
+                LookStore.shared.endSeasonIfOver()
                 // The Dock icon is not kept by the system, and a gift's icon whose look is no
                 // longer worn goes back.
                 await LookIcon.restore()
@@ -432,9 +467,15 @@ private struct GiftSheetPresenter: ViewModifier {
                                    set: { if !$0 { flow.close() } }),
                    dimmed: !flow.looksOpen,
                    light: flow.stage == nil ? lastTone : tone,
-                   lightTint: flow.stage == nil ? lastTint : tint) {
-                GiftSheet()
+                   lightTint: flow.stage == nil ? lastTint : tint,
+                   centeredOnMac: true) {
+                GiftSteps()
             }
+            #if DEBUG
+            .onChange(of: flow.presented && !flow.showsPreviewBar) { _, new in
+                NSLog("GiftProof: looks sheet wanted %d (stage open %d, bar %d)", new ? 1 : 0, flow.presented ? 1 : 0, flow.showsPreviewBar ? 1 : 0)
+            }
+            #endif
             .onChange(of: tone, initial: true) { _, new in
                 if flow.stage != nil { lastTone = new }
             }
@@ -457,7 +498,7 @@ private struct GiftSheetPresenter: ViewModifier {
                         .contentShape(Rectangle())
                         .onTapGesture {}
                         .transition(.opacity)
-                    GiftSheet()
+                    GiftSteps()
                         .background(Theme.area)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
                         .overlay {
@@ -466,11 +507,7 @@ private struct GiftSheetPresenter: ViewModifier {
                         }
                         .shadow(color: Theme.reason.opacity(0.5), radius: 28, y: 12)
                         .padding(.top, Theme.toolbarHeight)
-                        .background {
-                            Button("") { flow.close() }
-                                .keyboardShortcut(.cancelAction)
-                                .hidden()
-                        }
+                        .swiftlyEscapeLayer { flow.close() }
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
@@ -483,7 +520,7 @@ private struct GiftSheetPresenter: ViewModifier {
 
 /// The one sheet, through its steps. **It is as tall as its content**: nothing is cut off,
 /// whatever the text size; a change of step slides the sheet to the new height.
-private struct GiftSheet: View {
+private struct GiftSteps: View {
     @Namespace private var icon
     @Environment(\.dynamicTypeSize) private var typeSize
     private var flow: GiftFlow { .shared }
@@ -500,7 +537,7 @@ private struct GiftSheet: View {
         Group {
             // At the accessibility text sizes the sheet is tall and scrolls.
             if typeSize.isAccessibilitySize {
-                ScrollView { steps.padding(.bottom, 24) }
+                ScrollView { steps.padding(.bottom, SwiftlyLookMetric.sheetBottomRoom) }
                     .scrollBounceBehavior(.basedOnSize)
                     .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
             } else {
@@ -515,7 +552,7 @@ private struct GiftSheet: View {
         steps
             .frame(width: 480, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
-            .background(alignment: .top) { SheetLight() }
+            .background(alignment: .top) { MacTopLight() }
             // While the panel slides out, `stage` is already `nil`; the last step stays.
             .onChange(of: flow.stage) { _, new in if let new { lastStage = new } }
             .onAppear { if let current = flow.stage { lastStage = current } }
@@ -524,7 +561,7 @@ private struct GiftSheet: View {
 
     private var steps: some View {
         // **No `.animation(nil, …)` and no `.transaction` here.** The content travels with the
-        // card because `SheetModifier` inserts it while the card is still below the screen
+        // card because `SwiftlySheet` inserts it while the card is still below the screen
         // (`settled`), not inside the slide-up animation.
         content
     }
@@ -533,7 +570,7 @@ private struct GiftSheet: View {
         Group {
             switch stage {
             case let .whatsNew(entry):
-                WhatsNewSheet(entry: entry, giftAvailable: entry.giftLook.map { flow.giftDue($0) } ?? false,
+                WhatsNewPane(entry: entry, giftAvailable: entry.giftLook.map { flow.giftDue($0) } ?? false,
                               icon: icon)
             case let .offer(look):
                 GiftOffer(look: look, icon: icon)
@@ -553,8 +590,8 @@ private struct GiftSheet: View {
 #if os(macOS)
 /// **The light at the top of the Mac sheet**, in the tone of the look worn now: one
 /// gradient, gone at about a quarter of the height. (On iPhone and iPad the sheet draws it
-/// itself, over the whole card: `SheetModifier.light`.)
-private struct SheetLight: View {
+/// itself, over the whole card: `SwiftlySheet.light`.)
+private struct MacTopLight: View {
     var body: some View {
         let offered: Look? = switch GiftFlow.shared.stage {
         case let .offer(look): look
@@ -578,35 +615,35 @@ private struct GiftOffer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LookTile(look: look, size: 76)
+            SwiftlyLookCard(look: look, size: SwiftlyLookMetric.giftIcon)
                 .matchedGeometryEffect(id: "gift", in: icon)
-                .padding(.top, 36)
-            Text("Ein Look für dich 🎃")
+                .padding(.top, SwiftlyLookMetric.giftIconTop)
+            (LookEffects.kind(of: look) == .snow ? Text("Ein Look für dich ❄️") : Text("Ein Look für dich 🎃"))
                 .giftFont(24, .semibold)
                 .foregroundStyle(Theme.font)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, 20)
+                .padding(.top, SwiftlyLookMetric.giftTitleTop)
             Text("Danke, dass du Swiftly benutzt. \(look.name) ist ein Geschenk an alle.")
                 .giftFont(15)
                 .foregroundStyle(Theme.fontQuiet)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
+                .padding(.top, SwiftlyLookMetric.giftTextTop)
             Text("Bleibt für immer in deiner Sammlung.")
                 .giftFont(13)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 6)
-            Color.clear.frame(height: 20)
-            VStack(spacing: 10) {
+                .padding(.top, SwiftlyLookMetric.giftNoteTop)
+            Color.clear.frame(height: SwiftlyLookMetric.giftButtonsTop)
+            VStack(spacing: SwiftlyLookMetric.giftButtonsGap) {
                 Button { flow.grab(look) } label: { Text("Hol ihn dir") }
-                    .buttonStyle(GiftButton(primary: true))
+                    .buttonStyle(.primary(lockedArea: Theme.raised))
                 Button { flow.close() } label: { Text("Nicht jetzt") }
-                    .buttonStyle(GiftButton(primary: false))
+                    .buttonStyle(.secondary(area: Theme.raised))
             }
         }
         .padding(.horizontal, Theme.sheetInset)
-        .padding(.bottom, 16)
-        .overlay(alignment: .topTrailing) { CloseButton { flow.close() } }
+        .padding(.bottom, SwiftlyLookMetric.giftBottom)
+        .closeCorner { flow.close() }
     }
 }
 
@@ -625,11 +662,11 @@ private struct GiftClaiming: View {
     var body: some View {
         ZStack {
             Circle()
-                .strokeBorder(Theme.accent.opacity(ring ? 0 : 0.8), lineWidth: 1.5)
-                .frame(width: 120, height: 120)
+                .strokeBorder(Theme.accent.opacity(ring ? 0 : 0.8), lineWidth: SwiftlyLookMetric.giftRingLine)
+                .frame(width: SwiftlyLookMetric.giftRing, height: SwiftlyLookMetric.giftRing)
                 .scaleEffect(ring ? 1.9 : 0.8)
                 .accessibilityHidden(true)
-            LookTile(look: look, size: 114)
+            SwiftlyLookCard(look: look, size: SwiftlyLookMetric.giftClaimIcon)
                 .matchedGeometryEffect(id: "gift", in: icon)
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: batDone)) { timeline in
                 Canvas { context, size in
@@ -654,7 +691,7 @@ private struct GiftClaiming: View {
         .onAppear {
             batStart = .now
             batDone = false
-            withAnimation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: 0.6)) { ring = true }
+            withAnimation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: SwiftlyLookMetric.giftRingSpan)) { ring = true }
         }
         .task {
             try? await Task.sleep(for: .seconds(1))
@@ -689,22 +726,22 @@ struct LooksPanel: View {
                 .tracking(-0.44)
                 .foregroundStyle(Theme.font)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, 24)
-                .padding(.trailing, 50)
+                .padding(.top, SwiftlyLookMetric.panelTop)
+                .padding(.trailing, SwiftlyLookMetric.panelTitleTrailing)
 
             // A look only for supporters (the Mac still previews in the panel) says so, quietly.
-            HStack(spacing: 6) {
+            HStack(spacing: SwiftlyLookMetric.panelNoteGap) {
                 if !wearable {
                     Image(icon: "lock.fill", size: 12)
-                        .font(.app(size: 12))
+                        .giftFont(12)
                         .accessibilityHidden(true)
                     Text("Nur für Unterstützer")
                 }
             }
             .giftFont(13)
             .foregroundStyle(Theme.fontVeryQuiet)
-            .frame(minHeight: 17, alignment: .leading)
-            .padding(.top, 4)
+            .frame(minHeight: SwiftlyLookMetric.panelNoteHeight, alignment: .leading)
+            .padding(.top, SwiftlyLookMetric.panelNoteTop)
 
             // **A strip of its own that scrolls sideways**: every look has a column of the
             // same fixed width. The row used to share the panel's width evenly, and its
@@ -714,7 +751,7 @@ struct LooksPanel: View {
             // starts on the page margin, and the chosen look is in view when it opens.
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 6) {
+                    HStack(alignment: .top, spacing: SwiftlyLookMetric.stripGap) {
                         ForEach(store.pickerLooks()) { item in
                             LookChoice(look: item, chosen: look == item, locked: !allowed(item),
                                        icon: fromGift && item.isGift ? icon : nil) { pick(item, selection) }
@@ -722,8 +759,8 @@ struct LooksPanel: View {
                         }
                     }
                     // Room for the ring and the lock, which reach past the tile.
-                    .padding(.top, 6)
-                    .padding(.bottom, 2)
+                    .padding(.top, SwiftlyLookMetric.stripTop)
+                    .padding(.bottom, SwiftlyLookMetric.stripBottom)
                 }
                 .scrollIndicators(.hidden)
                 .contentMargins(.horizontal, Theme.sheetInset, for: .scrollContent)
@@ -731,20 +768,20 @@ struct LooksPanel: View {
                 .padding(.horizontal, -Theme.sheetInset)
                 .onAppear { reader.scrollTo(look.id, anchor: .center) }
             }
-            .padding(.top, 12)
+            .padding(.top, SwiftlyLookMetric.panelStripTop)
             .accessibilityElement(children: .contain)
 
             settings(selection, look: look, wearable: wearable)
 
             button(wearable: wearable)
-                .padding(.top, 16)
-                .padding(.bottom, 16)
+                .padding(.top, SwiftlyLookMetric.panelButtonTop)
+                .padding(.bottom, SwiftlyLookMetric.panelBottom)
         }
         // **One side margin for the whole panel**: heading, settings group and button end on
         // the same line left and right.
         .padding(.horizontal, Theme.sheetInset)
         .tint(Theme.accent)
-        .overlay(alignment: .topTrailing) { CloseButton { GiftFlow.shared.close() } }
+        .closeCorner { GiftFlow.shared.close() }
     }
 
     /// Whether this person may wear the look as it comes (the original, a gift).
@@ -755,7 +792,7 @@ struct LooksPanel: View {
     private func pick(_ item: Look, _ selection: LookSelection) {
         guard selection.look != item else { return }
         #if os(iOS)
-        UISelectionFeedbackGenerator().selectionChanged()
+        SwiftlyHaptics.select()
         #endif
         // A gift not picked up yet ("Not now" before): picking it here picks it up, with
         // its moment.
@@ -776,7 +813,11 @@ struct LooksPanel: View {
                 _ = store.choose(next)
             } else {
                 if !store.isPreviewing { store.beginPreview() }
-                store.tryOn(next)
+                // A look being tried shows in its own colour: from "Dynamisch" (or the default) the preview switches to "Farbe"
+                // by itself.
+                var shown = next
+                if shown.glow == nil || shown.glow == .off { shown.glow = .soft }
+                store.tryOn(shown)
             }
         }
     }
@@ -790,28 +831,29 @@ struct LooksPanel: View {
         let season = look.availability.flatMap { $0.isActive(at: LookClock.now) ? $0 : nil }
         VStack(spacing: 0) {
             if season != nil {
-                toggleRow(Text("Fledermäuse und Spinnennetz"),
+                toggleRow(LookEffects.switchTitle(look),
                           isOn: Binding(get: { store.effectsOn }, set: { store.effectsOn = $0 }))
                 divider
             }
             toolRow(Text("Startseiten-Schein")) {
                 glowChoice(selection, look: look)
             }
-            divider
-            toggleRow(Text("App-Icon zum Look"), enabled: look.iconName != nil,
-                      isOn: Binding(get: { look.iconName != nil && selection.usesLookIcon != false },
-                                    set: { on in
-                                        var next = selection
-                                        next.usesLookIcon = on ? nil : false
-                                        apply(next)
-                                    }))
+            // The Mac has no switchable app icon: the row stays away there instead of standing there dimmed.
+            if !ProcessInfo.processInfo.isMacCatalystApp {
+                divider
+                toggleRow(Text("App-Icon zum Look"), enabled: look.iconName != nil,
+                          isOn: Binding(get: { look.iconName != nil && selection.usesLookIcon != false },
+                                        set: { on in
+                                            var next = selection
+                                            next.usesLookIcon = on ? nil : false
+                                            apply(next)
+                                        }))
+            }
             divider
             accentRow(selection, look: look)
         }
-        .disabled(!wearable)
-        .opacity(wearable ? 1 : 0.42)
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .padding(.top, 14)
+        .swiftlyLookGroup(.app, wearable: wearable)
+        .padding(.top, SwiftlyLookMetric.panelGroupTop)
     }
 
     @ViewBuilder
@@ -822,14 +864,14 @@ struct LooksPanel: View {
             apply(next)
         }
         #if os(iOS)
-        Segments(options: LookGlow.allCases, value: selection.palette.glow, title: \.name, choose: change)
+        AppParts.segments(options: LookGlow.choices, value: selection.palette.glow, title: \.name, choose: change)
         #else
         Picker(selection: Binding(get: { selection.palette.glow }, set: change)) {
-            ForEach(LookGlow.allCases, id: \.self) { Text($0.name).tag($0) }
+            ForEach(LookGlow.choices, id: \.self) { Text($0.name).tag($0) }
         } label: { EmptyView() }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 168)
+            .frame(width: SwiftlyLookMetric.macSegments)
         #endif
     }
 
@@ -847,17 +889,8 @@ struct LooksPanel: View {
             }
         } else {
             toolRow(Text("Akzentfarbe")) {
-                Button { SupportModel.shared.open() } label: {
-                    Text("Unterstützer werden")
-                        .giftFont(13, .semibold)
-                        .foregroundStyle(Theme.font)
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background(Theme.area, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(Theme.PressButton())
+                SwiftlyLookCard(pill: Text("Unterstützer werden"), mark: EmptyView?.none, fill: Theme.area,
+                                colors: .app) { SupportModel.shared.open() }
             }
         }
     }
@@ -866,49 +899,22 @@ struct LooksPanel: View {
     private func button(wearable: Bool) -> some View {
         if wearable {
             Button { GiftFlow.shared.use(store.saved) } label: { Text("Verwenden") }
-                .buttonStyle(PlayButtonStyle())
+                .buttonStyle(.play(lockedArea: Theme.raised))
         } else {
             Button { SupportFlow.shared.keep() } label: { Text("Unterstützer werden") }
-                .buttonStyle(PlayButtonStyle())
+                .buttonStyle(.play(lockedArea: Theme.raised))
         }
     }
 
-    private var divider: some View {
-        Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 16)
-    }
-
-    /// Every settings row is this tall, so the block reads as one list.
-    private static let rowHeight: CGFloat = 52
+    private var divider: some View { SwiftlyLookDivider(colors: .app) }
 
     private func toggleRow(_ title: Text, enabled: Bool = true, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            title
-                .giftFont(15, .semibold)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.45)
-        .padding(.horizontal, 16)
-        .frame(minHeight: Self.rowHeight)
+        SwiftlyLookRow(toggle: title, enabled: enabled, isOn: isOn, colors: .app)
     }
 
     private func toolRow<Trailing: View>(_ title: Text, enabled: Bool = true,
                                          @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack(spacing: 12) {
-            title
-                .giftFont(15, .semibold)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            trailing()
-        }
-        .padding(.horizontal, 16)
-        .frame(minHeight: Self.rowHeight)
-        .opacity(enabled ? 1 : 0.45)
-        .accessibilityElement(children: .combine)
+        SwiftlyLookRow(title, enabled: enabled, colors: .app, trailing: trailing)
     }
 
     /// "2 Nov": the last day of the window this year.
@@ -929,54 +935,18 @@ private struct LookChoice: View {
     let locked: Bool
     let icon: Namespace.ID?
     let action: () -> Void
-    /// One width for every column, growing with the text size so names never touch.
-    @ScaledMetric(relativeTo: .caption) private var column: CGFloat = 68
 
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                tile
-                    .overlay {
-                        // The ring: 2 pt of the sheet's color, then 2 pt of white.
-                        RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous)
-                            .strokeBorder(Theme.font, lineWidth: 2)
-                            .padding(-4)
-                            .opacity(chosen ? 1 : 0)
-                    }
-                    .opacity(locked ? 0.45 : 1)
-                    .overlay(alignment: .bottomTrailing) {
-                        if locked {
-                            Image(icon: "lock.fill", size: 10)
-                                .font(.app(size: 10, weight: .bold))
-                                .foregroundStyle(Theme.font)
-                                .frame(width: 20, height: 20)
-                                .background(Theme.raised, in: Circle())
-                                .offset(x: 4, y: 4)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                Text(look.name)
-                    .giftFont(12, chosen ? .semibold : .regular)
-                    .foregroundStyle(chosen ? Theme.font : Theme.fontQuiet)
-                    .opacity(locked ? 0.6 : 1)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, 2)
-            }
-            .frame(width: min(column, 140))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(Text(look.name))
-        .accessibilityValue(locked ? Text("Nur für Unterstützer") : Text(verbatim: ""))
-        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+        SwiftlyLookCard(choice: look.name, tile: tile, chosen: chosen, locked: locked,
+                        lockedNote: Text("Nur für Unterstützer"), lockGlyph: Image(icon: "lock.fill", size: 10),
+                        colors: .app, action: action)
     }
 
     @ViewBuilder private var tile: some View {
         if let icon {
-            LookTile(look: look, size: 60).matchedGeometryEffect(id: "gift", in: icon)
+            SwiftlyLookCard(look: look, size: SwiftlyLookMetric.choiceIcon).matchedGeometryEffect(id: "gift", in: icon)
         } else {
-            LookTile(look: look, size: 60)
+            SwiftlyLookCard(look: look, size: SwiftlyLookMetric.choiceIcon)
         }
     }
 }
@@ -1008,25 +978,22 @@ enum LookTileCache {
 
 #endif
 
-/// The look's icon as a tile, rounded like an app icon.
-struct LookTile: View {
-    let look: Look
-    let size: CGFloat
+extension SwiftlyLookColors {
+    /// The colours of the user's look, as the app's `Theme` hands them out.
+    static var app: SwiftlyLookColors {
+        SwiftlyLookColors(page: Theme.reason, surface: Theme.groupsArea, control: Theme.area, raised: Theme.raised,
+                          text: Theme.font, quiet: Theme.fontQuiet, veryQuiet: Theme.fontVeryQuiet, line: Theme.line,
+                          border: Theme.tileBorder, accent: Theme.accent, onAccent: Theme.onAccent)
+    }
+}
 
-    var body: some View {
-        picture
-            .resizable()
-            .interpolation(.high)
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                    .strokeBorder(Theme.tileBorder, lineWidth: 1)
-            }
-            .accessibilityHidden(true)
+extension SwiftlyLookCard {
+    /// The look's icon as a tile, rounded like an app icon.
+    init(look: Look, size: CGFloat) {
+        self.init(tile: Self.picture(of: look), size: size, colors: .app)
     }
 
-    private var picture: Image {
+    private static func picture(of look: Look) -> Image {
         #if os(iOS)
         if let ready = LookTileCache.image(look.tileName) { return Image(uiImage: ready) }
         #endif
@@ -1035,44 +1002,19 @@ struct LookTile: View {
 }
 
 #if !os(tvOS)
-/// The X in the top corner, 44 pt to hit.
-struct CloseButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(icon: "xmark", size: 13)
-                .font(.app(size: 13, weight: .bold))
-                .foregroundStyle(Theme.font)
-                .frame(width: 30, height: 30)
-                .background(Theme.raised, in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+extension View {
+    /// The X in the top corner: the family's compact icon button on a surface, 44 pt to hit.
+    func closeCorner(area: Color = Theme.raised, top: CGFloat = SwiftlyTokens.Spacing.md,
+                     symbolSize: CGFloat = 13, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        overlay(alignment: .topTrailing) {
+            SwiftlyButton("Schließen", symbol: "xmark", symbolSize: symbolSize, style: .icon(area: area, size: .compact), action: action)
+                .disabled(!enabled)
+                // Esc closes this card (`EscapeLayers`): the look card, the gift, who-watches.
+                .swiftlyEscapeLayer { if enabled { action() } }
+                .padding(SwiftlyTokens.Spacing.xs)
+                .padding(.trailing, SwiftlyTokens.Spacing.sm)
+                .padding(.top, top)
         }
-        .buttonStyle(Theme.PressButton())
-        .padding(.trailing, 10)
-        .padding(.top, 14)
-        .accessibilityLabel(Text("Schließen"))
-    }
-}
-
-/// **The two buttons of these sheets, the same height:** white for the main action, the
-/// raised surface for "Not now". Height 50, corner 10. Not the app's `PrimaryButtonStyle`,
-/// which the Mac target does not have.
-struct GiftButton: ButtonStyle {
-    var primary: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.app(size: 17, weight: .semibold))
-            .foregroundStyle(primary ? Color.black : Theme.font)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(primary ? Color.white.opacity(configuration.isPressed ? 0.75 : 1)
-                                : (configuration.isPressed ? Theme.raised.opacity(0.7) : Theme.raised),
-                        in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            .scaleEffect(configuration.isPressed && !Theme.motionReduced ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
-            .contentShape(Rectangle())
     }
 }
 
@@ -1092,40 +1034,17 @@ extension View {
 
 /// **"Your look: Halloween · Change"**, a quiet card at the top of the profile for anyone
 /// who has a look to choose. During the season a web hangs in its corner.
-struct CurrentLookCard: View {
+struct CurrentLook: View {
     let playing: Bool
     let action: () -> Void
 
     var body: some View {
         let look = LookStore.shared.palette.look
         let details = LookEffects.details(on: .profile, .current(playing: playing))
-        Button(action: action) {
-            HStack(spacing: 14) {
-                LookTile(look: look, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Dein Look")
-                        .giftFont(13)
-                        .foregroundStyle(Theme.fontQuiet)
-                    Text(look.name)
-                        .giftFont(17, .semibold)
-                        .foregroundStyle(Theme.font)
-                }
-                Spacer(minLength: 0)
-                Text("Ändern")
-                    .giftFont(15, .semibold)
-                    .foregroundStyle(Theme.accent)
-                    .padding(.trailing, details ? 44 : 0)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(minHeight: 76)
-            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-            .seasonWeb(cornerRadius: Theme.cornerArea, shown: details)
-            .contentShape(RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Dein Look: \(look.name)"))
+        SwiftlyLookCard(current: SwiftlyLookCard(look: look, size: SwiftlyLookMetric.currentIcon),
+                        caption: Text("Dein Look"), name: look.name, actionTitle: Text("Ändern"), reserve: details,
+                        decoration: AnyView(Color.clear.seasonWeb(cornerRadius: Theme.cornerArea, shown: details)),
+                        accessibility: Text("Dein Look: \(look.name)"), colors: .app, action: action)
     }
 }
 
@@ -1140,9 +1059,17 @@ extension EnvironmentValues {
 extension LookGlow {
     var name: String {
         switch self {
-        case .off: String(localized: "Aus")
-        case .soft: String(localized: "Sanft")
-        case .bright: String(localized: "Kräftig")
+        case .none: String(localized: "Aus")
+        case .off: String(localized: "Dynamisch")
+        // Supporters only: a non-supporter can pick it to look at it, wearing it asks for support (as a look does).
+        case .soft, .bright: String(localized: "Farbe")
         }
+    }
+}
+
+extension LookEffects {
+    /// The name of the season's switch in the looks sheet (here, not in SnowFall.swift: the Mac builds this sheet without the snow layer): the extra the worn look brings.
+    static func switchTitle(_ look: Look) -> Text {
+        kind(of: look) == .snow ? Text("Schneefall") : Text("Fledermäuse und Spinnennetz")
     }
 }

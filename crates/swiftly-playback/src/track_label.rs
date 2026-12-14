@@ -140,7 +140,8 @@ pub fn audio(
 ) -> Option<String> {
     let parts: Vec<String> = [
         language(language_raw, text),
-        codec.map(str::to_owned),
+        // Same spelling as the details page: "aac" from a player track reads "AAC".
+        codec_name_value(codec),
         channel_word(channels),
     ]
     .into_iter()
@@ -170,7 +171,8 @@ pub fn subtitle_of_track(track: &PlayerTrack, text: &dyn LabelText) -> Option<St
     subtitle_parts(
         track.language.as_deref(),
         None,
-        track.codec.as_deref(),
+        // Same spelling as the details page: "subrip" from the player reads "SRT".
+        codec_name_value(track.codec.as_deref()).as_deref(),
         language::sounds_forced(&track.name),
         false,
         track.addition_id().is_some(),
@@ -485,6 +487,19 @@ mod tests {
         assert_eq!(audio(None, None, Some(0), &Names("de")), None);
     }
 
+    /// The player hands raw codec ids ("aac", "eac3"); the label spells them like the details page.
+    #[test]
+    fn audio_label_spells_raw_codec_like_the_details_page() {
+        assert_eq!(
+            audio(None, Some("aac"), Some(1), &Names("de")).as_deref(),
+            Some("AAC · Mono")
+        );
+        assert_eq!(
+            audio(Some("eng"), Some("eac3"), Some(6), &Names("en")).as_deref(),
+            Some("English · E-AC-3 · 5.1")
+        );
+    }
+
     /// TrackLabelTests.subtitleStructure
     #[test]
     fn subtitle_structure() {
@@ -613,6 +628,27 @@ mod tests {
         assert_eq!(
             subtitle_of_track(&known, &Names("ru")).as_deref(),
             Some("Русский · Erzwungen · ASS")
+        );
+    }
+
+    /// The player hands raw codec ids ("subrip", "hdmv_pgs_subtitle"); the label spells them like the details page.
+    #[test]
+    fn player_subtitle_spells_raw_codec_like_the_details_page() {
+        let srt = PlayerTrack::new("spu/1", "English", Some("eng"), Some("subrip"), None);
+        assert_eq!(
+            subtitle_of_track(&srt, &Names("en")).as_deref(),
+            Some("English · SRT")
+        );
+        let pgs = PlayerTrack::new(
+            "spu/2",
+            "German",
+            Some("ger"),
+            Some("hdmv_pgs_subtitle"),
+            None,
+        );
+        assert_eq!(
+            subtitle_of_track(&pgs, &Names("en")).as_deref(),
+            Some("German · PGS")
         );
     }
 

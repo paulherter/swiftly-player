@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **The index strip beside a grid**, as in Plex or the iOS section index: letters for
 /// "By name", years or ratings for the other orders (``AlphabetIndex``).
@@ -49,14 +50,15 @@ struct AlphabetRail: View {
                             .frame(width: Self.width, height: row * AlphabetIndex.gapShare)
                     }
                     Text(verbatim: entry.label)
-                        .font(.app(size: 11, weight: .semibold))
+                        .font(.app(size: SwiftlyTokens.TypeScale.labelIndex.size, weight: .semibold))
                         .foregroundStyle(entry.letter == shownKey ? Theme.accent : Theme.fontQuiet)
                         .frame(width: Self.width, height: row)
                 }
             }
-            // The light moves from entry to entry instead of jumping.
-            .animation(Motion.select, value: shownKey)
+            // The light follows the finger at once: a scrub crosses many letters a second, and a spring on each
+            // would trail behind the finger (frequent action: no animation on `shownKey`).
             .contentShape(Rectangle())
+            #if !os(tvOS) // the TV moves by focus, not by dragging a finger
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
@@ -75,6 +77,7 @@ struct AlphabetRail: View {
                         touched = nil
                     }
             )
+            #endif
             .sensoryFeedback(.selection, trigger: touched) { _, new in new != nil }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("Alphabet"))

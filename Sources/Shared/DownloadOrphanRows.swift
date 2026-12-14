@@ -1,10 +1,11 @@
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// The downloads screen's rows for finished files no list entry claims (u2-1b):
 /// "Fertige Downloads gefunden" re-offers files, "Unbekannte Dateien entfernen" cleans up the rest after a
 /// native confirmation. Nothing is deleted without that confirmation.
-struct DownloadOrphanRows: View {
+struct DownloadOrphanBlock: View {
     let management: DownloadManager
     @State private var confirm = false
 
@@ -28,9 +29,9 @@ struct DownloadOrphanRows: View {
                 }
             }
             .padding(.vertical, CGFloat(SwiftlyDesignTokens.Touch.spaceTileGap))
-            .confirmationDialog(
-                "\(found.unknown.count) Dateien löschen? Das geht nicht rückgängig.",
-                isPresented: $confirm, titleVisibility: .visible
+            .swiftlyActionList(
+                Text("\(found.unknown.count) Dateien löschen? Das geht nicht rückgängig."),
+                isPresented: $confirm
             ) {
                 Button("Löschen", role: .destructive) { management.removeUnknownFiles() }
                 Button("Abbrechen", role: .cancel) {}
@@ -43,9 +44,9 @@ struct DownloadOrphanRows: View {
         role: ButtonRole?, action: @escaping () -> Void
     ) -> some View {
         HStack(alignment: .center, spacing: CGFloat(SwiftlyDesignTokens.Touch.spaceTileGap)) {
-            VStack(alignment: .leading, spacing: 2) {   // token-lint: allow two-point gap between title and subtitle, as in the other download rows
-                Text(title).font(.body.weight(.semibold))
-                Text(explain).font(.footnote).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(.appScaled(size: SwiftlyTokens.TypeScale.labelRowTitle.size, weight: .semibold))
+                Text(explain).font(.appScaled(size: SwiftlyTokens.TypeScale.captionDefault.size, relativeTo: .footnote)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             Button(button, role: role, action: action).buttonStyle(.bordered)

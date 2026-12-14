@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// Profile, Quick Connect, settings, sign out.
 ///
@@ -14,13 +15,21 @@ import SwiftUI
 struct ProfileView: View {
 
     let model: AppModel
+    /// The gate opens the page scrolled to its end (help row and version).
+    var scrollsToFoot = false
+    /// The gate opens the switch sheet at once (a state cell, no touch).
+    var opensSwitch = false
+    /// Display only, for ``FirstOpenPrewarm``: the whole page is built, but nothing loads, applies, completes or asks.
+    var prewarm = false
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    @HotReload private var hotReload
 
-    @State private var accountRecord = false
     /// Sign out asks first: a stray tap would otherwise cost the login.
     @State private var signOutSheet = false
+    /// "Wechseln" on the account card: the list of people in the family's sheet.
+    @State private var accountPick = false
     /// **Server onboarding as a pushed page.**
     ///
     /// The destination lives here and not with the others in `MainView` because it
@@ -35,157 +44,32 @@ struct ProfileView: View {
     /// not currently connected to, from the plus on its card.
 
     @Environment(\.openURL) private var open
+    private let feed = SettingsRowsFeed.shared
 
     var body: some View {
+        // iPad (element-18): two columns, the list (340) and the chosen page beside it, "Konto" first.
+        // The first-visit pop-up hangs on the whole page, so on the iPad it is centred over the window and not
+        // stuck inside the list column.
+        Group {
+            if wide && !duoColumn { PadProfile(model: model) { page } } else { page }
+        }
+        .supportProfileIntro(asks: !prewarm)
+    }
+
+    @Environment(\.duoColumn) private var duoColumn
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var page: some View {
         ZStack {
             Theme.reason.ignoresSafeArea()
 
+            TabPage(Text("Profil"), model: model, bottom: 0,
+                    pushed: PushedTitle(title: String(localized: "Profil"), back: { back() }, opensPlace: true)) {
             ScrollView {
                 VStack(spacing: 0) {
-                    // u7-1b (UNBUILT): accounts the core could not read: told once, listed greyed, a tap signs in again.
-                    UnreadableAccountsSection { serverTarget = UnreadableAccounts.route(for: $0) }
-
-                    AccountCard(model: model,
-                               insertOn: { serverTarget = ServerRoute(preset: $0, kind: model.accounts(on: $0).first?.kind) }) {
-                        // Another account on the connected server, by its kind: Jellyfin and
-                        // Emby sign in on this page's list of users, Plex through plex.tv.
-                        if model.session?.kind == .plex {
-                            serverTarget = ServerRoute(preset: model.session?.serverURL, kind: .plex)
-                        } else {
-                            accountRecord = true
-                        }
-                    }
-
-                    // **Looks below the account, by state** (`LookProfileEntry`): who has a look to
-                    // choose sees a quiet line with it; the teaser for the supporter looks;
-                    // everyone else sees nothing here.
-                    if lookEntry != .none || supporterStatusShown {
-                        VStack(spacing: 16) {
-                            switch lookEntry {
-                            case .current:
-                                CurrentLookCard(playing: model.playerOpen) { openLooks() }
-                            case .teaser:
-                                SupportLooksCard()
-                            case .none:
-                                EmptyView()
-                            }
-                            SupportStatusCard()
-                        }
-                        // The same margin as the cards below.
-                        .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, Theme.cardGap)
-                        .animation(Theme.reveal, value: SupportModel.shared.isSupporter)
-                        .animation(Theme.reveal, value: lookEntry)
-                    }
-
-                    // **One entry for requests, reports and the server**: the core decides which one (or none).
-                    Group {
-                        if let entry = management.entry {
-                            Color.clear.frame(height: Theme.cardGap)
-                            CardView { ManagementEntryRow(entry: entry) }
-                        }
-                    }
-                    .transition(.opacity)
-                    .animation(Theme.reveal, value: management.entry)
-
-                    // 18 as between all other cards on this page; the only gap here used to be 20.
-                    Color.clear.frame(height: Theme.cardGap)
-
-                    group {
-                        ProfileRow(symbol: "play", title: "Wiedergabe",
-                                    under: "Qualität, Sprache, Player",
-                                    target: PlaybackRoute())
-                        ProfileRow(symbol: "square.grid.2x2", title: "Darstellung",
-                                    under: "Startseite, Reihen, Genres",
-                                    target: PresentationRoute())
-                        // A plain way to the looks while a gift can be picked up and nothing
-                        // above leads there.
-                        if LookProfileEntry.showsLooksRow(entry: lookEntry,
-                                                          giftAvailable: LookStore.shared.freeLooks().count > 1) {
-                            ProfileRow(symbol: "paintpalette", title: "Looks",
-                                       under: "Original und Halloween") { openLooks() }
-                        }
-                        ProfileRow(symbol: "gearshape", title: "Allgemein",
-                                    under: "Downloads, Server, Sync",
-                                    last: true, target: SettingsRoute())
-                    }
-
-                    Color.clear.frame(height: Theme.cardGap)
-
-
-                    group {
-                        // **Now with a backend.** This used to say the form was designed and the
-                        // backend missing. That stopped being true and the sentence stayed, which
-                        // makes someone porting this conclude nothing is wired up: the account bundle
-                        // holds several servers, and this row leads to onboarding.
-                        // **Pushed, not from below.** The same kind of destination as Quick Connect,
-                        // Seerr and settings: a subpage you go back from. The reasoning is at
-                        // `ServerRoute`.
-                        ProfileRow(symbol: "externaldrive.connected.to.line.below",
-                                    title: "Server hinzufügen",
-                                    under: "Jellyfin, Emby oder Plex, auch gemischt") {
-                            serverTarget = ServerRoute()
-                        }
-                        // Quick Connect is Jellyfin's; the other kinds have no counterpart.
-                        if model.can(.quickConnect) {
-                            ProfileRow(symbol: "rectangle.and.text.magnifyingglass",
-                                        title: "Quick Connect",
-                                        under: "Code vom Fernseher eingeben",
-                                        characterAccent: true,
-                                        target: QuickConnectRoute())
-                        }
-                        // **Affects only the active account.** If others exist, the app switches to
-                        // the next; only the last one returns to sign-in. That logic is in the state
-                        // holder, not here.
-                        ProfileRow(symbol: "rectangle.portrait.and.arrow.right",
-                                    title: "Abmelden", last: true, trailing: .none) { signOutSheet = true }
-                    }
-
-
-                    Color.clear.frame(height: Theme.cardGap)
-
-                    // **Rate, Discord, report a bug: at the very bottom.** In settings these were
-                    // at the bottom and hardly seen.
-                    group {
-                        ProfileRow(symbol: "star", title: "Swiftly bewerten",
-                                    under: "Im App Store", trailing: .external) {
-                            open(Community.appStoreRating)
-                        }
-                        ProfileRow(symbol: "bubble.left.and.bubble.right", title: "Discord beitreten",
-                                    under: "Fragen stellen und sagen, was fehlt", trailing: .external) {
-                            open(Community.discord)
-                        }
-                        ProfileRow(symbol: "ladybug", title: "Fehler melden",
-                                    under: "Auf GitHub, mit deiner App-Version", trailing: .external) {
-                            open(Version.errorReport)
-                        }
-                        // Next to "Report a bug" because it belongs: whoever reports a bug on Discord
-                        // attaches this.
-                        ProfileRow(symbol: "doc.text", title: "Protokoll teilen",
-                                    under: "Die letzte Stunde, ohne Zugangsdaten", trailing: .none) {
-                            log = LogFile.write()
-                        }
-                        // Last, because it sets nothing: it shows what is in the app and where the
-                        // source of the player components is (LGPL).
-                        ProfileRow(symbol: "text.book.closed", title: "Open-Source-Lizenzen",
-                                    under: "Und der Quelltext der Player-Bausteine",
-                                    last: true, target: LicensesRoute())
-                    }
-
-
-                    // Same component as in settings and under the row list. **These stay fixed on
-                    // this page:** the account-strip tiles, the profile symbol and the Quick Connect
-                    // code, which sit in a grid of point measures that larger type would break.
-                    // Supporters see a heart and "Supporter" next to the version.
-                    HStack(spacing: 8) {
-                        Footer(Text(verbatim: Version.row))
-                        SupporterMark()
-                    }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Theme.margin(wide: wide))
-                        .padding(.top, 28)
+                    newOrder
                 }
-                .padding(.bottom, 40)
+                .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
                 // Limited width: across the full iPad width the arrow would sit half a meter
                 // from its label.
                 //
@@ -198,61 +82,63 @@ struct ProfileView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollIndicators(.hidden)
-            .contentMargins(.top, 18, for: .scrollContent)
-            // **Content runs under the title and fades there, never with an edge.** The
-            // scroll area fills the whole screen, down under the home indicator; under the
-            // status bar and the title what scrolls up stays faintly visible (35 percent).
-            //
-            // The mask covers the whole screen (`ignoresSafeArea`). Before, it ended at the
-            // safe area: the page was cut off at the bottom and hard at the top.
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0),
-                                           .init(color: .black.opacity(0.35), location: 0.62),
-                                           .init(color: .black, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: 118)
-                    Color.black
-                }
-                .ignoresSafeArea()
-            }
-            // After the mask, so the glow itself is not dimmed.
-            .lookGlow()
-            // **A page title like everywhere else, next to the arrow**, over the content.
-            //
-            // This used to have none, on the grounds that the image block was the title.
-            // That held while it filled half the page and sat centered; as a card it is an
-            // object on the page and no longer a header.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                SubpageHeader(title: String(localized: "Profil"), back: { back() }, bottom: 0) { EmptyView() }
+            .defaultScrollAnchor(scrollsToFoot ? .bottom : .top)
+            // The frame's header brings 12 below its title row; together with these 6 the first card sits 18 under it.
+            .contentMargins(.top, 6, for: .scrollContent)
             }
 
         }
         #if os(iOS)
-        // Without this Apple's bar with its own back arrow sits on top: then there are
-        // two, one of them glass.
-        .toolbar(.hidden, for: .navigationBar)
         // **If the page opens in the middle of an account switch** (experiment
         // `experiment-glas`), it finishes immediately: new account active, profile
         // picture in place. See `AccountSwitchTransition.complete`.
-        .task { await management.load(model) }
+        .task {
+            guard !prewarm else { return }
+            // After the first frame: the page opens first, then the accounts load.
+            await Task.yield()
+            await management.load(model)
+        }
+        .onChange(of: feed.facts(model), initial: true) { _, new in if !prewarm { feed.apply(new, model) } }
         #if DEBUG
         .task {
-            guard let route = LiveRun.resignInRoute else { return }
+            guard !prewarm, let route = LiveRun.resignInRoute else { return }
             try? await Task.sleep(for: .seconds(1.5))
             serverTarget = route
         }
         #endif
         .onAppear {
+            guard !prewarm else { return }
+            if opensSwitch { accountPick = true }
+            #if DEBUG
+            // Proof hook: `-SwiftlyOpenSwitch` opens the "Konto wechseln" sheet after the page stood still for a moment.
+            if ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenSwitch") {
+                Task { try? await Task.sleep(for: .seconds(2)); accountPick = true }
+            }
+            // Proof hook: `-SwiftlyOpenAddServer` (with `-SwiftlyOpenProfile`) opens "Server hinzufügen" from this page.
+            if ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenAddServer") {
+                Task { try? await Task.sleep(for: .seconds(2)); serverTarget = ServerRoute() }
+            }
+            #endif
             AccountSwitchTransition.shared.complete()
             AccountSwitchTransition.note("profil offen: angemeldet \(model.session?.userName ?? "-")")
         }
-        .background(SwipeBack())
-        // The pop-up on the first visit.
-        .supportProfileIntro()
         #endif
-        .overlay(alignment: .topTrailing) {
-            ActionSheet(opened: $signOutSheet,
+        .mountOnOpen(feed.asksAboutDownloads) {
+            // Turning Downloads off deletes nothing unasked: Behalten or Alles entfernen (same sheet as on the Downloads page).
+            SwiftlySheet(opened: Binding(get: { feed.asksAboutDownloads },
+                                        set: { if !$0 { feed.dismissQuestion() } }),
+                        title: disableTitle, actions: [
+                TitleAction(symbol: "tray.and.arrow.down", text: "Behalten") { feed.answerDisable(delete: false) },
+                TitleAction(symbol: "trash", text: "Alles entfernen", cautionary: true) { feed.answerDisable(delete: true) },
+            ])
+        }
+        // "Wechseln" is the same list sheet on the iPad as on the phone: "Wer schaut?" full screen only at launch (FIX-8),
+        // and the sheet is the calm one (FIX-11).
+        .mountOnOpen(accountPick) {
+            AccountSwitchSheet(model: model, opened: $accountPick)
+        }
+        .mountOnOpen(signOutSheet) {
+            SwiftlySheet(opened: $signOutSheet,
                            title: String(localized: "Von \(model.session?.userName ?? "") abmelden?"),
                            actions: [
                 TitleAction(symbol: "rectangle.portrait.and.arrow.right",
@@ -260,22 +146,120 @@ struct ProfileView: View {
             ], note: "Du kannst dich jederzeit wieder anmelden.")
         }
         // flush-ok: the system's own share sheet, not ours to make flush.
-        .sheet(item: $log) { file in
+        // On the Mac the share list is a popover at the click, not a bare modal (Funde-2 row 17).
+        .sheet(item: Binding(get: { ProcessInfo.processInfo.isMacCatalystApp ? nil : log }, set: { log = $0 })) { file in
             ShareSheet(file: file.url)
                 .presentationDetents([.medium, .large])
+        }
+        .onChange(of: log?.url) { _, new in
+            if let new, ProcessInfo.processInfo.isMacCatalystApp { MacShare.present(new); log = nil }
         }
         // **Pushed, like every other subpage.** The reasoning is at `ServerRoute`.
         .navigationDestination(item: $serverTarget) { target in
             AddServerFlow(model: model, route: target)
         }
-        // The same sign-in as for the first account, only without the way to another
-        // server, and also pushed instead of from below.
-        .navigationDestination(isPresented: $accountRecord) {
-            LoginView(model: model,
-                      serverName: model.serverName ?? "",
-                      version: model.serverVersion ?? "",
-                      moreAccount: true)
+    }
+
+    // MARK: The page
+
+    #if os(iOS)
+    /// Element 10 (STRUKTUR §2): account card, look card, Funktionen, Einstellungen, one "Hilfe" row, version. The account
+    /// actions live on "Konto", the help on "Hilfe"; group titles are the package's `SettingGroup`.
+    @ViewBuilder private var newOrder: some View {
+        UnreadableAccountsSection { serverTarget = UnreadableAccounts.route(for: $0) }
+        AccountPane(model: model, compact: true, insert: {}, picking: $accountPick)
+        newLook
+        // Funktionen, Einstellungen, Verwaltung, Hilfe: the one list the iPad and the Mac share (`ProfileGroups`).
+        ProfileGroups(model: model) { managementBlock }
+        versionFooter
+    }
+
+    @ViewBuilder private func lookMark(_ supporter: Bool, _ card: AnyView) -> some View {
+        if supporter {
+            card
+        } else {
+            SwiftlyLookStack(icons: ["LookFan-Sunset", "LookIcon-Original", "LookIcon-NeonNight"].map { Image($0) })
         }
+    }
+
+    private func lookWords(_ supporter: Bool, _ name: String, lines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Grows with the system text size like the rows below; one line at the default size, as in the design.
+            Text(supporter ? "Dein Look" : "Swiftly unterstützen")
+                .growing(supporter ? 12 : 17, supporter ? .regular : .semibold)
+                .foregroundStyle(supporter ? Theme.fontQuiet : Theme.font)
+                .lineLimit(lines).minimumScaleFactor(0.85)
+            Text(verbatim: supporter ? name : String(localized: "Looks als Dankeschön"))
+                .growing(supporter ? 17 : 12, supporter ? .semibold : .regular)
+                .foregroundStyle(supporter ? Theme.font : Theme.fontQuiet)
+                .lineLimit(lines).minimumScaleFactor(0.85)
+        }
+    }
+
+    /// The compact look card: "Dein Look" with the look's name, or "Swiftly unterstützen" without support.
+    // On the iPad the list is a phone-wide column (`PadProfile`, 340): the card keeps the phone's inner margin there
+    // (`wide && duoColumn` is wide only outside that column), so "unterstützen" is not broken inside the word.
+    private var newLook: some View {
+        let supporter = SupportModel.shared.isSupporter
+        let look = LookStore.shared.palette.look
+        return CardView {
+            Button { if supporter { openLooks() } else { SupportFlow.shared.openLooks() } } label: {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
+                    // At accessibility text sizes the look stands above the words, so they get the card's full width
+                    // instead of breaking inside a word.
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm))
+                        : AnyLayout(HStackLayout(spacing: SwiftlyTokens.Spacing.md))
+                    // One line per word when it fits with the looks beside it; in a narrow column (iPad mini) the looks give way.
+                    ViewThatFits(in: .horizontal) {
+                        layout { lookMark(supporter, AnyView(SwiftlyLookCard(look: look, size: 44))); lookWords(supporter, look.name, lines: 1) }
+                        layout { lookWords(supporter, look.name, lines: 1) }
+                        layout { lookWords(supporter, look.name, lines: 3) }
+                    }
+                    Spacer(minLength: 0)
+                    Image(icon: "chevron.right", size: Theme.chevronSize)
+                        .font(.app(size: Theme.chevronSize, weight: .semibold))
+                        .foregroundStyle(Theme.font)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, Theme.margin(wide: wide && duoColumn))
+                .padding(.vertical, Theme.rowPadV)
+                .frame(minHeight: Theme.rowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Theme.PressRow())
+        }
+        .padding(.top, Theme.cardGap)
+    }
+
+    #endif
+
+    // MARK: Blocks of the page, in the order the body composes them
+
+    @ViewBuilder private var managementBlock: some View {
+    // **One entry for requests, reports and the server**: the core decides which one (or none).
+    Group {
+        if let entry = management.shown(model.session) {
+            Color.clear.frame(height: Theme.cardGap)
+            CardView { ManagementEntry(entry: entry) }
+        }
+    }
+    .transition(.opacity)
+    .animation(Theme.reveal, value: management.shown(model.session))
+    }
+
+    @ViewBuilder private var versionFooter: some View {
+    // Same component as in settings and under the row list. **These stay fixed on
+    // this page:** the account-strip tiles, the profile symbol and the Quick Connect
+    // code, which sit in a grid of point measures that larger type would break.
+    // Supporters see a heart and "Supporter" next to the version.
+    HStack(spacing: SwiftlyTokens.Spacing.sm) {
+        Footer(Text(verbatim: Version.row))
+        SupporterMark()
+    }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.margin(wide: wide))
+        .padding(.top, SwiftlyTokens.Spacing.pageWide)
     }
 
     // MARK: Looks
@@ -295,6 +279,12 @@ struct ProfileView: View {
     /// comes up over it ("Change" here, "Try a look", Settings).
     private func openLooks() {
         GiftFlow.shared.openLooksOnHome()
+    }
+
+    private var disableTitle: String {
+        let b = DownloadRules.allocation(model.downloads.entries)
+        return String(localized: "\(b.count) Titel bleiben auf dem Gerät")
+            + " · " + DownloadRules.size(b.bytes)
     }
 
     /// A group is a card; see ``CardView``.
@@ -325,19 +315,15 @@ struct QuickConnectView: View {
     @State private var succeeded = false
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Theme.reason.ignoresSafeArea()
-
+        // The frame: our back button, the title on top, no system bar, swipe from the edge, the button in the dock.
+        Subpage(form: String(localized: "Quick Connect"), back: { back() }, leavesBySwipe: true) {
             VStack(alignment: .leading, spacing: 0) {
-                // Title next to the arrow, as on the four other menus; see `SubpageHeader`.
-                SubpageHeader(title: String(localized: "Quick Connect")) { back() }
-                    .padding(.horizontal, -Theme.margin(wide: wide))
-
                 Text("Auf dem anderen Gerät steht ein sechsstelliger Code. Gib ihn hier ein, dann meldet es sich mit deinem Konto an.")
                     .growing(15)
                     .lineSpacing(3)
                     .foregroundStyle(Theme.fontQuiet)
-                    .padding(.top, 10)
+                    .padding(.top, SwiftlyTokens.Spacing.railTitle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 // **The placeholder was unreadable.** White at 22 percent gives 2.02:1 on the
                 // field surface (calculated, not estimated); for text the limit is 4.5.
@@ -355,14 +341,14 @@ struct QuickConnectView: View {
                     .keyboardType(.numberPad)
                     .foregroundStyle(Theme.font)
                     .focused($inField)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, SwiftlyTokens.Spacing.lg)
                     .frame(maxWidth: .infinity)
                     // A field is a surface you can touch and carries the same tone as any other:
                     // `area`. The one *filled* surface on this page stays the button below, which
                     // carries the accent, not this tone. `eckeFeld`, not `corner`: this is an input
                     // field, not a tile. 10 was a raw value for the same role that has 12.
                     .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-                    .padding(.top, 26)
+                    .padding(.top, SwiftlyTokens.Spacing.xl)
 
                 if let message {
                     Text(message)
@@ -372,27 +358,14 @@ struct QuickConnectView: View {
                         // Success carries the accent, failure `error`. `warning` used to stand for
                         // both failures, but it means "waiting", not "went wrong".
                         .foregroundStyle(succeeded ? Theme.accent : Theme.error)
-                        .padding(.top, 12)
+                        .padding(.top, SwiftlyTokens.Spacing.md)
                 }
-
-                Button(running ? "Moment…" : "Freigeben") { share() }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(running || code.count < 4)
-                    .padding(.top, 22)
-
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 8)
-            // Same width as sign-in and server: a six-digit code in a 1036 pt wide field
-            // is absurd.
-            .frame(maxWidth: Theme.formWidth)
-            .frame(maxWidth: .infinity)
+        } dock: {
+            Button(running ? "Moment…" : "Freigeben") { share() }
+                .buttonStyle(.primary())
+                .disabled(running || code.count < 4)
         }
-        #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        .background(SwipeBack())
-        #endif
         .task {
             // Only after the transition: grabbing focus immediately makes the rising
             // keyboard push the page mid-animation, causing one jolt.
@@ -441,14 +414,20 @@ struct QuickConnectView: View {
 /// nobody designs it a second time later. While there is one, there are no dots
 /// and nothing to swipe, so nothing hints at something that does not exist.
 ///
+
 /// **Edge to edge like every other card, no peek.** A neighboring card peeking
 /// in would invite swiping and be a peek without a neighbor with one server. The
 /// dots say what else exists.
-private struct AccountCard: View {
+private struct AccountPane: View {
     let model: AppModel
     /// An account on a server other than the connected one.
     var insertOn: (URL) -> Void = { _ in }
+    /// Element 10: only the header line (name, server) and "Wechseln" when there is more than one person; the account
+    /// actions are on "Konto".
+    var compact = false
     let insert: () -> Void
+    /// "Wechseln" was pressed: the page (not this card) shows the list in its sheet.
+    @Binding var picking: Bool
 
     @Environment(\.wide) private var wide
     /// Which server is currently visible; for paging, not for switching.
@@ -494,7 +473,7 @@ private struct AccountCard: View {
     /// server. With one server, the normal case, it is a card without dots; nothing
     /// hints at something that does not exist.
     var body: some View {
-        content
+        Group { if compact { compactCard } else { content } }
         #if DEBUG
             .task {
                 guard AccountSwitchRun.an, !AccountSwitchRun.wasTapped else { return }
@@ -513,12 +492,46 @@ private struct AccountCard: View {
         #endif
     }
 
+    /// The card of element 10: tapping it opens "Konto"; "Wechseln" opens the list of people.
+    private var compactCard: some View {
+        CardView {
+            HStack(spacing: 0) {
+                ProfileLink(value: KontoRoute()) {
+                    HStack(spacing: 0) {
+                        headerLine(model.session, active: true, server: model.sessionServer)
+                        // One account: the card leads to "Konto" like every other row, so it carries the same chevron.
+                        // The Mac window shows the accounts on the right anyway: no "Wechseln", the card takes the whole width.
+                        if ProcessInfo.processInfo.isMacCatalystApp { Spacer(minLength: 0) }
+                        if model.accounts.count <= 1, !ProcessInfo.processInfo.isMacCatalystApp {
+                            Spacer(minLength: 0)
+                            Image(icon: "chevron.right", size: Theme.chevronSize)
+                                .font(.app(size: Theme.chevronSize, weight: .semibold))
+                                .foregroundStyle(Theme.font)
+                                .padding(.trailing, Theme.margin(wide: wide))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .buttonStyle(Theme.PressRow())
+                if model.accounts.count > 1, !ProcessInfo.processInfo.isMacCatalystApp {
+                    // The family's button (grey surface, its own press), not a row-sized hit area of our own.
+                    // The word alone: with the arrows the server version beside it was cut to "Jelly…10.0".
+                    SwiftlyButton("Wechseln", style: .secondary(stretches: false, size: .compact)) { picking = true }
+                        // The button is as wide as its word; the name and server on the left give way, not the word.
+                        .fixedSize()
+                        .layoutPriority(1)
+                        .padding(.horizontal, Theme.margin(wide: wide))
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var content: some View {
         let server = model.server
         if server.count <= 1 {
             card(model.sessionServer)
         } else {
-            VStack(spacing: 10) {
+            VStack(spacing: SwiftlyTokens.Spacing.railTitle) {
                 TabView(selection: $page) {
                     ForEach(server, id: \.absoluteString) { url in
                         card(url)
@@ -552,15 +565,21 @@ private struct AccountCard: View {
     /// The dots below are the only thing that says swiping is possible here, and
     /// they appear only from the second server.
     private func points(_ server: [URL]) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             ForEach(server, id: \.absoluteString) { url in
-                Circle()
-                    .fill(url.absoluteString == page ? Theme.font : Theme.fontVeryQuiet)
-                    .frame(width: 6, height: 6)
+                // A dot is a button too: with a mouse nobody can swipe (Funde-2 row 12).
+                Button { withAnimation(Theme.sectionSwitch) { page = url.absoluteString } } label: {
+                    Circle()
+                        .fill(url.absoluteString == page ? Theme.font : Theme.fontVeryQuiet)
+                        .frame(width: 6, height: 6)
+                        .padding(SwiftlyTokens.Spacing.sm - 1)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
         .frame(maxWidth: .infinity)
-        .accessibilityHidden(true)
+        .pagerDotsAccessibility(ids: server.map(\.absoluteString), page: $page)
     }
 
     private func isActive(_ server: URL?) -> Bool {
@@ -592,7 +611,7 @@ private struct AccountCard: View {
     private func headerLine(_ account: Session?, active: Bool, server: URL?) -> some View {
         let key = account?.accountKey ?? ""
         let flying = AccountSwitchTransition.shared.transition?.account == key
-        let content = HStack(spacing: 14) {
+        let content = HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
             ProfileCharacter(name: account?.userName ?? "?",
                           image: account.flatMap { model.userImageURL(for: $0) },
                           size: 56,
@@ -605,11 +624,12 @@ private struct AccountCard: View {
                 .opacity(switches ? 0 : 1)
                 .scaleEffect(switches && !flying && !Theme.motionReduced ? 0.8 : 1)
                 .animation(flying ? nil : AccountSwitchTransition.lift, value: switches)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 // **17, not 19.** There is no level between 15 and 20; 17 Semibold is the sheet
                 // heading, and its tracking is -0.008 em, so -0.14 at 17 points.
+                // Grows with the system text size like the two lines under it (it was fixed and ended up the smallest).
                 Text(verbatim: account?.userName ?? String(localized: "Angemeldet"))
-                    .font(Theme.categoryLarge)
+                    .growing(17, .semibold)
                     .tracking(Theme.lockCategory)
                     .foregroundStyle(Theme.font)
                 // Name and version are only known from the server we are connected to; for the
@@ -619,16 +639,24 @@ private struct AccountCard: View {
                                      : (server?.host() ?? ""))
                     .growing(12)
                     .foregroundStyle(Theme.fontVeryQuiet)
-                    .lineLimit(1)
+                    // "Swift….engine" was cut in the middle. The whole name or nothing is lost at the end: it
+                    // takes the full width, shrinks a little, wraps (up to three lines), and only then ends in "…".
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.8)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
                 // **The line is always there, even without a version.** The version only comes
                 // with the server's response, so late after a cold start or server switch. If
                 // the line was only drawn then, the text block grew and name and address jumped
                 // up (same bug as on Android).
                 if active {
-                    Text(verbatim: "\(account?.kind.shownName ?? ServerKind.jellyfin.shownName) \(model.serverVersion ?? "")")
+                    Text(verbatim: "\(account?.serverKindShownName ?? ServerKind.jellyfin.shownName) \(model.serverVersion ?? "")")
                         .growing(12)
                         .foregroundStyle(Theme.fontVeryQuiet)
-                        .lineLimit(1)
+                        // Two lines at the largest text sizes instead of a cut in the middle ("Jellyfi…0.10.0").
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                        .fixedSize(horizontal: false, vertical: true)
                         .opacity(model.serverVersion == nil ? 0 : 1)
                         .accessibilityHidden(model.serverVersion == nil)
                 } else {
@@ -642,7 +670,7 @@ private struct AccountCard: View {
             .opacity(switches ? 0 : 1)
             Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(SwiftlyTokens.Spacing.lg)
         .contentShape(Rectangle())
         .animation(AccountSwitchTransition.lift, value: switches)
         if !active, let account {
@@ -658,7 +686,7 @@ private struct AccountCard: View {
         Button {
             if active { insert() } else if let server { insertOn(server) }
         } label: {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                 Image(icon: "plus", size: Theme.rowSymbolSize)
                     .font(.app(size: Theme.rowSymbolSize))
                     .foregroundStyle(Theme.accent)
@@ -668,7 +696,7 @@ private struct AccountCard: View {
                     .foregroundStyle(Theme.font)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
             .padding(.vertical, Theme.rowPadV)
             .frame(minHeight: Theme.rowHeight)
             .contentShape(Rectangle())
@@ -681,7 +709,7 @@ private struct AccountCard: View {
 
     private func rail(_ other: [Session], active: Bool, server: URL?) -> some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.rowPadV) {
                 // The row keeps its height even when empty, otherwise the card of a server with
                 // only one account is shorter than the others.
                 Color.clear.frame(width: 0, height: 40)
@@ -734,10 +762,256 @@ private struct AccountCard: View {
                     .animation(AccountSwitchTransition.lift, value: switches)
                 }
             }
-            .padding(16)
+            .padding(SwiftlyTokens.Spacing.lg)
         }
         .scrollIndicators(.hidden)
     }
 }
 
 // `FrameReporter` lives in `AccountTransition.swift` since the Mac port.
+
+#if os(iOS)
+/// The frame of the three pages under the profile: arrow, title, rows in groups.
+private struct ProfileSubpage<Content: View>: View {
+    let model: AppModel
+    let title: String
+    @ViewBuilder var content: () -> Content
+    @Environment(\.dismiss) private var back
+
+    var body: some View {
+        // The page frame `Subpage` (arrow at the left, title in the middle, X at the right, like Wiedergabe, Aussehen and Server) with
+        // the first group trimmed like theirs. Konto, Hilfe and Fehler melden sat on a `TabPage` with the arrow above a big title
+        // and, on the iPad, their first group 14 pt lower.
+        Subpage(title: title, back: { back() }) {
+            ZStack(alignment: .top) {
+                Theme.reason.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 0) { content() }
+                        .padding(.bottom, Theme.cardGap * 2)
+                        .padding(.top, -Theme.firstGroupTrim)
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+}
+
+/// "Konto": the people of this device, add an account or a server, Quick Connect, sign out.
+struct KontoView: View {
+    let model: AppModel
+    @State private var serverTarget: ServerRoute?
+    @State private var signOutSheet = false
+    private let feed = SettingsRowsFeed.shared
+    /// The one "ask who watches at start" value (UserDefaults, unset means on), same as the tvOS picker.
+    @AppStorage(AskAtLaunchSetting.key) private var askAtLaunch = true
+
+    var body: some View {
+        ProfileSubpage(model: model, title: String(localized: "Konto")) {
+            SettingGroup(title: "Konten") {
+                AccountSwitchList(model: model)
+                if model.accounts.count > 1 {
+                    SwiftlyRow(.toggle, symbol: "person.2", title: Text("Beim Start fragen, wer schaut"),
+                              isOn: $askAtLaunch)
+                }
+            }
+            SettingGroup(title: "Hinzufügen") {
+                SwiftlyRow(.navigation, symbol: "plus", title: Text("Konto hinzufügen"), action: {
+                    // The shared sign-in frame for every server kind, opened on the server already in use (`addAccount`).
+                    serverTarget = ServerRoute(preset: model.session?.serverURL, kind: model.session?.kind)
+                })
+                SwiftlyRow(.navigation, symbol: "externaldrive.connected.to.line.below", title: Text("Server hinzufügen"),
+                         action: { serverTarget = ServerRoute() })
+                if model.can(.quickConnect) {
+                    NavigationLink(value: QuickConnectRoute()) {
+                        SwiftlyRow(.navigation, symbol: "rectangle.and.text.magnifyingglass", title: Text("Quick Connect"))
+                    }
+                    .buttonStyle(Theme.PressRow())
+                }
+            }
+            SettingGroup(title: "") {
+                SwiftlyRow(.navigation, symbol: "rectangle.portrait.and.arrow.right", title: Text("Abmelden")) { signOutSheet = true }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            SwiftlySheet(opened: $signOutSheet,
+                        title: String(localized: "Von \(model.session?.userName ?? "") abmelden?"),
+                        actions: [TitleAction(symbol: "rectangle.portrait.and.arrow.right", text: "Abmelden",
+                                              cautionary: true) { model.signOut() }],
+                        note: "Du kannst dich jederzeit wieder anmelden.")
+        }
+        #if DEBUG
+        // Proof hook: `-SwiftlyProofSignOutAsk` opens the sign-out question 3 s after the profile stands (no click on the screen).
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyProofSignOutAsk") else { return }
+            try? await Task.sleep(for: .seconds(3))
+            signOutSheet = true
+        }
+        #endif
+        .onChange(of: feed.facts(model), initial: true) { _, new in feed.apply(new, model) }
+        .navigationDestination(item: $serverTarget) { AddServerFlow(model: model, route: $0) }
+    }
+}
+
+/// "Hilfe": two groups, five rows. "Protokoll teilen" lives inside "Fehler melden".
+struct HilfeView: View {
+    let model: AppModel
+    @Environment(\.openURL) private var open
+    private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+
+    var body: some View {
+        ProfileSubpage(model: model, title: String(localized: "Hilfe")) {
+            SettingGroup(title: "Problem") {
+                NavigationLink(value: FehlerRoute()) {
+                    SwiftlyRow(.navigation, symbol: "ladybug", title: Text("Fehler melden"))
+                }
+                .buttonStyle(Theme.PressRow())
+                SwiftlyRow(.navigation, symbol: "bubble.left.and.bubble.right", title: Text("Discord beitreten")) { open(Community.discord) }
+            }
+            SettingGroup(title: "Swiftly") {
+                SwiftlyRow(.navigation, symbol: "sparkles", title: Text("Was ist neu"), value: version,
+                         action: { if let entry = WhatsNewPage.bundled(for: version) { GiftFlow.shared.show(.whatsNew(entry)) } })
+                SwiftlyRow(.navigation, symbol: "star", title: Text("Swiftly bewerten")) { open(Community.appStoreRating) }
+                NavigationLink(value: LicensesRoute()) {
+                    SwiftlyRow(.navigation, symbol: "text.book.closed", title: Text("Open-Source-Lizenzen"))
+                }
+                .buttonStyle(Theme.PressRow())
+            }
+        }
+    }
+}
+
+/// "Fehler melden": the report on GitHub, or only the log file.
+struct ReportView: View {
+    let model: AppModel
+    @Environment(\.openURL) private var open
+    @State private var log: LogFile?
+
+    var body: some View {
+        ProfileSubpage(model: model, title: String(localized: "Fehler melden")) {
+            SettingGroup(title: "") {
+                SwiftlyRow(.navigation, symbol: "ladybug", title: Text("Auf GitHub melden"), under: Text("Mit deiner App-Version")) {
+                    open(Version.errorReport)
+                }
+                SwiftlyRow(.navigation, symbol: "doc.text", title: Text("Protokoll teilen"),
+                         under: Text("Die letzte Stunde, ohne Zugangsdaten")) { log = LogFile.write() }
+            }
+        }
+        // flush-ok: the system's own share sheet.
+        .sheet(item: $log) { ShareSheet(file: $0.url).presentationDetents([.medium, .large]) }
+    }
+}
+#endif
+
+
+// MARK: - iPad: the profile in two columns
+
+
+/// **The iPad's profile (element-18):** the list at 340 pt, a hairline, and the chosen page at its right, "Konto" at first.
+///
+/// **No NavigationStack of its own.** The profile is itself pushed onto the area's stack; a stack inside a pushed page
+/// is a nested NavigationStack, and SwiftUI then did not show the profile at all (iPad 10.12.: the sidebar marked
+/// "Profil", the Start page stayed). The right column swaps its page in place; what a page there opens deeper
+/// (Untertitel-Look, Quick Connect, ...) is pushed onto the area's stack, over the profile, with the usual way back.
+struct PadProfile<List: View>: View {
+    let model: AppModel
+    @ViewBuilder var list: () -> List
+    @State private var shown: AnyHashable = Self.firstShown
+    @Environment(\.placeClose) private var placeClose
+
+    /// "Konto"; the proof hook `-SwiftlyOpenSettings playback` starts on "Wiedergabe".
+    private static var firstShown: AnyHashable {
+        #if DEBUG
+        switch UserDefaults.standard.string(forKey: "SwiftlyOpenSettings") {
+        case "playback", "subtitles": return AnyHashable(PlaybackRoute())
+        case "presentation": return AnyHashable(PresentationRoute())
+        case "tiles": return AnyHashable(TilesRoute())
+        case "downloads": return AnyHashable(DownloadSettingsRoute())
+        case "server": return AnyHashable(ServerSyncRoute())
+        default: break
+        }
+        #endif
+        return AnyHashable(KontoRoute())
+    }
+
+    private func show<R: Hashable>(_ route: R) { shown = AnyHashable(route) }
+
+    var body: some View {
+        // The profile is a place beside the sidebar, not a page with a way back (element-18 „Profil“): the sidebar is
+        // the way out. The frame hides the system bar, whose back arrow the pushed page showed otherwise.
+        Subpage(place: { columns })
+    }
+
+    private var columns: some View {
+        GeometryReader { geo in columnsRow(listWidth: min(Theme.profileListWidth, max(340, geo.size.width * 0.45))) }
+    }
+
+    /// The list column takes 45 % of the width upright (never less than 340), so the page beside it keeps room
+    /// for its values (Funde-2: „Automati…“, „10 / 1…“ at 744 pt wide).
+    private func columnsRow(listWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            list()
+                .environment(\.profileDrive) { show($0) }
+                .environment(\.profileShown, shown)
+                .environment(\.padColumnRoot, true)
+                .environment(\.placeClose, nil)
+                .frame(width: listWidth)
+            Rectangle().fill(SwiftlyTokens.Colors.borderHairline.color).frame(width: SwiftlyPartsTheme.tabHairline).ignoresSafeArea()
+            column
+                .environment(\.padColumnRoot, true)
+                .environment(\.placeClose, nil)
+                .id(shown)
+                .frame(maxWidth: .infinity)
+        }
+        // The Downloads page has no row in the list while the feature is off. Switching it off beside the open page (or
+        // opening the page by a hook while it is off) left the right column empty but for the version line (iPad
+        // prüfer, 14.12.): the column falls back to "Konto", the page the profile opens on.
+        .onChange(of: model.downloadsAn, initial: true) { _, on in
+            if !on, shown.base is DownloadSettingsRoute { shown = AnyHashable(KontoRoute()) }
+        }
+        // Risen from below over the whole screen: one X at the top right closes it, on the line of the column titles.
+        .overlay(alignment: .topTrailing) {
+            if let placeClose {
+                placeClose.button
+                    .padding(.trailing, Theme.margin(wide: true))
+                    .padding(.top, Theme.headerTop)
+            }
+        }
+    }
+
+    /// The page of the chosen row: the same views the phone pushes for these routes (`targetPlace`).
+    @ViewBuilder private var column: some View {
+        switch shown.base {
+        case is PresentationRoute: PresentationView(model: model, page: .start)
+        case is TilesRoute: PresentationView(model: model, page: .tiles)
+        case is PlaybackRoute: PlaybackSettingsView(model: model)
+        case is DownloadSettingsRoute: SettingsView(model: model, page: .downloads)
+        case is ServerSyncRoute: SettingsView(model: model, page: .server)
+        case let hub as ManagementHubRoute: ManagementHubView(model: model, route: hub)
+        #if os(iOS)
+        case is HilfeRoute: HilfeView(model: model)
+        #endif
+        default: KontoView(model: model)
+        }
+    }
+}
+
+
+private struct MountOnOpen<Sheet: View>: ViewModifier {
+    let opened: Bool
+    @ViewBuilder let sheet: () -> Sheet
+    /// Stays once set, so the sheet's own exit animation still runs when it closes.
+    @State private var mounted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .topTrailing) { if mounted || opened { sheet() } }
+            .onChange(of: opened) { _, now in if now { mounted = true } }
+    }
+}
+
+private extension View {
+    /// A sheet is built only from its first opening on: opening the profile does not build its three sheets.
+    func mountOnOpen<Sheet: View>(_ opened: Bool, @ViewBuilder _ sheet: @escaping () -> Sheet) -> some View {
+        modifier(MountOnOpen(opened: opened, sheet: sheet))
+    }
+}

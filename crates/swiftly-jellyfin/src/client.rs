@@ -77,6 +77,9 @@ pub(crate) struct State {
     /// The administrator's page asked the Jelly Twiggy plugin for the load and got "no such route"; it asks every
     /// second, and a missing plugin does not appear by itself.
     pub(crate) twiggy_absent: bool,
+    /// The server does not know `UserFavoriteItems` (before Jellyfin 10.9): favourites go to `Users/{id}/FavoriteItems`
+    /// from now on, so the first try is not repeated on every call.
+    pub(crate) favorites_old_path: bool,
 }
 
 /// The client for one server. Cheap to share by reference; the session sits behind a lock
@@ -117,10 +120,12 @@ impl<T: HttpTransport> JellyfinClient<T> {
         if !matches!(base.scheme(), "http" | "https") || base.host_str().is_none() {
             return Err(ErrorKind::InvalidServerUrl);
         }
-        let kind = if config.kind == ServerKind::Emby {
-            ServerKind::Emby
-        } else {
-            ServerKind::Jellyfin
+        // Plex has its own client and counts as Jellyfin here; a Swiftly Engine keeps its kind (it is what a session
+        // stores, so every shell can say "Swiftly Engine"), the wire is the same.
+        let kind = match config.kind {
+            ServerKind::Emby => ServerKind::Emby,
+            ServerKind::Swiftly => ServerKind::Swiftly,
+            _ => ServerKind::Jellyfin,
         };
         Ok(Self {
             transport,
@@ -308,6 +313,18 @@ pub(crate) fn header_value(raw: &str) -> String {
             c if c.is_control() || is_format_character(c) => None,
             c => Some(c),
         })
+        .collect::<String>()
+        .chars()
+        .map(|c| {
+            if c.is_ascii() {
+                c.to_string()
+            } else {
+                // A proxy in front of the server answers 400 to raw bytes over 0x7F in a header ("iPad für Anna");
+                // Jellyfin percent-decodes the Device value, so non-ASCII goes as %XX (same as the Swift twin).
+                let mut buf = [0u8; 4];
+                c.encode_utf8(&mut buf).bytes().map(|b| format!("%{b:02X}")).collect()
+            }
+        })
         .collect()
 }
 
@@ -331,5 +348,12 @@ mod tests {
         assert_eq!(header_value("Pauls \"Kiste\""), "Pauls 'Kiste'");
         assert_eq!(header_value("Zeile\nzwei"), "Zeilezwei");
         assert_eq!(header_value("Wohnzimmer-TV"), "Wohnzimmer-TV");
+    }
+
+    /// "iPad für Anna" made the server's proxy answer 400 ("nicht erreichbar"): non-ASCII goes percent-encoded.
+    #[test]
+    fn non_ascii_device_name_goes_percent_encoded() {
+        assert_eq!(header_value("iPad für Anna"), "iPad f%C3%BCr Anna");
+        assert_eq!(header_value("Anna\u{2019}s Mac"), "Anna%E2%80%99s Mac");
     }
 }

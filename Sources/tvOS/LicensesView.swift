@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 // Settings > Open-source licenses (Apple TV).
 // Left the components, right what belongs to the focused one: details, source and full text.
@@ -26,7 +27,7 @@ struct TVLicensesView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Theme.reason.ignoresSafeArea()
-            HStack(alignment: .top, spacing: 72) {
+            HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.md) {
                 left
                     .frame(width: 560, alignment: .topLeading)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -56,7 +57,7 @@ struct TVLicensesView: View {
             Text("Open-Source-Lizenzen")
                 .font(Theme.titleLarge)
                 .foregroundStyle(Theme.font)
-                .padding(.leading, 26)
+                .padding(.leading, SwiftlyTokens.TV.Spacing.md)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let inventory {
@@ -66,14 +67,14 @@ struct TVLicensesView: View {
                         Text("Frühere Versionen enthielten VLCKit und libVLC (LGPL 2.1 oder später). Das schriftliche Angebot für ihren Quelltext gilt weiter, siehe „Quelltext und schriftliches Angebot“.")
                             .font(Theme.body)
                             .foregroundStyle(Theme.fontQuiet)
-                            .padding(.leading, 26)
-                            .padding(.top, 10)
+                            .padding(.leading, SwiftlyTokens.TV.Spacing.md)
+                            .padding(.top, SwiftlyTokens.TV.Spacing.xs)
                         group("Weitere Bausteine", inventory.components(group: "app"))
                     } else {
                         row(.offering, String(localized: "Quelltext und schriftliches Angebot"))
                     }
                 }
-                .padding(.vertical, 10)
+                .padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
             }
             .scrollIndicators(.hidden)
             .scrollClipDisabled()
@@ -85,13 +86,13 @@ struct TVLicensesView: View {
     @ViewBuilder
     private func group(_ title: LocalizedStringKey, _ list: [LicenseComponent]) -> some View {
         if !list.isEmpty {
-            GroupsTitle(text: title).padding(.top, 36)
+            GroupsTitle(text: title).padding(.top, SwiftlyTokens.TV.Spacing.lg)
             ForEach(list) { b in row(.component(b.id), b.name) }
         }
     }
 
     private func row(_ target: Choice, _ name: String) -> some View {
-        ActionRow(name: name) { place = .right(0) }
+        SwiftlyRow(.action, name: name) { place = .right(0) }
             .focused($place, equals: .left(target))
     }
 
@@ -100,7 +101,7 @@ struct TVLicensesView: View {
     private var right: some View {
         let blocks = self.blocks
         return ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { spot, block in
                     Button {} label: {
                         Text(verbatim: block.text)
@@ -112,7 +113,7 @@ struct TVLicensesView: View {
                     .focused($place, equals: .right(spot))
                 }
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
         }
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
@@ -157,7 +158,7 @@ struct TVLicensesView: View {
 }
 
 /// A paragraph of the full text: flat at rest, the calm fill of every row in the app when focused.
-private struct LicenseBlockStyle: ButtonStyle {
+private struct LicenseBlockStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     let title: Bool
 
     func makeBody(configuration: Configuration) -> some View {
@@ -172,8 +173,8 @@ private struct LicenseBlockStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .foregroundStyle(title || focus ? Theme.font : Theme.fontQuiet)
-                .padding(.horizontal, 26) // token-lint: allow licence page spacing as before, tokenised in the design wave
-                .padding(.vertical, 16) // token-lint: allow licence page spacing as before, tokenised in the design wave
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.md) // token-lint: allow licence page spacing as before, tokenised in the design wave
+                .padding(.vertical, SwiftlyTokens.TV.Spacing.sm) // token-lint: allow licence page spacing as before, tokenised in the design wave
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(focus ? Theme.focusArea : Color.clear,
                             in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))

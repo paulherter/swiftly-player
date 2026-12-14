@@ -35,6 +35,7 @@ extension SubtitleLook.Colour {
     }
 
     var color: Color {
+        // lint-components: allow data colour: the subtitle colour the user picks
         Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
               blue: Double(rgb & 255) / 255)
     }
@@ -46,6 +47,16 @@ extension SubtitleLook.Outline {
         case .off: String(localized: "Aus")
         case .thin: String(localized: "Dünn")
         case .normal: String(localized: "Normal")
+        }
+    }
+}
+
+extension SubtitleLook.BoxOpacity {
+    var name: String {
+        switch self {
+        case .light: String(localized: "Leicht")
+        case .medium: String(localized: "Mittel")
+        case .strong: String(localized: "Stark")
         }
     }
 }
@@ -148,10 +159,13 @@ struct SubtitlePreview: View {
     /// never an empty surface (spec section 6).
     private var picture: some View {
         ZStack {
+            // lint-components: allow fake video frame of the preview, not a UI colour
             LinearGradient(colors: [Color(white: 0.063), Color(white: 0.227)], startPoint: .top, endPoint: .bottom)
             VStack(spacing: 0) {
                 Spacer()
+                // lint-components: allow fake video frame of the preview, not a UI colour
                 Color(white: 0.75).opacity(0.5).frame(height: 40)
+                // lint-components: allow fake video frame of the preview, not a UI colour
                 Color(white: 0.05).frame(height: 30)
             }
             Image("subtitle-preview")
@@ -194,7 +208,7 @@ struct SubtitlePreview: View {
         .multilineTextAlignment(.center)
         .padding(.horizontal, look.background ? points / 4 : 0)
         .padding(.vertical, look.background ? points / 8 : 0)
-        .background(look.background ? Color.black.opacity(160.0 / 255) : .clear)
+        .background(look.background ? Color.black.opacity(Double(look.boxOpacity.alpha) / 255) : .clear)
     }
 
     /// The outline: the text copied around a circle.

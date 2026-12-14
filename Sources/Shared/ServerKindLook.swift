@@ -15,6 +15,32 @@ import SwiftUI
 // checked against its kind's real logo: no triangle for Jellyfin, no chevron for Plex (and nothing that reads as the share symbol),
 // no hexagon or play shape for Emby.
 
+extension Session {
+    /// What a screen calls this account's server: "Swiftly Engine" for an Engine, else the kind's own name.
+    var serverKindName: String { showsEngine ? "Swiftly Engine" : kind.displayName }
+    /// Like `serverKindName`, with the "(Beta)" of Plex and Emby.
+    var serverKindShownName: String { showsEngine ? "Swiftly Engine" : kind.shownName }
+    /// An Engine account, or one stored as Jellyfin before the Engine was told apart whose server the core's check has
+    /// since recognised as an Engine (`EngineMark`).
+    var showsEngine: Bool { isEngine || EngineMark.known(serverURL) }
+}
+
+/// **Servers the core's check recognised as a Swiftly Engine**, by address. An account signed in before the Engine was
+/// told apart is stored as Jellyfin; the next connect asks the core and marks it here, so it shows "Swiftly Engine" and the
+/// Engine's version without signing out and in again.
+enum EngineMark {
+    private static let key = "engineServer"
+    static func known(_ url: URL) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(url.absoluteString)
+    }
+    static func set(_ url: URL, engine: Bool) {
+        var list = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        let before = list
+        if engine { list.insert(url.absoluteString) } else { list.remove(url.absoluteString) }
+        if list != before { UserDefaults.standard.set(list.sorted(), forKey: key) }
+    }
+}
+
 extension ServerKind {
     /// The product name. Never translated: it is a name, and it is what people search
     /// for on their server's start page.
@@ -50,8 +76,11 @@ extension ServerKind {
     /// green. A hue, not a logo; the drawing stays ours.
     var tint: Color {
         switch self {
+        // lint-components: allow server brand hue, not a design colour
         case .jellyfin: Color(red: 0.0, green: 0.64, blue: 0.86)
+        // lint-components: allow server brand hue, not a design colour
         case .plex: Color(red: 0.90, green: 0.63, blue: 0.05)
+        // lint-components: allow server brand hue, not a design colour
         case .emby: Color(red: 0.32, green: 0.71, blue: 0.29)
         }
     }

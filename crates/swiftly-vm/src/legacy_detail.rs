@@ -265,6 +265,15 @@ struct EpisodeOut {
     /// request, so the bar is complete from the player's first frame without a stored copy.
     #[serde(rename = "kopf", skip_serializing_if = "Option::is_none")]
     play_head: Option<PlaySeed>,
+    /// The server lists the episode without a file ("Fehlende Folgen zeigen"): dimmed, never played.
+    #[serde(rename = "fehlt", skip_serializing_if = "std::ops::Not::not")]
+    missing: bool,
+    /// The episode's description (the row shows two lines of it).
+    #[serde(rename = "beschreibung", skip_serializing_if = "Option::is_none")]
+    overview: Option<String>,
+    /// The community rating in the writing of the app's language ("7,5").
+    #[serde(rename = "bewertung", skip_serializing_if = "Option::is_none")]
+    rating: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -409,6 +418,22 @@ pub trait DetailServer: Send + Sync + 'static {
         series: &str,
         season: Option<&str>,
     ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send;
+    /// The seasons a page lists: the real ones, plus the placeholders while "Fehlende Folgen zeigen" is on (Jellyfin and
+    /// Emby; a server that has no placeholders answers as [`DetailServer::seasons`]).
+    fn seasons_listing(
+        &self,
+        series: &str,
+    ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send {
+        self.seasons(series)
+    }
+    /// The episodes a page lists, as [`DetailServer::seasons_listing`].
+    fn episodes_listing(
+        &self,
+        series: &str,
+        season: Option<&str>,
+    ) -> impl Future<Output = Result<Vec<Item>, ErrorKind>> + Send {
+        self.episodes(series, season)
+    }
     fn next_episode_series(
         &self,
         series: &str,
@@ -496,6 +521,16 @@ impl<T: HttpTransport + 'static> DetailServer for Client<T> {
     }
     async fn episodes(&self, series: &str, season: Option<&str>) -> Result<Vec<Item>, ErrorKind> {
         Client::<T>::episodes(self, series, season).await
+    }
+    async fn seasons_listing(&self, series: &str) -> Result<Vec<Item>, ErrorKind> {
+        Client::<T>::seasons_listing(self, series).await
+    }
+    async fn episodes_listing(
+        &self,
+        series: &str,
+        season: Option<&str>,
+    ) -> Result<Vec<Item>, ErrorKind> {
+        Client::<T>::episodes_listing(self, series, season).await
     }
     async fn next_episode_series(&self, series: &str) -> Result<Option<Item>, ErrorKind> {
         Client::<T>::next_episode_series(self, series).await
@@ -602,7 +637,7 @@ impl<T: HttpTransport + 'static> DetailOf<Client<T>> {
     pub fn new(transport: &Arc<T>, host: &Host, account: &AccountRef) -> Result<Self, ErrorKind> {
         let source = build_source(transport, host, account)?;
         let addresses = source.addresses().ok_or(ErrorKind::NotAuthenticated)?;
-        let Source::Jellyfin(client) = source else {
+        let (Source::Jellyfin(client) | Source::Engine(client, _)) = source else {
             return Err(ErrorKind::Decoding("not a Jellyfin account".into()));
         };
         Ok(Self::with(client, addresses, host, account))
@@ -976,7 +1011,7 @@ impl<S: DetailServer> DetailOf<S> {
             first
         };
         let (state, seasons) = futures_util::future::join(c.state_in_series(&series.id), async {
-            c.seasons(&series.id).await.ok()
+            c.seasons_listing(&series.id).await.ok()
         })
         .await;
         let seasons = seasons.unwrap_or_default();
@@ -1075,8 +1110,26 @@ impl<S: DetailServer> DetailOf<S> {
     pub async fn episodes(&self, series: &str, season: &str) -> Result<String, ErrorKind> {
         let list = self
             .client
-            .episodes(series, (!season.is_empty()).then_some(season))
+            .episodes_listing(series, (!season.is_empty()).then_some(season))
             .await?;
+        let mut images = Vec::with_capacity(list.len());
+        for f in &list {
+            images.push(self.client.episode_image(f, 220).await);
+        }
+        json(&self.episode_rows(&list, images))
+    }
+
+    /// The episodes the player's episode strip lists (`Kern.playerEpisodes`): only ones with a file. A placeholder
+    /// for a missing episode ("Fehlende Folgen zeigen") belongs on the series page, never in the player, where
+    /// pressing it would fail to play. Same row shape as [`Self::episodes`].
+    pub async fn player_episodes(&self, series: &str, season: &str) -> Result<String, ErrorKind> {
+        let list: Vec<Item> = self
+            .client
+            .episodes(series, (!season.is_empty()).then_some(season))
+            .await?
+            .into_iter()
+            .filter(|f| !f.is_missing_placeholder())
+            .collect();
         let mut images = Vec::with_capacity(list.len());
         for f in &list {
             images.push(self.client.episode_image(f, 220).await);
@@ -1110,6 +1163,12 @@ impl<S: DetailServer> DetailOf<S> {
                     runtime_min,
                     remaining_time: self.text.remaining(f),
                     play_head: Some(self.play_head(f)),
+                    missing: f.is_missing_placeholder(),
+                    overview: f.overview.clone().filter(|o| !o.is_empty()),
+                    rating: f
+                        .community_rating
+                        .filter(|r| *r > 0.0)
+                        .map(|r| crate::rating_text(r, self.text.locale().language())),
                 }
             })
             .collect()

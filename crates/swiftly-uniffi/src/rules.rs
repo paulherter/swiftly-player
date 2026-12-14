@@ -403,3 +403,236 @@ mod tests {
 pub fn rating_text(value: f64, language: String) -> String {
     swiftly_vm::rating_text(value, &language)
 }
+
+/// A clock time ("22:41" or "10:41 PM") for epoch seconds in a zone `utc_offset` seconds from UTC, in the
+/// hour style of the app's language: the one rule every platform writes "ends at" and programme times by.
+#[uniffi::export]
+pub fn clock_text_in_language(epoch: f64, utc_offset: i64, language: String) -> String {
+    swiftly_vm::clock_text_in_language(epoch, utc_offset, &language)
+}
+
+// ---- Display rules (swiftly-rules): the shells ask, they do not decide ----
+
+/// The home row a tile sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RuleHomeRail {
+    /// "Weiterschauen".
+    ContinueWatching,
+    /// "Nächste Folge".
+    NextUp,
+    /// Any other row.
+    Other,
+}
+
+/// What a tap on a home tile does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RuleTileTarget {
+    /// Start playback.
+    Play,
+    /// Open the title's page.
+    OpenTitle,
+    /// Open the page of the title's series (an episode never has a page of its own).
+    OpenSeries,
+    /// Open the collection page (a BoxSet lists its movies).
+    OpenCollection,
+}
+
+/// The target of a tap on a home tile (`swiftly_rules::tile_target`).
+#[uniffi::export]
+pub fn rule_tile_target(
+    rail: RuleHomeRail,
+    item_type: Option<String>,
+    has_series: bool,
+    collection_type: Option<String>,
+) -> RuleTileTarget {
+    use swiftly_rules::tile_target as t;
+    let rail = match rail {
+        RuleHomeRail::ContinueWatching => t::HomeRail::ContinueWatching,
+        RuleHomeRail::NextUp => t::HomeRail::NextUp,
+        RuleHomeRail::Other => t::HomeRail::Other,
+    };
+    match t::tile_target(rail, item_type.as_deref(), has_series, collection_type.as_deref()) {
+        t::TileTarget::Play => RuleTileTarget::Play,
+        t::TileTarget::OpenTitle => RuleTileTarget::OpenTitle,
+        t::TileTarget::OpenSeries => RuleTileTarget::OpenSeries,
+        t::TileTarget::OpenCollection => RuleTileTarget::OpenCollection,
+    }
+}
+
+/// Whether a stored position counts as begun ("Fortsetzen" instead of "Abspielen").
+#[uniffi::export]
+pub fn rule_begun(position_ticks: Option<i64>) -> bool {
+    swiftly_rules::resume_label::begun(position_ticks)
+}
+
+/// Whole hours and minutes left for "noch ...", or nothing without runtime or position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RuleRemaining {
+    /// Whole hours.
+    pub hours: i64,
+    /// Minutes (1 to 59 when there are no hours).
+    pub minutes: i64,
+}
+
+/// See [`RuleRemaining`].
+#[uniffi::export]
+pub fn rule_remaining(total_seconds: Option<f64>, since_seconds: Option<f64>) -> Option<RuleRemaining> {
+    swiftly_rules::resume_label::remaining_parts(total_seconds, since_seconds)
+        .map(|(hours, minutes)| RuleRemaining { hours, minutes })
+}
+
+/// The age rating as a badge text: a plain number reads as `from_age` (the shell words it
+/// "ab N"), other text stands as it is.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RuleAgeBadge {
+    /// The rating text or number.
+    pub text: String,
+    /// A plain number: word it "ab N".
+    pub from_age: bool,
+}
+
+/// See [`RuleAgeBadge`].
+#[uniffi::export]
+pub fn rule_age_badge(raw: Option<String>) -> Option<RuleAgeBadge> {
+    use swiftly_rules::info_line::{AgeBadge, age_badge};
+    age_badge(raw.as_deref()).map(|b| match b {
+        AgeBadge::FromAge(text) => RuleAgeBadge { text, from_age: true },
+        AgeBadge::Text(text) => RuleAgeBadge { text, from_age: false },
+    })
+}
+
+/// Year, runtime and up to two genres in one line; `runtime_text` is already worded.
+#[uniffi::export]
+pub fn rule_secondary_line(year: Option<i64>, runtime_text: Option<String>, genres: Vec<String>) -> String {
+    swiftly_rules::info_line::secondary_line(year, runtime_text.as_deref(), &genres)
+}
+
+/// The steps of the landscape picture chain as their log names, first to last.
+#[uniffi::export]
+pub fn rule_landscape_steps(plex: bool, has_series: bool) -> Vec<String> {
+    swiftly_rules::row_image::landscape_steps(plex, has_series)
+        .into_iter()
+        .map(|s| s.source().to_string())
+        .collect()
+}
+
+#[cfg(test)]
+mod display_rule_tests {
+    use super::*;
+
+    #[test]
+    fn tap_targets() {
+        assert_eq!(
+            rule_tile_target(RuleHomeRail::ContinueWatching, Some("Episode".into()), true, None),
+            RuleTileTarget::Play
+        );
+        assert_eq!(
+            rule_tile_target(RuleHomeRail::NextUp, Some("Episode".into()), true, None),
+            RuleTileTarget::OpenSeries
+        );
+        assert_eq!(
+            rule_tile_target(RuleHomeRail::Other, Some("Movie".into()), false, None),
+            RuleTileTarget::OpenTitle
+        );
+        assert_eq!(
+            rule_tile_target(RuleHomeRail::Other, Some("BoxSet".into()), false, None),
+            RuleTileTarget::OpenCollection
+        );
+    }
+
+    #[test]
+    fn resume_and_age() {
+        assert!(rule_begun(Some(5)) && !rule_begun(None));
+        assert_eq!(rule_remaining(Some(3600.0), Some(3000.0)), Some(RuleRemaining { hours: 0, minutes: 10 }));
+        assert_eq!(rule_age_badge(Some("12".into())), Some(RuleAgeBadge { text: "12".into(), from_age: true }));
+        assert_eq!(rule_age_badge(Some("PG".into())).map(|b| b.from_age), Some(false));
+        assert_eq!(rule_secondary_line(Some(2020), None, vec!["A".into(), "B".into(), "C".into()]), "2020 · A, B");
+        assert_eq!(rule_landscape_steps(false, false).len(), 4);
+    }
+}
+
+/// The poster address of one title, by the core's rule (`ImageSelection::portrait`): the tagged poster, the series
+/// poster for an episode, the named fallback pictures, then the untagged poster for media types. The host calls this where
+/// its own tag lookup found nothing, so a title without a picture tag shows the same poster as on the other platforms.
+/// `item_json` is the item in the server's own wire format. `None` for a bad item, a bad base address or no picture.
+#[uniffi::export]
+pub fn rule_poster_address(
+    item_json: String,
+    base: String,
+    token: String,
+    kind: swiftly_jellyfin::ServerKind,
+    max_height: i64,
+) -> Option<String> {
+    let item: swiftly_model::Item = serde_json::from_str(&item_json).ok()?;
+    let base = url::Url::parse(&base).ok()?;
+    let addresses = swiftly_images::ImageAddress::new(base, Some(token), kind);
+    swiftly_images::ImageSelection::portrait(&item, &addresses, max_height).map(|u| u.to_string())
+}
+
+#[cfg(test)]
+mod poster_address_tests {
+    use super::*;
+
+    fn address(json: &str, kind: swiftly_jellyfin::ServerKind) -> Option<String> {
+        rule_poster_address(json.into(), "https://s.test/".into(), "T".into(), kind, 480)
+    }
+
+    #[test]
+    fn a_title_without_a_picture_tag_still_gets_its_poster_address() {
+        let url = address(
+            r#"{"Id":"m1","Name":"Film","Type":"Movie"}"#,
+            swiftly_jellyfin::ServerKind::Jellyfin,
+        )
+        .expect("untagged poster for a movie");
+        assert!(url.contains("/Items/m1/Images/Primary"), "{url}");
+        assert!(!url.contains("tag="), "{url}");
+    }
+
+    #[test]
+    fn a_tagged_poster_keeps_its_tag_and_a_folder_gets_none() {
+        let url = address(
+            r#"{"Id":"m2","Name":"Film","Type":"Movie","ImageTags":{"Primary":"abc"}}"#,
+            swiftly_jellyfin::ServerKind::Jellyfin,
+        )
+        .unwrap();
+        assert!(url.contains("tag=abc"), "{url}");
+        assert_eq!(
+            address(r#"{"Id":"f1","Name":"Ordner","Type":"Folder"}"#, swiftly_jellyfin::ServerKind::Jellyfin),
+            None
+        );
+        assert_eq!(address("not json", swiftly_jellyfin::ServerKind::Jellyfin), None);
+    }
+}
+
+// ---- Quality by network ----
+
+/// The kind of network the device is on. Apple: `NWPath.usesInterfaceType(.cellular)`; Android: no
+/// `NET_CAPABILITY_NOT_METERED` or `TRANSPORT_CELLULAR`. Desktop and TV always say `Wifi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RuleNetworkKind {
+    /// Wi-Fi, Ethernet or any unmetered link.
+    Wifi,
+    /// Mobile data.
+    Mobile,
+}
+
+/// The bitrate limit a playback request reports on `network` (see `swiftly_rules::playback_levels::max_bitrate`):
+/// `mobile_megabit` of -1 means "as on Wi-Fi".
+#[uniffi::export]
+pub fn max_bitrate(
+    network: RuleNetworkKind,
+    always_direct_play: bool,
+    wifi_megabit: i64,
+    mobile_megabit: i64,
+) -> i64 {
+    use swiftly_rules::playback_levels::NetworkKind;
+    swiftly_rules::playback_levels::max_bitrate(
+        match network {
+            RuleNetworkKind::Wifi => NetworkKind::Wifi,
+            RuleNetworkKind::Mobile => NetworkKind::Mobile,
+        },
+        always_direct_play,
+        wifi_megabit,
+        mobile_megabit,
+    )
+}

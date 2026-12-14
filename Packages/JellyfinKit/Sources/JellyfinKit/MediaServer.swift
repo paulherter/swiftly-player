@@ -290,6 +290,8 @@ public protocol RemoteSessionServer: MediaServer {
     func remoteSessionAnswer() async throws -> (data: Data, sessions: [RemoteSession])
     func handoffHint(an session: String, device: String) async throws
     func foreignCommand(_ command: ForeignCommand, an session: String) async throws
+    /// Moves another device's playback to `seconds` (the remote player's jumps and timeline).
+    func foreignSeek(to seconds: Double, an session: String) async throws
     func playOn(session: String, order: PlayOrder) async throws
 }
 

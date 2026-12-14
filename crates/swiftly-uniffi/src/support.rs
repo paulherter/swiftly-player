@@ -221,7 +221,7 @@ pub struct SupporterLicense {
 pub fn supporter_key_verify(
     text: String,
     now_ms: i64,
-) -> Result<SupporterLicense, crate::error::SupporterKeyError> {
+) -> Result<SupporterLicense, SupporterKeyError> {
     use swiftly_support::supporter_key::verify_now;
     match verify_now(&text, now_ms) {
         Ok(l) => Ok(SupporterLicense {
@@ -234,8 +234,27 @@ pub fn supporter_key_verify(
             is_test: l.is_test,
             is_legacy: l.is_legacy,
         }),
-        Err(f) => Err(crate::error::SupporterKeyError::Refused {
+        Err(f) => Err(SupporterKeyError::Refused {
             failure: f.as_str().to_owned(),
         }),
     }
 }
+
+/// Why a supporter key was refused (feature `supporter-key`).
+#[cfg(feature = "supporter-key")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum SupporterKeyError {
+    /// `failure` is the shared word, for example `badSignature` or `expired`.
+    Refused { failure: String },
+}
+
+#[cfg(feature = "supporter-key")]
+impl std::fmt::Display for SupporterKeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused { failure } => write!(f, "{failure}"),
+        }
+    }
+}
+#[cfg(feature = "supporter-key")]
+impl std::error::Error for SupporterKeyError {}

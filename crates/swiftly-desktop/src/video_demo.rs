@@ -125,6 +125,7 @@ pub fn run(opts: &Options) -> Result<String, String> {
         software_decode: false,
         buffer_level: BufferLevel::Normal,
         frame_rate_match: false,
+        live: None,
     };
     engine.load(load_of(&file));
     // `SWIFTLY_DEMO_THEN=<file>`: halfway through, the first engine ends and a new one plays this file (title B after

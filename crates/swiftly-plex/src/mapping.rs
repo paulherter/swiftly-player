@@ -376,6 +376,7 @@ impl PlexMapper {
             // Jellyfin says -1 for "none"; so do we, so the existing rule can read it.
             default_subtitle_stream_index: Some(selected(3).unwrap_or(-1)),
             run_time_ticks: Self::ticks(part.duration.or(media.duration).or(duration)),
+            bitrate: None,
         }
     }
 

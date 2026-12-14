@@ -283,6 +283,25 @@ pub fn compute(
     job
 }
 
+/// The report rules of a live channel. A channel has no duration, so [`compute`] stops before its report rules; this
+/// applies the same ones (start once a picture shows, then the spacing) without a duration. Call it after `compute`
+/// for a channel only.
+pub fn live_report(state: &mut Snapshot, job: &mut WorkItem) {
+    if !state.first_image_present {
+        return;
+    }
+    if !state.start_reported {
+        state.start_reported = true;
+        job.start_report = true;
+        return;
+    }
+    state.since_message += TICK_LENGTH.as_secs_f64();
+    if state.since_message >= REPORT_SPACING {
+        state.since_message = 0.0;
+        job.progress_report = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +328,25 @@ mod tests {
 
     fn tick_at(state: &mut Snapshot, m: &Reading, since_start: f64, now: f64) -> WorkItem {
         compute(state, m, false, false, since_start, now)
+    }
+
+    #[test]
+    fn a_channel_reports_start_once_a_picture_shows_then_every_spacing() {
+        let mut s = Snapshot::default();
+        let mut job = WorkItem::default();
+        live_report(&mut s, &mut job);
+        assert!(!job.start_report, "no picture, no start");
+        s.first_image_present = true;
+        live_report(&mut s, &mut job);
+        assert!(job.start_report && s.start_reported);
+        let mut progress = 0;
+        for _ in 0..40 {
+            let mut j = WorkItem::default();
+            live_report(&mut s, &mut j);
+            assert!(!j.start_report, "the start goes out once");
+            progress += usize::from(j.progress_report);
+        }
+        assert_eq!(progress, 2, "20 s of ticks: one progress per 10 s");
     }
 
     /// A running title, one minute after opening.

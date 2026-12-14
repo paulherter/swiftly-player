@@ -1,0 +1,90 @@
+{
+  "continueWatching": [],
+  "latest": [
+    {
+      "items": [
+        {
+          "addedAt": 1000000,
+          "files": [
+            {
+              "id": "00000000000000000000000000001008",
+              "name": "Movie (2020).mkv",
+              "size": 1000
+            }
+          ],
+          "id": "00000000000000000000000000001007",
+          "image": {
+            "blurhash": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+            "color": "#2a3b4c",
+            "height": 3000,
+            "tag": "t1",
+            "width": 2000
+          },
+          "images": {
+            "primary": {
+              "blurhash": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+              "color": "#2a3b4c",
+              "height": 3000,
+              "tag": "t1",
+              "width": 2000
+            }
+          },
+          "kind": "movie",
+          "libraryId": "00000000000000000000000000001001",
+          "modifiedAt": 1000000,
+          "rev": 16,
+          "runtimeMs": 100000,
+          "sortTitle": "movie",
+          "title": "Movie",
+          "year": 2020
+        }
+      ],
+      "libraryId": "00000000000000000000000000001001",
+      "name": "Movies"
+    },
+    {
+      "items": [
+        {
+          "addedAt": 1000000,
+          "files": [],
+          "id": "0000000000000000000000000000100b",
+          "kind": "series",
+          "libraryId": "00000000000000000000000000001002",
+          "modifiedAt": 1000000,
+          "rev": 14,
+          "sortTitle": "show",
+          "title": "Show",
+          "year": 2020
+        }
+      ],
+      "libraryId": "00000000000000000000000000001002",
+      "name": "Shows"
+    },
+    {
+      "items": [
+        {
+          "addedAt": 1000000,
+          "files": [
+            {
+              "id": "0000000000000000000000000000100a",
+              "name": "Secret (2021).mkv",
+              "size": 1000
+            }
+          ],
+          "id": "00000000000000000000000000001009",
+          "kind": "movie",
+          "libraryId": "00000000000000000000000000001003",
+          "modifiedAt": 1000000,
+          "rev": 5,
+          "runtimeMs": 100000,
+          "sortTitle": "secret",
+          "title": "Secret",
+          "year": 2020
+        }
+      ],
+      "libraryId": "00000000000000000000000000001003",
+      "name": "Private"
+    }
+  ],
+  "nextUp": []
+}

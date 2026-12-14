@@ -54,6 +54,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -91,7 +96,7 @@ import de.paulherter.swiftly.shared.translated
 fun PlexSignInPage(app: SwiftlyApplication, finished: () -> Unit, back: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val model = remember { PlexSignInModel(app, scope, tv = false, finished = finished, leave = back) }
+    val model = remember { PlexSignInModel(app, scope, tv = true, finished = finished, leave = back) }
 
     fun openBrowser(url: String) {
         val activity = context.activity() ?: return
@@ -113,7 +118,10 @@ fun PlexSignInPage(app: SwiftlyApplication, finished: () -> Unit, back: () -> Un
     }
     model.waitingEnded = { bringToFront() }
 
-    fun start() = model.start { openBrowser(it.url) }
+    // Design LG-09: no intro page; the code is fetched at once and stands on the page with plex.tv/link.
+    var opened by remember { mutableStateOf(false) }
+    fun start() { opened = false; model.start() }
+    fun openPage(url: String) { opened = true; openBrowser(url) }
 
     val step = model.step
     val waiting = step is PlexStep.Waiting
@@ -128,7 +136,9 @@ fun PlexSignInPage(app: SwiftlyApplication, finished: () -> Unit, back: () -> Un
     DisposableEffect(Unit) { onDispose { model.dispose() } }
     BackHandler { model.goBack() }
 
-    val title = model.title
+    LaunchedEffect(step) { if (step == PlexStep.Start) start() }
+    val codeStep = step == PlexStep.Start || step == PlexStep.Opening || step is PlexStep.Waiting
+    val title = ""
     val connecting = model.connecting
     val unreachable = model.unreachable
     fun loadServers() = model.loadServers()
@@ -145,26 +155,26 @@ fun PlexSignInPage(app: SwiftlyApplication, finished: () -> Unit, back: () -> Un
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = Theme.formWidth).fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 40.dp)) {
                 when (val s = step) {
-                    PlexStep.Start, PlexStep.Opening -> PlexIntro(step == PlexStep.Opening) { start() }
-                    is PlexStep.Waiting -> PlexWaiting(s.secondsLeft)
+                    PlexStep.Start, PlexStep.Opening -> PlexCodePage(null, opened)
+                    is PlexStep.Waiting -> PlexCodePage(s.code, opened)
                     PlexStep.LoadingServers -> PlexPlaceholder()
-                    is PlexStep.Profiles -> PlexProfiles(s.list, ::pickProfile)
-                    is PlexStep.Pin -> PlexPin(s.profile, pinWrong, pinChecking, { model.submitPin(s.profile, it) }) { model.pinWrong = false }
+                    is PlexStep.Profiles -> PlexProfiles(s.list, model.account, ::pickProfile)
+                    is PlexStep.Pin -> PlexPin(s.profile, model.account, pinWrong, pinChecking, { model.submitPin(s.profile, it) }) { model.pinWrong = false }
                     is PlexStep.Servers ->
                         if (s.list.isEmpty()) Box(Modifier.padding(top = 48.dp).heightIn(min = 360.dp)) {
                             EmptyState(Glyph.Server, translated("Kein Server auf diesem Konto"),
                                        translated("Richte Plex Media Server ein oder lass dir einen freigeben. Danach hier noch mal suchen."),
                                        primaryButton = translated("Noch mal suchen") to { loadServers() },
                                        quietButton = translated("Anderes Plex-Konto") to { otherAccount() })
-                        } else PlexServers(s.list, connecting, unreachable, profileName, ::pickServer)
-                    PlexStep.PlexUnreachable -> Failure(Glyph.WlanDisruption, translated("plex.tv antwortet nicht"),
-                        translated("Ohne plex.tv klappt die Anmeldung nicht. Hängt vielleicht das WLAN?"),
-                        translated("Erneut versuchen")) { start() }
-                    PlexStep.Expired -> Failure(Glyph.History, translated("Die Anmeldung ist abgelaufen"),
-                        translated("Der Code war zu lange offen. Hol dir einfach einen neuen."),
+                        } else PlexServers(s.list, connecting, unreachable, profileName ?: model.account, ::pickServer)
+                    PlexStep.PlexUnreachable -> Failure(Glyph.WlanDisruption, translated("Plex ist nicht erreichbar"),
+                        translated("Die Anmeldung läuft über plex.tv, und die Seite antwortet gerade nicht. Prüf deine Verbindung und versuch es noch mal."),
+                        translated("Noch mal versuchen")) { start() }
+                    PlexStep.Expired -> Failure(Glyph.History, translated("Code abgelaufen"),
+                        translated("Der Code gilt nur ein paar Minuten. Hol dir einen neuen, dann gehts weiter."),
                         translated("Neuen Code holen")) { start() }
                     is PlexStep.Failed -> Failure(Glyph.Warning, translated("Anmeldung hat nicht geklappt"), s.message,
-                        translated("Erneut versuchen")) { start() }
+                        translated("Noch mal versuchen")) { start() }
                 }
             }
         }
@@ -172,7 +182,9 @@ fun PlexSignInPage(app: SwiftlyApplication, finished: () -> Unit, back: () -> Un
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = Theme.formWidth).fillMaxWidth().padding(horizontal = Theme.edgeSpacing)) {
                 when (val s = step) {
-                    is PlexStep.Waiting -> SecondaryButton(translated("Seite noch mal öffnen")) { openBrowser(s.url) }
+                    is PlexStep.Waiting ->
+                        if (opened) SecondaryButton(translated("Seite noch mal öffnen")) { openPage(s.url) }
+                        else PrimaryButton(translated("Plex öffnen")) { openPage(s.url) }
                     is PlexStep.Servers -> if (s.list.isNotEmpty()) {
                         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
                             QuietButton(translated("Anderes Plex-Konto")) { if (connecting == null) otherAccount() }
@@ -187,47 +199,27 @@ fun PlexSignInPage(app: SwiftlyApplication, finished: () -> Unit, back: () -> Un
 
 // MARK: - Steps
 
+/** Design LG-09: kind pill, "Bei Plex anmelden", the code in boxes, plex.tv/link, then the wait line. */
 @Composable
-private fun PlexIntro(opening: Boolean, start: () -> Unit) {
-    Column {
-        Box(Modifier.padding(top = 8.dp)) { ServerKindMark(ServerKind.Plex, 44.dp) }
-        Text(translated("Die Anmeldung läuft auf der Seite von Plex. Dein Passwort bekommt Swiftly Player nie zu sehen."),
-             style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 20.dp))
-        // The three steps, built like the guide on the Quick Connect page.
-        Column(Modifier.padding(top = 34.dp)) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
-            Text(translated("So gehts"), style = Theme.body.copy(fontWeight = FontWeight.SemiBold), color = Theme.fontQuiet,
-                 modifier = Modifier.padding(top = 18.dp))
-            PlexGuideLine(1, translated("Die Seite von Plex geht hier in der App auf"))
-            PlexGuideLine(2, translated("Dort anmelden, dann schließt sie sich von selbst"))
-            PlexGuideLine(3, translated("Server aussuchen, fertig"))
-        }
-        // Under the guide, where the steps end (was pinned to the bottom edge).
-        PrimaryButton(translated(if (opening) "Wird geöffnet…" else "Plex öffnen"), released = !opening,
-                      modifier = Modifier.padding(top = 28.dp)) { start() }
-    }
-}
-
-@Composable
-private fun PlexGuideLine(figure: Int, text: String) {
-    Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("$figure", style = Theme.small.copy(fontFamily = FontFamily.Monospace), color = Theme.fontVeryQuiet,
-             modifier = Modifier.width(20.dp).padding(top = 2.dp))
-        Text(text, style = Theme.body, color = Theme.fontQuiet)
-    }
-}
-
-@Composable
-private fun PlexWaiting(secondsLeft: Int?) {
-    Column {
-        Box(Modifier.padding(top = 8.dp).breathing(true)) { ServerKindMark(ServerKind.Plex, 44.dp) }
-        Text(translated("Melde dich auf der Seite von Plex an. Danach gehts hier von selbst weiter."),
-             style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 20.dp))
-        Row(Modifier.padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.size(8.dp).background(Theme.accent, CircleShape))
-            Text(if (secondsLeft != null) translated("Warte auf Plex · noch %lld:%@", secondsLeft / 60, "%02d".format(secondsLeft % 60))
-                 else translated("Warte auf Plex"),
-                 style = Theme.small.copy(fontFamily = FontFamily.Monospace), color = Theme.fontQuiet)
+private fun PlexCodePage(code: String?, opened: Boolean) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        KindPill(ServerKind.Plex)
+        Text(translated("Bei Plex anmelden"), style = Theme.titleLarge, color = Theme.font, textAlign = TextAlign.Center,
+             modifier = Modifier.padding(top = 20.dp))
+        Box(Modifier.padding(top = 40.dp).clearAndSetSemantics {
+            contentDescription = translated("Code") + " " + (code ?: "").toList().joinToString(" ")
+        }) { CodeBoxes((code ?: "    ").map { it.toString() }, active = null) }
+        val line = translated("Oder gib ihn am Laptop auf plex.tv/link ein.")
+        Text(buildAnnotatedString {
+            val i = line.indexOf("plex.tv/link"); append(line)
+            if (i >= 0) addStyle(SpanStyle(color = Theme.accent, fontWeight = FontWeight.SemiBold), i, i + "plex.tv/link".length)
+        }, style = Theme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
+        Box(Modifier.padding(top = 24.dp).heightIn(min = 20.dp), contentAlignment = Alignment.Center) {
+            if (code == null) Text(translated("Code wird geholt"), style = Theme.small, color = Theme.fontQuiet)
+            else if (opened) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.size(8.dp).background(Theme.accent, CircleShape))
+                Text(translated("Warte auf Plex"), style = Theme.small.copy(fontFamily = FontFamily.Monospace), color = Theme.fontQuiet)
+            } else Text(translated("Dein Passwort sieht Swiftly nie."), style = Theme.small, color = Theme.fontQuiet)
         }
     }
 }
@@ -235,47 +227,53 @@ private fun PlexWaiting(secondsLeft: Int?) {
 /** Placeholders in the shape of what comes next: the servers (the profiles arrive inside the poll's answer). */
 @Composable
 private fun PlexPlaceholder() {
-    Column {
-        PlexHeading(translated("Deine Server"))
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            repeat(2) { LoadField(Modifier.fillMaxWidth().height(64.dp), Theme.cornerCard) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        PlexHead(null, translated("Welcher Server?"))
+        Column(Modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(2) { LoadField(Modifier.fillMaxWidth().height(80.dp), Theme.cornerCard) }
         }
     }
 }
 
+/** Design head of the Plex pages: the kind pill (with the account or profile) and the large title. */
 @Composable
-private fun PlexHeading(text: String) {
-    Text(text, style = Theme.rail, color = Theme.fontQuiet, modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+private fun PlexHead(name: String?, title: String) {
+    KindPill(ServerKind.Plex, name)
+    Text(title, style = Theme.titleLarge, color = Theme.font, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
 }
 
+/** Design LG-10: the people in rows of three, round 88, a small lock badge on a protected profile. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlexProfiles(profiles: List<PlexProfile>, pick: (PlexProfile) -> Unit) {
-    Column {
-        PlexHeading(translated("Wer schaut?"))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+private fun PlexProfiles(profiles: List<PlexProfile>, account: String?, pick: (PlexProfile) -> Unit) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        PlexHead(account, translated("Wer schaut?"))
+        FlowRow(Modifier.padding(top = 32.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(24.dp)) {
             profiles.forEach { p ->
-                Box {
-                    AccountCharacter(p.name, p.image, false) { pick(p) }
-                    if (p.protected) {
-                        // On the portrait's upper right edge, as a mark on a picture: a small field, not a
-                        // circle (round is only what is a picture).
-                        Box(Modifier.align(Alignment.TopEnd).padding(end = 6.dp).size(22.dp)
-                                .background(Theme.raised, smoothRoundedShape(Theme.cornerSmall)),
-                            contentAlignment = Alignment.Center) {
-                            Symbol(Glyph.Padlock, 10.dp, color = Theme.font, strength = Strength.Semibold)
-                        }
+                Column(Modifier.width(100.dp).tapOn { pick(p) }, horizontalAlignment = Alignment.CenterHorizontally,
+                       verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box {
+                        ProfileCharacter(p.name, p.image, 88.dp)
+                        if (p.protected) PlexLockBadge(Modifier.align(Alignment.BottomEnd))
                     }
+                    Text(p.name, style = Theme.tile.copy(fontSize = 13.sp, textAlign = TextAlign.Center), color = Theme.fontQuiet, maxLines = 2,
+                         overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        Text(translated("Jedes Profil hat seinen eigenen Fortschritt."), style = Theme.small.copy(lineHeight = 17.sp),
-             color = Theme.fontVeryQuiet, modifier = Modifier.padding(top = 22.dp))
     }
 }
 
 @Composable
-private fun PlexPin(profile: PlexProfile, wrong: Boolean, checking: Boolean, submit: (String) -> Unit, clearWrong: () -> Unit) {
+private fun PlexLockBadge(modifier: Modifier) {
+    Box(modifier.size(28.dp).background(Theme.raised, CircleShape), contentAlignment = Alignment.Center) {
+        Symbol(Glyph.Padlock, 12.dp, color = Theme.font, strength = Strength.Semibold)
+    }
+}
+
+@Composable
+private fun PlexPin(profile: PlexProfile, account: String?, wrong: Boolean, checking: Boolean, submit: (String) -> Unit, clearWrong: () -> Unit) {
     var pin by remember { mutableStateOf("") }
     var focused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
@@ -283,17 +281,18 @@ private fun PlexPin(profile: PlexProfile, wrong: Boolean, checking: Boolean, sub
     LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
     // A wrong PIN is wiped so the next try starts empty.
     LaunchedEffect(wrong) { if (wrong) { pin = ""; focus.requestFocus() } }
-    Column {
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            ProfileCharacter(profile.name, profile.image, 44.dp)
-            Text(profile.name, style = Theme.categoryLarge, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.padding(top = 12.dp)) {
+            ProfileCharacter(profile.name, profile.image, 112.dp)
+            PlexLockBadge(Modifier.align(Alignment.BottomEnd))
         }
-        Text(translated("Dieses Profil hat eine PIN. Gib sie hier ein."), style = Theme.body, color = Theme.fontQuiet,
-             modifier = Modifier.padding(top = 22.dp))
+        Text(profile.name, style = Theme.titleLarge, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis,
+             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
+        Text(translated("PIN eingeben"), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(top = 8.dp))
         // Four boxes; the field on top takes the digits. Shown as dots: someone on the sofa next to
         // you need not read the PIN.
-        Box(Modifier.padding(top = 18.dp)) {
-            CodeBoxes((0 until 4).map { if (it < pin.length) "•" else " " }, active = if (focused) pin.length else null)
+        Box(Modifier.padding(top = 32.dp)) {
+            CodeBoxes((0 until 4).map { if (it < pin.length) "\u2022" else " " }, active = if (focused) pin.length else null)
             BasicTextField(
                 value = pin,
                 onValueChange = { new ->
@@ -307,7 +306,7 @@ private fun PlexPin(profile: PlexProfile, wrong: Boolean, checking: Boolean, sub
                 cursorBrush = SolidColor(Color.Transparent),
                 modifier = Modifier.matchParentSize().alpha(0.011f).focusRequester(focus).onFocusChanged { focused = it.isFocused })
         }
-        Box(Modifier.padding(top = 14.dp).heightIn(min = 16.dp)) {
+        Box(Modifier.padding(top = 12.dp).heightIn(min = 16.dp)) {
             if (checking) Text(translated("Wird geprüft…"), style = Theme.small, color = Theme.fontQuiet)
             else if (wrong) Text(translated("Die PIN passt nicht. Versuchs noch mal."), style = Theme.small, color = Theme.error)
         }
@@ -327,7 +326,7 @@ private fun CodeBoxes(characters: List<String>, active: Int? = null) {
             Box(Modifier.size(46.dp, 60.dp).clip(shape).background(Theme.area)
                     .then(if (active == index) Modifier.border(2.dp, Theme.margin, shape) else Modifier),
                 contentAlignment = Alignment.Center) {
-                Text(c, style = Theme.titleLarge.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace),
+                Text(c, style = Theme.titleLarge.copy(fontSize = 34.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace),
                      color = Theme.font)
             }
         }
@@ -337,41 +336,37 @@ private fun CodeBoxes(characters: List<String>, active: Int? = null) {
 @Composable
 private fun PlexServers(servers: List<PlexServer>, connecting: String?, unreachable: Set<String>, profile: String?,
                         pick: (PlexServer) -> Unit) {
-    Column {
-        PlexHeading(translated("Deine Server"))
-        Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea)) {
-            servers.forEachIndexed { index, server ->
-                if (index > 0) Box(Modifier.padding(start = 34.dp)) { SeparatorLine() }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        PlexHead(profile, translated("Welcher Server?"))
+        Column(Modifier.padding(top = 32.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            servers.forEach { server ->
                 PlexServerRow(server, busy = connecting == server.id, failed = server.id in unreachable,
                               locked = connecting != null && connecting != server.id) { pick(server) }
             }
         }
-        if (profile != null) {
-            Text(translated("Als %@", profile), style = Theme.small.copy(lineHeight = 17.sp), color = Theme.fontVeryQuiet,
-                 modifier = Modifier.padding(top = 12.dp, start = 2.dp))
-        }
     }
 }
 
+/** Design LG-11: a card per server, a 48 plate on the left, name and one line, the chevron (a spinner while connecting). */
 @Composable
 private fun PlexServerRow(server: PlexServer, busy: Boolean, failed: Boolean, locked: Boolean, perform: () -> Unit) {
-    Row(Modifier.fillMaxWidth().then(if (locked) Modifier else Modifier.pressRow(perform))
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+    Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea)
+            .then(if (locked) Modifier else Modifier.pressRow(perform)).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.width(20.dp).breathing(busy), contentAlignment = Alignment.Center) {
-            Symbol(Glyph.Server, 17.dp, color = Theme.font)
+        Box(Modifier.size(48.dp).background(Theme.raised, smoothRoundedShape(Theme.cornerTile)).breathing(busy), contentAlignment = Alignment.Center) {
+            Symbol(Glyph.Server, 20.dp, color = Theme.fontQuiet)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(server.name, style = Theme.body.copy(fontWeight = FontWeight.SemiBold), color = Theme.font, maxLines = 2,
                  overflow = TextOverflow.Ellipsis)
             // In order of urgency: running now, did not answer, then the plain facts (whose, where).
-            if (busy) Text(translated("Verbinden…"), style = Theme.small, color = Theme.font)
-            else if (failed) Text(translated("Antwortet gerade nicht. Tipp für einen neuen Versuch."), style = Theme.small, color = Theme.error)
+            if (busy) Text(translated("Verbinden…"), style = Theme.small, color = Theme.fontQuiet)
+            else if (failed) Text(translated("Antwortet gerade nicht. Tipp für einen neuen Versuch."), style = Theme.small, color = Theme.warning)
             else {
                 val owner = server.sharedBy?.let { translated("Von %@ freigegeben", it) } ?: translated("Dein Server")
                 val place = if (!server.online) translated("laut Plex offline")
                             else if (server.local) translated("im WLAN") else translated("über das Internet")
-                Text("$owner · $place", style = Theme.small, color = Theme.fontVeryQuiet)
+                Text("$owner \u00b7 $place", style = Theme.small, color = Theme.fontQuiet)
             }
         }
         // Running now: a spinner where the arrow stands, so the tap visibly did something.

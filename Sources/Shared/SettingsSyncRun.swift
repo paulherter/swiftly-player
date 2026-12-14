@@ -31,6 +31,7 @@ final class SettingsSyncRun {
     var on: Bool {
         didSet {
             UserDefaults.standard.set(on, forKey: Self.onKey)
+            report(on ? .switchOn(now: Date().timeIntervalSince1970) : .switchOff)
             if on { request(after: nil) }
         }
     }
@@ -44,6 +45,8 @@ final class SettingsSyncRun {
     @ObservationIgnored private var running = false
     @ObservationIgnored private var again = false
     @ObservationIgnored private var lastRun = Date.distantPast
+    /// A run of the current account has ended (see `settled`); false again after an account switch.
+    @ObservationIgnored private var finishedOnce = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -114,11 +117,20 @@ final class SettingsSyncRun {
             Task { await self.runOnce(client: old, session: oldSession, leaving: pending) }
         }
         self.client = session == nil || client?.capabilities.contains(.settingsSync) != true ? nil : client as? any DisplayPreferencesServer
+        if self.session?.accountKey != session?.accountKey { finishedOnce = false }
         self.session = session
+        report(.accountSwitched(storedOn: on, last: lastSyncSeconds))
         // The per-server entry has another device key now; that is no change by the user.
         lastSnapshot = snapshot()
         if self.client != nil { request(after: nil) }
     }
+
+    /// The one sync state lives in the core (`syncEvent`); the shell only reports what happened.
+    private func report(_ event: SyncEventInfo) {
+        _ = AppCore.shared.raw.syncEvent(event: event)
+    }
+
+    private var lastSyncSeconds: Double? { (UserDefaults.standard.object(forKey: Self.timeKey) as? Double).map { $0 / 1000 } }
 
     // MARK: Local changes
 
@@ -192,7 +204,13 @@ final class SettingsSyncRun {
             case .int: return (store.object(forKey: key) as? Int).map { .int($0) }
             case .text: return store.string(forKey: key).map { .text($0) }
             case .list: return store.stringArray(forKey: key).map { .list($0) }
-            case .json: return store.data(forKey: key).map { .json($0) }
+            case .json:
+                // The per-title track memories are dictionaries in `UserDefaults`; they travel as one JSON object.
+                if let d = store.dictionary(forKey: key), JSONSerialization.isValidJSONObject(d),
+                   let data = try? JSONSerialization.data(withJSONObject: d, options: [.sortedKeys]) {
+                    return .json(data)
+                }
+                return store.data(forKey: key).map { .json($0) }
             }
         }
     }
@@ -229,6 +247,7 @@ final class SettingsSyncRun {
             await runOnce(client: client, session: session)
         } while again
         running = false
+        finishedOnce = true
         let done = idleWaiters.values
         idleWaiters = [:]
         for waiter in done { waiter.resume() }
@@ -236,15 +255,15 @@ final class SettingsSyncRun {
 
     @ObservationIgnored private var idleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    /// **Before a title starts:** if a run is under way (the launch's or the account's first one), wait for its end
-    /// so the saved subtitle look, language and the rest are the ones of the other devices when the player reads
-    /// them. At most `timeout`: a slow or silent server never holds a title back. Nothing under way: returns at once.
+    /// **Before a title starts:** only the very first run of this account (launch, account switch) is waited for, at
+    /// most `timeout`, so the saved subtitle look and languages of the other devices are there for the first title. Every
+    /// later start begins at once: a fresh fetch is started alongside (it used to be awaited, up to 2 s on every start,
+    /// so a film or series took very long to start); while the app is in
+    /// front the poll keeps the values fresh anyway.
     func settled(timeout: Duration = .seconds(2)) async {
         guard on, client != nil else { return }
-        // Nothing under way and the last fetch is not fresh: fetch now, so a look or language changed on another
-        // device a minute ago is the one this title starts with (it used to arrive at the next launch).
         if !running, waiting == nil, Date().timeIntervalSince(lastRun) > Self.startGap { request(after: nil) }
-        guard running || waiting != nil else { return }
+        guard Self.startWaits(underWay: running || waiting != nil, finishedOnce: finishedOnce) else { return }
         let id = UUID()
         await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
             idleWaiters[id] = waiter
@@ -254,6 +273,9 @@ final class SettingsSyncRun {
             }
         }
     }
+
+    /// The whole rule of `settled`, apart so a unit test can call it: a start waits only for the first run of an account.
+    nonisolated static func startWaits(underWay: Bool, finishedOnce: Bool) -> Bool { underWay && !finishedOnce }
 
     /// What the leaving account still had to send, read before the switch.
     private struct Pending { let values: [String: SettingsSync.Value]; let changed: Date? }
@@ -296,6 +318,7 @@ final class SettingsSyncRun {
                 seerr: seerr.json, seerrChanged: seerr.changed)
         } catch {
             AppLog.writeOut("[Abgleich] übersprungen: \(error.localizedDescription)")
+            report(.failed(now: Date().timeIntervalSince1970, fail: .net))
             return
         }
         guard leaving || client === self.client else { return }
@@ -309,6 +332,12 @@ final class SettingsSyncRun {
             // Offline, an old server or no right: nothing to tell anyone. The next run
             // (account change, front, next change) tries again.
             AppLog.writeOut("[Abgleich] übersprungen: Server antwortet nicht")
+            if !leaving { report(.failed(now: Date().timeIntervalSince1970, fail: .net)) }
+        case .readOnly, .noCapability:
+            // The core says this server cannot take or give the settings (Emby without the capability, a read-only
+            // account): the settings page shows "Kann nicht abgleichen" from the core's sync state.
+            AppLog.writeOut("[Abgleich] übersprungen: Server kann nicht abgleichen")
+            if !leaving { report(.capability(available: false, storedOn: on, last: lastSyncSeconds)) }
         case .apply(let remote, let changed):
             guard !leaving else { return }
             // Changed here while the answer was on its way: that change must not be overwritten. The run
@@ -319,6 +348,7 @@ final class SettingsSyncRun {
             apply(Self.values(of: remote), changed: Date(timeIntervalSince1970: changed))
             store.set(accountKey, forKey: Self.accountKey)
             AppLog.writeOut("[Abgleich] Einstellungen vom Server übernommen")
+            report(.pulled(now: Date().timeIntervalSince1970, firstOnDevice: false))
         case .pushed(let changed):
             guard !leaving else {
                 AppLog.writeOut("[Abgleich] Einstellungen des alten Kontos geschrieben")
@@ -332,8 +362,22 @@ final class SettingsSyncRun {
             store.set(changed * 1000, forKey: Self.remoteKey)
             store.set(accountKey, forKey: Self.accountKey)
             AppLog.writeOut("[Abgleich] Einstellungen zum Server geschrieben")
+            report(.pushed(now: Date().timeIntervalSince1970))
+        case .readOnly, .noCapability:
+            // The server takes no settings from this user (no right, or no such capability): the sync line of
+            // the settings tree says so from the core; this run has nothing to apply or send.
+            AppLog.writeOut("[Abgleich] Server nimmt keine Einstellungen an")
         case .nothing:
-            if !leaving { store.set(accountKey, forKey: Self.accountKey) }
+            if !leaving {
+                store.set(accountKey, forKey: Self.accountKey)
+                report(.agreed(now: Date().timeIntervalSince1970))
+            }
+        case .readOnly:
+            // The account may not save settings: nothing to send, nothing to apply.
+            AppLog.writeOut("[Abgleich] übersprungen: das Konto darf keine Einstellungen speichern")
+        case .noCapability:
+            // The server cannot hold display preferences: the settings stay on this device.
+            AppLog.writeOut("[Abgleich] übersprungen: der Server kann keine Einstellungen speichern")
         }
     }
 
@@ -360,6 +404,12 @@ final class SettingsSyncRun {
 }
 
 extension AppModel {
+    /// A per-title track memory arrives as one JSON object and is kept as the dictionary the player reads.
+    private func storeTrackMemory(_ data: Data, forKey key: String) {
+        guard let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else { return }
+        UserDefaults.standard.set(map, forKey: key)
+    }
+
     /// Takes values from the server into the model and the stored settings. Only what
     /// the server sent; everything else stays as it is.
     func applySynced(_ values: [String: SettingsSync.Value]) {
@@ -377,6 +427,7 @@ extension AppModel {
             case ("vorSek", .int(let i)): forwardSeconds = i
             case ("zurueckSek", .int(let i)): backSeconds = i
             case ("fortschritt", .bool(let b)): progressOnTiles = b
+            case ("sammlungenQuer", .bool(let b)): collectionsLandscape = b
             case ("merklisteAn", .bool(let b)): watchlistShown = b
             case ("alphabetAn", .bool(let b)): alphabetShown = b
             case ("neuGetrennt", .bool(let b)): newAccessDisconnected = b
@@ -385,6 +436,16 @@ extension AppModel {
             case ("startAus", .list(let l)): startOut = Set(l.compactMap(StartRail.init(rawValue:)))
             case ("startGenres", .list(let l)): startGenres = l
             case ("bibliothekenAus", .list(let l)): store.set(l, forKey: "bibliothekenAus" + (session?.serverSuffix ?? "")); refreshLibrariesOff()
+            case ("liveVersteckt", .list(let l)): store.set(l, forKey: "liveVersteckt" + (session?.serverSuffix ?? ""))
+            case ("liveSortierung", .text(let s)): store.set(s, forKey: "liveSortierung" + (session?.serverSuffix ?? ""))
+            case ("seitenleisteBibliotheken", .list(let l)): store.set(l, forKey: "seitenleisteBibliotheken" + (session?.serverSuffix ?? ""))
+            case ("startReihenfolge", .list(let l)): store.set(l, forKey: "startReihenfolge" + (session?.serverSuffix ?? ""))
+            case ("seerrArrivalDismissed", .list(let l)): store.set(l, forKey: SeerrArrival.dismissedKey)
+            // Live TV switched off (or on) on another device: the stored value alone left this device's tab and Start row
+            // as they were until the settings page or a restart read it again.
+            case ("liveAktiv", .bool(let b)): store.set(b, forKey: "liveAktiv"); liveTvOn = liveTvOffered && b
+            case ("utJeTitel", .json(let d)): storeTrackMemory(d, forKey: "utJeTitel")
+            case ("tonJeTitel", .json(let d)): storeTrackMemory(d, forKey: "tonJeTitel")
             case ("startBibliotheken", .json(let d)): startLibraries = StartLibraries.read(d)
             case ("seerrServer", .json(let d)): store.set(d, forKey: "seerrServer" + (session?.serverSuffix ?? ""))
             // The ones the views keep with `@AppStorage` (intro skip, remaining time as

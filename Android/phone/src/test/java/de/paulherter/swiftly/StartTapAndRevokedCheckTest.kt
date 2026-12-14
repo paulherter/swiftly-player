@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class StartTapBelowStatusBarTest {
     @get:Rule val rule = createComposeRule()
-    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.", listOf("jellyfin"), "Neu anmelden nötig")
+    private val core = UnreadableAccounts("Die Anmeldung gilt nicht mehr.", listOf("jellyfin"), "Neu anmelden nötig")
 
     @Test fun theRowAndTheNoticeStartBelowTheStatusBarInset() {
         val bar = 80.dp

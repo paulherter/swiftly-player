@@ -9,6 +9,8 @@ DerivedData/
 xcuserdata/
 .swiftpm/
 build/
+/build
+build.noindex/
 
 # 2.7 GB - fetched with Werkzeuge/vlckit-fetch.sh
 Vendor
@@ -76,3 +78,4 @@ target/
 /hp*-out/
 /crates/swiftly-hardening/oracle-*/
 default.profraw
+

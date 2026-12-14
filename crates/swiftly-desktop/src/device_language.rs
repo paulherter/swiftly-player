@@ -9,6 +9,13 @@
 /// The first language of the device as a tag (`de-DE`, `de_DE.UTF-8`), `None` when it names none.
 #[must_use]
 pub fn device_language() -> Option<String> {
+    // `SWIFTLY_LANGUAGE` (a tag such as `de-DE`) overrides the device for this app only, on every platform; it is how a
+    // run on a machine with another UI language (the Windows test VM) shows the same texts as the others.
+    if let Ok(tag) = std::env::var("SWIFTLY_LANGUAGE")
+        && let Some(found) = from_variables(&|key| (key == "LC_ALL").then(|| tag.clone()))
+    {
+        return Some(found);
+    }
     imp::device_language()
 }
 
@@ -20,7 +27,6 @@ pub fn start_in_device_language() -> swiftly_l10n::Locale {
 }
 
 /// The first language the variables name, `get` being the environment. Pure, so it is tested without one.
-#[cfg_attr(windows, allow(dead_code))]
 fn from_variables(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let usable = |tag: &str| -> Option<String> {
         let tag = tag.trim();
@@ -83,16 +89,57 @@ mod imp {
         if filled == 0 {
             return None;
         }
-        // A list of NUL-terminated names; the first is the one the user ranks highest.
-        let first: Vec<u16> = buffer.iter().copied().take_while(|c| *c != 0).collect();
-        let tag = String::from_utf16_lossy(&first);
-        (!tag.is_empty()).then_some(tag)
+        super::first_ui_language(&buffer)
     }
+}
+
+/// The first name of the multi-string `GetUserPreferredUILanguages` fills (NUL-terminated names, the one the user ranks highest
+/// first, the whole list ended by an empty name). `None` for an empty list. Pure, so it is tested on every OS.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn first_ui_language(buffer: &[u16]) -> Option<String> {
+    let first: Vec<u16> = buffer.iter().copied().take_while(|c| *c != 0).collect();
+    let tag = String::from_utf16_lossy(&first);
+    (!tag.is_empty()).then_some(tag)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::from_variables;
+    use super::{first_ui_language, from_variables};
+
+    fn multi(names: &[&str]) -> Vec<u16> {
+        let mut v: Vec<u16> = names.iter().flat_map(|n| n.encode_utf16().chain([0])).collect();
+        v.push(0);
+        v
+    }
+
+    /// The start text for the Windows UI-language list, as `main` would run it.
+    fn windows_start_text(names: &[&str]) -> String {
+        let tag = first_ui_language(&multi(names));
+        swiftly_l10n::Translator::new(swiftly_l10n::Locale::for_device(tag.as_deref())).t("Anmelden")
+    }
+
+    #[test]
+    fn the_windows_ui_language_list_gives_its_first_name() {
+        assert_eq!(first_ui_language(&multi(&["en-US", "de-DE"])).as_deref(), Some("en-US"));
+        assert_eq!(first_ui_language(&multi(&["de-DE", "en-US"])).as_deref(), Some("de-DE"));
+        assert_eq!(first_ui_language(&multi(&["zh-Hans-CN"])).as_deref(), Some("zh-Hans-CN"));
+        assert_eq!(first_ui_language(&[]), None);
+        assert_eq!(first_ui_language(&[0, 0]), None);
+    }
+
+    #[test]
+    fn windows_ui_languages_start_in_their_language_or_english() {
+        for en in ["en-US", "en-GB"] {
+            assert_eq!(windows_start_text(&[en, "de-DE"]), "Sign in", "{en}");
+        }
+        // Any other language reads its own catalogue or English, never the German key text.
+        for other in ["ru-RU", "fr-FR", "ja-JP", "zh-Hans-CN", "xx-YY"] {
+            assert_ne!(windows_start_text(&[other, "de-DE"]), "Anmelden", "{other}");
+        }
+        assert_eq!(windows_start_text(&["de-DE", "en-US"]), "Anmelden");
+        assert_eq!(windows_start_text(&["de-AT"]), "Anmelden");
+        assert_eq!(windows_start_text(&[]), "Sign in");
+    }
 
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         let pairs = pairs.to_vec();
@@ -155,6 +202,12 @@ mod tests {
             start_text(&[("LANG", "en_US.UTF-8"), ("LC_ALL", "de_AT.UTF-8")]),
             "Anmelden"
         );
+    }
+
+    #[test]
+    fn starts_in_russian_with_a_russian_system_locale_and_in_english_for_a_language_we_lack() {
+        assert_eq!(start_text(&[("LANG", "ru_RU.UTF-8")]), "Войти");
+        assert_eq!(start_text(&[("LANG", "xx_XX.UTF-8")]), "Sign in");
     }
 
     #[test]

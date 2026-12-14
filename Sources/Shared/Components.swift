@@ -26,6 +26,9 @@ import AppKit
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(SwiftlyDesign)
+import SwiftlyDesign
+#endif
 
 /// Heading above a row.
 struct RailTitle: View {
@@ -37,103 +40,14 @@ struct RailTitle: View {
     /// the link that opens the full list, so the whole row is the tap area.
     var all = false
     var body: some View {
-        HStack(spacing: 12) {
-            Group {
-                if let name { Text(verbatim: name) } else { Text(text) }
-            }
-            .font(Theme.section)
-            .tracking(Theme.lockSection)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .foregroundStyle(Theme.font)
-            if all {
-                Spacer(minLength: 0)
-                Text("Alle \u{203A}")
-                    .font(.app(size: 15, weight: .medium))
-                    .foregroundStyle(Theme.fontVeryQuiet)
-                    .lineLimit(1)
-                    // No own minimum height: the rail's height is computed from a 28 pt
-                    // title row, and a taller "Alle" cut off the second line under the
-                    // posters (2026-11-05). The whole title row is the tap area anyway.
-                    .accessibilityLabel(Text("Alle"))
-            }
-        }
-        .frame(minHeight: all ? 28 : nil)
-        .contentShape(Rectangle())
+        // The package part draws it (heading.rail, label.link; TV size inside the part); the caller's link wrapper stays the tap area.
+        SwiftlyRailHeader(title: name.map { Text(verbatim: $0) } ?? Text(text),
+                          link: all ? Text("Alle \u{203A}") : nil, linkLabel: all ? Text("Alle") : nil,
+                          titleColor: Theme.font, linkColor: Theme.fontVeryQuiet)
+            .environment(\.swiftlyTypeface, .app)
+            .environment(\.swiftlyTypeScale, 1) // the part has its own TV size
     }
 }
-
-/// Small label such as "FSK 16" or "4K".
-struct Badge: View {
-    let text: String
-    /// **The color is a parameter, not a fixed value.** The file summary colors the
-    /// warning orange when the server transcodes after all. That is the one place
-    /// where a badge does not just label but alarms. Were it fixed, tvOS would have
-    /// lost exactly this signal when taking over the shared version.
-    var color: Color = Theme.fontQuiet
-    /// Dimensions as parameters: on TV the iPhone values are too small. This way
-    /// every platform works without its own copy.
-    var innerLevelRight: CGFloat = 10
-    var innerVerticalRight: CGFloat = 4
-    var rounding: CGFloat = Theme.cornerSmall
-    /// **The font is a dimension too**, the only one that was fixed.
-    ///
-    /// Padding and corner radius could be set per platform, the 13 could not. On TV
-    /// the rating then appeared in phone size inside a box blown up to double, next
-    /// to text at 27.
-    var size: CGFloat = 13
-
-    var body: some View {
-        // **A 15 percent surface, not an outline.**
-        //
-        // It was 10 semibold in a box with corner 3 and padding 5/2, about 16 high,
-        // with a stroke instead of a fill. The detail line in `Style.swift` already
-        // builds the same badge correctly beside it: 13 medium, corner 8,
-        // `farbe.opacity(0.15)`. Two badges with the same meaning in two shapes were the
-        // bug, not the numbers.
-        Text(text)
-            .font(.app(size: size, weight: .medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, innerLevelRight)
-            .padding(.vertical, innerVerticalRight)
-            .background(color.opacity(0.15),
-                        in: RoundedRectangle(cornerRadius: rounding, style: .continuous))
-    }
-}
-
-struct Loader: View {
-    var size: CGFloat = 34
-    var strength: CGFloat = 3
-
-    @State private var rotating = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.22)
-            .stroke(Theme.accent, style: StrokeStyle(lineWidth: strength, lineCap: .round))
-            .frame(width: size, height: size)
-            // **Faster spins feel faster.** At the same load time a quick ring feels
-            // shorter than a leisurely one; this is perceived, not measured performance.
-            // 0.9 s per turn was sluggish; 0.7 s says the same more briskly. It stays
-            // linear; a curve would stutter in a continuous rotation.
-            //
-            // **Scoped to the rotation.** An endless loop via `value:` took the frames of a
-            // simultaneous transition with it on iOS 18 (see `Ladefeld`).
-            // With Reduce Motion it does not spin: an endless rotation is exactly what that
-            // setting should turn off.
-            .animation(Theme.motionReduced ? nil
-                       : .linear(duration: 0.7).repeatForever(autoreverses: false)) {
-                $0.rotationEffect(.degrees(rotating ? 360 : 0))
-            }
-            .background {
-                Circle()
-                    .stroke(Theme.accent.opacity(0.18), lineWidth: strength)
-                    .frame(width: size, height: size)
-            }
-            .task { rotating = true }
-    }
-}
-
 
 /// Round profile mark with the initial.
 struct ProfileCharacter: View {
@@ -172,114 +86,36 @@ struct ProfileCharacter: View {
         self.size = size
         self.highlighted = highlighted
         self.selected = selected
-        let present = image.flatMap { ImageCache.shared.image($0) }
+        let present = image.flatMap { ImageCache.shared.imageOrStored($0, edge: AppModel.userImageEdge) }
         _loaded = State(initialValue: present)
-        _withoutImage = State(initialValue: withoutImage && present == nil)
+        // A cold start knows from the last run that this account has no picture: the letter stands in the first frame
+        // (the picture came "delayed"; the empty disc stayed until the fetch had failed). Keyed by path only, no token.
+        let knownEmpty = image.map { UserDefaults.standard.bool(forKey: "noPicture:\($0.path)") } ?? false
+        _withoutImage = State(initialValue: (withoutImage || knownEmpty) && present == nil)
     }
 
     var body: some View {
-        ZStack {
-            // The gradient always applies: it sits behind the image and is not noticeable
-            // when one is present.
-            reason
-
-            // **The letter is a fallback, not a base layer.** It used to sit underneath
-            // with the image on top; during the image's fade-in it showed through, and
-            // someone with a profile picture saw a big "P" in it for a moment. It belongs in
-            // the branch where no image arrives. **And `.empty` means "still running", not
-            // "no image".**
-            //
-            // The paragraph above moved the letter from the base layer to the fallback
-            // branch, but the branch still caught *every* case except success, including a
-            // running fetch. So it kept flashing: no longer under the image but in front of
-            // it. Strongest on the **first** switch from Home to Movies or Series, because a
-            // new view is created there and its `AsyncImage` starts over although the image
-            // has long been in memory.
-            //
-            // While the fetch runs, only the gradient shows. The same distinction as in
-            // `Picture`, same cause, same fix.
-            if let loaded {
-                loaded.resizable().aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
-            } else if image == nil || withoutImage {
-                // Also when the fetch fails: the address is set for every account, whether it
-                // has an image or not.
-                // **The letter is a fallback, not a base layer.** It belongs in the branch where
-                // there is no image at all; underneath, it showed through during the fade-in.
-                letter
+        // One shared part (`SwiftlyAvatar`): grey circle with the first letter, the server's picture on top when there
+        // is one. The app only brings what is already fetched, so the first frame is right.
+        SwiftlyAvatar(name: name, picture: loaded, size: size, ring: ringColor,
+                      ringWidth: selected ? 2 : highlighted ? 1.5 : 1,
+                      awaiting: image != nil && loaded == nil && !withoutImage)
+            .animation(Theme.reveal, value: loaded == nil)
+            // A new address means a new attempt; whatever was there stays until then.
+            .task(id: image) {
+                guard let image else { loaded = nil; return }
+                if let present = ImageCache.shared.image(image) { loaded = present; withoutImage = false; return }
+                loaded = await ImageCache.shared.load(image, onDevice: true)
+                withoutImage = loaded == nil
+                UserDefaults.standard.set(loaded == nil, forKey: "noPicture:\(image.path)")
             }
-        }
-        .animation(Theme.reveal, value: loaded == nil)
-        // A new address means a new attempt; whatever was there stays until then
-        // instead of swapping to the gradient.
-        .task(id: image) {
-            guard let image else { loaded = nil; return }
-            if let present = ImageCache.shared.image(image) { loaded = present; withoutImage = false; return }
-            loaded = await ImageCache.shared.load(image, onDevice: true)
-            withoutImage = loaded == nil
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay {
-            // **Two different questions, two rings.**
-            //
-            // `highlighted` means "you are in the profile area". That is state, and state
-            // is carried by the accent. It appears only in the bar below, which is one of
-            // the two justified accent exceptions.
-            //
-            // `selected` means "this account of several". That is rank among siblings, and
-            // that is never carried by the accent. White and the second stroke width say it.
-            // `RootView` had built a second mark by hand for this (`AccountCharacter`), with a
-            // different reason, ring and letter size: the same thing in two builds, hence
-            // two profile rings in one app.
-            Circle().strokeBorder(ringColor, lineWidth: selected ? 2 : highlighted ? 1.5 : 1)
-        }
-        .accessibilityElement()
-        .accessibilityLabel("Profil von \(name)")
+            .accessibilityElement()
+            .accessibilityLabel("Profil von \(name)")
     }
 
     private var ringColor: Color {
         if selected { return Theme.font }
         return highlighted ? Theme.accent : Theme.margin
-    }
-
-    /// **A tone derived from the name.**
-    ///
-    /// This background went through three attempts. First a green gradient from two
-    /// raw values, then `accentQuiet`, which gave **every** profile mark in the app
-    /// a teal gradient, noticed as a green cast. Then two depths of the ladder, i.e.
-    /// gray, which looks dead.
-    ///
-    /// Each was reasonable on its own and missed the point: a profile mark is a
-    /// placeholder, but it stands for a **person**, and eight gray circles in a
-    /// column look like a list that has not finished loading.
-    ///
-    /// The color is therefore computed from the name: the same person always gets the
-    /// same one, on every device and after every restart, with nothing stored
-    /// anywhere. Eight tones on a circle, all with **the same lightness and
-    /// saturation** (OKLCH L 0.52 / C 0.105 on top, 0.36 / 0.085 at the bottom), so
-    /// none is louder than another, and the letter on it has a contrast of 5.13 to
-    /// 5.84 against white (computed, not estimated).
-    ///
-    /// The circle's first tone is the accent's hue. That is no accident: with only
-    /// one contact you see the app's color.
-    private var reason: some View {
-        let tones = Theme.profileAudio[abs(namesDigit) % Theme.profileAudio.count]
-        return Circle()
-            .fill(LinearGradient(colors: [tones.top, tones.bottom],
-                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-    }
-
-    /// A fixed number from the name: `hashValue` will not do, since it differs on
-    /// every app launch and the mark would change color on every restart.
-    private var namesDigit: Int {
-        name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) % 1_000_003 }
-    }
-
-    private var letter: some View {
-        Text(String(name.prefix(1)).uppercased())
-            .font(.app(size: size * 0.38, weight: .semibold))
-            .foregroundStyle(Theme.font)
     }
 }
 
@@ -323,6 +159,7 @@ struct TakeoverSelection: View {
 }
 
 /// The panel of ``Uebernahmeauswahl`` without its scrim.
+// lint-components: allow the takeover panel of the handoff, a one-off card; no package card of this shape
 struct TakeoverCard: View {
     let sessions: [RemoteSession]
     var select: (RemoteSession) -> Void
@@ -333,7 +170,7 @@ struct TakeoverCard: View {
             // No system fonts or system colors here: the panel was the only place in the
             // app with `.headline`, `.caption` and `.secondary`, three values set by Apple
             // that nobody here determines.
-            VStack(spacing: 8) {
+            VStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Text("Wo weiterschauen?")
                     .font(Theme.listTitle)
                 Text("Auf dem anderen Gerät hört die Wiedergabe auf. Hier läuft sie an derselben Stelle weiter.")
@@ -341,23 +178,24 @@ struct TakeoverCard: View {
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .multilineTextAlignment(.center)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 16)
+            .padding(.horizontal, SwiftlyTokens.Spacing.page)
+            .padding(.top, SwiftlyTokens.Spacing.lg)
+            .padding(.bottom, SwiftlyTokens.Spacing.lg)
 
             ForEach(sessions) { s in
-                SheetLine()
+                SwiftlySheetLine()
                 Button { select(s) } label: {
-                    HStack(spacing: 14) {
+                    HStack(spacing: SwiftlyTokens.Spacing.md) {
                         Image(icon: s.devicesCharacter, size: 17)
-                            .font(.app(size: 17, weight: .medium))
+                            .font(.app(size: SwiftlyTokens.TypeScale.labelFieldMedium.size, weight: .medium))
                             .foregroundStyle(Theme.accent)
                             .frame(width: 26)
                             .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 0) {
                             Text(s.deviceName ?? String(localized: "Gerät"))
                                 // `listTitle` is exactly this step; 15 semibold stood here as a number.
                                 .font(Theme.listTitle)
+                                .lineLimit(1)
                             Text(s.titleLine)
                                 .font(Theme.small)
                                 // The note above says there are no system colors here, yet `.secondary` still
@@ -373,8 +211,10 @@ struct TakeoverCard: View {
                             // medium.
                             .font(Theme.small.monospacedDigit())
                             .foregroundStyle(Theme.fontVeryQuiet)
+                            .fixedSize()
+                            .layoutPriority(1)
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.page)
                     // `minHeight`: two lines of text in a fixed height are the first thing to tear
                     // once someone enlarges the font. 58 was the tightest case in the app.
                     .frame(minHeight: 58)
@@ -388,7 +228,7 @@ struct TakeoverCard: View {
             // does not.
             Divider().overlay(Theme.margin)
             Button("Abbrechen", action: cancel)
-                .font(.app(size: 15, weight: .semibold))
+                .font(.app(size: SwiftlyTokens.TypeScale.labelButton.size, weight: .semibold))
                 .frame(maxWidth: .infinity)
                 // The same height as the entries above. They stood at 58 and 52 on top of each
                 // other, a six-point offset within one sheet, visible because they touch.
@@ -399,10 +239,9 @@ struct TakeoverCard: View {
         .foregroundStyle(Theme.font)
         // `eckeFlaeche` (16), not `corner` (10): 10 is the button size. A floating panel
         // with a scrim is a surface of its own, and the corner grows with the object
-        //.
         .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
         .frame(maxWidth: 420)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, SwiftlyTokens.Spacing.xl)
         // **No shadow.** The reference excludes it: depth comes from surface lightness.
         // This one, with radius 30, was the largest in the app and lifted a panel that
         // already lies on a scrim.
@@ -459,7 +298,7 @@ private struct Copyable: ViewModifier {
         if Clipboard.givesEs {
             Button {
                 Clipboard.copyText(text)
-                withAnimation(.easeOut(duration: 0.15)) { copied = true }
+                withAnimation(SwiftlyMotion.toggle) { copied = true }
             } label: {
                 content.contentShape(Rectangle())
             }
@@ -477,10 +316,10 @@ private struct Copyable: ViewModifier {
                     // belong there. A raised surface with a border says the same
                     // without using up the tone.
                     Text("Kopiert")
-                        .font(.app(size: 12, weight: .medium))
+                        .font(.app(size: SwiftlyTokens.TypeScale.captionMedium.size, weight: .medium))
                         .foregroundStyle(Theme.font)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                        .padding(.vertical, SwiftlyTokens.Spacing.xs)
                         .background(Theme.area, in: Capsule())
                         .offset(y: 16)
                         .transition(.opacity)
@@ -491,7 +330,7 @@ private struct Copyable: ViewModifier {
                 guard copied else { return }
                 try? await Task.sleep(for: .seconds(1.4))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeIn(duration: 0.25)) { copied = false }
+                withAnimation(SwiftlyMotion.select) { copied = false }
             }
         } else {
             content
@@ -502,23 +341,13 @@ private struct Copyable: ViewModifier {
 // MARK: - Progress on tiles
 
 extension EnvironmentValues {
-    /// **Whether tiles show their progress bar**, Profile → Appearance.
-    ///
-    /// It existed as a setting and was stored, but **nobody** read it: the tiles
-    /// always drew the bar. A switch that does nothing, on four versions: the
-    /// pattern known as "built but not connected".
-    ///
-    /// **Via the environment, not via 33 call sites.** That many pass `progress:`
-    /// along; touching all of them would mean writing the same check thirty-three
-    /// times, and the thirty-fourth call would not have it. It is read at the one
-    /// place per platform where the bar is actually created.
-    @Entry var progressOnTiles: Bool = true
-
     /// **Whether the watchlist appears**: page, filter and the button on detail pages
     /// (Profile → Appearance). Via the environment for the same reason as
     /// `progressOnTiles`: the button sits on pages that do not otherwise know the model's
     /// settings.
     @Entry var watchlistShown: Bool = true
+    /// The server has Live TV and it is on: the bar shows the tab.
+    @Entry var liveTvShown: Bool = false
 
     /// Tabs without a library that is on (Movies or Shows, when every library of that kind is switched off).
     @Entry var hiddenRegions: Set<Region> = []
@@ -541,11 +370,7 @@ struct WatchedCheckmark: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // **Multiplied, not translucent.** With `opacity` the background showed
-            // through: on a page in the color of its header image, every watched still got
-            // that tint. This way it only becomes darker and the corners stay what they
-            // were.
-            .colorMultiply(Color(white: an ? 0.6 : 1))
+            // A watched picture keeps its full colour: the check alone says "gesehen".
             .overlay(alignment: .topTrailing) {
                 if an {
                     Image(icon: "checkmark")
@@ -606,6 +431,7 @@ struct FoundServersSection: View {
 
 /// One server as a row: dot, name, address below, chevron. "Zuletzt verbunden" and
 /// "Im Netzwerk gefunden" look the same, because both do the same thing on a tap.
+// lint-components: allow server list row with dot and address; SwiftlyRow has no dot leading mode (check)
 struct ServerRow: View {
     let name: String
     let detail: String
@@ -613,9 +439,9 @@ struct ServerRow: View {
 
     var body: some View {
         Button(action: pick) {
-            HStack(spacing: 12) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 Circle().fill(Theme.accent).frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: name)
                         // List row from the scale; before it was a literal 15.
                         .font(Theme.listTitle)
@@ -634,7 +460,7 @@ struct ServerRow: View {
                     // White at 28 percent is 2.50:1; for a control symbol the limit is 3:1.
                     .foregroundStyle(Theme.font)
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, SwiftlyTokens.Spacing.md)
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressRow())

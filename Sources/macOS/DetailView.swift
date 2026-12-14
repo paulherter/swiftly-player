@@ -1,6 +1,8 @@
 import AppKit
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 import SwiftlyCore
 
 /// Detail page. Movies and series share the same header, as on iPhone; only the
@@ -132,7 +134,7 @@ struct FilmView: View {
     private var collectionRails: [CollectionRail.Rail] {
         (bottom?.collections ?? []).map { rail in
             let collection = Item(id: rail.id, name: rail.title, type: "BoxSet")
-            return (ItemCollection(item: collection, members: []), rail.tiles.map(Item.init(rust:)))
+            return (ItemCollection(item: collection, members: []), model.standIns(rail.tiles))
         }
     }
     /// The tiles under the page take their pictures and wording from the core, found by id.
@@ -155,19 +157,19 @@ struct FilmView: View {
                 // As on iPhone (`bottomPresent` in `BrowseViews.swift`): the cast (from the seed) and the viewers stand
                 // in frame 1, as the real row or as a placeholder of final height, in place; extras, similar titles
                 // and the collection rows arrive together once everything is known.
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xl) {
                     let ready = bottom?.ready == true
                     // The description is in the header, as on Apple TV; showing it here would duplicate it.
                     if bottom?.cast.isEmpty == false || ready {
                         CastRail(model: model, folks: bottom?.cast ?? [],
                                  origin: film.name)
                     } else if bottom?.castPending == true {
-                        RowSlot(title: "Besetzung", size: 84, labelHeight: 44)
+                        EntrySlot(title: "Besetzung", size: 84, labelHeight: 44)
                     }
                     if !ready && bottom?.watchersPending == true {
-                        RowSlot(title: "Gesehen von", size: 60, labelHeight: 0)
+                        EntrySlot(title: "Gesehen von", size: 60, labelHeight: 0)
                     } else {
-                        WatchersRow(model: model, item: film,
+                        WatchersStrip(model: model, item: film,
                                     fromCore: (bottom?.watchers ?? []).map(Watcher.init(core:)))
                     }
                     if ready {
@@ -184,14 +186,14 @@ struct FilmView: View {
                                   entries: bottom?.similar ?? [],
                                   model: model, looks: looks)
                         if let source = current.mediaSources?.first {
-                            FileRow(source: source)
+                            FileEntry(source: source)
                         }
                     }
                 }
                 .padding(.horizontal, DetailPageMetric.left)
-                .padding(.top, 36)
+                .padding(.top, SwiftlyTokens.Desktop.spacePage)
             }
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             // The header image color under the page, as on iPhone (`MoodReason`): the same
             // tones as on tvOS, strongest at the top right under the backdrop, fading back to
             // `reason` in OKLab over 1300 points below the header. It is applied to the content,
@@ -201,7 +203,7 @@ struct FilmView: View {
                 StretchedMood(url: model.headerImageURL(for: current), state: headerState)
             }
             // Translucent instead of solid surfaces on top; see `Theme.flaecheDurchsichtig`.
-            .environment(\.onImageTint, true)
+            .environment(\.onImageTint, true).environment(\.swiftlyOnImage, true)
             .environment(\.imageColorSource, model.headerImageURL(for: film))
         }
         .scrollIndicators(.never)
@@ -240,15 +242,17 @@ struct FilmView: View {
             await page?.run(app: model)
         }
         .overlay {
-            if let trouble = page?.trouble {
-                let copy = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
-                EmptyState(symbol: "wifi.exclamationmark", headerLine: copy.title, text: copy.text,
-                           primaryButton: ("Erneut versuchen", { page?.model.load() }))
-                    .background(Theme.reason)
-                    .transition(.opacity)
+            ZStack {
+                if let trouble = page?.trouble {
+                    let copy = trouble.copy(server: model.serverAddress ?? String(localized: "Der Server"))
+                    SwiftlyStatusPage(.offline, symbol: "wifi.exclamationmark", title: copy.title, text: copy.text,
+                               primary: ("Erneut versuchen", { page?.model.load() }))
+                        .background(Theme.reason)
+                        .transition(.opacity)
+                }
             }
+            .animation(Theme.reveal, value: page?.trouble)
         }
-        .animation(Theme.reveal, value: page?.trouble)
         .onChange(of: model.pagesRefresh) { _, _ in page?.model.refresh() }
         .onChange(of: model.watchersShown) { _, _ in page?.send(options: model) }
         .onChange(of: model.downloadButtonShow) { _, _ in page?.send(options: model) }
@@ -270,7 +274,9 @@ struct StretchedMood: View {
     var body: some View {
         let pull = min(max(0, -state.offset), 200)
         let total = DetailPageMetric.heroImage + MoodReason.runOut
-        MoodReason(url: url, since: DetailPageMetric.heroImage)
+        SwiftlyPageBackdrop(.movie, since: DetailPageMetric.heroImage) {
+            MoodReason(url: url, since: DetailPageMetric.heroImage)
+        }
             .scaleEffect(y: 1 + pull / DetailPageMetric.heroImage,
                          anchor: UnitPoint(x: 0.5, y: DetailPageMetric.heroImage / total))
     }
@@ -297,7 +303,7 @@ struct TitleRail: View {
         if !entries.isEmpty {
             // Row heading: 20 semibold in `font`, 12 spacing to the row. 16 is not part of
             // any step scale.
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 RailTitle(text: title)
                 PagingRail(margin: 0) {
                     ForEach(entries, id: \.rowKey) { tile in
@@ -307,7 +313,7 @@ struct TitleRail: View {
                             if play { controls.launch(entryRecord, since: 0) }
                             else { navigator.openIt(.title(entryRecord), in: section) }
                         } label: {
-                            PosterCell(title: look?.title ?? entryRecord.name,
+                            SwiftlyTile(poster: look?.title ?? entryRecord.name,
                                          secondLine: look != nil ? look?.subtitle : entryRecord.productionYear.map { "\($0)" },
                                          image: look?.image ?? model.imageURL(for: entryRecord, portrait: true),
                                          progress: entryRecord.userData?.playedPercentage.map { $0 / 100 },
@@ -454,22 +460,7 @@ struct DetailHero: View {
         } buttons: {
             buttonRail
         } below: {
-            if let share = progressShare, let rest = actions?.play.remaining ?? seriesButton?.remaining {
-                VStack(alignment: .leading, spacing: 6) {
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.18))
-                        Capsule().fill(Theme.accent)
-                            .frame(width: DetailPageMetric.primaryWidth * min(max(share, 0), 1))
-                    }
-                    .frame(width: DetailPageMetric.primaryWidth, height: 4)
-                    Text(verbatim: rest)
-                        .font(.app(size: 12))
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                }
-                .padding(.top, 16)
-            }
-
-            if showsOverview { overview.padding(.top, 36) }
+            if showsOverview { overview.padding(.top, SwiftlyTokens.Desktop.spacePage) }
         }
     }
 
@@ -494,46 +485,30 @@ struct DetailHero: View {
         return film?.model.hero.secondaryLine ?? title.secondaryLine
     }
 
-    /// Direct Play, rating, age: 26 high chips. **Fixed height even when empty**: the evidence
-    /// arrives last, and without the height the buttons would jump when it does.
+    /// Rating, age and the playback mark: the iPad's chip line (`ProofRow`, shared). Direct Play, the normal case, shows
+    /// no chip; only a converting server does. Fixed height even when empty, so the buttons never jump.
     private var chipRail: some View {
-        HStack(spacing: 8) {
-            // The evidence is the one chip in accent: quiet surface, accent text. The warning
-            // keeps its own color when the server transcodes.
-            if let proof = actions?.proof ?? seriesButton?.proof {
-                // Stars and age rating come with the tile and the stored copy: real chips in frame 1, in their final
-                // place. The playback mark comes with the plan and stands last (its width is the only unknown): a
-                // skeleton of its size until the core says the row is final (`phase`), then the real mark in the same
-                // frame, in place. No fade, no slide, nothing next to it moves.
-                if let rating = proof.rating {
-                    chip(symbol: "star.fill", text: rating, color: Theme.font, fill: Color.white.opacity(0.08))
-                }
-                if let age = proof.ageRating {
-                    chip(symbol: nil, text: ageText(age), color: Theme.font, fill: Color.white.opacity(0.08))
-                }
-                if proof.phase != .settled {
-                    LoadField(corner: 13).frame(width: 104, height: 26)
-                } else if proof.visible, proof.directPlay {
-                    chip(symbol: "checkmark", text: String(localized: "Direct Play"),
-                         color: Theme.accent, fill: Theme.accentQuiet)
-                } else if proof.visible, let hint = proof.hint {
-                    chip(symbol: "exclamationmark.triangle.fill", text: hint,
-                         color: Theme.warning, fill: Theme.warning.opacity(0.15))
-                }
-            }
-        }
-        .transaction { $0.animation = nil }
-        .frame(height: 26, alignment: .leading)
+        let proof = actions?.proof ?? seriesButton?.proof
+        let settled = proof?.phase == .settled
+        let titleChips = !settled || proof?.visible == true
+        return ProofRow(waiting: !settled,
+                        directPlayFlag: settled && proof?.visible == true && (proof?.directPlay ?? false),
+                        hint: settled && proof?.visible == true ? proof?.hint : nil,
+                        ratingText: titleChips ? proof?.rating : nil,
+                        sharing: titleChips ? proof?.ageRating : nil)
+            .frame(height: SwiftlyChipTheme.badgeCompactHeight, alignment: .leading)
+            .transaction { $0.animation = nil }
     }
 
-    /// "12", "12+" and "FSK 12" all read "ab 12"; names of other systems ("PG-13") stay.
+    /// The age rating as the badge words it: a plain number reads "ab 12", other text ("FSK 12", "PG-13") stands as it is.
+    /// The core decides (`ruleAgeBadge`); only the wording stays here.
     private func ageText(_ raw: String) -> String {
-        let bare = raw.replacingOccurrences(of: "FSK ", with: "").replacingOccurrences(of: "+", with: "")
-        return !bare.isEmpty && bare.allSatisfy(\.isNumber) ? String(localized: "ab \(bare)") : raw
+        guard let badge = SwiftlyCore.ruleAgeBadge(raw: raw) else { return raw }
+        return badge.fromAge ? String(localized: "ab \(badge.text)") : badge.text
     }
 
     private func chip(symbol: String?, text: String, color: Color, fill: Color) -> some View {
-        DetailChip(symbol: symbol, text: text, color: color, fill: fill)
+        AppParts.detailChip(symbol: symbol, text: text, color: color, fill: fill)
     }
 
     /// The label of the main button. A series continues with the episode the server names
@@ -548,63 +523,64 @@ struct DetailHero: View {
     /// download live in the More list (`moreActions`) so no function is lost; the right-click
     /// menu on the main button has them too.
     private var buttonRail: some View {
-        HStack(spacing: 4) {
-            DetailPlayButton(label: playLabel) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
+            Button {
                 if let film { launch(film.pressPlay(), since: nil, picked: nil) }
                 else if let seriesPage {
                     seriesPage.launch(seriesPage.model.playNext(), controls: controls)
                 }
+            } label: {
+                Text(verbatim: playLabel)
             }
+            // The film page's button of the iPad (`.play`, platform size, the watched share as the line inside it).
+            .buttonStyle(.play(progress: progressShare))
+            .frame(width: DetailPageMetric.primaryWidth)
+            .accessibilityLabel(playLabel)
+            .accessibilityValue(Text(verbatim: actions?.play.remaining ?? seriesButton?.remaining ?? ""))
                 // Right click: the versions, nothing else, the default checked; a click starts the default.
                 // One version (or none known): no menu.
                 .versionMenu(versionList) { pickVersion($0) }
-            Color.clear.frame(width: 8, height: 1)
-
-            if watchlistShown {
-                DetailIconButton(symbol: favoriteNow ? "bookmark.fill" : "bookmark",
-                                 title: "Merkliste", active: favoriteNow) {
+            if let message { SwiftlyToast(text: message).padding(.leading, SwiftlyTokens.Spacing.md) }
+            Spacer(minLength: 0)
+        }
+        .frame(height: DetailPageMetric.buttonHeight, alignment: .leading)
+            // The iPad's row under the play button (`titleActionRow`, shared): Merken, Gesehen, Mehr with their words.
+            titleActionRow(
+                watchlistShown: watchlistShown,
+                watchlist: actions?.watchlist ?? seriesButton?.watchlist ?? .loading,
+                watched: watchedNow, downloadShown: false, downloadEntries: nil,
+                toggleWatchlist: {
                     if let film { film.model.setWatchlist(!favoriteNow); return }
                     seriesPage?.model.setWatchlist(!favoriteNow)
-                }
-            }
-
-            // A series has no trailer field (its row is watchlist and watched); its trailer
-            // stays in More.
-            if title.type != "Series" {
-                DetailIconButton(symbol: "play.rectangle", title: "Trailer") {
-                    film?.model.trailer()
-                }
-            }
-            DetailIconButton(symbol: watchedNow ? "checkmark.circle.fill" : "checkmark.circle",
-                             title: watchedNow ? "Als ungesehen markieren" : "Als gesehen markieren",
-                             active: watchedNow) {
-                if let film { film.model.setWatched(!watchedNow); return }
-                seriesPage?.model.setWatched(!watchedNow)
-            }
-
-            DetailIconButton(symbol: "ellipsis", title: "Mehr", active: moreOpen) {
-                withAnimation(Theme.leap) { moreOpen.toggle() }
-            }
-            // Right-aligned over the anchor, offset only vertically, so the list unfolds from
-            // the corner under the button.
-            .overlay(alignment: .topTrailing) {
+                },
+                toggleWatched: {
+                    if let film { film.model.setWatched(!watchedNow); return }
+                    seriesPage?.model.setWatched(!watchedNow)
+                },
+                download: {},
+                more: { withAnimation(Theme.leap) { moreOpen.toggle() } })
+            // As wide as the play button above it, as on the iPad: the fields share it evenly.
+            .frame(width: DetailPageMetric.primaryWidth)
+            // Right-aligned under the row, so the list unfolds from the corner under "Mehr".
+            .overlay(alignment: .bottomTrailing) {
                 if moreOpen {
                     ActionList(actions: moreActions, opened: $moreOpen)
-                        .offset(y: DetailPageMetric.buttonHeight + 4)
+                        .alignmentGuide(.bottom) { $0[.top] - 4 }
                         .transition(.expand(from: .topTrailing))
                         .zIndex(40)
                 }
             }
             // The movie's download sheet hangs off the same button now that the download is an
             // entry of its list.
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .bottomTrailing) {
                 if loadPanelOpen, let p = asEntry {
                     LoadPanel(model: model, entries: [p], title: title.name,
                               images: loadImages, opened: $loadPanelOpen,
                               qualitySelect: true,
                               audioStreams: (plan?.source ?? title.mediaSources?.first)?.mediaStreams ?? [],
                               failed: { notify($0) })
-                        .offset(y: DetailPageMetric.buttonHeight + 4)
+                        .alignmentGuide(.bottom) { $0[.top] - 4 }
                         .transition(.expand(from: .topTrailing))
                         .zIndex(30)
                 }
@@ -624,10 +600,7 @@ struct DetailHero: View {
                 withAnimation(Theme.leap) { moreOpen = false; loadPanelOpen = false }
             }
 
-            if let message { HintStrip(text: message).padding(.leading, 12) }
-            Spacer(minLength: 0)
         }
-        .frame(height: DetailPageMetric.buttonHeight, alignment: .leading)
         // **The keyboard route to the right-click list.** The menu bar's "Fassung wählen…" (Option-Return)
         // opens the same versions as a dialog; a pick runs the same `pickVersion`. Only the page in front
         // answers, and it tells the menu bar whether there is anything to choose (`VersionCommand`).
@@ -693,7 +666,7 @@ struct DetailHero: View {
             notify(text)
             seerrMenu.message = nil
         }
-        .confirmationDialog("Fassung wählen", isPresented: $versionListOpen, titleVisibility: .visible) {
+        .swiftlyActionList(Text("Fassung wählen"), isPresented: $versionListOpen) {
             ForEach(versionList, id: \.id) { version in
                 Button(version.isDefault ? "\u{2713} \(version.label)" : version.label) { pickVersion(version) }
             }
@@ -718,7 +691,7 @@ struct DetailHero: View {
     /// The More list: the core names the entries, the host runs what only it can.
     private var moreActions: [TitleAction] {
         let core: [TitleAction]
-        if let film { core = coreMenu(film) } else if let seriesPage { core = seriesMenu(seriesPage) } else { core = [] }
+        if let film { core = [TitleAction(symbol: "film", text: "Trailer") { film.model.trailer() }] + coreMenu(film) } else if let seriesPage { core = seriesMenu(seriesPage) } else { core = [] }
         return core + seerrMenu.actions(model: model, item: seriesPage?.next ?? title)
     }
 
@@ -895,15 +868,15 @@ struct DetailHero: View {
 
 /// A rail of its final height (title, round pictures, name lines) while the core has not answered with its rows: the
 /// real row replaces it in place and nothing above or below moves.
-struct RowSlot: View {
+struct EntrySlot: View {
     let title: LocalizedStringKey
     let size: CGFloat
     let labelHeight: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             RailTitle(text: title)
-            HStack(alignment: .top, spacing: 22) {
+            HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.xl) {
                 ForEach(0..<6, id: \.self) { _ in
                     Circle().fill(Theme.raised).frame(width: size, height: size)
                 }
@@ -925,7 +898,7 @@ struct CastRail: View {
 
     var body: some View {
         if !folks.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                 RailTitle(text: "Besetzung")
                 PagingRail(margin: 0, widthJePiece: 84 + 22, imageHeight: 84) {
                     ForEach(folks, id: \.rowKey) { cast in
@@ -937,7 +910,7 @@ struct CastRail: View {
                             HeaderImage(name: person.name, role: person.role,
                                      image: model.personImage(person))
                                 // 12 from the rail plus 10 here is the 22 between circles.
-                                .padding(.trailing, 10)
+                                .padding(.trailing, SwiftlyTokens.Spacing.sm)
                         }
                         .buttonStyle(Theme.PressButton())
                     }
@@ -955,7 +928,7 @@ struct HeaderImage: View {
     let image: URL?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             ZStack {
                 Theme.area
                 // With a symbol, like every other missing image on the Mac. Without it, the cast
@@ -965,14 +938,14 @@ struct HeaderImage: View {
             .frame(width: 84, height: 84)
             .clipShape(Circle())
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: name)
-                    .font(.app(size: 13, weight: .semibold))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
                     .foregroundStyle(Theme.font)
                     .lineLimit(2)
                 if let role {
                     Text(verbatim: role)
-                        .font(.app(size: 12))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.captionSmall))
                         .foregroundStyle(Theme.fontVeryQuiet)
                         .lineLimit(1)
                 }
@@ -988,16 +961,16 @@ struct HeaderImage: View {
 /// The texts come from `FileDetails` in the package: container, codec and
 /// subtitles are the same information on all platforms. An earlier version built
 /// them locally and left out codec and subtitles.
-struct FileRow: View {
+struct FileEntry: View {
     let source: MediaSource
 
     var body: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: SwiftlyTokens.Spacing.xl) {
             ForEach(details, id: \.self) { text in Text(verbatim: text) }
         }
         .font(Theme.secondLine)
         .foregroundStyle(Theme.fontVeryQuiet)
-        .padding(.top, 14)
+        .padding(.top, SwiftlyTokens.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
@@ -1035,57 +1008,8 @@ enum DetailPageMetric {
     static let heroImage: CGFloat = 454
     static let primaryWidth: CGFloat = 280
     static let buttonHeight: CGFloat = 56
-    /// Bottom edge of the button row: 172 + title 44 + 12 + meta 17 + 14 + chips 26 + 20 + 56.
-    static let railBottom: CGFloat = 361
-}
-
-/// The white main button: 280 x 56, radius 10, 17 semibold, play icon 18.
-struct DetailPlayButton: View {
-    let label: String
-    var symbol = "play.fill"
-    let action: () -> Void
-    @State private var hovers = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(icon: symbol, size: 18).font(.app(size: 18))
-                    .accessibilityHidden(true)
-                Text(verbatim: label).font(.app(size: 17, weight: .semibold))
-            }
-            .foregroundStyle(Theme.reason)
-            .frame(width: DetailPageMetric.primaryWidth, height: DetailPageMetric.buttonHeight)
-            .background(hovers ? Theme.primaryButtonHovers : Color.white,
-                        in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .onHover { hovers = $0 }
-        .accessibilityLabel(label)
-    }
-}
-
-/// Icon button 48 x 56 without a field: only the glyph, brighter on hover, accent when on.
-fileprivate struct DetailIconButton: View {
-    let symbol: String
-    let title: LocalizedStringKey
-    var active = false
-    let action: () -> Void
-    @State private var hovers = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(icon: symbol, size: 22).font(.app(size: 22))
-                .foregroundStyle(active ? Theme.accent : Theme.font)
-                .opacity(hovers || active ? 1 : 0.85)
-                .frame(width: 48, height: DetailPageMetric.buttonHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .onHover { hovers = $0 }
-        .help(Text(title))
-        .accessibilityLabel(Text(title))
-    }
+    /// Bottom edge of the button rows: 172 + title 44 + 12 + meta 17 + 14 + chips 26 + 20 + play 56 + 12 + action row 56.
+    static let railBottom: CGFloat = 429
 }
 
 /// The head every detail page shares (library film, series, Seerr title): title 44 heavy, the details line, a chip row
@@ -1101,6 +1025,7 @@ struct DetailHeadBlock<Chips: View, Buttons: View, Below: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: title)
+                // lint-components: allow desktop type role pending (Design)
                 .font(.app(size: 44, weight: .heavy))
                 .tracking(-1.2)
                 .foregroundStyle(Theme.font)
@@ -1110,19 +1035,19 @@ struct DetailHeadBlock<Chips: View, Buttons: View, Below: View>: View {
                 .frame(height: 44, alignment: .leading)
 
             Text(verbatim: details)
-                .font(.app(size: 14))
+                .font(.swiftly(SwiftlyTokens.TypeScale.bodySmall))
                 // A full value: opacity would change its effect over the hero image.
                 .foregroundStyle(Theme.fontQuiet)
                 .lineLimit(1)
-                .padding(.top, 12)
+                .padding(.top, SwiftlyTokens.Spacing.md)
 
-            chips.padding(.top, 14)
+            chips.padding(.top, SwiftlyTokens.Spacing.md)
             // **Above what follows.** The buttons carry popups (More, the download panel) that hang over the
             // description below; a later sibling draws over an earlier one unless the earlier one is raised.
-            buttons.padding(.top, 20).zIndex(1)
+            buttons.padding(.top, SwiftlyTokens.Spacing.page).zIndex(1)
             below
         }
-        .frame(width: 700, alignment: .topLeading)
+        .frame(maxWidth: SwiftlyTokens.Size.detailHeadMax, alignment: .topLeading)
     }
 }
 
@@ -1143,28 +1068,6 @@ extension View {
     }
 }
 
-/// A 26 high chip of the head (rating, age, status).
-struct DetailChip: View {
-    let symbol: String?
-    let text: String
-    let color: Color
-    let fill: Color
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if let symbol {
-                Image(icon: symbol, size: 12).font(.app(size: 12, weight: .semibold))
-                    .accessibilityHidden(true)
-            }
-            Text(verbatim: text).font(.app(size: 12, weight: .semibold))
-        }
-        .foregroundStyle(color)
-        .padding(.horizontal, 9)
-        .frame(height: 26)
-        .background(fill, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-    }
-}
-
 /// The description under the buttons at 620 wide, 14 quiet, two lines with an accent "Mehr" inline; one tap
 /// opens it in full. The cut is by characters because a button cannot sit inside running text, and a 620 pt
 /// line holds about 85 characters at this size. Then the directors, when there are any.
@@ -1176,7 +1079,7 @@ struct DetailOverview: View {
     var body: some View {
         let cut = 150
         let long = text.count > cut + 20
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             if !text.isEmpty {
                 Group {
                     if long && !open {
@@ -1189,14 +1092,17 @@ struct DetailOverview: View {
                         Text(verbatim: text).foregroundStyle(Theme.fontQuiet)
                     }
                 }
-                .font(.app(size: 14))
+                .font(.swiftly(SwiftlyTokens.TypeScale.bodySmall))
                 // 1.55 line height: Inter's own is about 1.21 at this size.
                 .lineSpacing(4.5)
                 .multilineTextAlignment(.leading)
-                .frame(width: 620, alignment: .leading)
+                .frame(maxWidth: SwiftlyTokens.Size.detailOverviewMax, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { if long { withAnimation(Theme.leap) { open.toggle() } } }
+                .pointerStyle(long ? .link : .default)
+                .accessibilityLabel(Text(verbatim: text))
                 .accessibilityAddTraits(long ? .isButton : [])
+                .accessibilityAction(named: Text("Mehr")) { if long && !open { withAnimation(Theme.leap) { open = true } } }
                 #if DEBUG
                 .onReceive(NotificationCenter.default.publisher(for: LiveRun.expandOverview)) { _ in
                     if long { withAnimation(Theme.leap) { open.toggle() } }   // the same action the tap runs
@@ -1204,13 +1110,20 @@ struct DetailOverview: View {
                 #endif
             }
             if !directors.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Text("Regie").foregroundStyle(Theme.fontVeryQuiet)
                     Text(verbatim: directors.joined(separator: ", ")).foregroundStyle(Theme.font)
                 }
-                .font(.app(size: 13))
+                .font(.swiftly(SwiftlyTokens.TypeScale.captionDefault))
                 .lineLimit(1)
             }
         }
+    }
+}
+
+extension AppParts {
+    /// A 26 high chip of the head (rating, age, status).
+    static func detailChip(symbol: String?, text: String, color: Color, fill: Color) -> some View {
+        SwiftlyBadge(.tinted, text, icon: symbol.map { Image(icon: $0, size: 12) }, tint: color, fill: fill, compact: true).appParts()
     }
 }

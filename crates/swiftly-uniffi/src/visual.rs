@@ -151,6 +151,18 @@ pub fn mood_mesh(
     mesh_of(mood::mesh(&tones, height, color_height, since, run_out))
 }
 
+/// The mesh of the title page with its classic colour (version 1.1.1): same shape and fade as [`mood_mesh`].
+#[uniffi::export]
+pub fn mood_mesh_classic(
+    tones: Vec<f64>,
+    height: f64,
+    color_height: f64,
+    since: f64,
+    run_out: f64,
+) -> MoodMesh {
+    mesh_of(mood::mesh_classic(&tones, height, color_height, since, run_out))
+}
+
 /// The noise tile laid over the mesh (96 x 96 pixels, RGBA).
 #[uniffi::export]
 pub fn mood_noise_tile() -> Vec<u8> {
@@ -258,7 +270,7 @@ mod tests {
     #[test]
     fn without_hues_the_page_colour_stays() {
         let c = mood_color(Vec::new(), 0.5, 0.5, 0.7);
-        assert!((c.red - 16.0 / 255.0).abs() < 1e-12);
+        assert!((c.red - 10.0 / 255.0).abs() < 1e-12); // page ground surface.base #0A0A0B since av_computation::REASON moved off #101010
         assert_eq!(tone_at(Vec::new(), 0.2, 0.55).hue, None);
     }
 }

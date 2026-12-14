@@ -145,6 +145,57 @@ impl LibraryScope {
     }
 }
 
+/// One library row of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarLibrary {
+    /// The server's view id.
+    pub id: String,
+    /// The name, verbatim.
+    pub name: String,
+    /// Switched off (`bibliothekenAus`): not a row in the sidebar, but listed so a menu can bring it back.
+    pub hidden: bool,
+}
+
+/// The libraries of the sidebar in the user's order (`seitenleisteBibliotheken`, view ids). Listed ids come first in
+/// that order, the rest follow in server order, so a new library lands at the end. Ids that match no eligible library
+/// are ignored and repeats count once. `hidden` follows the effective off list, so the last library can never vanish.
+pub fn sidebar_libraries(views: &[Item], order: &[String], off: &[String]) -> Vec<SidebarLibrary> {
+    let all = eligible(views);
+    let off = LibraryScope::effective_off(views, off);
+    let mut out: Vec<SidebarLibrary> = Vec::with_capacity(all.len());
+    let mut push = |l: &ScopeLibrary| {
+        if !out.iter().any(|o| o.id == l.id) {
+            out.push(SidebarLibrary {
+                id: l.id.clone(),
+                name: l.name.clone(),
+                hidden: off.contains(&l.id),
+            });
+        }
+    };
+    for id in order {
+        if let Some(l) = all.iter().find(|l| &l.id == id) {
+            push(l);
+        }
+    }
+    for l in &all {
+        push(l);
+    }
+    out
+}
+
+/// The order to store after dragging the visible row `from` to the visible slot `to` (indexes into the shown rows,
+/// hidden ones skipped). Hidden libraries keep their place relative to the others. Out-of-range moves change nothing.
+pub fn sidebar_order_moved(current: &[SidebarLibrary], from: usize, to: usize) -> Vec<String> {
+    let mut ids: Vec<String> = current.iter().map(|l| l.id.clone()).collect();
+    let shown: Vec<usize> = (0..current.len()).filter(|&i| !current[i].hidden).collect();
+    let (Some(&a), Some(&b)) = (shown.get(from), shown.get(to)) else {
+        return ids;
+    };
+    let id = ids.remove(a);
+    ids.insert(b, id);
+    ids
+}
+
 /// One switch of the libraries subpage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToggleRow {
@@ -770,5 +821,86 @@ mod tests {
             ids(LibraryScope::visible_views(&v, &off(&["f1", "f2", "s1"]))),
             ["f1", "f2", "s1", "m1"]
         );
+    }
+
+    #[test]
+    fn sidebar_order_puts_listed_first_new_last_and_marks_hidden() {
+        let v = vec![view("f1", "movies"), view("f2", "movies"), view("s1", "tvshows")];
+        let order = vec!["s1".to_owned(), "gone".to_owned(), "f2".to_owned(), "s1".to_owned()];
+        let got = sidebar_libraries(&v, &order, &["f2".to_owned()]);
+        let ids: Vec<_> = got.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["s1", "f2", "f1"]);
+        assert!(got[1].hidden && !got[0].hidden && !got[2].hidden);
+    }
+
+    #[test]
+    fn sidebar_never_hides_every_library() {
+        let v = vec![view("f1", "movies"), view("f2", "movies")];
+        let got = sidebar_libraries(&v, &[], &["f1".to_owned(), "f2".to_owned()]);
+        assert!(got.iter().all(|l| !l.hidden));
+    }
+
+    #[test]
+    fn dragging_a_shown_row_skips_the_hidden_ones() {
+        let v = vec![view("a", "movies"), view("b", "movies"), view("c", "movies"), view("d", "movies")];
+        let cur = sidebar_libraries(&v, &[], &["b".to_owned()]);
+        // shown: a c d; move a to the last shown slot.
+        assert_eq!(sidebar_order_moved(&cur, 0, 2), ["b", "c", "d", "a"]);
+        assert_eq!(sidebar_order_moved(&cur, 0, 9), ["a", "b", "c", "d"]);
+    }
+
+    mod sidebar_props {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::HashSet;
+
+        fn ids_pool() -> Vec<String> {
+            (0..6).map(|i| format!("v{i}")).collect()
+        }
+
+        proptest! {
+            #[test]
+            fn sidebar_is_a_permutation_of_the_eligible_libraries_and_never_all_hidden(
+                kinds in proptest::collection::vec(0u8..4, 0..6),
+                order in proptest::collection::vec(0usize..8, 0..10),
+                off_idx in proptest::collection::vec(0usize..8, 0..8),
+            ) {
+                let pool = ids_pool();
+                let views: Vec<Item> = kinds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| view(&pool[i], ["movies", "tvshows", "mixed", "music"][usize::from(*k)]))
+                    .collect();
+                let name = |i: usize| format!("v{}", i);
+                let order: Vec<String> = order.into_iter().map(name).collect();
+                let off: Vec<String> = off_idx.into_iter().map(name).collect();
+                let got = sidebar_libraries(&views, &order, &off);
+                let want: HashSet<String> = eligible(&views).into_iter().map(|l| l.id).collect();
+                let have: Vec<String> = got.iter().map(|l| l.id.clone()).collect();
+                prop_assert_eq!(have.len(), want.len());
+                prop_assert_eq!(have.iter().cloned().collect::<HashSet<_>>(), want.clone());
+                if !got.is_empty() {
+                    prop_assert!(got.iter().any(|l| !l.hidden), "every library hidden");
+                }
+                // Moving a visible row keeps it a permutation and the hidden flags stay put.
+                let shown = got.iter().filter(|l| !l.hidden).count();
+                for from in 0..shown {
+                    for to in 0..shown {
+                        let moved = sidebar_order_moved(&got, from, to);
+                        let mut a = moved.clone();
+                        let mut b = have.clone();
+                        a.sort();
+                        b.sort();
+                        prop_assert_eq!(a, b);
+                        if from == to {
+                            prop_assert_eq!(&moved, &have);
+                        }
+                    }
+                }
+                // Out of range: unchanged.
+                prop_assert_eq!(sidebar_order_moved(&got, shown, 0), have.clone());
+                prop_assert_eq!(sidebar_order_moved(&got, 0, shown), have);
+            }
+        }
     }
 }

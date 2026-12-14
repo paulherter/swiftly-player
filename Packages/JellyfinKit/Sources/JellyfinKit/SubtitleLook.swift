@@ -36,6 +36,15 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
         }
     }
 
+    /// How dark the box behind the text is (only used while ``background`` is on).
+    public enum BoxOpacity: String, Codable, Sendable, CaseIterable {
+        case light, medium, strong
+        /// Alpha of the black box, 0 to 255 (medium is the look the box always had).
+        public var alpha: Int {
+            switch self { case .light: 96; case .medium: 160; case .strong: 224 }
+        }
+    }
+
     public enum Position: String, Codable, Sendable, CaseIterable {
         case bottom, raised
     }
@@ -45,16 +54,18 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
     public var outline: Outline
     public var shadow: Bool
     public var background: Bool
+    public var boxOpacity: BoxOpacity
     public var position: Position
     /// On: ASS and SSA are drawn by their own file (libass), as before. Off: the
     /// server's SRT version is loaded instead and this look applies.
     public var keepFileStyle: Bool
 
     public init(size: Size = .normal, colour: Colour = .white, outline: Outline = .normal,
-                shadow: Bool = false, background: Bool = false, position: Position = .bottom,
-                keepFileStyle: Bool = true) {
+                shadow: Bool = false, background: Bool = false, boxOpacity: BoxOpacity = .medium,
+                position: Position = .bottom, keepFileStyle: Bool = true) {
         self.size = size; self.colour = colour; self.outline = outline
-        self.shadow = shadow; self.background = background; self.position = position
+        self.shadow = shadow; self.background = background; self.boxOpacity = boxOpacity
+        self.position = position
         self.keepFileStyle = keepFileStyle
     }
 
@@ -66,7 +77,7 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
     // MARK: Storage
 
     private enum Key: String, CodingKey {
-        case size, colour, outline, shadow, background, position, keepFileStyle
+        case size, colour, outline, shadow, background, boxOpacity, position, keepFileStyle
     }
 
     /// Tolerant: a missing or unknown field falls back to its default.
@@ -78,6 +89,7 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
         outline = (try? c.decodeIfPresent(Outline.self, forKey: .outline)) ?? d.outline
         shadow = (try? c.decodeIfPresent(Bool.self, forKey: .shadow)) ?? d.shadow
         background = (try? c.decodeIfPresent(Bool.self, forKey: .background)) ?? d.background
+        boxOpacity = (try? c.decodeIfPresent(BoxOpacity.self, forKey: .boxOpacity)) ?? d.boxOpacity
         position = (try? c.decodeIfPresent(Position.self, forKey: .position)) ?? d.position
         keepFileStyle = (try? c.decodeIfPresent(Bool.self, forKey: .keepFileStyle)) ?? d.keepFileStyle
     }
@@ -160,7 +172,7 @@ public struct SubtitleLook: Codable, Sendable, Equatable {
             options.append("--freetype-shadow-opacity=0")
         }
         if look.background {
-            options += ["--freetype-background-opacity=160", "--freetype-background-color=0"]
+            options += ["--freetype-background-opacity=\(look.boxOpacity.alpha)", "--freetype-background-color=0"]
         } else {
             options.append("--freetype-background-opacity=\(engine == .vlc4Apple ? 1 : 0)")
         }

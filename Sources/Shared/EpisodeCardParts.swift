@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 // **What iPhone and TV share of the episode card** (``EpisodeCard``, variant
 // C): the held transition, the frame between card and full image, the countdown
@@ -20,13 +21,13 @@ struct CardsSwitch: Equatable {
 /// Animatable, so the spring pulls the zoom frame by frame from the current
 /// state. Sits on the button's content so press and focus lift the whole card
 /// instead of being cut off at its mask.
-struct CardsShape: ViewModifier, @MainActor Animatable {
+struct CardsShape: ViewModifier, Animatable {
     var zoom: Double
     let card: CGRect
     let whole: CGSize
     let corner: CGFloat
 
-    var animatableData: Double {
+    nonisolated var animatableData: Double {
         get { zoom }
         set { zoom = newValue }
     }
@@ -38,18 +39,19 @@ struct CardsShape: ViewModifier, @MainActor Animatable {
         content
             .frame(width: r.b, height: r.h)
             .clipShape(RoundedRectangle(cornerRadius: corner * rest, style: .continuous))
-            .shadow(color: .black.opacity(0.6 * rest), radius: 17 * rest, y: 14 * rest)
+            .shadow(color: .black.opacity(SwiftlyTokens.Shadows.card.color.alpha * rest),
+                    radius: SwiftlyTokens.Shadows.card.blur * rest, y: SwiftlyTokens.Shadows.card.y * rest)
     }
 }
 
 /// **Position of the card** via spacing, not `offset`: focus on TV and the
 /// hit test on iPhone follow the position in the layout.
-struct CardsStatus: ViewModifier, @MainActor Animatable {
+struct CardsStatus: ViewModifier, Animatable {
     var zoom: Double
     let card: CGRect
     let whole: CGSize
 
-    var animatableData: Double {
+    nonisolated var animatableData: Double {
         get { zoom }
         set { zoom = newValue }
     }
@@ -86,7 +88,7 @@ struct CountdownRing: View {
         TimelineView(.animation(minimumInterval: Self.interval)) { time in
             let share = fillContent.share(now: time.date)
             ZStack {
-                Circle().fill(.black.opacity(0.5))
+                Circle().fill(SwiftlyTokens.Colors.surfaceOverlay.color)
                 Circle().inset(by: stroke)
                     .stroke(Theme.ringProgress, lineWidth: stroke)
                 Circle().inset(by: stroke)
@@ -108,10 +110,10 @@ struct CountdownRing: View {
 
 /// The dark gradient at the bottom right, under card and lines, so the text
 /// stays readable on any credits.
-struct CardsScrim: View {
+struct EpisodesScrim: View {
     var body: some View {
         EllipticalGradient(stops: [
-            .init(color: .black.opacity(0.78), location: 0),
+            .init(color: SwiftlyTokens.Colors.scrimEpisodeCorner.color, location: 0),
             .init(color: .clear, location: 0.7),
         ], center: UnitPoint(x: 0.88, y: 0.92), startRadiusFraction: 0, endRadiusFraction: 0.75)
         .ignoresSafeArea()

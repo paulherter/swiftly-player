@@ -1,0 +1,64 @@
+{
+ "Name": "Cartoon 8",
+ "ServerId": "serverid",
+ "Id": "9ecfa099c8c4f0aae6e9fb0fd4b26b19",
+ "Etag": "543b6ca4c9f21c87d81daf7a932499c0",
+ "DateCreated": "2026-11-29T22:35:17.685996Z",
+ "CanDelete": false,
+ "CanDownload": false,
+ "SortName": "cartoon 0000000008",
+ "ExternalUrls": [],
+ "EnableMediaSourceDisplay": true,
+ "ChannelId": "3a33085b4974d822ae39eadb3da70de3",
+ "ChannelName": "Swiftly One",
+ "Overview": "Description of program 8 on sw1.",
+ "Taglines": [],
+ "Genres": [
+  "Kids"
+ ],
+ "RunTimeTicks": 18000000000,
+ "PlayAccess": "Full",
+ "ChannelNumber": "101",
+ "RemoteTrailers": [],
+ "ProviderIds": {
+  "ProgramEtag": "xmltv-sha256-v1:6E2197716B0E96D459C494D16AD435A14D4A0C85E7BF77342AA1EFBD7BFF9794"
+ },
+ "ParentId": "3a33085b4974d822ae39eadb3da70de3",
+ "Type": "Program",
+ "People": [],
+ "Studios": [],
+ "GenreItems": [
+  {
+   "Name": "Kids",
+   "Id": "fa408a040604eb2bbbbebffb279bc1a0"
+  }
+ ],
+ "LocalTrailerCount": 0,
+ "UserData": {
+  "PlaybackPositionTicks": 0,
+  "PlayCount": 0,
+  "IsFavorite": false,
+  "Played": false,
+  "Key": "Program-Cartoon 8Sub 8",
+  "ItemId": "9ecfa099c8c4f0aae6e9fb0fd4b26b19"
+ },
+ "SpecialFeatureCount": 0,
+ "DisplayPreferencesId": "8cab5e5f60ae4830c47f6431bbe4c3cb",
+ "Tags": [
+  "Kids",
+  "Series"
+ ],
+ "ImageTags": {},
+ "BackdropImageTags": [],
+ "ImageBlurHashes": {},
+ "Chapters": [],
+ "MediaType": "Video",
+ "EndDate": "2026-11-29T22:45:00.0000000Z",
+ "LockedFields": [],
+ "LockData": false,
+ "ChannelPrimaryImageTag": "00559daf40c600df3204578722e11b8e",
+ "StartDate": "2026-11-29T22:15:00.0000000Z",
+ "EpisodeTitle": "Sub 8",
+ "IsSeries": true,
+ "IsKids": true
+}

@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import QuartzCore
 import SwiftUI
 #if canImport(UIKit)
@@ -156,7 +157,7 @@ enum HandoffStyle {
         #elseif os(macOS)
         HandoffCard.mac
         #else
-        UIDevice.current.userInterfaceIdiom == .pad ? HandoffCard.iPad : HandoffCard.iPhone
+        UIDevice.current.userInterfaceIdiom.padLike ? HandoffCard.iPad : HandoffCard.iPhone
         #endif
     }
 
@@ -204,7 +205,7 @@ enum HandoffStyle {
             }
         }
         .lineLimit(1)
-        .padding(.top, 2 + metrics.spacing * 0.35)
+        .padding(.top, metrics.spacing * 0.35)
         .frame(width: width, alignment: .leading)
     }
 
@@ -356,7 +357,7 @@ final class HandoffStage {
             Orientierung.shared.holdHandoff()
         }
         #endif
-        VLCPlayerView.handoffFadeIn = true
+        HandoffFade.set(true)
 
         let b = Double(h.size.width), hh = Double(h.size.height)
         full = HandoffCard.fullscreen(width: b, height: hh)
@@ -675,7 +676,7 @@ final class HandoffStage {
     func cancel(_ reason: String) {
         guard active, let stage else { return }
         time("abgebrochen: \(reason)")
-        VLCPlayerView.handoffFadeIn = false
+        HandoffFade.set(false)
         let from = CABasicAnimation(keyPath: "opacity")
         from.fromValue = stage.presentation()?.opacity ?? 1
         from.toValue = 0
@@ -707,7 +708,7 @@ final class HandoffStage {
         active = false
         run += 1
         // Applies to exactly this start; if it never came, not to the next.
-        VLCPlayerView.handoffFadeIn = false
+        HandoffFade.set(false)
         #if os(iOS)
         // **Landscape only now**, and only if the setting says the player opens landscape.
         let fixed = UserDefaults.standard.object(forKey: "querformatFest") as? Bool ?? true
@@ -758,6 +759,7 @@ enum HandoffExit {
     /// - ziel: who takes over ("iPhone", "Apple TV" ...); determines the departure direction.
     /// - anhalten: immediately; the picture stands, the sound is gone.
     /// - fertig: the card is out; the player closes (under the stage).
+    // lint-components: allow the handoff takes the one player's view to freeze its still; it draws no second surface
     static func start(area: VLCPlayerView, target: String, title: Item, model: AppModel,
                         halt: @escaping () -> Void, done: @escaping () -> Void) {
         holder?.tearDown()
@@ -1019,4 +1021,10 @@ enum HandoffExit {
             if holder === h { holder = nil }
         }
     }
+}
+
+/// The one place the stage reaches the player's fade-in flag.
+@MainActor private enum HandoffFade {
+    // lint-components: allow the handoff flips the one player's fade-in flag; it draws no second surface
+    static func set(_ on: Bool) { VLCPlayerView.handoffFadeIn = on }
 }

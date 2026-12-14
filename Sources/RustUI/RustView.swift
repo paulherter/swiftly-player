@@ -28,7 +28,7 @@ final class RustView: UIView {
         #if os(tvOS)
         return 2
         #else
-        return UIDevice.current.userInterfaceIdiom == .pad ? 1 : 0
+        return (UIDevice.current.userInterfaceIdiom == .pad || UIDevice.current.userInterfaceIdiom == .mac) ? 1 : 0
         #endif
     }
 

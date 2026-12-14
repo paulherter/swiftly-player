@@ -1,6 +1,8 @@
 import JellyfinKit
 import SwiftlyCore
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// **A video playlist as a subpage.** Template: `PlaylistView` in
 /// `Sources/Shared/PlaylistPage.swift` (iPhone and iPad).
@@ -48,24 +50,24 @@ struct PlaylistPage: View {
                 }
 
                 HStack {
-                    PrimaryButton(label: "Abspielen") { start() }
+                    SwiftlyButton("Abspielen", style: .play()) { start() }
                         .frame(width: 200)
                         .disabled(shown.isEmpty || controls.prepares)
                     Spacer(minLength: 0)
                 }
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
 
                 if shown.isEmpty, loads {
                     GridPlaceholder(columns: 6, rails: 2)
-                        .padding(.top, 22)
+                        .padding(.top, SwiftlyTokens.Spacing.xl)
                         .allowsHitTesting(false)
                 }
 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                     ForEach(shown, id: \.rowKey) { tile in
                         let item = Item(rust: tile)
                         Button { navigator.openIt(.title(item), in: section) } label: {
-                            PosterCell(title: tile.title,
+                            SwiftlyTile(poster: tile.title,
                                          secondLine: tile.subtitle,
                                          image: tile.image.flatMap { URL(string: $0.address) },
                                          progress: item.userData?.playedPercentage.map { $0 / 100 },
@@ -80,25 +82,25 @@ struct PlaylistPage: View {
                         .tileMenu(item, model: model)
                     }
                 }
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
 
                 if shown.isEmpty, !loads {
                     if disrupted {
-                        EmptyState.serverDived(model, trouble: trouble, retry: { Task { await load() } })
-                            .padding(.top, 80)
+                        SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { Task { await load() } })
+                            .padding(.top, SwiftlyTokens.Size.desktopHeaderGap)
                     } else {
-                        EmptyState(
+                        SwiftlyStatusPage(
                             symbol: "tray",
-                            headerLine: "Hier ist noch nichts",
+                            title: "Hier ist noch nichts",
                             text: "Sobald in dieser Wiedergabeliste etwas liegt, taucht es hier auf.",
-                            quietButton: ("Aktualisieren", { Task { await load() } }))
-                            .padding(.top, 80)
+                            quiet: ("Aktualisieren", { Task { await load() } }))
+                            .padding(.top, SwiftlyTokens.Size.desktopHeaderGap)
                     }
                 }
             }
             .padding(.horizontal, Theme.edgeSpacing)
             .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         .lookGlow()
         .scrollIndicators(.never)

@@ -102,6 +102,9 @@ struct CardEntry {
     name: String,
     #[serde(rename = "plakat", skip_serializing_if = "Option::is_none")]
     poster: Option<String>,
+    /// The collection's landscape picture; only with "Sammlungen im Querformat" on and a picture the server has.
+    #[serde(rename = "breit", skip_serializing_if = "Option::is_none")]
+    wide: Option<String>,
     #[serde(rename = "anzahl")]
     count: usize,
 }
@@ -189,31 +192,32 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
 
     async fn user_views(&self, hidden: bool) -> Result<Vec<Item>, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => c.user_views(hidden).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => c.user_views(hidden).await,
             Source::Plex(c) => MediaServer::user_views(&**c, hidden).await,
         }
     }
     async fn items(&self, q: &ItemsQuery) -> Result<ItemsResponse, ErrorKind> {
         match &self.source {
+            Source::Engine(_, e) => e.items(q).await,
             Source::Jellyfin(c) => c.items(q).await,
             Source::Plex(c) => c.items_page(q).await.map_err(|e| e.into_kind()),
         }
     }
     async fn item(&self, id: &str) -> Result<Item, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => c.item(id).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => c.item(id).await,
             Source::Plex(c) => c.item(id).await.map_err(|e| e.into_kind()),
         }
     }
     async fn library_shares(&self, views: &[Item]) -> HashMap<String, LibraryShare> {
         match &self.source {
-            Source::Jellyfin(c) => swiftly_library::client_ext::library_shares(&**c, views).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => swiftly_library::client_ext::library_shares(&**c, views).await,
             Source::Plex(c) => MediaServer::library_shares(&**c, views).await,
         }
     }
     async fn collection_directory(&self, views: &[Item]) -> Result<CollectionDirectory, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => {
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
                 swiftly_library::client_ext::collection_directory(&**c, views).await
             }
             Source::Plex(c) => MediaServer::collection_directory(&**c, views).await,
@@ -221,13 +225,13 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     }
     async fn playlist_directory(&self) -> Result<PlaylistDirectory, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => swiftly_library::client_ext::playlist_directory(&**c).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => swiftly_library::client_ext::playlist_directory(&**c).await,
             Source::Plex(c) => MediaServer::playlist_directory(&**c).await,
         }
     }
     async fn playlist_entries(&self, id: &str) -> Result<Vec<Item>, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => Ok(c
+            Source::Jellyfin(c) | Source::Engine(c, _) => Ok(c
                 .playlist_entries(id, false)
                 .await?
                 .into_iter()
@@ -243,7 +247,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         watched: Option<bool>,
     ) -> Result<TitleFilter, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => {
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
                 swiftly_library::client_ext::title_filter(&**c, source, filters, watched).await
             }
             Source::Plex(c) => MediaServer::title_filter(&**c, source, filters, watched).await,
@@ -259,7 +263,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         };
         let types = source.types();
         match &self.source {
-            Source::Jellyfin(c) => {
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
                 swiftly_library::client_ext::natural_list(
                     &**c,
                     collator,
@@ -296,7 +300,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         count: usize,
     ) -> Result<ItemsResponse, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => {
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
                 swiftly_library::client_ext::natural_page(&**c, list, since, count).await
             }
             Source::Plex(c) => c
@@ -497,7 +501,18 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
             &collections,
             &StartLibraries::read(Some(selected.as_bytes())),
         );
-        json(&free.iter().map(StartLibrary::from_item).collect::<Vec<_>>())
+        let offered: Vec<serde_json::Value> = free
+            .iter()
+            .map(|item| {
+                let library = StartLibrary::from_item(item);
+                serde_json::json!({
+                    "id": library.id,
+                    "name": library.name,
+                    "sammlung": library.collection,
+                })
+            })
+            .collect();
+        json(&offered)
     }
 
     pub async fn section_offering(&self, art: &str, remembered: &str) -> Result<String, ErrorKind> {
@@ -568,7 +583,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         languages: Option<&LanguageIndex>,
     ) -> Result<TitleFilter, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) => title_filter_narrowed(&**c, source, filter, languages).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => title_filter_narrowed(&**c, source, filter, languages).await,
             Source::Plex(c) => {
                 MediaServer::title_filter(
                     &**c,
@@ -583,7 +598,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
 
     /// Years and languages are offered for a Jellyfin or Emby library list, not for Plex, a collection or a playlist.
     fn supports_facets(&self, source: &ShelfSource) -> bool {
-        matches!(self.source, Source::Jellyfin(_)) && !source.collection
+        matches!(self.source, Source::Jellyfin(_) | Source::Engine(..)) && !source.collection
     }
 
     /// The language index of this list: the one the sheet fetched, else one scan now.
@@ -598,7 +613,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
             return Some(index);
         }
         match &self.source {
-            Source::Jellyfin(c) => language_index(&**c, source).await.ok().map(Arc::new),
+            Source::Jellyfin(c) | Source::Engine(c, _) => language_index(&**c, source).await.ok().map(Arc::new),
             Source::Plex(_) => None,
         }
     }
@@ -609,7 +624,7 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
             return;
         };
         let key = source.key();
-        let Source::Jellyfin(c) = &self.source else {
+        let (Source::Jellyfin(c) | Source::Engine(c, _)) = &self.source else {
             return;
         };
         if !self.supports_facets(&source)
@@ -869,6 +884,11 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
                 row_key,
                 name: item.name.clone(),
                 poster: ImageSelection::portrait(item, &self.addresses, 480).map(|u| u.to_string()),
+                wide: (swiftly_model::switches::landscape_collections()
+                    && item.type_.as_deref() == Some("BoxSet"))
+                    .then(|| ImageSelection::collection_landscape(item, &self.addresses, 640))
+                    .flatten()
+                    .map(|u| u.to_string()),
                 count,
             })
             .collect()

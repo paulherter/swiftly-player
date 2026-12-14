@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 /// The motion of the arrival stack: one spring for opening, closing and for the cards that close a gap, so every
 /// card of one change arrives together. Reduce Motion: a short fade, nothing flies.
@@ -11,6 +12,6 @@ enum ArrivalMotion {
     static let closedRoom: CGFloat = 8
 
     static var spring: Animation {
-        Theme.motionReduced ? Theme.reveal : .spring(response: 0.42, dampingFraction: 0.84)
+        Theme.motionReduced ? Theme.reveal : SwiftlyMotion.animation(.emphasized)
     }
 }

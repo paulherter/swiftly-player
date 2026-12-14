@@ -118,10 +118,10 @@ fun SupportPromptWatcher(app: SwiftlyApplication, ask: () -> Unit, thanks: () ->
         if (!app.isTv && app.looks.askedThisSession) return@LaunchedEffect
         // On TV "What's new" is the one big ask; the support ask waits for the next time.
         if (app.isTv && app.looks.tvWhatsNew.value != null) return@LaunchedEffect
-        if (support.decide().showsSheet) {
-            support.answer("sheetShown")
-            if (!app.isTv) app.looks.askedThisSession = true
-            ask()
+        // No popup any more: the package's notice shows at the top of Home (phone); the sheet opens only on a tap.
+        if (!app.isTv && !support.noticeOpen.value && support.decide().showsCard) {
+            support.answer("shown")
+            support.noticeOpen.value = true
         }
     }
     LaunchedEffect(support.thanksDue.value) {
@@ -246,35 +246,24 @@ fun SupportHeaderHeart(app: SwiftlyApplication) {
 private var heartHasBeaten = false
 
 /**
- * **The card at the end of the home page**, `SupportPrompt.decide` → `showsCard`. A calm block like
- * a settings card, never a pop-up. "Not now" hides it for 30 days; "Don't show again" sits in its
- * menu.
+ * **The rare notice at the top of the home page**, `SupportPrompt.decide` -> `showsCard`. A calm card, never a pop-up: it says
+ * Swiftly is free and supporting is a choice. One tap on the cross closes it; "Unterstützen" opens the support sheet.
  */
 @Composable
 fun SupportHomeCard(app: SwiftlyApplication) {
     val support = app.support
-    val decision = remember(support.changed.intValue, app.play.value == null, support.channel.available.value) { support.decide() }
-    // Decided again after the quiet minute, when the page has been open that long.
-    var late by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { delay(61_000); late += 1 }
-    val now = remember(late, decision) { if (late > 0) support.decide() else decision }
-    if (!now.showsCard) return
+    if (!support.noticeOpen.value) return
     CardView {
         Box(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(translated("Du hast mit Swiftly %lld Stunden geschaut.", now.watchedHours),
-                     style = Theme.categoryLarge, color = Theme.font, modifier = Modifier.padding(end = 30.dp))
-                Text(translated("Wenn es dir einen Kaffee wert ist, freuen wir uns sehr."), style = Theme.body, color = Theme.fontQuiet)
+                Text(translated("Swiftly ist kostenlos. Wenn es dir gefällt, kannst du es freiwillig unterstützen."),
+                     style = Theme.body, color = Theme.font, modifier = Modifier.padding(end = 52.dp))
                 Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryButton(translated("Unterstützen"), stretches = false, modifier = Modifier.weight(1f)) { supportSheetShow(app) }
-                    SecondaryButton(translated("Nicht jetzt"), stretches = false, modifier = Modifier.weight(1f)) { support.answer("snooze") }
+                    PrimaryButton(translated("Unterstützen"), stretches = false) { supportSheetShow(app) }
                 }
             }
-            Box(Modifier.align(Alignment.TopEnd).size(44.dp).tapOn {
-                app.sheet.value = SheetRequest(translated("Swiftly unterstützen"), listOf(Choice("weg", translated("Nicht mehr zeigen"))), null,
-                    icons = mapOf("weg" to Glyph.CrossCircle)) { support.answer("dismiss") }
-            }, contentAlignment = Alignment.Center) {
-                Symbol(Glyph.More, 17.dp, color = Theme.fontVeryQuiet, description = translated("Mehr"))
+            Box(Modifier.align(Alignment.TopEnd).size(48.dp).semantics { role = Role.Button }.tapOn { support.noticeOpen.value = false }, contentAlignment = Alignment.Center) {
+                Symbol(Glyph.Cross, 17.dp, color = Theme.fontVeryQuiet, description = translated("Ausblenden"))
             }
         }
     }

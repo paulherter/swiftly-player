@@ -124,7 +124,7 @@ public struct SupportPromptHistory: Codable, Sendable, Equatable {
 
     /// "Not now" on the card: 30 days; the second time it does not come back.
     public mutating func snoozeCard(now: Date) {
-        cardSnoozedUntil = now.addingTimeInterval(SupportPrompt.cardSnooze)
+        cardSnoozedUntil = now.addingTimeInterval(30 * SupportPrompt.day)
         cardSnoozes += 1
         if cardSnoozes >= Self.snoozesUntilGone { cardDismissed = true }
     }

@@ -272,6 +272,8 @@ pub fn peer_is_not_tls(code: i32, text: &str) -> bool {
         "http_request",
         "unable to parse tls packet header",
         "connection closed by peer",
+        // Conscrypt (Android) when a plain-http port hangs up on the ClientHello: "SSLHandshakeException: connection closed".
+        "connection closed",
         "close_notify",
         "handshake eof",
         "eof during handshake",

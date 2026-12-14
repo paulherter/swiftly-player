@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftlyDesign
 
 /// The line that tells how much of the weekly limit is left ("Noch 1 von 3 Staffeln frei diese Woche").
 ///
@@ -10,10 +11,10 @@ struct QuotaLine: View {
     var warning = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: SwiftlyTokens.Spacing.xs) {
             if warning, text != nil {
                 Image(icon: "exclamationmark.triangle", size: 13)
-                    .font(.app(size: 13))
+                    .font(.app(size: SwiftlyTokens.TypeScale.captionDefault.size))
                     .accessibilityHidden(true)
             }
             Text(verbatim: text ?? " ")

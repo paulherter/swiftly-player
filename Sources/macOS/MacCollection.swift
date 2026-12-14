@@ -1,4 +1,5 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 
 // MARK: - Collection page
@@ -75,7 +76,7 @@ struct CollectionMosaic: View {
     var body: some View {
         let slot = rails.isEmpty ? [[]] : rails
         let railsHeight = (height - CGFloat(slot.count - 1) * 2) / CGFloat(slot.count)
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             ForEach(Array(slot.enumerated()), id: \.offset) { _, stack in
                 row(stack, height: railsHeight)
             }
@@ -90,7 +91,7 @@ struct CollectionMosaic: View {
 
     private func row(_ stack: [Item], height: CGFloat) -> some View {
         let fieldWidth = stack.isEmpty ? width : (width - CGFloat(stack.count - 1) * 2) / CGFloat(stack.count)
-        return HStack(spacing: 2) {
+        return HStack(spacing: 0) {
             if stack.isEmpty {
                 inputField(url: nil, width: fieldWidth, height: height)
             } else {
@@ -140,15 +141,17 @@ struct CollectionRail: View {
     let art: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             Button {
                 navigator.openIt(.collection(rail.collection.item, art: art), in: section)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        RailTitle(text: "Teil der Sammlung")
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                        // The family's rail heading (package part), not the Mac's legacy title.
+                        SwiftlyRailHeader(title: Text("Teil der Sammlung"), titleColor: Theme.font, linkColor: Theme.fontVeryQuiet)
+                            .environment(\.swiftlyTypeface, .app)
                         Image(icon: "chevron.right")
-                            .font(.app(size: 13, weight: .semibold))
+                            .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
                             .foregroundStyle(hovers ? Theme.font : Theme.fontVeryQuiet)
                             .accessibilityHidden(true)
                     }
@@ -166,7 +169,7 @@ struct CollectionRail: View {
             PagingRail(margin: 0) {
                 ForEach(rail.title, id: \.id) { entryRecord in
                     Button { navigator.openIt(.title(entryRecord), in: section) } label: {
-                        PosterCell(title: entryRecord.name,
+                        SwiftlyTile(poster: entryRecord.name,
                                      secondLine: entryRecord.productionYear.map { "\($0)" },
                                      image: model.imageURL(for: entryRecord, portrait: true),
                                      progress: entryRecord.userData?.playedPercentage.map { $0 / 100 },

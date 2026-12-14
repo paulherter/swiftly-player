@@ -1432,6 +1432,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "extended"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2703,6 +2709,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3071,6 +3086,16 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
+name = "opusic-sys"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c7b752cb64088a92cecccb3de3a6f23db8c237faa3ed2191f3ba4479af91532"
+dependencies = [
+ "cmake",
+ "pkg-config",
+]
 
 [[package]]
 name = "orbclient"
@@ -3828,6 +3853,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtrb"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
+
+[[package]]
 name = "rusqlite"
 version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4505,6 +4536,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftly-audio"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rtrb",
+ "swiftly-net",
+ "swiftly-queue",
+ "symphonia",
+ "symphonia-adapter-libopus",
+ "tokio",
+ "workspace-hack",
+]
+
+[[package]]
 name = "swiftly-cache"
 version = "0.1.0"
 dependencies = [
@@ -4512,6 +4557,7 @@ dependencies = [
  "serde",
  "serde_json",
  "swiftly-library",
+ "swiftly-livetv",
  "tempfile",
  "workspace-hack",
 ]
@@ -4529,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "swiftly-desktop"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4551,6 +4597,7 @@ dependencies = [
  "souvlaki",
  "swiftly-accounts",
  "swiftly-atomic",
+ "swiftly-cache",
  "swiftly-design",
  "swiftly-downloads",
  "swiftly-images",
@@ -4558,6 +4605,7 @@ dependencies = [
  "swiftly-l10n",
  "swiftly-layout",
  "swiftly-library",
+ "swiftly-livetv",
  "swiftly-model",
  "swiftly-motion",
  "swiftly-net",
@@ -4573,6 +4621,7 @@ dependencies = [
  "swiftly-test-support",
  "swiftly-text",
  "swiftly-ui",
+ "swiftly-uniffi",
  "swiftly-vm",
  "tokio",
  "tungstenite",
@@ -4583,6 +4632,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "workspace-hack",
+ "zbus",
 ]
 
 [[package]]
@@ -4595,6 +4645,36 @@ dependencies = [
  "swiftly-model",
  "swiftly-playback",
  "swiftly-rules",
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-droppedneedle"
+version = "0.1.0"
+dependencies = [
+ "futures-executor",
+ "serde",
+ "serde_json",
+ "swiftly-jellyfin",
+ "swiftly-net",
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-engine-client"
+version = "0.1.0"
+dependencies = [
+ "futures-executor",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "swiftly-jellyfin",
+ "swiftly-library",
+ "swiftly-livetv",
+ "swiftly-model",
+ "swiftly-net",
+ "swiftly-proto",
+ "tokio",
  "workspace-hack",
 ]
 
@@ -4642,13 +4722,16 @@ dependencies = [
  "image-webp",
  "jpeg-encoder",
  "png",
+ "proptest",
  "serde_json",
  "swiftly-atomic",
+ "swiftly-design",
  "swiftly-jellyfin",
  "swiftly-model",
  "swiftly-net",
  "swiftly-playback",
  "swiftly-plex",
+ "swiftly-rules",
  "url",
  "workspace-hack",
  "zune-core",
@@ -4683,6 +4766,7 @@ dependencies = [
  "futures-executor",
  "serde",
  "serde_json",
+ "swiftly-livetv",
  "swiftly-model",
  "swiftly-net",
  "swiftly-rules",
@@ -4731,9 +4815,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftly-livetv"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "swiftly-model",
+ "workspace-hack",
+]
+
+[[package]]
 name = "swiftly-model"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "swiftly-rules",
@@ -4744,6 +4839,83 @@ dependencies = [
 name = "swiftly-motion"
 version = "0.1.0"
 dependencies = [
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-music"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-executor",
+ "futures-util",
+ "proptest",
+ "serde",
+ "serde_json",
+ "swiftly-accounts",
+ "swiftly-atomic",
+ "swiftly-cache",
+ "swiftly-jellyfin",
+ "swiftly-model",
+ "swiftly-net",
+ "swiftly-queue",
+ "swiftly-rules",
+ "swiftly-settings",
+ "swiftly-subsonic",
+ "tokio",
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-music-uniffi"
+version = "0.1.0"
+dependencies = [
+ "async-compat",
+ "async-trait",
+ "futures-executor",
+ "futures-util",
+ "serde_json",
+ "swiftly-accounts",
+ "swiftly-audio",
+ "swiftly-droppedneedle",
+ "swiftly-images",
+ "swiftly-l10n",
+ "swiftly-library",
+ "swiftly-music",
+ "swiftly-music-vm",
+ "swiftly-net",
+ "swiftly-queue",
+ "swiftly-runtime",
+ "swiftly-settings",
+ "swiftly-support",
+ "swiftly-vm",
+ "tokio",
+ "uniffi",
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-music-vm"
+version = "0.1.0"
+dependencies = [
+ "futures-executor",
+ "futures-util",
+ "proptest",
+ "serde",
+ "serde_json",
+ "swiftly-accounts",
+ "swiftly-cache",
+ "swiftly-droppedneedle",
+ "swiftly-images",
+ "swiftly-jellyfin",
+ "swiftly-l10n",
+ "swiftly-music",
+ "swiftly-net",
+ "swiftly-queue",
+ "swiftly-rules",
+ "swiftly-runtime",
+ "swiftly-settings",
+ "swiftly-subsonic",
  "workspace-hack",
 ]
 
@@ -4765,10 +4937,12 @@ name = "swiftly-playback"
 version = "0.1.0"
 dependencies = [
  "futures-executor",
+ "proptest",
  "serde",
  "serde_json",
  "swiftly-jellyfin",
  "swiftly-library",
+ "swiftly-livetv",
  "swiftly-model",
  "swiftly-net",
  "swiftly-rules",
@@ -4798,11 +4972,31 @@ dependencies = [
  "serde_json",
  "swiftly-jellyfin",
  "swiftly-library",
+ "swiftly-livetv",
  "swiftly-model",
  "swiftly-net",
  "swiftly-playback",
  "swiftly-rules",
  "url",
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-proto"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+ "utoipa",
+]
+
+[[package]]
+name = "swiftly-queue"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde_json",
  "workspace-hack",
 ]
 
@@ -4836,6 +5030,7 @@ dependencies = [
 name = "swiftly-runtime"
 version = "0.1.0"
 dependencies = [
+ "loom",
  "workspace-hack",
 ]
 
@@ -4879,6 +5074,20 @@ dependencies = [
  "serde_json",
  "swiftly-atomic",
  "swiftly-test-support",
+ "workspace-hack",
+]
+
+[[package]]
+name = "swiftly-subsonic"
+version = "0.1.0"
+dependencies = [
+ "futures-executor",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "swiftly-net",
+ "tokio",
+ "url",
  "workspace-hack",
 ]
 
@@ -4955,10 +5164,12 @@ dependencies = [
  "swiftly-accounts",
  "swiftly-cache",
  "swiftly-downloads",
+ "swiftly-engine-client",
  "swiftly-images",
  "swiftly-jellyfin",
  "swiftly-l10n",
  "swiftly-library",
+ "swiftly-livetv",
  "swiftly-model",
  "swiftly-net",
  "swiftly-playback",
@@ -4973,6 +5184,7 @@ dependencies = [
  "swiftly-vm",
  "tokio",
  "uniffi",
+ "url",
  "workspace-hack",
 ]
 
@@ -4991,15 +5203,18 @@ dependencies = [
  "swiftly-accounts",
  "swiftly-cache",
  "swiftly-downloads",
+ "swiftly-engine-client",
  "swiftly-images",
  "swiftly-jellyfin",
  "swiftly-l10n",
  "swiftly-library",
+ "swiftly-livetv",
  "swiftly-model",
  "swiftly-net",
  "swiftly-playback",
  "swiftly-plex",
  "swiftly-rules",
+ "swiftly-runtime",
  "swiftly-seerr",
  "swiftly-settings",
  "swiftly-support",
@@ -5020,6 +5235,191 @@ dependencies = [
  "tokio",
  "tungstenite",
  "workspace-hack",
+]
+
+[[package]]
+name = "symphonia"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
+dependencies = [
+ "lazy_static",
+ "symphonia-bundle-flac",
+ "symphonia-bundle-mp3",
+ "symphonia-codec-aac",
+ "symphonia-codec-alac",
+ "symphonia-codec-pcm",
+ "symphonia-codec-vorbis",
+ "symphonia-core",
+ "symphonia-format-isomp4",
+ "symphonia-format-mkv",
+ "symphonia-format-ogg",
+ "symphonia-format-riff",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-adapter-libopus"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6febe6f88f9a9483db7e5b72a2dad916d8f8eb588d18905a39c861319fc7fa1"
+dependencies = [
+ "log",
+ "opusic-sys",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-bundle-flac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6405d5c34ff6f8f7ca08a4101efe66d21e180f7322ef9359900a0e55698a7892"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-bundle-mp3"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98ea5ffc8716bff677dfb3b01b420c7b758de901a72b8c330bf2040ab74b4add"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-aac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5bf8e39552d34a3c4c98333370e62f48c92456d2e814f273b5c3ad7c4a5f45c"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-alac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "920a78f96f3cf62932d0c497959c0cc2100ef36b03c7ca1417b260f432a482d8"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-pcm"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e04ba75686acbe43542fdd374571195f0530c0b7785ca25cc6840e9c6c4b6eea"
+dependencies = [
+ "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-vorbis"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73d90b4fcf796137cc683c538282804ff9629f8ad9dbfd881fcbba331ac4e986"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-common"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acc3fcc18ec9b8cdd48614e259c4cf0d27b71d41e5d9b120b42c5adab12d7c4"
+dependencies = [
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-core"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "lazy_static",
+ "log",
+ "num-complex",
+ "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-isomp4"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-format-mkv"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d015c5c0558864665894b3f4cbd95e10abb01b9c868e751c72670f326a56360e"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-format-ogg"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5495e7f7e3c7035328d82b6d6e377eef289bb0c4105bdeb557fc93a833f994"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-format-riff"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ff70929083a8c1a5f6cd7c904b6071c7914ad04739b510c2f7239dfc9b7dabe"
+dependencies = [
+ "extended",
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-metadata"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83713a97705d77bdef7cdbc0768fd6e5a54e4cd7e48d60a806ae85639e2c87c6"
+dependencies = [
+ "lazy_static",
+ "log",
+ "regex-lite",
+ "smallvec",
+ "symphonia-core",
 ]
 
 [[package]]
@@ -5107,6 +5507,15 @@ dependencies = [
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -5469,6 +5878,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "ts-rs"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
+dependencies = [
+ "thiserror 2.0.21",
+ "ts-rs-macros",
+]
+
+[[package]]
+name = "ts-rs-macros"
+version = "12.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38d90eea51bc7988ef9e674bf80a85ba6804739e535e9cab48e4bb34a8b652aa"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "termcolor",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5718,6 +6149,29 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "utoipa"
+version = "5.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bde15df68e80b16c7d16b9616e80770ad158988daa56a27dccd1e55558b0160"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "utoipa-gen",
+]
+
+[[package]]
+name = "utoipa-gen"
+version = "5.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ba0b99ee52df3028635d93840c797102da61f8a7bb3cf751032455895b52ef8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "uuid"

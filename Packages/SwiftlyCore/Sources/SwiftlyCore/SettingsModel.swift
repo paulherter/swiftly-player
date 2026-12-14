@@ -37,6 +37,25 @@ public final class SettingsModel {
     /// Work for the host (sync a key, switch the download manager, delete downloads).
     public func takeEffects() -> [SettingsEffectOut] { vm.takeEffects() }
 
+    /// Counts every change of the view model: a page view reads it, so it draws again and asks `page` anew.
+    public private(set) var revision: UInt64 = 0
+
+    /// One page of the settings tree for these host inputs; `nil` where the shell draws it itself
+    /// (`headers`, `downloadsList`, `looks`, `management`).
+    public func page(_ id: PageId, input: SettingsTreeInput) -> SettingsPage? { _ = revision; return vm.page(id: id, input: input) }
+    /// A row of kind `action` was tapped (a plain action, or the question first when the row has one).
+    public func action(_ key: String) throws { try vm.send(intent: .action(key: key)) }
+    /// The answer to the `checkServer` effect (the core words the result).
+    public func serverChecked(reachable: Bool, name: String?, version: String?) throws {
+        try vm.send(intent: .serverChecked(reachable: reachable, name: name, version: version))
+    }
+    /// The answer to a question the core asked (`ConfirmKind`).
+    public func confirm(_ kind: ConfirmKind, yes: Bool) throws { try vm.send(intent: .confirm(kind: kind, yes: yes)) }
+    /// Edit the Home rows or genres (shift, drop, add, remove).
+    public func home(_ edit: SettingsHomeEdit) throws { try vm.send(intent: .home(edit: edit)) }
+    public func checkServer() throws { try vm.send(intent: .checkServer) }
+    public func moveRow(_ key: String, delta: Int32) throws { try vm.send(intent: .moveRow(key: key, delta: delta)) }
+
     public func observe() async {
         let sectionsBit = partSettingsSections()
         let statusBit = partSettingsStatus()
@@ -44,6 +63,7 @@ public final class SettingsModel {
         await observeChanges(from: seen, changed: { try await vm.changed(seen: $0) }) { change in
             if change.parts & sectionsBit != 0 { sections = vm.sections(); libraries = vm.libraryToggles() }
             if change.parts & statusBit != 0 { status = vm.status() }
+            revision &+= 1
         }
     }
 }

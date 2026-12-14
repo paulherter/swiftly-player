@@ -70,7 +70,9 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
         return Ok("[]".into());
     }
     let found = match &source {
-        Source::Jellyfin(c) => {
+        // An Engine without a library switched off asks v1; the narrowed search stays on Jellyfin.
+        Source::Engine(_, e) if libraries_off.is_empty() => e.search(&clean, 40).await?,
+        Source::Jellyfin(c) | Source::Engine(c, _) => {
             let main = crate::search::search_in_libraries_on(c, &clean, 40, libraries_off).await?;
             swiftly_library::client_ext::items_in_times(&**c, &main, false, None).await
         }
@@ -82,7 +84,7 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
         &source,
         swiftly_rules::natural_order::NaturalCollator::new(host.locale.language()),
     ) {
-        (Source::Jellyfin(_), Ok(c)) => {
+        (Source::Jellyfin(_) | Source::Engine(..), Ok(c)) => {
             swiftly_rules::natural_order::NaturalOrder::sorted(found, &c, |i| {
                 (i.name.as_str(), i.sort_name.as_deref())
             })
@@ -108,7 +110,6 @@ pub async fn legacy_search_json<T: HttpTransport + 'static>(
 // ---- the TV keyboard ------------------------------------------------------------------------------------------------
 
 const COLUMNS: usize = 6;
-const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{d6}\u{dc}\u{df}1234567890-";
 
 #[derive(Serialize)]
 struct Key {
@@ -125,29 +126,28 @@ fn letter_key(c: char) -> Key {
     }
 }
 
-/// `SearchKeys.rows(speech:)` as `[[{"character","kind","span"}]]`.
+/// `SearchKeys.rows(speech:)` for the default (English) key set.
 pub fn search_key_rows(speech: bool) -> String {
-    let letters: Vec<char> = LETTERS.chars().collect();
-    let mut rows: Vec<Vec<Key>> = Vec::new();
-    let mut i = 0;
-    while i + COLUMNS <= 30 {
-        rows.push(
-            letters[i..i + COLUMNS]
-                .iter()
-                .copied()
-                .map(letter_key)
-                .collect(),
-        );
-        i += COLUMNS;
-    }
-    rows.push(letters[30..36].iter().copied().map(letter_key).collect());
-    let mut last: Vec<Key> = letters[36..41].iter().copied().map(letter_key).collect();
-    last.push(Key {
+    search_key_rows_in(speech, "en")
+}
+
+/// `SearchKeys.rows(speech:language:)` as `[[{"character","kind","span"}]]`: the letter keys of the app
+/// language (`swiftly_rules::search_keys::keys_for`) in rows of six, the space key after the last
+/// letter (in its own row when that row is full), then delete (and speak).
+pub fn search_key_rows_in(speech: bool, language: &str) -> String {
+    let mut rows: Vec<Vec<Key>> = swiftly_rules::search_keys::letter_rows(language)
+        .into_iter()
+        .map(|r| r.into_iter().map(letter_key).collect())
+        .collect();
+    let space = Key {
         kind: "space",
         character: String::new(),
         span: 1,
-    });
-    rows.push(last);
+    };
+    match rows.last_mut() {
+        Some(last) if last.len() < COLUMNS => last.push(space),
+        _ => rows.push(vec![space]),
+    }
     rows.push(if speech {
         vec![
             Key {

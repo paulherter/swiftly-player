@@ -12,6 +12,7 @@
 //!   server answers (`preview` in the status part).
 //! * A run that is aborted ends through [`RunGuard`], so `needs_refresh` never stays stuck.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,12 +21,15 @@ use futures_util::future::{AbortHandle, Abortable, maybe_done};
 use swiftly_jellyfin::{ClientConfig, JellyfinClient, Session};
 use swiftly_library::home::GenreRail;
 use swiftly_library::home_state::{Fixed, HomeFinish, HomeRun, Step};
-use swiftly_library::{HomeCommand, HomeLoader, HomeState, HomeStore, LoadRequest, StartRail};
+use swiftly_library::{
+    HomeCommand, HomeLoader, HomeState, HomeStore, ListRules, LoadRequest, StartRail,
+};
 use swiftly_model::Item;
 use swiftly_net::{ErrorKind, HttpTransport, Priority, RequestOptions, scoped};
 
 use crate::account::AccountRef;
 use crate::bell::{Bell, Changed, part};
+use crate::engine_source::EngineSource;
 use crate::home_fail_fast::FailFast;
 use crate::home_views::ViewsOnce;
 use crate::host::{Host, Shared};
@@ -53,11 +57,14 @@ pub(crate) type Client<T> = JellyfinClient<Shared<T>>;
 pub(crate) enum Source<T: HttpTransport + 'static> {
     Jellyfin(Arc<Client<T>>),
     Plex(Arc<Plex<T>>),
+    /// A Swiftly Engine account: its Jellyfin client (the fallback) and the v1 layer over it.
+    Engine(Arc<Client<T>>, Arc<EngineSource<T>>),
 }
 
 impl<T: HttpTransport + 'static> Clone for Source<T> {
     fn clone(&self) -> Self {
         match self {
+            Self::Engine(c, e) => Self::Engine(Arc::clone(c), Arc::clone(e)),
             Self::Jellyfin(c) => Self::Jellyfin(Arc::clone(c)),
             Self::Plex(c) => Self::Plex(Arc::clone(c)),
         }
@@ -68,7 +75,7 @@ impl<T: HttpTransport + 'static> Source<T> {
     /// The image addresses of the server (`ImageAddress` knows the Plex path scheme).
     pub(crate) fn addresses(&self) -> Option<ImageAddress> {
         match self {
-            Self::Jellyfin(c) => c.current_session().map(|s| {
+            Self::Jellyfin(c) | Self::Engine(c, _) => c.current_session().map(|s| {
                 ImageAddress::new(c.base_url().clone(), Some(s.access_token), c.server_kind())
             }),
             Self::Plex(c) => Some(ImageAddress::new(
@@ -88,6 +95,15 @@ pub(crate) fn build_source<T: HttpTransport + 'static>(
 ) -> Result<Source<T>, ErrorKind> {
     if is_plex(account) {
         build_plex_client(transport, host, account).map(|c| Source::Plex(Arc::new(c)))
+    } else if account.server_kind == swiftly_jellyfin::ServerKind::Swiftly {
+        let client = Arc::new(build_client(transport, host, account)?);
+        // An address the v1 client cannot use keeps the account on the Jellyfin path.
+        Ok(
+            match EngineSource::new(transport, host, account, Arc::clone(&client)) {
+                Ok(engine) => Source::Engine(client, Arc::new(engine)),
+                Err(_) => Source::Jellyfin(client),
+            },
+        )
     } else {
         build_client(transport, host, account).map(|c| Source::Jellyfin(Arc::new(c)))
     }
@@ -117,6 +133,8 @@ struct Live<T: HttpTransport + 'static> {
     hidden_rails: Vec<String>,
     /// The libraries switched off (`bibliothekenAus`), set by the host.
     libraries_off: Vec<String>,
+    /// The titles downloaded to this device, set by the host; shown as the first row while the server does not answer.
+    downloaded: Vec<Item>,
 }
 
 struct Inner<T: HttpTransport + 'static> {
@@ -140,13 +158,18 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         self.inner.live().libraries = choice;
     }
 
+    /// The runtime selections, including the names resolved by the latest Home load.
+    pub fn start_libraries(&self) -> Vec<swiftly_library::start_libraries::StartLibrary> {
+        self.inner.live().libraries.clone()
+    }
+
     /// The details line of one title (year/runtime/genre, description, stars, age rating, time left, episode
     /// name) for the focused tile: one request for the full title. Additive; `Tile` is unchanged. `None` when no
     /// server is connected or the title cannot be read.
     pub async fn tile_details(&self, id: &str) -> Option<crate::tile_details::TileDetails> {
         let client = self.inner.live().client.clone()?;
         let item = match &client {
-            Source::Jellyfin(c) => c.item(id).await.ok()?,
+            Source::Jellyfin(c) | Source::Engine(c, _) => c.item(id).await.ok()?,
             Source::Plex(c) => swiftly_playback::media_server::MediaServer::item(&**c, id)
                 .await
                 .ok()?,
@@ -170,7 +193,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             ..swiftly_jellyfin::ItemsQuery::default()
         };
         let answer = match &client {
-            Source::Jellyfin(c) => c.items(&query).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => c.items(&query).await,
             Source::Plex(c) => {
                 swiftly_playback::media_server::MediaServer::items(&**c, &query).await
             }
@@ -196,7 +219,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
 
     /// Where the Seerr sections stand among the rails of the last `rails()` part, for hosts that draw their rails
     /// from the list: `(section, index to insert it at)`, in the order of the user's Home list (Settings >
-    /// Darstellung > Startseite; new sections on top). Whether a section has anything to draw is the Seerr block's
+    /// Darstellung > Startseite; new sections behind Continue watching and Next episode). Whether a section has anything to draw is the Seerr block's
     /// business (`SeerrHomeInfo`: the "Meine Anfragen" rail and the arrivals are empty while their switch is off).
     pub fn seerr_places(
         &self,
@@ -229,7 +252,19 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         live.row_order = order;
         self.inner.publish(&mut live);
     }
+
+    /// Sets the titles downloaded to this device (newest first). While the server does not answer they are the first
+    /// row ("Geladen"), so a page without a connection still has something to play; with a connection the row is not
+    /// shown (the download page lists them).
+    pub fn set_downloaded(&self, items: Vec<Item>) {
+        let mut live = self.inner.live();
+        live.downloaded = items;
+        self.inner.publish(&mut live);
+    }
 }
+
+/// The id of the row of downloaded titles that shows while the server does not answer.
+pub const DOWNLOADED_RAIL: &str = "downloaded";
 
 impl<T: HttpTransport + 'static> Clone for HomeVm<T> {
     fn clone(&self) -> Self {
@@ -286,6 +321,7 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             row_order: Vec::new(),
             hidden_rails: Vec::new(),
             libraries_off: Vec::new(),
+            downloaded: Vec::new(),
         };
         let inner = Arc::new(Inner {
             transport,
@@ -365,6 +401,12 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         Arc::clone(&self.inner.live().rails)
     }
 
+    /// The pictures of the first screen's rows (Continue Watching, Next Up, newest series), `per_rail` tiles each, so
+    /// a cold start can load them before the first frame (roadmap SP-022).
+    pub fn launch_pictures(&self, per_rail: usize) -> Vec<ImageRef> {
+        crate::home_launch::launch_pictures(&self.inner.live().rails.rails, per_rail)
+    }
+
     /// The hint part: a refused removal raises one (see [`HomeIntent::RemoveFromContinue`]).
     pub fn notice(&self) -> Arc<NoticePart> {
         Arc::clone(&self.inner.live().notice)
@@ -410,8 +452,8 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         let addresses = client.addresses()?;
         let item = all_rails(&live, &self.inner.prefs)
             .into_iter()
-            .flat_map(|rail| rail.4.iter())
-            .find(|item| item.id == id)?;
+            .find_map(|rail| rail.4.iter().find(|item| item.id == id).cloned())?;
+        let item = &item;
         let url = ImageSelection::landscape(item, &addresses, i64::from(width))
             .map(|hit| hit.url)
             .or_else(|| ImageSelection::header(item, &addresses, 1200))?;
@@ -455,14 +497,20 @@ fn rail_items<'a, T: HttpTransport + 'static>(
     live: &'a Live<T>,
     prefs: &HomePrefs,
     id: &str,
-) -> Option<(RailKind, &'a [Item])> {
+) -> Option<(RailKind, Cow<'a, [Item]>)> {
     all_rails(live, prefs)
         .into_iter()
         .find(|r| r.0 == id)
         .map(|r| (r.3, r.4))
 }
 
-type RailSource<'a> = (String, &'static str, String, RailKind, &'a [Item]);
+/// The id of the new anime rail (not a settings row of its own: it follows the new series row).
+pub(crate) const ANIME_RAIL: &str = "neueAnime";
+
+/// The German catalog key of its heading.
+pub(crate) const ANIME_TITLE: &str = "Zuletzt hinzugefügte Anime";
+
+type RailSource<'a> = (String, &'static str, String, RailKind, Cow<'a, [Item]>);
 
 /// Every non-empty rail: id, title key, title text (server names only), kind, items.
 fn all_rails<'a, T: HttpTransport + 'static>(
@@ -473,19 +521,56 @@ fn all_rails<'a, T: HttpTransport + 'static>(
         return Vec::new();
     }
     let s = &live.state;
+    // "Weiterschauen" and "Nächste Folge" are personal: shown whenever they have a title, never folded away.
+    // Only the discovery rows (recent, new movies, new series) follow the three-title rule and, on a small server,
+    // fold into one row; thin rows with the same few titles would only repeat them.
+    let mut small = swiftly_library::small_library(&[&s.recent, &s.new_movies, &s.new_series]);
     let mut rails: Vec<RailSource<'a>> = Vec::new();
+    let merged = prefs.one_row
+        && !live
+            .hidden_rails
+            .iter()
+            .any(|h| h == StartRail::ContinueWatching.raw_value());
     for rail in StartRail::ALL
         .into_iter()
         .filter(|r| r.fits(prefs.disconnected))
     {
-        let items: &[Item] = match rail {
-            StartRail::ContinueWatching => &s.continue_watching,
-            StartRail::NextEpisode => &s.next_episode,
-            StartRail::NewMovies => &s.new_movies,
-            StartRail::NewSeries => &s.new_series,
-            StartRail::NewArrivals => &s.recent,
+        let personal = matches!(rail, StartRail::ContinueWatching | StartRail::NextEpisode);
+        let items: Cow<'a, [Item]> = match rail {
+            // One row: the resume items, then the next episodes of the other series. The Next Up row is then
+            // empty, unless the user hid the Continue Watching row (the next episodes must not vanish with it).
+            StartRail::ContinueWatching if merged => {
+                Cow::Owned(ListRules::one_row(&s.continue_watching, &s.next_episode))
+            }
+            StartRail::NextEpisode if merged => Cow::Borrowed(&[]),
+            StartRail::ContinueWatching => Cow::Borrowed(&s.continue_watching),
+            StartRail::NextEpisode => Cow::Borrowed(&s.next_episode),
+            StartRail::NewMovies => Cow::Borrowed(&s.new_movies),
+            StartRail::NewSeries => Cow::Borrowed(&s.new_series),
+            StartRail::NewArrivals => Cow::Borrowed(&s.recent),
         };
-        if !items.is_empty() {
+        if personal {
+            if !items.is_empty() {
+                rails.push((
+                    rail.raw_value().to_owned(),
+                    rail.rails_title(),
+                    String::new(),
+                    kind_of(rail),
+                    items,
+                ));
+            }
+        } else if small.is_some() {
+            // The one small-library row takes the place of the first discovery row.
+            if let Some((all, key)) = small.take() {
+                rails.push((
+                    swiftly_library::SMALL_RAIL_ID.to_owned(),
+                    key,
+                    String::new(),
+                    kind_of(StartRail::NewArrivals),
+                    Cow::Owned(all),
+                ));
+            }
+        } else if swiftly_library::rail_shows(items.len()) {
             rails.push((
                 rail.raw_value().to_owned(),
                 rail.rails_title(),
@@ -494,21 +579,39 @@ fn all_rails<'a, T: HttpTransport + 'static>(
                 items,
             ));
         }
+        // The new anime row sits right behind the new series row, shown only when it has titles.
+        if rail == StartRail::NewSeries && !s.new_anime.is_empty() {
+            rails.push((
+                ANIME_RAIL.to_owned(),
+                ANIME_TITLE,
+                String::new(),
+                RailKind::NewAnime,
+                Cow::Borrowed(&s.new_anime),
+            ));
+        }
     }
-    // The fixed rows the user switched off are not shown (the Mac's `HomeView.fixedRails`).
-    rails.retain(|r| !live.hidden_rails.contains(&r.0));
+    // The fixed rows the user switched off are not shown (the Mac's `HomeView.fixedRails`); the anime row follows
+    // the new series row's switch.
+    rails.retain(|r| {
+        let own = if r.0 == ANIME_RAIL {
+            StartRail::NewSeries.raw_value()
+        } else {
+            r.0.as_str()
+        };
+        !live.hidden_rails.iter().any(|h| h == own)
+    });
     // The chosen libraries and collections, in the chosen order, before the genre rows. They reuse the genre kind so
     // the host API does not change; the id starts with `library:` (`Rail::is_library`).
     let scope = swiftly_library::LibraryScope::from_off(&live.views, &live.libraries_off);
     for lib in s.library_rails_for(&live.libraries) {
         // A pinned library that is switched off is hidden; it stays stored and comes back when switched on.
-        if !lib.items.is_empty() && scope.shows(&lib.id) {
+        if swiftly_library::rail_shows(lib.items.len()) && scope.shows(&lib.id) {
             rails.push((
                 format!("library:{}", lib.id),
                 "",
                 lib.name.clone(),
                 RailKind::Genre,
-                &lib.items,
+                Cow::Borrowed(&lib.items[..]),
             ));
         }
     }
@@ -519,18 +622,45 @@ fn all_rails<'a, T: HttpTransport + 'static>(
             prefs.disconnected,
             &live.libraries,
         );
-        rails.sort_by_key(|r| swiftly_library::StartOrder::rank(&order, &r.0));
+        // The anime row takes the place of the new series row (the sort is stable, so it stays right behind it).
+        rails.sort_by_key(|r| {
+            let own = if r.0 == ANIME_RAIL {
+                StartRail::NewSeries.raw_value()
+            } else {
+                r.0.as_str()
+            };
+            swiftly_library::StartOrder::rank(&order, own)
+        });
     }
     if !prefs.genre_chips {
-        for genre in s.genre_rails.iter().filter(|g| !g.items.is_empty()) {
+        for genre in s
+            .genre_rails
+            .iter()
+            .filter(|g| swiftly_library::rail_shows(g.items.len()))
+        {
             rails.push((
                 format!("genre:{}", genre.name),
                 "",
                 genre.name.clone(),
                 RailKind::Genre,
-                &genre.items,
+                Cow::Borrowed(&genre.items[..]),
             ));
         }
+    }
+    // At most this many rows; the chosen ones come first, so the automatic tail is what gets cut.
+    rails.truncate(swiftly_library::MAX_RAILS);
+    // No connection: the downloaded titles come first, they are the ones that play now.
+    if s.disrupted && !live.downloaded.is_empty() {
+        rails.insert(
+            0,
+            (
+                DOWNLOADED_RAIL.to_owned(),
+                "Geladen",
+                String::new(),
+                RailKind::Genre,
+                Cow::Borrowed(&live.downloaded[..]),
+            ),
+        );
     }
     rails
 }
@@ -677,7 +807,14 @@ impl<T: HttpTransport + 'static> Inner<T> {
         };
         // Plex's "remove from continue watching" also takes the title out of On Deck, the next-episode row.
         let also_next = matches!(client, Source::Plex(_));
+        let next_only = !live.state.in_continue(&id);
         if !live.state.remove_from_continue(&id, also_next) {
+            return;
+        }
+        // A next-episode title of the one-row Home: Jellyfin has no "remove from Next Up", so it is hidden here
+        // for the session and no request goes out (Plex's On Deck takes the request as usual).
+        if next_only && !also_next {
+            self.publish(&mut live);
             return;
         }
         let switch = live.switch;
@@ -687,7 +824,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         let inner = Arc::clone(self);
         self.host.spawner.spawn(Box::pin(async move {
             let answer = match &client {
-                Source::Jellyfin(c) => c.point_back_set(&id).await,
+                Source::Jellyfin(c) | Source::Engine(c, _) => c.point_back_set(&id).await,
                 Source::Plex(c) => {
                     swiftly_playback::media_server::MediaServer::point_back_set(&**c, &id).await
                 }
@@ -804,7 +941,9 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         return;
                     }
                     let server = match source {
-                        Source::Jellyfin(c) => crate::detail::Server::Jelly(c),
+                        Source::Jellyfin(c) | Source::Engine(c, _) => {
+                            crate::detail::Server::Jelly(c)
+                        }
                         Source::Plex(c) => crate::detail::Server::Plex(c),
                     };
                     server.refresh_offering(&offering).await;
@@ -875,6 +1014,7 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
         match self.client.clone() {
             Source::Jellyfin(c) => self.drive_with(&*c, commands).await,
             Source::Plex(c) => self.drive_with(&*c, commands).await,
+            Source::Engine(_, e) => self.drive_with(&*e, commands).await,
         }
     }
 
@@ -929,6 +1069,7 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
                     match again.client.clone() {
                         Source::Jellyfin(c) => again.load_views(&*c).await,
                         Source::Plex(c) => again.load_views(&*c).await,
+                        Source::Engine(_, e) => again.load_views(&*e).await,
                     }
                 })));
         }
@@ -978,11 +1119,13 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
             .filter(|l| scope.shows(&l.id))
             .cloned()
             .collect();
-        let mut library_rows = pin!(maybe_done(async {
+        let mut library_rows = pin!(maybe_done(async move {
             if choice.is_empty() {
-                Vec::new()
+                (Vec::new(), choice)
             } else {
-                HomeLoader::library_rails(client, &choice).await
+                let mut resolved = choice;
+                let rails = HomeLoader::library_rails_resolved(client, &mut resolved).await;
+                (rails, resolved)
             }
         }));
         let chips = prefs.genre_chips;
@@ -1027,11 +1170,21 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
         let fresh = genres.as_mut().take_output().unwrap_or_default();
         library_rows.as_mut().await;
         let choice_empty = inner.live().libraries.is_empty();
-        let fresh_libraries = library_rows.as_mut().take_output().unwrap_or_default();
+        let (fresh_libraries, resolved_choice) =
+            library_rows.as_mut().take_output().unwrap_or_default();
+        drop(library_rows);
 
         // 4. The end of the run: first appearance in one go, or the standing page's tail.
         let mut guard = inner.live();
         let live = &mut *guard;
+        for current in &mut live.libraries {
+            if let Some(resolved) = resolved_choice.iter().find(|resolved| {
+                swiftly_library::start_libraries::normalized_id(&resolved.id)
+                    == swiftly_library::start_libraries::normalized_id(&current.id)
+            }) {
+                current.name = resolved.name.clone();
+            }
+        }
         let switch = live.switch;
         let finish = HomeFinish {
             account_key: Some(&self.key),
@@ -1073,7 +1226,7 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
         } else {
             all_rails(live, &inner.prefs)
                 .into_iter()
-                .flat_map(|rail| rail.4.iter().cloned())
+                .flat_map(|rail| rail.4.into_owned())
                 .collect()
         };
         inner.publish(live);

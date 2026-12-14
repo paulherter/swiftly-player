@@ -1,6 +1,7 @@
 import JellyfinKit
 import StoreKit
 import SwiftUI
+import SwiftlyDesign
 
 // **"Help Swiftly grow": the support sheet of the supporter prototype** (design v6 "Mix",
 // board 3), and its thank-you page (board 6).
@@ -10,7 +11,7 @@ import SwiftUI
 // the same width and height, and the subscription terms stand on the sheet itself.
 // The purchase is `SupportModel.buy`; prices come from the App Store.
 
-struct SupportGrowSheet: View {
+struct SupportGrowPage: View {
     let model: AppModel
 
     @Environment(\.dismiss) private var close
@@ -27,8 +28,11 @@ struct SupportGrowSheet: View {
         ZStack(alignment: .top) {
             Theme.reason.ignoresSafeArea()
             // Background B: the one tone of the look, a little lower on the offer, above the
-            // screen on the thank-you page.
+            // screen on the thank-you page. It runs under the sheet's top safe area as well: on the iPad the page sheet
+            // has an inset there, and the glow stopped below it, leaving a flat strip across the top.
             LookGlowLayer(glow: .soft, anchoredToScreen: false)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
             if support.showsThanks {
                 SupportGrowThanks(name: model.session?.userName,
@@ -42,33 +46,17 @@ struct SupportGrowSheet: View {
                     .transition(.opacity)
             }
         }
-        .overlay(alignment: .topTrailing) { closeButton }
+        .closeCorner(area: Theme.scrimButton, top: 0, symbolSize: 12, enabled: support.purchasing == nil) { close() }
         .animation(Theme.reveal, value: support.showsThanks)
         .presentationDetents([.large])
         // A running purchase finishes on the sheet, not behind it.
         .interactiveDismissDisabled(support.purchasing != nil)
-        .presentationDragIndicator(.visible)
+        // No grabber on the Mac: nothing is dragged there, and the system slid the pill up from under the card on its own,
+        // after the card already stood (seen in slowed window frames).
+        .presentationDragIndicator(ProcessInfo.processInfo.isMacCatalystApp ? .hidden : .visible)
         .presentationBackground(Theme.reason)
         .presentationCornerRadius(Theme.cornerSheet)
-        .onAppear { support.sheetAppeared() }
         .task { await support.loadProducts() }
-    }
-
-    private var closeButton: some View {
-        Button { close() } label: {
-            Image(icon: "xmark", size: 12)
-                .font(.app(size: 12, weight: .bold))
-                .foregroundStyle(Theme.font)
-                .frame(width: 30, height: 30)
-                .background(Theme.scrimButton, in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .disabled(support.purchasing != nil)
-        .padding(.trailing, 8)
-        .padding(.top, 4)
-        .accessibilityLabel(Text("Schließen"))
     }
 
     // MARK: Offer
@@ -78,10 +66,10 @@ struct SupportGrowSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     LooksHero { flow.openLooks() }
-                        .padding(.top, 44)
+                        .padding(.top, SwiftlyPlanMetric.offerHeroTop)
                         .disabled(support.purchasing != nil)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: SwiftlyPlanMetric.offerTitleGap) {
                         Text("Hilf Swiftly zu wachsen")
                             .growing(22, .bold)
                             .tracking(-0.44)
@@ -92,24 +80,24 @@ struct SupportGrowSheet: View {
                             .foregroundStyle(Theme.fontQuiet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.top, 22)
-                    .padding(.horizontal, 20)
+                    .padding(.top, SwiftlyPlanMetric.offerTitleTop)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.page)
 
                     if support.pricesUnavailable {
-                        PricesUnavailableCard { retry() }
-                            .padding(.top, 18)
-                            .padding(.horizontal, 16)
+                        problemCard()
+                            .padding(.top, SwiftlyPlanMetric.offerProblemTop)
+                            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                             .transition(.opacity)
                     }
 
                     plans
-                        .padding(.top, 20)
-                        .padding(.horizontal, 16)
+                        .padding(.top, SwiftlyPlanMetric.offerPlansTop)
+                        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                     tips
-                        .padding(.top, 10)
-                        .padding(.horizontal, 16)
+                        .padding(.top, SwiftlyPlanMetric.offerTipsTop)
+                        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                 }
-                .padding(.bottom, 12)
+                .padding(.bottom, SwiftlyPlanMetric.offerBottom)
                 .animation(Theme.reveal, value: pricesShown)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -122,13 +110,9 @@ struct SupportGrowSheet: View {
     /// The two plans side by side. A radio group: one choice at most, none at the start.
     private var plans: some View {
         // Both tiles as tall as the taller one, whatever the text wraps to.
-        HStack(alignment: .top, spacing: 10) {
-            PlanTile(choice: .monthly, badge: Text("Beliebt"),
-                     title: Text("Monatlich"), detail: Text("im Monat"),
-                     chosen: $chosen, pricesShown: pricesShown)
-            PlanTile(choice: .lifetime, badge: nil,
-                     title: Text("Für immer"), detail: Text("einmalig"),
-                     chosen: $chosen, pricesShown: pricesShown)
+        HStack(alignment: .top, spacing: SwiftlyPlanMetric.plansGap) {
+            planCard(.monthly, badge: Text("Beliebt"), title: Text("Monatlich"), detail: Text("im Monat"))
+            planCard(.lifetime, badge: nil, title: Text("Für immer"), detail: Text("einmalig"))
         }
         .fixedSize(horizontal: false, vertical: true)
         .disabled(support.purchasing != nil || !pricesShown)
@@ -136,18 +120,41 @@ struct SupportGrowSheet: View {
         .accessibilityLabel(Text("Arten zu unterstützen"))
     }
 
+    private func planCard(_ choice: SupportChoice, badge: Text?, title: Text, detail: Text) -> some View {
+        SwiftlyPlanCard(plan: title, badge: badge, detail: detail,
+                        price: pricesShown ? support.price(choice) ?? "" : nil, chosen: chosen == choice,
+                        check: Image(icon: "checkmark", size: SwiftlyPlanMetric.indicatorGlyph), colors: .app) {
+            choose(choice)
+        }
+    }
+
+    private func tipCard(_ choice: SupportChoice) -> some View {
+        SwiftlyPlanCard(tip: pricesShown ? support.price(choice) ?? "" : nil, label: Text("Einfach Danke ☕"),
+                        chosen: chosen == choice, colors: .app) {
+            choose(choice)
+        }
+    }
+
+    /// Choosing is state: a light tap, and the ring and check spring in.
+    private func choose(_ choice: SupportChoice) {
+        Theme.jerk(.lightweight)
+        withAnimation(SwiftlyPlanMetric.choiceAnimation(reduced: Theme.motionReduced, fallback: Theme.reveal)) {
+            chosen = choice
+        }
+    }
+
     private var tips: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SwiftlyPlanMetric.tipsGap) {
             Text("Danke ☕")
                 .growing(13)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .lineLimit(1)
                 .fixedSize()
-                .padding(.leading, 2)
-                .padding(.trailing, 4)
+                .padding(.leading, SwiftlyPlanMetric.tipsLeadLabel)
+                .padding(.trailing, SwiftlyTokens.Spacing.xs)
                 .accessibilityHidden(true)
             ForEach(SupportTip.ordered, id: \.self) { tip in
-                TipChip(choice: .tip(tip), chosen: $chosen, pricesShown: pricesShown)
+                tipCard(.tip(tip))
             }
         }
         .disabled(support.purchasing != nil || !pricesShown)
@@ -155,7 +162,7 @@ struct SupportGrowSheet: View {
 
     /// **The purchase and the terms right below.** Closing is the X and the pull-down.
     private var footer: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: SwiftlyPlanMetric.footerGap) {
             if let notice = support.notice {
                 Text(notice.text)
                     .growing(13)
@@ -170,7 +177,7 @@ struct SupportGrowSheet: View {
             } label: {
                 buyLabel
             }
-            .buttonStyle(PlayButtonStyle())
+            .buttonStyle(.play(lockedArea: Theme.raised))
             .disabled(chosen == nil || support.purchasing != nil || !pricesShown)
             .accessibilityAddTraits(support.purchasing != nil ? .updatesFrequently : [])
             .accessibilityHint(Text("Das Monatsabo verlängert sich, bis du in den Einstellungen deines Apple Accounts kündigst. Für immer ist eine einmalige Zahlung. Trinkgelder sind nur ein Dankeschön."))
@@ -184,7 +191,7 @@ struct SupportGrowSheet: View {
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 4) {
+                HStack(spacing: SwiftlyPlanMetric.legalGap) {
                     legalLink(Text("Wiederherstellen")) { restore() }
                     Text(verbatim: "·").foregroundStyle(Theme.fontVeryQuiet).accessibilityHidden(true)
                     legalLink(Text("Bedingungen"), label: Text("Nutzungsbedingungen")) { openURL(SupportLinks.termsURL) }
@@ -193,11 +200,11 @@ struct SupportGrowSheet: View {
                 }
                 .growing(11, .medium)
             }
-            .padding(.top, 2)
+            .padding(.top, SwiftlyPlanMetric.legalTop)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+        .padding(.top, SwiftlyPlanMetric.footerTop)
+        .padding(.bottom, SwiftlyPlanMetric.footerBottom)
         .animation(Theme.reveal, value: support.notice)
         .animation(Theme.reveal, value: chosen)
     }
@@ -207,18 +214,18 @@ struct SupportGrowSheet: View {
             title
                 .underline(color: Theme.font.opacity(0.25))
                 .foregroundStyle(Theme.fontQuiet)
-                .frame(minHeight: 32)
+                .frame(minHeight: SwiftlyPlanMetric.legalHeight)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(Theme.PressText())
+        .buttonStyle(SwiftlyWashPressStyle(.dim))
         .accessibilityLabel(label ?? title)
     }
 
     @ViewBuilder private var buyLabel: some View {
         if support.purchasing != nil {
-            HStack(spacing: 6) {
+            HStack(spacing: SwiftlyPlanMetric.waitGap) {
                 Text("Warte auf den App Store")
-                WaitingDots()
+                SwiftlyWaitingDots(reduced: Theme.motionReduced)
             }
         } else {
             switch chosen {
@@ -255,207 +262,15 @@ struct SupportGrowSheet: View {
     }
 }
 
-// MARK: - Tiles
+// MARK: - Problem
 
-/// **One plan: label, price, terms, a badge on the edge.** The choice is state, hence the
-/// accent, as a ring and a check that pops in.
-private struct PlanTile: View {
-    let choice: SupportChoice
-    /// "Popular": small, in the accent, beside the plan's name.
-    let badge: Text?
-    let title: Text
-    let detail: Text
-    @Binding var chosen: SupportChoice?
-    let pricesShown: Bool
-
-    private var isChosen: Bool { chosen == choice }
-
-    var body: some View {
-        Button {
-            Theme.jerk(.lightweight)
-            withAnimation(Theme.motionReduced ? Theme.reveal : .spring(response: 0.38, dampingFraction: 0.62)) {
-                chosen = choice
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    title
-                        .growing(13, .medium)
-                        .foregroundStyle(Theme.fontQuiet)
-                    if let badge {
-                        badge
-                            .growing(13, .medium)
-                            .foregroundStyle(Theme.accent)
-                    }
-                }
-                .lineLimit(1)
-                if pricesShown {
-                    Text(verbatim: SupportModel.shared.price(choice) ?? "")
-                        .growing(22, .bold)
-                        .monospacedDigit()
-                        .tracking(-0.22)
-                        .foregroundStyle(Theme.font)
-                        .padding(.top, 8)
-                        .transition(.opacity)
-                    detail
-                        .growing(12)
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 1)
-                        .transition(.opacity)
-                } else {
-                    SkeletonBar(width: 64, height: 22).padding(.top, 10)
-                    SkeletonBar(width: 48, height: 10).padding(.top, 8)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 92 - 28, maxHeight: .infinity, alignment: .topLeading)
-            .padding(14)
-            .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Theme.accent, lineWidth: isChosen ? 2 : 0)
-            }
-            .overlay(alignment: .topTrailing) { indicator.padding(12) }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
-    }
-
-    /// An empty ring, or the accent check. The check pops: small, a little too big, home.
-    @ViewBuilder private var indicator: some View {
-        ZStack {
-            Circle()
-                .strokeBorder(Theme.font.opacity(0.25), lineWidth: 1.5)
-                .opacity(isChosen ? 0 : 1)
-            if isChosen {
-                Image(icon: "checkmark", size: 10)
-                    .font(.app(size: 10, weight: .heavy))
-                    .foregroundStyle(Theme.onAccent)
-                    .frame(width: 20, height: 20)
-                    .background(Theme.accent, in: Circle())
-                    .transition(Theme.motionReduced ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
-            }
-        }
-        .frame(width: 20, height: 20)
-        .accessibilityHidden(true)
-    }
-}
-
-/// One tip as a chip. Chosen means the accent ring, like the plans.
-private struct TipChip: View {
-    let choice: SupportChoice
-    @Binding var chosen: SupportChoice?
-    let pricesShown: Bool
-
-    var body: some View {
-        let isChosen = chosen == choice
-        Button {
-            Theme.jerk(.lightweight)
-            withAnimation(Theme.motionReduced ? Theme.reveal : .spring(response: 0.38, dampingFraction: 0.62)) {
-                chosen = choice
-            }
-        } label: {
-            ZStack {
-                if pricesShown {
-                    Text(verbatim: SupportModel.shared.price(choice) ?? "")
-                        .growing(13, .semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(isChosen ? Theme.font : Theme.font.opacity(0.88))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                } else {
-                    SkeletonBar(width: 34, height: 10)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(Theme.groupsArea, in: Capsule())
-            .overlay { Capsule().strokeBorder(Theme.accent, lineWidth: isChosen ? 2 : 0) }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(Theme.PressButton())
-        .accessibilityLabel(Text("Einfach Danke ☕") + Text(verbatim: ", \(SupportModel.shared.price(choice) ?? "")"))
-        .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-/// A placeholder in the shape of the text it stands for, breathing slowly.
-private struct SkeletonBar: View {
-    let width: CGFloat
-    let height: CGFloat
-    @State private var dim = false
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Theme.font.opacity(0.08))
-            .frame(width: width, height: height)
-            .opacity(dim ? 0.45 : 1)
-            .onAppear {
-                guard !Theme.motionReduced else { return }
-                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
-            }
-            .accessibilityHidden(true)
-    }
-}
-
-/// "Waiting for the App Store" ends in three dots that light up one after the other.
-private struct WaitingDots: View {
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: Theme.motionReduced)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { index in
-                    let phase = (time / 1.2 - Double(index) * 0.2 / 1.2).truncatingRemainder(dividingBy: 1)
-                    Circle()
-                        .frame(width: 5, height: 5)
-                        .opacity(Theme.motionReduced ? 0.6 : 0.2 + 0.8 * (1 - abs(phase * 2 - 1)))
-                }
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// **The App Store did not answer.** What happened, that nothing is lost, and one way to
-/// try again.
-private struct PricesUnavailableCard: View {
-    let retry: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(icon: "icloud.slash", size: 20)
-                .font(.app(size: 20))
-                .foregroundStyle(Theme.fontQuiet)
-                .frame(width: 22, height: 22)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("App Store antwortet nicht")
-                    .growing(15, .semibold)
-                    .foregroundStyle(Theme.font)
-                Text("Swiftly läuft wie immer.")
-                    .growing(13)
-                    .foregroundStyle(Theme.fontVeryQuiet)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: retry) {
-                Text("Erneut")
-                    .growing(13, .semibold)
-                    .foregroundStyle(Theme.font)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 36)
-                    .background(Theme.raised, in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(Theme.PressButton())
-            .accessibilityLabel(Text("App Store erneut fragen"))
-        }
-        .padding(.vertical, 8)
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityElement(children: .contain)
+/// **The App Store did not answer.** What happened, that nothing is lost, and one way to try again.
+private extension SupportGrowPage {
+    func problemCard() -> some View {
+        SwiftlyPlanCard(problem: Text("App Store antwortet nicht"), detail: Text("Swiftly läuft wie immer."),
+                        glyph: Image(icon: "icloud.slash", size: SwiftlyPlanMetric.problemGlyph),
+                        retryTitle: Text("Erneut"), retryLabel: Text("App Store erneut fragen"),
+                        colors: .app) { retry() }
     }
 }
 
@@ -474,7 +289,7 @@ struct LooksHero: View {
     ]
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: SwiftlyTokens.Spacing.xs / 2) {
             // Calm: the phones stand on the normal background, no shadow, no bobbing, and
             // end softly above the pill.
             ZStack(alignment: .top) {
@@ -494,108 +309,24 @@ struct LooksHero: View {
                                        .init(color: .clear, location: 0.88)],
                                startPoint: .top, endPoint: .bottom)
             }
-            Button(action: tryLooks) {
-                HStack(spacing: 8) {
-                    PlayTriangle(width: 8, height: 9)
-                        .foregroundStyle(Theme.accent)
-                    Text("Look ausprobieren")
-                }
-                .growing(13, .semibold)
-                .foregroundStyle(Theme.fontQuiet)
-                .padding(.leading, 12)
-                .padding(.trailing, 14)
-                .frame(height: 32)
-                .background(Theme.groupsArea, in: Capsule())
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(Theme.PressButton())
-            .frame(maxWidth: .infinity)
+            SwiftlyLookCard(pill: Text("Look ausprobieren"),
+                            mark: PlayTriangle(width: 8, height: 9).foregroundStyle(Theme.accent),
+                            colors: .app, action: tryLooks)
+                .frame(maxWidth: .infinity)
         }
     }
 }
 
-/// **A phone of 104 × 208 showing the home page in a look.** Drawn, not a screenshot:
-/// the page title, heart, a row, the bar, all in the look's own colors.
+/// **A phone of 104 x 208 showing the home page in a look** (drawn by the package, in the look's own colours).
 struct LookMiniPhone: View {
     let palette: LookPalette
     var delay: Double = 0
+
     var body: some View {
-        let accent = palette.accent.mainColor
-        ZStack(alignment: .topLeading) {
-            Theme.reason
-            EllipticalGradient(colors: [accent.opacity(0.34), accent.opacity(0)],
-                               center: .top, startRadiusFraction: 0, endRadiusFraction: 0.75)
-                .frame(height: 64)
-            // The title the Start page has instead of a logo, at the scale of this picture.
-            Text("Start")
-                .font(.app(size: 11, weight: .bold))   // token-lint: allow drawn miniature of the page title, scaled with the picture
-                .foregroundStyle(Theme.font)
-                .offset(x: 9, y: 14)
-            Image(icon: "heart.fill", size: 10)
-                .font(.app(size: 10))
-                .foregroundStyle(Theme.font)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, 9)
-                .offset(y: 16)
-            Text("Weiterschauen")
-                .font(.app(size: 7.5, weight: .semibold))
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .offset(x: 9, y: 34)
-            poster(width: 86, height: 48, corner: 5, progress: 0.44, accent: accent)
-                .offset(x: 9, y: 47)
-            poster(width: 40, height: 60, corner: 4).offset(x: 9, y: 104)
-            poster(width: 40, height: 60, corner: 4).offset(x: 55, y: 104)
-            tabBar(accent: accent)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-        }
-        .frame(width: 104, height: 208)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous)
-                .strokeBorder(Theme.font.opacity(0.1), lineWidth: 1)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func poster(width: CGFloat, height: CGFloat, corner: CGFloat,
-                        progress: Double? = nil, accent: Color = .clear) -> some View {
-        RoundedRectangle(cornerRadius: corner, style: .continuous)
-            .fill(LinearGradient(colors: [Theme.raised, Theme.area], startPoint: .top, endPoint: .bottom))
-            .overlay(alignment: .bottomLeading) {
-                if let progress {
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(Theme.font.opacity(0.3))
-                        Rectangle().fill(accent).frame(width: width * progress)
-                    }
-                    .frame(height: 2.5)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-            .frame(width: width, height: height)
-    }
-
-    private func tabBar(accent: Color) -> some View {
-        HStack {
-            ForEach(0..<4, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(index == 0 ? accent : Color(white: 0.333))
-                    .frame(width: 8, height: 8)
-                    .frame(maxWidth: .infinity)
-            }
-        }
-        .frame(height: 24)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
-    }
-}
-
-extension View {
-    /// The design's pill: a dark, slightly lighter capsule with a thin light edge. **No
-    /// material:** a live blur over the whole home page cost frames in the looks preview.
-    func glassPill() -> some View {
-        background(Color(white: 0.16).opacity(0.92), in: Capsule())
-            .overlay { Capsule().strokeBorder(Theme.font.opacity(0.14), lineWidth: 1) }
+        var colors = SwiftlyLookColors.app
+        colors.accent = palette.accent.mainColor
+        return SwiftlyLookMiniature(colors: colors, title: Text("Start"), row: Text("Weiterschauen"),
+                                    heart: Image(icon: "heart.fill", size: 10), corner: Theme.cornerCard)
     }
 }
 
@@ -613,6 +344,7 @@ struct SupportGrowThanks: View {
     let done: () -> Void
 
     @State private var hug = false
+    @Environment(\.swiftlyLoopsStopped) private var loopsStopped
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -620,18 +352,18 @@ struct SupportGrowThanks: View {
             VStack(spacing: 0) {
                 Image(look.tileName)
                     .resizable()
-                    .frame(width: 104, height: 104)
-                    .clipShape(RoundedRectangle(cornerRadius: 23.4, style: .continuous))
-                    .shadow(color: .black.opacity(0.5), radius: 14, y: 14)
-                    .offset(y: hug ? -4 : 0)
+                    .frame(width: SwiftlyPlanMetric.thanksIcon, height: SwiftlyPlanMetric.thanksIcon)
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyPlanMetric.thanksIconCorner, style: .continuous))
+                    .shadow(color: SwiftlyTokens.Shadows.gift.color.color, radius: SwiftlyTokens.Shadows.gift.blur / 2, y: SwiftlyTokens.Shadows.gift.y)
+                    .offset(y: hug ? -SwiftlyPlanMetric.thanksHug : 0)
                     .accessibilityLabel(Text(look.name))
                 Text(title)
                     .growing(30, .bold)
                     .tracking(-0.6)
                     .foregroundStyle(Theme.font)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 26)
-                    .padding(.bottom, 8)
+                    .padding(.top, SwiftlyPlanMetric.thanksTitleTop)
+                    .padding(.bottom, SwiftlyPlanMetric.thanksTitleBottom)
                     .accessibilityAddTraits(.isHeader)
                 Text(message)
                     .growing(15)
@@ -643,29 +375,29 @@ struct SupportGrowThanks: View {
                     .growing(13)
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 18)
-                    .padding(.horizontal, 4)
+                    .padding(.top, SwiftlyPlanMetric.thanksNoteTop)
+                    .padding(.horizontal, SwiftlyPlanMetric.thanksNoteSide)
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, SwiftlyPlanMetric.thanksSide)
             // 150 from the top of the screen in the design; the sheet itself starts about 50
             // lower.
-            .padding(.top, 100)
+            .padding(.top, SwiftlyPlanMetric.thanksTop)
             .frame(maxHeight: .infinity, alignment: .top)
 
-            VStack(spacing: 8) {
+            VStack(spacing: SwiftlyPlanMetric.thanksButtonsGap) {
                 Button { home() } label: { Text("Zeig mir meine Startseite") }
-                    .buttonStyle(PlayButtonStyle())
+                    .buttonStyle(.play(lockedArea: Theme.raised))
                 Button(SupportCopy.done.localized, action: done)
-                    .buttonStyle(SecondaryButtonStyle())
+                    .buttonStyle(.secondary())
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.horizontal, SwiftlyTokens.Spacing.lg)
+            .padding(.bottom, SwiftlyTokens.Spacing.md)
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .onAppear {
             Theme.jerk(.medium)
-            guard !Theme.motionReduced else { return }
-            withAnimation(.easeInOut(duration: 1.7).repeatForever(autoreverses: true)) { hug = true }
+            guard !Theme.motionReduced, !loopsStopped else { return }
+            withAnimation(SwiftlyPlanMetric.hugAnimation()) { hug = true }
         }
     }
 

@@ -1,6 +1,8 @@
 import JellyfinKit
 import SwiftlyCore
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - Playlists
 
@@ -21,7 +23,14 @@ struct PlaylistView: View {
     @State private var core: PlaylistController?
     @State private var offset: CGFloat = 0
     @State private var prepares = false
+    #if os(tvOS)
+    /// The TV presents the player once, at the root (`playRequest` in the environment).
+    @Environment(\.playRequest) private var playTV
+    private func startPlay(_ r: PlayRequest) { playTV.wrappedValue = r }
+    #else
     @State private var play: PlayRequest?
+    private func startPlay(_ r: PlayRequest) { play = r }
+    #endif
     @State private var message: String?
 
     /// What this section shows: movies in "Movies", episodes in "Series"; without a
@@ -42,23 +51,27 @@ struct PlaylistView: View {
                                              wide: wide))
             }
             if disrupted {
-                EmptyState.serverDived(model, trouble: trouble, retry: { Task { await load() } })
+                SwiftlyStatusPage.serverDived(model, trouble: trouble, retry: { Task { await load() } })
             } else if shown.isEmpty, !loads {
-                EmptyState(symbol: "tray",
-                           headerLine: "Hier ist noch nichts",
+                SwiftlyStatusPage(symbol: "tray",
+                           title: "Hier ist noch nichts",
                            text: "Sobald in dieser Wiedergabeliste etwas liegt, taucht es hier auf.",
-                           quietButton: ("Aktualisieren", { Task { await load() } }))
+                           quiet: ("Aktualisieren", { Task { await load() } }))
             }
             if let message {
-                HintStrip(text: message) { self.message = nil }
+                SwiftlyToast(text: message) { self.message = nil }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        #if !os(tvOS)
         .background(SwipeBack())
+        #endif
+        #if !os(tvOS)
         .playerCover(item: $play) { wish in
             PlayerScreen(model: model, item: wish.item,
                          plan: wish.plan, startAt: wish.startAt)
         }
+        #endif
         .catchUp(at: model.listenRefresh) { Task { await load() } }
         .task(id: "\(playlist.id)|\(model.accountSwitch)") { await load() }
     }
@@ -87,13 +100,18 @@ struct PlaylistView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
-            ValuePill(symbol: "play.fill", text: String(localized: "Abspielen")) { start() }
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+            AppParts.chip(String(localized: "Abspielen"), symbol: "play.fill") { start() }
                 .disabled(shown.isEmpty || prepares)
             Spacer(minLength: 8)
             if !wide, !shown.isEmpty { CountMark(count: shown.count) }
         }
         .frame(minHeight: Theme.pillMinHeight)
+        #if os(tvOS)
+        .padding(.bottom, SwiftlyTokens.TV.Spacing.md)
+        // A press up from any tile in the row below finds the play chip, not only from the tile under it.
+        .focusSection()
+        #endif
     }
 
     /// From the first entry on; the rest follows through the player's
@@ -104,7 +122,7 @@ struct PlaylistView: View {
         PlayRequest.start(first, freshValue: true,
                           model: model, prepares: $prepares,
                           missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") },
-                          play: { play = $0 })
+                          play: { startPlay($0) })
     }
 
     private func grid(columns: Int) -> some View {
@@ -112,7 +130,7 @@ struct PlaylistView: View {
             if shown.isEmpty, loads {
                 GridPlaceholder(columns: columns)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 8)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
                     .transition(.opacity)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
@@ -120,16 +138,17 @@ struct PlaylistView: View {
                       alignment: .leading, spacing: Theme.gridRowGap) {
                 ForEach(shown, id: \.rowKey) { tile in
                     let item = Item(rust: tile)
-                    NavigationLink(value: item) {
-                        PosterTile(model: model, item: item, width: nil, coreLook: RustTileLook(tile))
+                    TitleLink(item) {
+                        SwiftlyTile(model: model, item: item, width: nil, coreLook: RustTileLook(tile))
                     }
                     .buttonStyle(Theme.PressButton())
+                    .swiftlyZoomSource(id: item.id)
                     .tileMenu(item, model: model)
                 }
             }
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, 8)
-            .padding(.bottom, 40)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
             .opacity(shown.isEmpty ? 0 : 1)
         }
         .scrollIndicators(.hidden)
@@ -138,6 +157,8 @@ struct PlaylistView: View {
             let clamped = min(max($0, 0), Theme.valueRailsDistance)
             if clamped != offset { offset = clamped }
         }
+        // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
+        .swiftlyTopEdgeIsOurs()
         .safeAreaInset(edge: .top, spacing: 0) { header }
     }
 }

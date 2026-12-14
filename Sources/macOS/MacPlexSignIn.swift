@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **Sign in with Plex on the Mac: one button, a browser window, then the choice.**
 ///
@@ -71,18 +72,18 @@ struct MacPlexSignIn: View {
         let opening = model.step == .opening
         return VStack(alignment: .leading, spacing: 0) {
             ServerKindMark(kind: .plex, size: 44)
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             Text("Die Anmeldung läuft auf der Seite von Plex. Dein Passwort bekommt Swiftly Player nie zu sehen.")
                 .font(Theme.body)
                 .lineSpacing(3)
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
 
-            PrimaryButton(label: opening ? "Wird geöffnet…" : "Mit Plex anmelden",
+            SwiftlyButton(opening ? "Wird geöffnet…" : "Mit Plex anmelden",
                           symbol: "arrow.right") { model.actions.start() }
                 .keyboardShortcut(.defaultAction)
-                .padding(.top, 24)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
                 .disabled(opening)
 
             guide
@@ -96,17 +97,17 @@ struct MacPlexSignIn: View {
             Text("So gehts")
                 .font(Theme.listTitle)
                 .foregroundStyle(Theme.fontQuiet)
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
                 .accessibilityAddTraits(.isHeader)
             step(1, "Die Seite von Plex geht hier in der App auf")
             step(2, "Dort anmelden, dann schließt sie sich von selbst")
             step(3, "Server aussuchen, fertig")
         }
-        .padding(.top, 30)
+        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
     }
 
     private func step(_ figure: Int, _ text: LocalizedStringKey) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: SwiftlyTokens.Spacing.md) {
             Text(verbatim: "\(figure)")
                 .font(Theme.small)
                 .monospacedDigit()
@@ -118,20 +119,20 @@ struct MacPlexSignIn: View {
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 12)
+        .padding(.top, SwiftlyTokens.Spacing.md)
     }
 
     private func waiting(_ prompt: PlexPinPrompt) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ServerKindMark(kind: .plex, size: 44)
                 .breathing(true)
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             Text("Melde dich auf der Seite von Plex an. Danach gehts hier von selbst weiter.")
                 .font(Theme.body)
                 .lineSpacing(3)
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 18)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
 
             if let code = prompt.code {
                 // The way without the window: on a computer at plex.tv/link.
@@ -139,13 +140,13 @@ struct MacPlexSignIn: View {
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 30)
+                    .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
                 CodeBoxes(characters: Array(code))
-                    .padding(.top, 12)
+                    .padding(.top, SwiftlyTokens.Spacing.md)
                     .copyable(code)
             }
 
-            HStack(spacing: 9) {
+            HStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Circle().fill(Theme.accent).frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 Group {
@@ -159,50 +160,50 @@ struct MacPlexSignIn: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.fontQuiet)
             }
-            .padding(.top, 22)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
 
-            OutlineButton(label: "Seite noch mal öffnen", symbol: "arrow.up.forward.app") {
+            SwiftlyButton("Seite noch mal öffnen", symbol: "arrow.up.forward.app", style: .secondary(accent: true)) {
                 openBrowser(prompt)
             }
             .keyboardShortcut(.defaultAction)
-            .padding(.top, 22)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
         }
     }
 
     @ViewBuilder
     private func placeholder(_ shape: PlexSignInModel.Placeholder) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             switch shape {
             case .profiles:
                 GroupsTitle(text: "Wer schaut?")
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.Spacing.xl) {
                     ForEach(0 ..< 3, id: \.self) { _ in
-                        VStack(spacing: 8) {
-                            LoadField(corner: 30).frame(width: 60, height: 60)
-                            LoadField(corner: 3).frame(width: 48, height: 10)
+                        VStack(spacing: SwiftlyTokens.Spacing.sm) {
+                            SwiftlySkeleton(corner: 30).frame(width: 60, height: 60)
+                            SwiftlySkeleton(corner: 3).frame(width: 48, height: 10)
                         }
                     }
                 }
             case .servers:
                 GroupsTitle(text: "Deine Server")
-                VStack(spacing: 10) {
+                VStack(spacing: SwiftlyTokens.Spacing.sm) {
                     ForEach(0 ..< 2, id: \.self) { _ in
-                        LoadField(corner: Theme.cornerCard).frame(height: 64)
+                        SwiftlySkeleton(corner: Theme.cornerCard).frame(height: 64)
                     }
                 }
             }
         }
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Lädt"))
     }
 
     private func profileChoice(_ profiles: [PlexProfileChoice]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             GroupsTitle(text: "Wer schaut?")
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 8, alignment: .top)],
-                      alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: SwiftlyTokens.Spacing.sm, alignment: .top)],
+                      alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
                 ForEach(profiles) { profile in
                     let pick = { model.actions.pickProfile(profile) }
                     Button(action: pick) {
@@ -211,7 +212,7 @@ struct MacPlexSignIn: View {
                                 if profile.protected { lockMark }
                             }
                             .accessibilityValue(profile.protected ? Text("Mit PIN") : Text(verbatim: ""))
-                            .padding(6)
+                            .padding(SwiftlyTokens.Spacing.sm)
                     }
                     .buttonStyle(Theme.PressButton())
                     .choiceSurface(corner: Theme.cornerCard, activate: pick)
@@ -220,9 +221,9 @@ struct MacPlexSignIn: View {
             Text("Jedes Profil hat seinen eigenen Fortschritt.")
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 10)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
         }
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
         .onAppear { model.lastProfiles = profiles }
     }
 
@@ -230,35 +231,35 @@ struct MacPlexSignIn: View {
     /// circle (round is only what is a picture).
     private var lockMark: some View {
         Image(icon: "lock.fill")
-            .font(.app(size: 10, weight: .semibold))
+            .font(.swiftly(SwiftlyTokens.TypeScale.labelMicroTitle))
             .foregroundStyle(Theme.fontQuiet)
             .frame(width: 22, height: 22)
             .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
-            .padding(.trailing, 6)
+            .padding(.trailing, SwiftlyTokens.Spacing.sm)
             .accessibilityHidden(true)
     }
 
     private func pinEntry(_ profile: PlexProfileChoice) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 ProfileCharacter(name: profile.name, image: profile.image, size: 44, selected: false)
                 Text(verbatim: profile.name)
                     .font(Theme.listTitle)
                     .foregroundStyle(Theme.font)
                     .lineLimit(2)
             }
-            .padding(.top, 22)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
             Text("Dieses Profil hat eine PIN. Gib sie hier ein.")
                 .font(Theme.body)
                 .foregroundStyle(Theme.fontQuiet)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 20)
+                .padding(.top, SwiftlyTokens.Spacing.page)
 
             // Four boxes; the field behind them takes the digits. Shown as dots: someone
             // next to you need not read the PIN.
             CodeBoxes(characters: (0 ..< 4).map { $0 < pin.count ? "•" : " " },
                       active: pinFocused ? pin.count : nil)
-                .padding(.top, 16)
+                .padding(.top, SwiftlyTokens.Spacing.lg)
                 .overlay {
                     TextField("", text: $pin)
                         .textFieldStyle(.plain)
@@ -284,18 +285,18 @@ struct MacPlexSignIn: View {
                 }
             }
             .font(Theme.small)
-            .padding(.top, 14)
+            .padding(.top, SwiftlyTokens.Spacing.md)
         }
         .onAppear { pinFocused = true }
     }
 
     private func serverList(_ servers: [PlexServerChoice]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             GroupsTitle(text: "Deine Server")
                 .accessibilityAddTraits(.isHeader)
             CardView {
                 ForEach(Array(servers.enumerated()), id: \.element.id) { index, server in
-                    if index > 0 { SeparatorLine().padding(.leading, 48) }
+                    if index > 0 { SeparatorLine().padding(.leading, SwiftlyTokens.Spacing.xl * 2) }
                     serverRow(server)
                 }
             }
@@ -303,7 +304,6 @@ struct MacPlexSignIn: View {
                 Text("Als \(profile.name)")
                     .font(Theme.small)
                     .foregroundStyle(Theme.fontVeryQuiet)
-                    .padding(.leading, 2)
             }
             Button("Anderes Plex-Konto", action: model.actions.otherAccount)
                 .buttonStyle(Theme.PressButton())
@@ -311,9 +311,9 @@ struct MacPlexSignIn: View {
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .frame(minHeight: 32)
                 .disabled(model.connecting != nil)
-                .padding(.top, 6)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
         }
-        .padding(.top, 22)
+        .padding(.top, SwiftlyTokens.Spacing.xl)
     }
 
     private func serverRow(_ server: PlexServerChoice) -> some View {
@@ -322,14 +322,14 @@ struct MacPlexSignIn: View {
         let pick = { model.actions.pickServer(server) }
         let waiting = model.connecting != nil && !busy
         return Button(action: pick) {
-            HStack(spacing: 14) {
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
                 Image(icon: "externaldrive")
-                    .font(.app(size: 17))
+                    .font(.swiftly(SwiftlyTokens.TypeScale.labelField))
                     .foregroundStyle(Theme.fontQuiet)
                     .frame(width: 20)
                     .breathing(busy)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(verbatim: server.name)
                         .font(Theme.listTitle)
                         .foregroundStyle(Theme.font)
@@ -345,13 +345,13 @@ struct MacPlexSignIn: View {
                         .accessibilityHidden(true)
                 } else {
                     Image(icon: "chevron.right")
-                        .font(.app(size: 13, weight: .semibold))
+                        .font(.swiftly(SwiftlyTokens.TypeScale.labelGroup))
                         .foregroundStyle(Theme.fontVeryQuiet)
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
+            .padding(.horizontal, SwiftlyTokens.Spacing.md)
+            .padding(.vertical, SwiftlyTokens.Spacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
@@ -381,13 +381,13 @@ struct MacPlexSignIn: View {
     }
 
     private var noServer: some View {
-        EmptyState(symbol: "externaldrive.badge.questionmark",
-                   headerLine: "Kein Server auf diesem Konto",
+        SwiftlyStatusPage(.error, symbol: "externaldrive.badge.questionmark",
+                   title: "Kein Server auf diesem Konto",
                    text: "Richte Plex Media Server ein oder lass dir einen freigeben. Danach hier noch mal suchen.",
-                   primaryButton: (title: "Noch mal suchen", perform: model.actions.reloadServers),
-                   quietButton: (title: "Anderes Plex-Konto", perform: model.actions.otherAccount))
+                   primary: (title: "Noch mal suchen", perform: model.actions.reloadServers),
+                   quiet: (title: "Anderes Plex-Konto", perform: model.actions.otherAccount))
             .frame(minHeight: 320)
-            .padding(.top, 30)
+            .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
     }
 
     @ViewBuilder
@@ -395,24 +395,24 @@ struct MacPlexSignIn: View {
         Group {
             switch problem {
             case .plexUnreachable:
-                EmptyState(symbol: "wifi.exclamationmark",
-                           headerLine: "plex.tv antwortet nicht",
+                SwiftlyStatusPage(.offline, symbol: "wifi.exclamationmark",
+                           title: "plex.tv antwortet nicht",
                            text: "Ohne plex.tv klappt die Anmeldung nicht. Hängt vielleicht das WLAN?",
-                           primaryButton: (title: "Erneut versuchen", perform: model.actions.start))
+                           primary: (title: "Noch mal versuchen", perform: model.actions.start))
             case .expired:
-                EmptyState(symbol: "clock.badge.xmark",
-                           headerLine: "Die Anmeldung ist abgelaufen",
+                SwiftlyStatusPage(.error, symbol: "clock.badge.xmark",
+                           title: "Die Anmeldung ist abgelaufen",
                            text: "Der Code war zu lange offen. Hol dir einfach einen neuen.",
-                           primaryButton: (title: "Neuen Code holen", perform: model.actions.start))
+                           primary: (title: "Neuen Code holen", perform: model.actions.start))
             case let .other(message):
-                EmptyState(symbol: "exclamationmark.triangle",
-                           headerLine: "Anmeldung hat nicht geklappt",
+                SwiftlyStatusPage(.error, symbol: "exclamationmark.triangle",
+                           title: "Anmeldung hat nicht geklappt",
                            text: LocalizedStringKey(message),
-                           primaryButton: (title: "Erneut versuchen", perform: model.actions.start))
+                           primary: (title: "Noch mal versuchen", perform: model.actions.start))
             }
         }
         .frame(minHeight: 320)
-        .padding(.top, 30)
+        .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
     }
 
     private func openBrowser(_ prompt: PlexPinPrompt) {

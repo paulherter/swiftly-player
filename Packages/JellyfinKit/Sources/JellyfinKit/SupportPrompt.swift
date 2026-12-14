@@ -10,38 +10,20 @@ public enum SupportPlatform: String, Codable, Sendable, CaseIterable {
     case androidTV = "androidTV"
     case linux = "linux"
     case windows = "windows"
-
-    /// Apple TV gets the heart and the card, never the sheet: a sheet over the TV's
-    /// full-screen interface would stand in the way.
-    public var allowsSheet: Bool {
-        self != .appleTV
-    }
 }
 
-/// **When to ask for support: one pure decision, the same on every platform.**
+/// **When to show the support notice at the top of Home: one pure decision, the same on every platform.**
 ///
-/// The heart (the always-visible "Support Swiftly" entry) is always there. The card at the end
-/// of the home page and the one-time thank-you sheet follow the rules below; every number is
-/// a constant here so the platforms cannot drift apart.
-///
-/// Card: at least 3 days after the first launch and at least 2 hours watched. "Not now" hides
-/// it for 30 days, "Don't show again" for good.
-///
-/// Sheet: first at least 7 days after the first launch (and 2 hours watched), then at most
-/// every 90 days and at most 3 times per calendar year. "Maybe later" counts as shown.
-///
-/// Neither ever appears for a supporter, during playback, or in the first 60 seconds after
-/// the app started. When the sheet is due, the card waits, so there is one ask at a time.
+/// The heart (the always-visible "Support Swiftly" entry) is always there. The notice (`showsCard`) comes first no
+/// earlier than 14 days after the first launch, then at most once every 60 days (`sheetShownAt` holds the dates, an
+/// older name for the same record). Never for a supporter, during playback, or in the first 60 seconds after the app
+/// started. There is no popup and no sheet that asks by itself. Mirrors `SupportPrompt` in the Rust core.
 public enum SupportPrompt {
     public static let day: TimeInterval = 86_400
 
-    public static let minimumWatchedSeconds: Double = 2 * 3_600
     public static let quietAfterLaunch: TimeInterval = 60
-    public static let cardDelay: TimeInterval = 3 * day
-    public static let cardSnooze: TimeInterval = 30 * day
-    public static let sheetDelay: TimeInterval = 7 * day
-    public static let sheetSpacing: TimeInterval = 90 * day
-    public static let sheetsPerYear = 3
+    public static let noticeDelay: TimeInterval = 14 * day
+    public static let noticeSpacing: TimeInterval = 60 * day
 
     /// Everything the decision looks at. `now` is the injected clock.
     public struct Context: Sendable {
@@ -69,47 +51,30 @@ public enum SupportPrompt {
     public struct Decision: Sendable, Equatable {
         /// The "Support Swiftly" entry in Settings and About. Always true.
         public var showsHeart: Bool
+        /// The rare, closable notice at the top of Home.
         public var showsCard: Bool
-        public var showsSheet: Bool
 
-        public init(showsHeart: Bool = true, showsCard: Bool, showsSheet: Bool) {
+        public init(showsHeart: Bool = true, showsCard: Bool) {
             self.showsHeart = showsHeart
             self.showsCard = showsCard
-            self.showsSheet = showsSheet
         }
     }
 
-    /// `calendar` decides what "calendar year" means; the default follows the device's time zone.
-    public static func decide(_ context: Context,
-                              calendar: Calendar = Calendar(identifier: .gregorian)) -> Decision {
-        let sheet = sheetIsDue(context, calendar: calendar)
-        return Decision(showsCard: !sheet && cardIsDue(context), showsSheet: sheet)
+    public static func decide(_ context: Context, calendar: Calendar = Calendar(identifier: .gregorian)) -> Decision {
+        Decision(showsCard: noticeIsDue(context))
     }
 
-    /// The rules both the card and the sheet share.
-    private static func mayAsk(_ context: Context, after delay: TimeInterval) -> Bool {
+    static func noticeIsDue(_ context: Context) -> Bool {
         guard !context.status.isSupporter,
               !context.isPlaying,
               context.secondsSinceLaunch >= quietAfterLaunch,
-              context.usage.watchedSeconds >= minimumWatchedSeconds,
-              let firstLaunch = context.usage.firstLaunch
+              !context.history.cardDismissed,
+              let firstLaunch = context.usage.firstLaunch,
+              context.now.timeIntervalSince(firstLaunch) >= noticeDelay
         else { return false }
-        return context.now.timeIntervalSince(firstLaunch) >= delay
-    }
-
-    static func cardIsDue(_ context: Context) -> Bool {
-        guard mayAsk(context, after: cardDelay), !context.history.cardDismissed else { return false }
         if let until = context.history.cardSnoozedUntil, context.now < until { return false }
+        if let last = context.history.sheetShownAt.max(), context.now.timeIntervalSince(last) < noticeSpacing { return false }
         return true
-    }
-
-    static func sheetIsDue(_ context: Context, calendar: Calendar) -> Bool {
-        guard context.platform.allowsSheet, mayAsk(context, after: sheetDelay) else { return false }
-        let shown = context.history.sheetShownAt
-        if let last = shown.max(), context.now.timeIntervalSince(last) < sheetSpacing { return false }
-        let year = calendar.component(.year, from: context.now)
-        let thisYear = shown.filter { calendar.component(.year, from: $0) == year }.count
-        return thisYear < sheetsPerYear
     }
 }
 

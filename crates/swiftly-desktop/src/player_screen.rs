@@ -78,6 +78,7 @@ const DEMO_TARGET: &str = "Wohnzimmer";
 /// Seconds the error strip of the group stays (`SharedError`).
 const ERROR_SECONDS: f64 = 4.0;
 /// The demo season (the made-up player): number, title, minutes, watched share, watched.
+// l10n:demo-begin
 const DEMO_EPISODES: [(u32, &str, u32, f32, bool); 6] = [
     (1, "Der Hafen", 46, 0.0, true),
     (2, "Die Nachricht", 44, 0.0, true),
@@ -86,6 +87,7 @@ const DEMO_EPISODES: [(u32, &str, u32, f32, bool); 6] = [
     (5, "Schwarzes Eis", 48, 0.0, false),
     (6, "Das Ende der Nacht", 52, 0.0, false),
 ];
+// l10n:demo-end
 
 /// The made-up player's episodes: three seasons, the first six episodes in every one, the third running.
 struct DemoEpisodes;
@@ -100,7 +102,7 @@ impl crate::player_host::EpisodeSource for DemoEpisodes {
         let rows = (1..=3)
             .map(|n| SeasonRow {
                 id: format!("demo-s{n}"),
-                name: format!("Staffel {n}"),
+                name: swiftly_l10n::t_args("Staffel %lld", &[swiftly_l10n::Arg::Int(i64::from(n))]),
             })
             .collect();
         let _ = tx.send(Some((rows, 0)));
@@ -248,6 +250,9 @@ struct Sim {
 pub struct DynEngine(pub Arc<dyn PlaybackEngine>);
 
 impl PlaybackEngine for DynEngine {
+    fn live_edge(&self) {
+        self.0.live_edge();
+    }
     fn load(&self, request: EngineLoad) {
         self.0.load(request);
     }
@@ -305,6 +310,9 @@ pub struct DynReporter(pub Arc<dyn Reporter>);
 impl Reporter for DynReporter {
     fn report(&self, message: ReportMessage) {
         self.0.report(message);
+    }
+    fn report_acked(&self, message: ReportMessage, on_outcome: swiftly_vm::OutcomeFn) {
+        self.0.report_acked(message, on_outcome);
     }
 }
 
@@ -404,6 +412,9 @@ impl SimEngine {
 }
 
 impl PlaybackEngine for SimEngine {
+    fn live_edge(&self) {
+        self.with(|s| s.calls.push("live-edge".into()));
+    }
     fn load(&self, request: EngineLoad) {
         self.with(|s| s.calls.push(format!("load {:?}", request.start)));
     }
@@ -483,7 +494,7 @@ fn stream(index: i64, kind: &str, language: &str, codec: &str) -> MediaStream {
         type_: Some(kind.into()),
         language: Some(language.into()),
         codec: Some(codec.into()),
-        channels: (kind == "Audio").then_some(6),
+        channels: (kind == "Audio").then_some(6), // l10n:keep (Jellyfin stream type)
         ..MediaStream::default()
     }
 }
@@ -497,6 +508,8 @@ pub enum PlayerScenario {
     Failed,
     /// Like `Playing`, with a file that carries many audio and subtitle tracks (the menu box scrolls).
     ManyTracks,
+    /// A live channel: no length, a seekable window instead, no next title.
+    LiveChannel,
 }
 
 /// Total length of the made-up episode in seconds.
@@ -533,11 +546,13 @@ fn spec() -> PlayerSpec {
         subtitle_index: -1,
         next: Some(NextEpisode {
             id: "demo-ep2".into(),
+            // l10n:demo (made-up episode of the `--demo` player)
             title: "Die Rückkehr".into(),
         }),
         series_id: Some("demo-series".into()),
         track_title: None,
         downloaded: false,
+        playback: swiftly_vm::Playback::Vod,
     }
 }
 
@@ -602,6 +617,11 @@ struct Params {
     hover_pos: Option<f64>,
     /// "Endet um HH:mm" instead of the remaining time (setting), desktop.
     ends: Option<String>,
+    /// A channel's remaining time as the core words it ("Noch 12 Min."); a channel has no timeline.
+    live_note: Option<String>,
+    /// The in-player channel list while it is out, and the digits being typed (Live TV).
+    channels: Option<crate::live_tv::LiveShell>,
+    typing: Option<String>,
     /// The open anchored menu (handover, season list); the overlay is drawn from it.
     menu_c: MenuController,
     /// The next-episode card: its look now, and what it says (title, share, seconds left, episode code).
@@ -784,6 +804,27 @@ pub fn play_time(seconds: f64) -> String {
     }
 }
 
+/// The seek bar's `(position, length)` in seconds: a film's own, a channel's place inside its seekable window.
+fn bar_range(t: &TransportPart) -> (f64, f64) {
+    match &t.live {
+        Some(l) => (
+            (l.window_secs - l.behind).clamp(0.0, l.window_secs),
+            l.window_secs,
+        ),
+        None => (t.position, t.duration),
+    }
+}
+
+/// The text on the right of the seek bar: the time left of a film; for a channel "Live" at the edge, else how far
+/// behind it the viewer is.
+fn right_label(t: &TransportPart) -> String {
+    match &t.live {
+        Some(l) if l.behind < 1.0 => swiftly_l10n::tr("Live").to_owned(),
+        Some(l) => format!("−{}", play_time(l.behind)),
+        None => format!("−{}", play_time((t.duration - t.position).max(0.0))),
+    }
+}
+
 // ---- the view ----------------------------------------------------------------------------------------------------
 
 struct Ctx<'a> {
@@ -818,6 +859,7 @@ fn act(c: &Ctx<'_>, n: Node, on: bool, key: &str, action: &str) -> Node {
         "mute" if c.p.muted || c.p.volume <= 0 => swiftly_l10n::tr("Ton an").to_owned(),
         "mute" => swiftly_l10n::tr("Ton aus").to_owned(),
         "episodes" | "folgen" => swiftly_l10n::tr("Folgen").to_owned(),
+        "channels" => swiftly_l10n::tr("Sender").to_owned(),
         "chapters" => swiftly_l10n::t("Kapitel"),
         "settings" => swiftly_l10n::tr("Einstellungen").to_owned(),
         "handover" => swiftly_l10n::tr("Auf anderem Gerät fortsetzen").to_owned(),
@@ -1071,7 +1113,10 @@ fn bar_capsule(c: &Ctx<'_>, ok: bool) -> Node {
     let (_, hh, _) = cap_dims(c.tv);
     let open = c.p.pm.as_ref().map(|(pm, _)| pm.from);
     let mut halves: Vec<Node> = Vec::new();
-    if c.p.episodes || !c.p.chapter_list.rows.is_empty() {
+    if c.p.t.live.is_some() {
+        // A channel has no episodes: the same half is the channel list ("Sender").
+        halves.push(capsule_half(c, "list", "channels", swiftly_l10n::tr("Sender"), false, ok));
+    } else if c.p.episodes || !c.p.chapter_list.rows.is_empty() {
         halves.push(capsule_half(
             c,
             "stack",
@@ -1385,11 +1430,13 @@ fn center(c: &Ctx<'_>) -> Node {
         "toggle-btn",
         "toggle",
     );
-    let row = Node::hstack(
-        Align::Center,
-        Some(m.gap),
-        vec![skip(false, back, "back"), mid, skip(true, fwd, "fwd")],
-    );
+    // A live channel has no length to jump in: the core's player snapshot says so (`t.live`), only play/pause stays.
+    let kids = if c.p.t.live.is_some() {
+        vec![mid]
+    } else {
+        vec![skip(false, back, "back"), mid, skip(true, fwd, "fwd")]
+    };
+    let row = Node::hstack(Align::Center, Some(m.gap), kids);
     // Desktop: the row sits 20 above the middle (`PS:868`).
     if m.form == Form::Desktop {
         let row = fill_frame(row.padding(ins(0.0, 0.0, 40.0, 0.0)), Alignment::CENTER);
@@ -1400,8 +1447,9 @@ fn center(c: &Ctx<'_>) -> Node {
 
 fn time_slider(c: &Ctx<'_>, bar_w: f32) -> Node {
     let (p, m) = (c.p, &c.m);
-    let dur = p.t.duration.max(1.0);
-    let share = (p.t.position / dur).clamp(0.0, 1.0) as f32;
+    let (pos, len) = bar_range(&p.t);
+    let dur = len.max(1.0);
+    let share = (pos / dur).clamp(0.0, 1.0) as f32;
     let desk = m.form == Form::Desktop;
     let thick: f32 = if c.tv {
         if p.c.scrubbing { 14.0 } else { 10.0 }
@@ -1650,11 +1698,20 @@ fn preview(c: &Ctx<'_>, bar_w: f32, share: f32, at: f64) -> Node {
 
 fn footer(c: &Ctx<'_>) -> Node {
     let (p, m) = (c.p, &c.m);
+    if p.t.live.is_some() {
+        // A channel has no timeline: what follows the programme on air, as text (the time left is in the header line).
+        let note = p.live_note.clone().unwrap_or_default();
+        let t = time_label(c, &note, m.time, 500, color::TEXT_SECONDARY);
+        return fill_frame(
+            t.padding(ins(0.0, m.edge, m.bottom, m.edge)),
+            Alignment::BOTTOM_LEADING,
+        );
+    }
     let (_, bar_w) = bar_span(c.env, c.p.ends.is_some());
-    let rest = (p.t.duration - p.t.position).max(0.0);
+    let (at, len) = bar_range(&p.t);
     let left = time_label(
         c,
-        &play_time(p.t.position),
+        &play_time(at),
         m.time,
         if m.form == Form::Desktop { 500 } else { 400 },
         color::TEXT_PRIMARY,
@@ -1662,7 +1719,7 @@ fn footer(c: &Ctx<'_>) -> Node {
     .frame(Some(m.left_w), None, Alignment::LEADING);
     let (right_text, right_w) = match &p.ends {
         Some(at) => (format!("Endet um {at}"), m.right_w + 40.0),
-        None => (format!("−{}", play_time(rest)), m.right_w),
+        None => (right_label(&p.t), m.right_w),
     };
     let right = time_label(
         c,
@@ -1686,13 +1743,10 @@ fn footer(c: &Ctx<'_>) -> Node {
             swiftly_ui::a11y::Role::Slider,
             swiftly_l10n::tr("Position"),
         )
-        .with_range(p.t.position, 0.0, p.t.duration.max(1.0))
+        .with_range(at, 0.0, len.max(1.0))
         .with_value(swiftly_l10n::t_args(
             "%@ von %@",
-            &[
-                play_time(p.t.position).into(),
-                play_time(p.t.duration).into(),
-            ],
+            &[play_time(at).into(), play_time(len).into()],
         )),
     );
     let row = Node::hstack(Align::Center, Some(m.bar_gap), vec![left, sl, right])
@@ -2099,23 +2153,22 @@ fn key_hints(c: &Ctx<'_>) -> Node {
             ],
         )
     };
-    let row = Node::hstack(
-        Align::Center,
-        Some(16.0),
-        vec![
-            one("←", format!("{back} s")),
-            one(
-                swiftly_l10n::tr("Leertaste"),
-                (if playing {
-                    swiftly_l10n::tr("Pause")
-                } else {
-                    swiftly_l10n::tr("Abspielen")
-                })
-                .to_owned(),
-            ),
-            one("→", format!("{fwd} s")),
-        ],
+    let space = one(
+        swiftly_l10n::tr("Leertaste"),
+        (if playing {
+            swiftly_l10n::tr("Pause")
+        } else {
+            swiftly_l10n::tr("Abspielen")
+        })
+        .to_owned(),
     );
+    // A live channel has no jump (the core's snapshot says so with `t.live`): only the space hint stays.
+    let kids = if c.p.t.live.is_some() {
+        vec![space]
+    } else {
+        vec![one("←", format!("{back} s")), space, one("→", format!("{fwd} s"))]
+    };
+    let row = Node::hstack(Align::Center, Some(16.0), kids);
     // Every text keeps its natural width (`fixed_size` above): the row was squeezed to the width of the buttons above
     // it and the paused hint read "Leert... Abspielen".
     // Centre of the row sits 50 below the middle of the centre row, which itself is 20 above the window middle.
@@ -2990,7 +3043,7 @@ const PM_PAD: f32 = 6.0;
 fn extras_of(p: &Params) -> RailExtras {
     RailExtras {
         chapters: !p.chapter_list.rows.is_empty(),
-        episodes: p.episodes,
+        episodes: p.episodes || p.t.live.is_some(),
         handover: p.group.is_none() && !p.targets.is_empty(),
     }
 }
@@ -4233,6 +4286,8 @@ fn view(p: &Params, env: &Env, cx: &Cx, g: &Glyphs, surface: &dyn VideoSurface) 
     if let Some((pm, page)) = p.pm.as_ref().filter(|_| p.search.is_none()) {
         kids.push(pm_overlay(&c, pm, page));
     }
+    kids.extend(channel_box(&c));
+    kids.extend(typing_pill(&c));
     kids.extend(card(&c));
     kids.extend(group_event(&c));
     kids.extend(group_error(&c));
@@ -4243,6 +4298,72 @@ fn view(p: &Params, env: &Env, cx: &Cx, g: &Glyphs, surface: &dyn VideoSurface) 
     }
     let _ = c.live;
     Node::zstack(Alignment::TOP_LEADING, kids).frame(Some(w), Some(h), Alignment::TOP_LEADING)
+}
+
+/// The in-player channel list (Live TV): a glass box under the capsule, number and name per row, what airs now quiet
+/// under the name, the playing channel marked. A tap tunes it (`chan:{n}`), Esc or L closes it.
+fn channel_box(c: &Ctx<'_>) -> Option<Node> {
+    let shell = c.p.channels.as_ref()?;
+    let w = 340.0_f32.min(c.env.size.w - 2.0 * c.m.edge);
+    let top = c.m.rail_top + c.m.button + 12.0;
+    let h = (c.env.size.h - top - 90.0).clamp(120.0, 420.0);
+    let rows: Vec<Node> = shell
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let on = shell.current.as_deref() == Some(r.id.as_str());
+            let tone = if on { color::TEXT_PRIMARY } else { color::TEXT_SECONDARY };
+            let check = if on {
+                c.g.node("check", 13.0, white())
+            } else {
+                Node::fixed(13.0, 13.0)
+            };
+            let mut col = vec![label(c, &r.name, 15.0, if on { 600 } else { 400 }, tone)];
+            if let Some(now) = &r.now {
+                col.push(label(c, now, 12.0, 400, color::TEXT_TERTIARY));
+            }
+            let line = Node::hstack(
+                Align::Center,
+                Some(8.0),
+                vec![
+                    check,
+                    label(c, &r.number, 13.0, 500, color::TEXT_TERTIARY).frame(Some(34.0), None, Alignment::TRAILING),
+                    Node::vstack(Align::Start, Some(1.0), col),
+                ],
+            )
+            .padding(ins(6.0, 10.0, 6.0, 10.0));
+            crate::browse::wide(line, Alignment::LEADING)
+                .hover_surface(color(color::SURFACE_HOVER), dtok::RADIUS_CONTROL)
+                .key(format!("chan-{i}").as_str())
+                .on_tap(Action::from(format!("chan:{i}").as_str()))
+        })
+        .collect();
+    let list = Node::scroll(Axis::Vertical, None, Node::vstack(Align::Start, Some(0.0), rows))
+        .key("chan-list")
+        .frame(Some(w - 16.0), Some(h - 16.0), Alignment::TOP_LEADING);
+    let panel = list
+        .padding(ins(8.0, 8.0, 8.0, 8.0))
+        .background(bar_glass(16.0), Alignment::CENTER)
+        .frame(Some(w), Some(h), Alignment::TOP_LEADING)
+        .key("chan-box")
+        .appear_from(swiftly_ui::feel::PANEL_EXPAND_SCALE, 0.0)
+        .exit_to(swiftly_ui::feel::PANEL_EXPAND_SCALE, 0.0)
+        .scale_about(1.0, 0.0)
+        .padding(ins(top, 0.0, 0.0, c.m.edge));
+    Some(fill_frame(panel, Alignment::TOP_TRAILING))
+}
+
+/// The digits of a channel number being typed, with the channel they would tune (from the core).
+fn typing_pill(c: &Ctx<'_>) -> Option<Node> {
+    let t = c.p.typing.as_ref()?;
+    let pill = label(c, t, 22.0, 600, color::TEXT_PRIMARY)
+        .padding(ins(8.0, 16.0, 8.0, 16.0))
+        .background(bar_glass(20.0), Alignment::CENTER);
+    Some(fill_frame(
+        pill.padding(ins(0.0, c.m.edge, c.m.bottom + 60.0, 0.0)),
+        Alignment::BOTTOM_LEADING,
+    ))
 }
 
 // ---- the screen --------------------------------------------------------------------------------------------------
@@ -4279,7 +4400,7 @@ struct ScrubState {
 /// The player: view model, simulated engine, surface and the Ui over them.
 pub struct PlayerScreen {
     ui: Ui<Params>,
-    vm: PlayerVm<DynEngine, DynReporter>,
+    vm: Arc<PlayerVm<DynEngine, DynReporter>>,
     engine: Arc<SimEngine>,
     /// The real engine and the subtitle look it was last given (`None` for the made-up one); the look follows the
     /// saved setting, checked a few times a second.
@@ -4319,6 +4440,8 @@ pub struct PlayerScreen {
     fill: bool,
     /// The Technikschild (technical badge) is on.
     tech: bool,
+    /// Setting `naechsteKnopfAus`: the "Next episode" button is not drawn (the countdown card and autoplay are not touched).
+    hide_next_button: bool,
     /// What the file is, and the lines built from it (rebuilt every 2 s while the overlay shows).
     tech_facts: Option<crate::player_host::TechFacts>,
     tech_rows: (f64, Vec<(String, String)>),
@@ -4383,6 +4506,13 @@ pub struct PlayerScreen {
     click_at: Option<f64>,
     /// "Endet um": local seconds of the day at the moment it was set, and that moment (seconds).
     end_base: Option<(f64, f64)>,
+    live_note: Option<String>,
+    /// The in-player channel list is out ("Sender" half or the L key).
+    channels_open: bool,
+    /// The channel picked in the list, until the host takes it.
+    picked_channel: Option<String>,
+    /// What the core says about the channel on screen (list, typed digits).
+    live_shell: Option<crate::live_tv::LiveShell>,
     /// What the core's player reads from settings (skip widths, auto skip, next episode, quality).
     prefs: PlayerPrefs,
     /// The latest frame time in seconds.
@@ -4479,6 +4609,7 @@ fn parts(
         vol_open: false,
         hover_pos: None,
         ends: None,
+        live_note: None,
         menu_c: MenuController::new(),
         card: CardLook::default(),
         card_data: None,
@@ -4505,6 +4636,8 @@ fn parts(
         volume: st.4,
         tech: st.5,
         tech_head: None,
+        channels: None,
+        typing: None,
         tech_reason: None,
         tech_rows: Vec::new(),
         sub_style: None,
@@ -4533,7 +4666,7 @@ pub fn prefs_from_store(
     };
     PlayerPrefs {
         back_seconds: int("zurueckSek", 10),
-        forward_seconds: int("vorSek", 30),
+        forward_seconds: int("vorSek", 10),
         auto_skip: flag("introAbspannAuto").unwrap_or(false),
         next_automatic: swiftly_playback::offering_layer::Advance::applies(
             flag("naechsteAuto"),
@@ -4546,6 +4679,22 @@ pub fn prefs_from_store(
 /// Setting `technikschild` (`@AppStorage("technikschild")` on the Mac): the technical overlay on the picture.
 pub fn tech_badge_from_store(store: &JsonFileStore) -> bool {
     matches!(store.get("technikschild"), Some(Value::Bool(true)))
+}
+
+/// Setting `naechsteKnopfAus`: the "Next episode" button is hidden.
+pub fn next_button_hidden_from_store(store: &JsonFileStore) -> bool {
+    matches!(store.get("naechsteKnopfAus"), Some(Value::Bool(true)))
+}
+
+/// Whether the offer is the "Next episode" button, which the setting `naechsteKnopfAus` hides. A skip button stays.
+pub fn is_next_button(view: &OfferView) -> bool {
+    matches!(
+        view,
+        OfferView::Button {
+            next_episode: true,
+            ..
+        }
+    )
 }
 
 /// Setting `endzeitImPlayer`: "Endet um" instead of the remaining time.
@@ -4582,6 +4731,17 @@ impl PlayerScreen {
             PlayerPrefs::default(),
             {
                 let mut spec = spec();
+                if scenario == PlayerScenario::LiveChannel {
+                    spec.playback = swiftly_vm::Playback::Live(swiftly_vm::LiveInfo {
+                        live_stream_id: None,
+                        channel: swiftly_livetv::ChannelId("demo-channel".into()),
+                        handle_gen: 1,
+                        seek: swiftly_livetv::SeekInfo::Window { seconds: 1800 },
+                        dvr_seconds: 1800,
+                    });
+                    spec.request.runtime = 0.0;
+                    spec.next = None;
+                }
                 if scenario == PlayerScenario::ManyTracks {
                     for (i, lang) in [
                         "fra", "spa", "ita", "por", "nld", "swe", "dan", "fin", "pol", "ces",
@@ -4643,10 +4803,17 @@ impl PlayerScreen {
                 vm.engine_event(EngineEvent::FirstFrame, s);
                 engine.with(|e| e.playing = true);
             }
+            PlayerScenario::LiveChannel => {
+                vm.engine_event(EngineEvent::LoadFinished { attempt: 1 }, s);
+                vm.engine_event(EngineEvent::State(EngineState::Playing), s);
+                vm.engine_event(EngineEvent::FirstFrame, s);
+                engine.with(|e| e.playing = true);
+            }
             PlayerScenario::Failed => {
                 vm.engine_event(
                     EngineEvent::LoadFailed {
                         attempt: 1,
+                        // l10n:demo (made-up failure of the `--demo` player)
                         message: "Zeitüberschreitung".into(),
                         kind: None,
                     },
@@ -4655,7 +4822,10 @@ impl PlayerScreen {
             }
         }
         let glyphs = Glyphs::new(&cx, env.scale);
-        let head = ("Nordlicht".to_owned(), "S1 · F3".to_owned());
+        let head = (
+            "Nordlicht".to_owned(),
+            crate::live_offline::episode_tag(Some(1), Some(3)),
+        );
         let p = parts(
             &vm,
             &head,
@@ -4673,7 +4843,7 @@ impl PlayerScreen {
         );
         PlayerScreen {
             ui,
-            vm,
+            vm: Arc::new(vm),
             engine,
             live: None,
             video_frames: 0,
@@ -4697,6 +4867,7 @@ impl PlayerScreen {
             volume_prior: 0,
             fill: false,
             tech: false,
+            hide_next_button: false,
             tech_facts: Some(demo_tech()),
             tech_rows: (f64::NEG_INFINITY, Vec::new()),
             menu: false,
@@ -4738,6 +4909,10 @@ impl PlayerScreen {
             hover_pos: None,
             click_at: None,
             end_base: None,
+            live_note: None,
+        channels_open: false,
+            picked_channel: None,
+            live_shell: None,
             prefs: PlayerPrefs::default(),
             cur_s: s,
             menu_c: MenuController::new(),
@@ -4820,7 +4995,7 @@ impl PlayerScreen {
         );
         setup(&vm);
         vm.start(s);
-        p.vm = vm;
+        p.vm = Arc::new(vm);
         p.head = head;
         p.live = Some((feed, frames));
         p.cx.video.borrow_mut().begin();
@@ -4829,6 +5004,63 @@ impl PlayerScreen {
         p.chapters.clear();
         p.sync();
         p
+    }
+
+    /// The player of Live TV: like [`PlayerScreen::live`], but over the player model the live session already drives
+    /// (`vm` is shared with it), so a tune the session starts shows here and the screen's engine events reach it.
+    pub fn live_shared(
+        env: Env,
+        cx: Cx,
+        now: f64,
+        vm: Arc<PlayerVm<DynEngine, DynReporter>>,
+        engine: Arc<dyn PlaybackEngine>,
+        feed: Arc<dyn LiveEngine>,
+    ) -> PlayerScreen {
+        let frames = Rc::new(crate::frame_surface::FrameSurface::new(cx.clone()));
+        #[allow(clippy::arc_with_non_send_sync)]
+        // the UI is single-threaded; the seam only asks for Arc
+        let surface: Arc<dyn VideoSurface> = Arc::new(RcSurface(Rc::clone(&frames)));
+        let mut p = PlayerScreen::with_surface(env, cx, PlayerScenario::Playing, now, surface);
+        p.demo_targets = false;
+        p.set_title_kind(false, false);
+        p.sub_look = Some((engine, None, f64::NEG_INFINITY));
+        p.vm = vm;
+        p.live = Some((feed, frames));
+        p.cx.video.borrow_mut().begin();
+        p.external_clock = true;
+        p.sections.clear();
+        p.chapters.clear();
+        p.sync();
+        p
+    }
+
+    /// The channel picked in the in-player list, once.
+    pub fn take_picked_channel(&mut self) -> Option<String> {
+        self.picked_channel.take()
+    }
+
+    /// What the live session shows: the header (programme and channel), the list and the typed digits, all from the
+    /// core.
+    pub fn set_live_shell(&mut self, shell: crate::live_tv::LiveShell) {
+        if self.live_shell.as_ref() == Some(&shell) {
+            return;
+        }
+        if !shell.title.is_empty() {
+            self.head = (shell.title.clone(), shell.meta.clone());
+        }
+        self.live_shell = Some(shell);
+        self.sync();
+    }
+
+    /// Opens or closes the in-player channel list (the L key).
+    pub fn toggle_channels(&mut self) {
+        self.channels_open = !self.channels_open;
+        self.sync();
+    }
+
+    /// The "Danach 20:15 Titel" line under the live picture, worded by the core (Live TV only).
+    pub fn set_live_note(&mut self, note: Option<String>) {
+        self.live_note = note;
     }
 
     /// Frames the real engine delivered so far.
@@ -4865,6 +5097,7 @@ impl PlayerScreen {
             return None;
         }
         let t = self.vm.transport();
+        let live = self.vm.spec().playback.live();
         let playing = crate::media_keys::playing_in(t.phase)?;
         Some(crate::media_keys::NowPlaying {
             meta: crate::media_keys::Metadata {
@@ -4880,13 +5113,15 @@ impl PlayerScreen {
                 cover_url: self.poster.as_ref().and_then(|p| p.url()),
             },
             playing,
-            position_s: if t.phase == Phase::Ended && t.duration > 0.0 {
+            position_s: if live {
+                bar_range(&t).0
+            } else if t.phase == Phase::Ended && t.duration > 0.0 {
                 t.duration
             } else {
                 t.position.max(0.0)
             },
             rate: f64::from(t.tempo),
-            has_next: self.has_next,
+            has_next: self.has_next && !live,
         })
     }
 
@@ -5474,6 +5709,9 @@ impl PlayerScreen {
             };
             p.preview_img = t.image(&self.cx, tile);
         }
+        if self.hide_next_button && is_next_button(&p.offer.view) {
+            p.offer.view = OfferView::Hidden;
+        }
         let reduce = self.env.reduce_motion;
         // The skip button's fill moves with the render clock, not with the core's few reports a second.
         let playing = self.is_playing();
@@ -5531,16 +5769,22 @@ impl PlayerScreen {
         p.fullscreen = self.fullscreen;
         p.vol_open = self.vol_open;
         p.hover_pos = self.hover_pos;
-        p.ends = self.end_base.map(|(day, at)| {
+        // A channel has no end time.
+        let channel = self.vm.spec().playback.live();
+        p.ends = self.end_base.filter(|_| !channel).map(|(day, at)| {
             let t = self.vm.transport();
             let rest = (t.duration - t.position).max(0.0) / f64::from(t.tempo.max(0.1));
             let secs = (day + (self.cur_s - at) + rest).rem_euclid(86_400.0);
-            format!(
-                "{:02}:{:02}",
-                (secs / 3600.0) as u32,
-                (secs % 3600.0 / 60.0) as u32
+            // The hour style follows the app's language, like every other clock.
+            swiftly_vm::clock_text_in_language(
+                secs.floor(),
+                0,
+                swiftly_l10n::current_locale().language(),
             )
         });
+        p.live_note = self.live_note.clone();
+        p.typing = self.live_shell.as_ref().and_then(|l| l.typing.clone());
+        p.channels = self.live_shell.clone().filter(|_| self.channels_open);
         self.ui.set_parts(p);
     }
 
@@ -5929,6 +6173,22 @@ impl PlayerScreen {
         {
             return false;
         }
+        self.wheel_volume_step(dy, precise, now);
+        true
+    }
+
+    /// Linux (the old Linux app did this): the wheel anywhere over the picture sets the volume while no layer (menus,
+    /// episodes, panels) is open. Elsewhere the wheel keeps to the speaker, as on the Mac. Returns whether it was used.
+    pub fn volume_wheel_on_picture(&mut self, dy: f32, precise: bool, now: f64) -> bool {
+        if !cfg!(target_os = "linux") || !self.desk() || dy == 0.0 || self.vm.controls().layer.is_some() {
+            return false;
+        }
+        self.wheel_volume_step(dy, precise, now);
+        true
+    }
+
+    /// One wheel step of the volume (a touchpad moves by d/24*5 %, a notch by 5 %, at most three notches).
+    fn wheel_volume_step(&mut self, dy: f32, precise: bool, now: f64) {
         let share = if precise {
             dy / 24.0 * 0.05
         } else {
@@ -5940,7 +6200,6 @@ impl PlayerScreen {
         self.send(PlayerIntent::WakeControls, now);
         self.persist_volume();
         self.sync();
-        true
     }
 
     /// The drop-down sets the volume by the pointer's height: the top of the track is 100 %, the bottom 0 %.
@@ -6035,6 +6294,7 @@ impl PlayerScreen {
         self.prefs = prefs_from_store(&store, &self.prefs, self.account_next);
         self.vm.set_prefs(self.prefs.clone());
         self.tech = tech_badge_from_store(&store);
+        self.hide_next_button = next_button_hidden_from_store(&store);
         self.set_end_time(
             end_time_from_store(&store),
             crate::local_clock::day_seconds(),
@@ -6098,8 +6358,13 @@ impl PlayerScreen {
 
     fn pos_at(&self, x: f32) -> f64 {
         let (bx, bw) = bar_span(&self.env, self.end_base.is_some());
-        let dur = self.vm.transport().duration;
-        f64::from(((x - bx) / bw).clamp(0.0, 1.0)) * dur
+        let t = self.vm.transport();
+        let share = f64::from(((x - bx) / bw).clamp(0.0, 1.0));
+        match &t.live {
+            // A channel's bar spans its window: the target is an engine position inside it.
+            Some(l) => t.position + l.behind - l.window_secs + share * l.window_secs,
+            None => share * t.duration,
+        }
     }
 
     fn on_bar(&self, x: f32, y: f32) -> bool {
@@ -6557,6 +6822,19 @@ impl PlayerScreen {
             self.pm_toggle(crate::player_menu_box::Half::Tracks, now);
         } else if is("settings") {
             self.pm_toggle(crate::player_menu_box::Half::Settings, now);
+        } else if is("channels") {
+            self.channels_open = !self.channels_open;
+            self.sync();
+        } else if let Some(id) = self.live_shell.as_ref().and_then(|l| {
+            l.channels
+                .iter()
+                .enumerate()
+                .find(|(i, _)| is(&format!("chan:{i}")))
+                .map(|(_, r)| r.id.clone())
+        }) {
+            self.picked_channel = Some(id);
+            self.channels_open = false;
+            self.sync();
         } else if is("folgen") {
             self.pm_toggle(crate::player_menu_box::Half::Folgen, now);
         } else if is("handover")
@@ -7034,6 +7312,18 @@ impl PlayerScreen {
                 crate::desk::request_report(&self.vm.spec().item_id.clone(), Some(at));
                 self.send(PlayerIntent::Layer(None), now);
             }
+            MenuAction::StartTogether => {
+                // The create panel is the suite's (it needs the hub); the player's box goes first.
+                let (title, line) = self.head.clone();
+                let line = crate::together_ui::exit_line(&line);
+                let what = if line.is_empty() {
+                    title
+                } else {
+                    format!("{title} \u{b7} {line}")
+                };
+                crate::desk::request_together(&self.vm.spec().item_id.clone(), &what);
+                self.send(PlayerIntent::Layer(None), now);
+            }
             MenuAction::Handoff(id) => {
                 if let Some(i) = self.p_targets().iter().position(|(t, _)| *t == id) {
                     self.send(PlayerIntent::Layer(None), now);
@@ -7278,6 +7568,11 @@ impl PlayerScreen {
 
     /// Esc (desktop, tv Menu): the card first, then a layer, then the controls, then the player.
     pub fn back(&mut self, now: f64) {
+        if self.channels_open {
+            self.channels_open = false;
+            self.sync();
+            return;
+        }
         if self.menu_c.is_open() {
             self.menu_c.close();
             self.sync();
@@ -7327,13 +7622,14 @@ impl PlayerScreen {
             PlayerKey::Escape => self.back(now),
             PlayerKey::Context => return false,
             PlayerKey::Enter => {
-                if self.vm.offer().view == OfferView::Hidden {
+                let view = self.vm.offer().view;
+                if view == OfferView::Hidden || (self.hide_next_button && is_next_button(&view)) {
                     return false;
                 }
                 self.send(PlayerIntent::PressOffering, now);
             }
             PlayerKey::NextEpisode => {
-                if !self.has_next {
+                if !self.has_next || self.vm.spec().playback.live() {
                     return false;
                 }
                 self.send(PlayerIntent::NextEpisode, now);
@@ -7712,6 +8008,76 @@ mod subtitle_lift_tests {
         assert_eq!(
             swiftly_rules::subtitle_lift::subtitle_bottom_margin(16.0, 1080.0, Some(960.0), 8.0),
             128.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_channel_tests {
+    use super::*;
+    use swiftly_layout::Size;
+
+    /// A live channel playing with a 120 s window of which the viewer stands 20 s behind the edge.
+    fn channel(behind: f64) -> PlayerScreen {
+        let env = Env::new(Size::new(1280.0, 800.0), 1.0, swiftly_ui::Idiom::Desktop);
+        let mut p = PlayerScreen::new(env, Cx::deterministic(), PlayerScenario::LiveChannel, 0.0);
+        let mut now = 0.0;
+        for i in 0..90 {
+            now += 16.7;
+            if i == 30 {
+                p.engine_event(
+                    EngineEvent::Live {
+                        start: 0.0,
+                        end: 120.0,
+                        position: 120.0 - behind,
+                        behind,
+                    },
+                    now,
+                );
+            }
+            let _ = p.frame(now);
+        }
+        p
+    }
+
+    #[test]
+    fn a_channel_keeps_its_window_range_but_shows_no_seek_bar() {
+        // The window range stays for the system widgets; the screen has no timeline (the remaining time is text).
+        let p = channel(20.0);
+        assert_eq!(bar_range(&p.vm.transport()), (100.0, 120.0));
+        let nodes = p.a11y_nodes();
+        assert!(find_node(&nodes, "scrubber").is_none());
+    }
+
+    fn find_node<'a>(
+        nodes: &'a [swiftly_ui::a11y::A11yNode],
+        key: &str,
+    ) -> Option<&'a swiftly_ui::a11y::A11yNode> {
+        nodes.iter().find_map(|n| {
+            if n.key == key {
+                Some(n)
+            } else {
+                find_node(&n.children, key)
+            }
+        })
+    }
+
+    #[test]
+    fn a_channel_shows_the_distance_to_live_not_a_time_left() {
+        assert_eq!(right_label(&channel(20.0).vm.transport()), "−0:20");
+        assert_eq!(right_label(&channel(0.0).vm.transport()), "Live");
+    }
+
+    #[test]
+    fn the_system_widgets_get_no_length_a_window_position_and_no_next() {
+        let mut p = channel(20.0);
+        let np = p.now_playing().expect("now playing");
+        assert_eq!(np.meta.duration_s, None);
+        assert_eq!(np.position_s, 100.0);
+        assert!(!np.has_next, "a channel has no next title");
+        assert!(
+            !p.key(PlayerKey::NextEpisode, 2000.0),
+            "the media key next does nothing"
         );
     }
 }

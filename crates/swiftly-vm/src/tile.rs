@@ -38,28 +38,24 @@ impl Words {
     /// The line under a continue-watching tile: "S2 · F5 · noch 12 Min.", "2019 · noch 1 Std. 4 Min." or nothing
     /// (`Item.continueWatchingRow`). `year` is the context line of a movie.
     pub(crate) fn continue_row(&self, item: &Item, year: Option<String>) -> Option<String> {
-        let total = item.runtime_seconds().filter(|t| *t > 0.0)?;
-        let since = crate::title_text::resume_from(item)?;
-        let left = total - since;
-        let minutes = if left.is_finite() && left > 0.0 {
-            ((left / 60.0).ceil() as i64).max(1)
-        } else {
-            1
+        use swiftly_rules::resume_label::{Rest, RowLead, remaining_parts, rest, row_lead};
+        let (h, m) = remaining_parts(item.runtime_seconds(), crate::title_text::resume_from(item))?;
+        let rest = match rest(h, m) {
+            Rest::Minutes(m) => self.text("noch %lld Min.", &[m]),
+            Rest::Hours(h) => self.text("noch %lld Std.", &[h]),
+            Rest::HoursMinutes(h, m) => self.text("noch %lld Std. %lld Min.", &[h, m]),
         };
-        let (h, m) = (minutes / 60, minutes % 60);
-        let rest = if h == 0 {
-            self.text("noch %lld Min.", &[m])
-        } else if m == 0 {
-            self.text("noch %lld Std.", &[h])
-        } else {
-            self.text("noch %lld Std. %lld Min.", &[h, m])
-        };
-        match (item.kind(), item.parent_index_number, item.index_number) {
-            (ItemKind::Episode, Some(s), Some(e)) => {
+        match row_lead(
+            item.type_.as_deref(),
+            item.parent_index_number,
+            item.index_number,
+            year.is_some(),
+        ) {
+            RowLead::EpisodeCode(s, e) => {
                 Some(format!("{} · {rest}", self.text("S%lld · F%lld", &[s, e])))
             }
-            (ItemKind::Movie, _, _) => Some(year.map_or(rest.clone(), |y| format!("{y} · {rest}"))),
-            _ => Some(rest),
+            RowLead::Year => Some(year.map_or(rest.clone(), |y| format!("{y} · {rest}"))),
+            RowLead::Nothing => Some(rest),
         }
     }
 }
@@ -224,6 +220,7 @@ fn season_count(item: &Item, kind: RailKind) -> Option<i64> {
         | RailKind::NextEpisode
         | RailKind::NewMovies
         | RailKind::NewSeries
+        | RailKind::NewAnime
         | RailKind::NewArrivals => None,
     }
 }
@@ -241,7 +238,7 @@ fn build_tile(item: &Item, kind: RailKind, image: Option<ImageRef>, words: &Word
         RailKind::ContinueWatching | RailKind::NextEpisode if episode => item
             .episode_code_with(words)
             .or_else(|| Some(item.name.clone())),
-        RailKind::NewMovies | RailKind::NewSeries | RailKind::NewArrivals => {
+        RailKind::NewMovies | RailKind::NewSeries | RailKind::NewAnime | RailKind::NewArrivals => {
             item.new_arrivals_row_with(words)
         }
         _ => item.production_year.map(|y| y.to_string()),

@@ -253,12 +253,12 @@ private fun SeerrSheetContent(screen: SeerrTitleScreen, first: SeerrSheetInfo, c
     val run = rememberCoroutineScope()
     // The quota line and the admin's choices fill in a moment later (`load_sheet`); the sheet is already there.
     LaunchedEffect(Unit) { sheet = withContext(Dispatchers.IO) { try { screen.loadSheet() } catch (e: CancellationException) { throw e } catch (_: Exception) { screen.info().sheet } } }
-    Column(Modifier.padding(bottom = 6.dp)) {
+    Column(Modifier.padding(bottom = 12.dp)) {
         val list = rememberScrollState()
         Column(Modifier.heightIn(max = 320.dp).sheetListFade(list).verticalScroll(list)) {
             sheet.rows.forEach { r -> SheetSeason(r) { sheet = screen.toggle(r.number) } }
             sheet.fourK?.let { f ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).pressRow { sheet = screen.setFourK(!f.on) }.padding(horizontal = Theme.edgeSpacing),
+                Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow { sheet = screen.setFourK(!f.on) }.padding(horizontal = Theme.edgeSpacing),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(f.label, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
                     Symbol(if (f.on) Glyph.CheckboxFilled else Glyph.Checkbox, 17.dp, color = if (f.on) Theme.accent else Theme.fontVeryQuiet)
@@ -271,10 +271,10 @@ private fun SeerrSheetContent(screen: SeerrTitleScreen, first: SeerrSheetInfo, c
         // button below never moves. Without a limit nothing ever comes into it, and an empty reserve was a dead gap above the action.
         if (sheet.quotaLoading || sheet.quotaLine != null) {
             Text(sheet.quotaLine ?: " ", style = Theme.small, color = if (sheet.quotaWarning) Theme.error else Theme.fontQuiet,
-                 modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 10.dp)
+                 modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)
                      .graphicsLayer { alpha = if (sheet.quotaLine == null) 0f else 1f })
         }
-        sheet.error?.let { Text(it, style = Theme.small, color = Theme.error, modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 8.dp)) }
+        sheet.error?.let { Text(it, style = Theme.small, color = Theme.error, modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)) }
         PrimaryButton(if (sending) translated("Wird angefragt…") else sheet.primary.text, released = sheet.primary.enabled && !sending,
                       modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)) {
             sending = true
@@ -292,7 +292,7 @@ private fun SeerrSheetContent(screen: SeerrTitleScreen, first: SeerrSheetInfo, c
 
 @Composable
 private fun SheetSeason(r: SeerrSeasonRowInfo, toggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).then(if (r.selectable) Modifier.pressRow(toggle) else Modifier).padding(horizontal = Theme.edgeSpacing),
+    Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).then(if (r.selectable) Modifier.pressRow(toggle) else Modifier).padding(horizontal = Theme.edgeSpacing),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(r.title, style = Theme.body, color = if (r.selectable) Theme.font else Theme.fontVeryQuiet)
         r.episodes?.let { Text("· $it", style = Theme.small, color = Theme.fontVeryQuiet) }
@@ -315,13 +315,13 @@ fun ColumnScope.SeerrSeasonPicker(rows: List<SeerrSeasonRowInfo>, library: List<
         rows.forEach { r ->
             val own = if (r.onServer) library.firstOrNull { it.number?.toLong() == r.number } else null
             if (own != null) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).pressRow { select(own.id) }.padding(horizontal = Theme.edgeSpacing),
+                Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow { select(own.id) }.padding(horizontal = Theme.edgeSpacing),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(own.name, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
                     if (own.id == selected) Symbol(Glyph.Checkmark, 17.dp, color = Theme.accent)
                 }
             } else {
-                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).then(if (r.selectable) Modifier.pressRow { request(r.number) } else Modifier)
+                Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).then(if (r.selectable) Modifier.pressRow { request(r.number) } else Modifier)
                         .padding(horizontal = Theme.edgeSpacing),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(r.title, style = Theme.body, color = Theme.fontVeryQuiet)
@@ -338,7 +338,7 @@ fun ColumnScope.SeerrSeasonPicker(rows: List<SeerrSeasonRowInfo>, library: List<
 @Composable
 private fun ChoiceLine(label: String, value: String, options: List<Pair<String, String>>, selected: String, choose: (String) -> Unit) {
     // A reserved row (the choices are still being read, no options yet) stands but does nothing.
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).then(if (options.isEmpty()) Modifier else Modifier.pressRow {
+    Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).then(if (options.isEmpty()) Modifier else Modifier.pressRow {
         val at = options.indexOfFirst { it.first == selected }
         options.getOrNull((at + 1) % options.size.coerceAtLeast(1))?.let { choose(it.first) }
     }).padding(horizontal = Theme.edgeSpacing), verticalAlignment = Alignment.CenterVertically) {

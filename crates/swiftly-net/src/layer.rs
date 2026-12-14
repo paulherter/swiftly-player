@@ -656,6 +656,15 @@ impl<T: HttpTransport + 'static> HttpTransport for LayeredTransport<T> {
         let options = AMBIENT.with(Cell::get).unwrap_or_default();
         self.start(request, options)
     }
+
+    /// A stream is one long call: it goes to the wrapped transport as it is (no dedup, no host limit,
+    /// no retry; the caller owns the transfer and ends it by dropping it).
+    fn send_stream(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<crate::HttpStream, crate::ErrorKind>> + Send {
+        self.inner().send_stream(request)
+    }
 }
 
 fn host_of(request: &HttpRequest) -> String {

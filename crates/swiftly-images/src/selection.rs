@@ -2,7 +2,8 @@
 
 use crate::address::{ImageAddress, ImageKind, ImageMetric};
 use swiftly_jellyfin::ServerKind;
-use swiftly_model::Item;
+use swiftly_model::{Item, switches};
+use swiftly_rules::row_image::{LandscapeStep, landscape_steps};
 use url::Url;
 
 /// The landscape pick: the address and which step of the chain applied (goes to the log if a
@@ -51,71 +52,55 @@ impl ImageSelection {
         let tag = |key: &str| item.image_tags.as_ref()?.get(key).map(String::as_str);
         let series = item.series_id.as_deref();
 
-        attempt(
-            "Serienhintergrund",
-            item.parent_backdrop_item_id.as_deref().or(series),
-            ImageKind::Background,
-            first_tag(&item.parent_backdrop_image_tags),
-        )
-        .or_else(|| {
-            attempt(
-                "eigener Hintergrund",
-                Some(&item.id),
-                ImageKind::Background,
-                first_tag(&item.backdrop_image_tags),
-            )
-        })
-        .or_else(|| {
-            attempt(
-                "Serienvorschau",
-                item.parent_thumb_item_id.as_deref().or(series),
-                ImageKind::Preview,
-                item.parent_thumb_image_tag.as_deref(),
-            )
-        })
-        .or_else(|| {
-            attempt(
-                "eigene Vorschau",
-                Some(&item.id),
-                ImageKind::Preview,
-                tag("Thumb"),
-            )
-        })
-        // The still of an episode: weaker as a cover, hence last, but still an image.
-        .or_else(|| {
-            series?;
-            attempt(
-                "Folgenstandbild",
-                Some(&item.id),
-                ImageKind::Poster,
-                tag("Primary"),
-            )
-        })
-        // Plex only, whose titles often have no landscape image: the poster cut to 16:9 by the
-        // server (series poster for an episode), and last the current background the server
-        // keeps without naming it.
-        .or_else(|| {
-            if !plex {
-                return None;
-            }
-            let (id, mark) = if series.is_some() {
-                (series, item.series_primary_image_tag.as_deref())
-            } else {
-                (Some(item.id.as_str()), tag("Primary"))
-            };
-            attempt("Poster zugeschnitten", id, ImageKind::Poster, mark)
-        })
-        .or_else(|| {
-            if !plex {
-                return None;
-            }
-            let id = series.unwrap_or(&item.id);
-            let url = addresses.construct(id, ImageKind::Background, None, mass)?;
-            Some(Landscape {
-                url,
-                source: "Hintergrund ohne Pfad",
+        // The order of the steps is the rule (`swiftly_rules::row_image`); only the address of each
+        // step is built here.
+        landscape_steps(plex, series.is_some())
+            .into_iter()
+            .find_map(|step| {
+                let source = step.source();
+                match step {
+                    LandscapeStep::SeriesBackdrop => attempt(
+                        source,
+                        item.parent_backdrop_item_id.as_deref().or(series),
+                        ImageKind::Background,
+                        first_tag(&item.parent_backdrop_image_tags),
+                    ),
+                    LandscapeStep::OwnBackdrop => attempt(
+                        source,
+                        Some(&item.id),
+                        ImageKind::Background,
+                        first_tag(&item.backdrop_image_tags),
+                    ),
+                    LandscapeStep::SeriesThumb => attempt(
+                        source,
+                        item.parent_thumb_item_id.as_deref().or(series),
+                        ImageKind::Preview,
+                        item.parent_thumb_image_tag.as_deref(),
+                    ),
+                    LandscapeStep::OwnThumb => {
+                        attempt(source, Some(&item.id), ImageKind::Preview, tag("Thumb"))
+                    }
+                    // The still of an episode: weaker as a cover, hence late, but still an image.
+                    LandscapeStep::EpisodeStill => {
+                        attempt(source, Some(&item.id), ImageKind::Poster, tag("Primary"))
+                    }
+                    // Plex only: the poster cut to 16:9 by the server (series poster for an episode).
+                    LandscapeStep::PosterCut => {
+                        let (id, mark) = if series.is_some() {
+                            (series, item.series_primary_image_tag.as_deref())
+                        } else {
+                            (Some(item.id.as_str()), tag("Primary"))
+                        };
+                        attempt(source, id, ImageKind::Poster, mark)
+                    }
+                    // Plex only: the current background the server keeps without naming it.
+                    LandscapeStep::BackdropWithoutTag => {
+                        let id = series.unwrap_or(&item.id);
+                        let url = addresses.construct(id, ImageKind::Background, None, mass)?;
+                        Some(Landscape { url, source })
+                    }
+                }
             })
-        })
     }
 
     /// The image for the head of a page: only what is really landscape. Own backdrop, the
@@ -154,6 +139,23 @@ impl ImageSelection {
             .find_map(|(id, art, mark)| addresses.construct(id?, art, Some(mark?), mass))
     }
 
+    /// The landscape picture of a collection tile: its own Backdrop, else its own Thumb. A collection has no parent, so
+    /// nothing else is tried; `None` keeps the poster tile's picture (the caller never guesses a path).
+    pub fn collection_landscape(item: &Item, addresses: &ImageAddress, width: i64) -> Option<Url> {
+        let mass = ImageMetric::AtMostWide(width);
+        let backdrop = first_tag(&item.backdrop_image_tags)
+            .map(|mark| (ImageKind::Background, mark));
+        let thumb = item
+            .image_tags
+            .as_ref()
+            .and_then(|t| t.get("Thumb"))
+            .map(|mark| (ImageKind::Preview, mark.as_str()));
+        [backdrop, thumb]
+            .into_iter()
+            .flatten()
+            .find_map(|(art, mark)| addresses.construct(&item.id, art, Some(mark), mass))
+    }
+
     /// The head image with fallback: [`header`](Self::header), else for a series the landscape
     /// image of the episode that plays next (or the first), else the poster at head size.
     /// Fetching the episode stays with the caller; this only decides which image applies.
@@ -174,7 +176,7 @@ impl ImageSelection {
         }
         // Only a poster the server is known to have (a tag names it): a head image built from a guess would be a
         // broken picture for a title with no image at all, where the page shows its placeholder instead.
-        Self::portrait_of(item, addresses, width, false)
+        Self::portrait_of(item, addresses, width, false, switches::episode_images_in_lists())
     }
 
     /// The logo of a title; for episodes, the series'. `None` if the server has none.
@@ -205,7 +207,23 @@ impl ImageSelection {
     /// have an image the server serves without a tag (the tag only keeps caches honest). Every grid, row and
     /// card asks this one function, so a title never shows in the library and lacks its poster on home.
     pub fn portrait(item: &Item, addresses: &ImageAddress, max_height: i64) -> Option<Url> {
-        Self::portrait_of(item, addresses, max_height, true)
+        Self::portrait_of(
+            item,
+            addresses,
+            max_height,
+            true,
+            switches::episode_images_in_lists(),
+        )
+    }
+
+    /// [`portrait`](Self::portrait) with "Folgenbild in Listen" given instead of read from the device switch.
+    pub fn portrait_with_episode_image(
+        item: &Item,
+        addresses: &ImageAddress,
+        max_height: i64,
+        episode_image: bool,
+    ) -> Option<Url> {
+        Self::portrait_of(item, addresses, max_height, true, episode_image)
     }
 
     /// [`portrait`](Self::portrait); with `guess` off only an image the item names by its poster tag (so the server has it).
@@ -215,10 +233,22 @@ impl ImageSelection {
         addresses: &ImageAddress,
         max_height: i64,
         guess: bool,
+        episode_image: bool,
     ) -> Option<Url> {
         let series = item.series_id.as_deref();
         let jellyfin_like = addresses.kind != ServerKind::Plex;
-        let (id, mark) = if let (Some(series), Some(mark)) =
+        let own_episode_image = episode_image
+            .then(|| {
+                (item.type_.as_deref() == Some("Episode"))
+                    .then(|| item.image_tags.as_ref()?.get("Primary"))
+                    .flatten()
+            })
+            .flatten();
+        let (id, mark) = if let Some(mark) = own_episode_image {
+            // "Folgenbild in Listen": the episode's own tagged picture instead of the series poster; without a tag
+            // the usual order below applies.
+            (item.id.as_str(), Some(mark.as_str()))
+        } else if let (Some(series), Some(mark)) =
             (series, item.series_primary_image_tag.as_deref())
         {
             (series, Some(mark))

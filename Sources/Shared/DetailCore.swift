@@ -4,6 +4,7 @@ import SwiftUI
 
 #if canImport(SwiftlyCore)
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **The movie/episode page's data owner: the core's `DetailVm`.**
 ///
@@ -48,8 +49,16 @@ final class DetailCore {
 
     /// The title's own plan, if the core holds one; saves the request on press.
     func plan(app: AppModel) -> PlaybackPlan? {
-        PlaybackPlan.core(model.planAnswer(), itemID: model.hero.id, app: app)
+        let answer = model.planAnswer()
+        // The page body asks for the plan in several places per pass; the JSON is decoded once per answer (and quality).
+        if let planMemo, planMemo.answer == answer, planMemo.itemID == model.hero.id, planMemo.bitrate == app.profileBitrate {
+            return planMemo.plan
+        }
+        let plan = PlaybackPlan.core(answer, itemID: model.hero.id, app: app)
+        planMemo = (answer, model.hero.id, app.profileBitrate, plan)
+        return plan
     }
+    @ObservationIgnored private(set) var planMemo: (answer: SwiftlyCore.PlanOnly?, itemID: String, bitrate: Int, plan: PlaybackPlan?)?
 
     // MARK: Host knowledge
 
@@ -105,7 +114,7 @@ final class DetailCore {
     func pressPlay(pick: String? = nil) -> PlayAction { model.play(pick: pick) }
 
     /// What a long press on Play lists: the versions with the default marked; empty when there is nothing to choose.
-    func versions() -> [SwiftlyCore.VersionOption] { model.versions() }
+    func versions() -> [SwiftlyCore.VersionOption] { model.versionList }
 
     /// Settles after a refresh so a press on a title without known versions can decide again.
     func resolve(pick: String? = nil) async -> PlayAction {
@@ -257,11 +266,11 @@ extension View {
     func versionMenu(
         _ versions: [SwiftlyCore.VersionOption], pick: @escaping (SwiftlyCore.VersionOption) -> Void
     ) -> some View {
-        contextMenu {
+        swiftlyContextMenu {
             ForEach(versions, id: \.id) { version in
                 // A toggle shows the system check mark for the default; every row runs the pick.
                 Toggle(isOn: Binding(get: { version.isDefault }, set: { _ in pick(version) })) {
-                    Text(verbatim: version.label)
+                    Text(verbatim: version.label).lineLimit(1).truncationMode(.middle)
                 }
             }
         }
@@ -282,39 +291,38 @@ struct PlayMenu<Label: View>: View {
     let start: () -> Void
     let pick: (SwiftlyCore.VersionOption) -> Void
     @ViewBuilder let label: () -> Label
-    /// The current touch has been held long enough to count as a long press (only the plain button reads it).
-    @State private var held = false
+    /// Where the button is on screen (test builds log it with the press: which button a ghost tap really hit).
+    @State private var frame: CGRect = .zero
+    @State private var shownAt = Date()
 
+    /// **Apple's own menu with a primary action**: a tap plays the default, a long press lists the versions.
+    /// Before, the button carried two SwiftUI gestures of its own (a drag watcher against swipes and a long press for the
+    /// versions), and each of them alone kept the title's cover from closing when the pull down began on Abspielen
+    /// (simulator, `testPullDownFromPlayCloses`: 0 of 2 with either, 3 of 3 with neither). The system menu takes the long
+    /// press itself and lets the cover's pull go; a drag across the button is the scroll view's and presses nothing.
+    /// One view in every state: without versions the menu is empty and a long press opens nothing.
     var body: some View {
-        if versions.isEmpty {
-            // A button fires on release however long it was held. With nothing to list, a long hold must start
-            // nothing either: a hold of half a second marks the touch, and the release of a marked touch is not a tap.
-            Button {
-                if held { held = false } else { start() }
-            } label: {
-                label()
-            }
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.5)
-                    .onChanged { _ in held = false }
-                    .onEnded { _ in held = true })
-        } else {
-            Menu {
-                ForEach(versions, id: \.id) { version in
-                    // A toggle shows the system check mark for the default; every row runs the pick.
-                    Toggle(isOn: Binding(get: { version.isDefault }, set: { _ in pick(version) })) {
-                        Text(verbatim: version.label)
-                    }
+        SwiftlySystemMenu {
+            ForEach(versions, id: \.id) { version in
+                // A check mark on the default; every row runs the pick.
+                Button { pick(version) } label: {
+                    if version.isDefault { SwiftUI.Label { Text(verbatim: version.label).lineLimit(1).truncationMode(.middle) } icon: { Image(icon: "checkmark") } } else { Text(verbatim: version.label).lineLimit(1).truncationMode(.middle) }
                 }
-            } label: {
-                label()
-            } primaryAction: {
-                start()
             }
-            // No chevron next to the label: the button looks like the plain one.
-            .menuIndicator(.hidden)
+        } label: {
+            label()
+        } primaryAction: {
+            AppLog.writeOut(String(format: "[Tipp] Aktion Abspielen seite=%@ knopf=%.0f,%.0f,%.0f,%.0f", SwiftlyTouchTrace.pageState, frame.minX, frame.minY, frame.width, frame.height))
+            start()
+        }
+        .menuStyle(.button)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        .onAppear { shownAt = Date(); if !versions.isEmpty { AppLog.writeOut("[Versionen] \(versions.count) schon da beim Öffnen") } }
+        .onChange(of: versions.count) { old, new in
+            AppLog.writeOut(String(format: "[Versionen] %d -> %d nach %.0f ms", old, new, Date().timeIntervalSince(shownAt) * 1000))
         }
     }
 }
 #endif
 #endif
+

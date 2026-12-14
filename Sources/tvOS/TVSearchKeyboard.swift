@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// Where focus can stand on the search page. The keyboard remembers its last key by this, and the
 /// results remember their last tile.
@@ -29,8 +30,8 @@ enum SearchLayout {
 
     /// 5 posters, 4 gaps: 1240.
     static var resultsWidth: CGFloat {
-        CGFloat(TVSpec.searchColumns) * Theme.posterWidth
-            + CGFloat(TVSpec.searchColumns - 1) * Theme.gridColumn
+        // The hits fill the page between the safe margins (the system search bar sits above them).
+        Theme.screenWidth - 2 * Theme.edgePage
     }
 }
 
@@ -49,6 +50,8 @@ enum SearchLayout {
 struct TVSearchKeyboard: View {
     @Binding var term: String
     var focus: FocusState<SearchTarget?>.Binding
+    /// The grey text of the empty field; Live TV says "Sender oder Sendung".
+    var placeholder: String = String(localized: "Titel, Serie, Person")
 
     /// A long press on "delete" has already emptied the field; the release must not delete once more.
     @State private var clearedByHold = false
@@ -90,19 +93,19 @@ struct TVSearchKeyboard: View {
     /// Typed text first, then the caret. It stands still: a blinking one would be a pulse, and the
     /// page has none.
     private var field: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             Image(icon: "magnifyingglass")
-                .font(.app(size: 28, weight: .medium))  // tv-spec: unrelated
+                .font(.app(size: 28, weight: .medium))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(Theme.fontQuiet)
                 .accessibilityHidden(true)
             HStack(spacing: 0) {
                 if term.isEmpty {
                     caret
-                    Text("Titel, Serie, Person")
+                    Text(placeholder)
                         .foregroundStyle(Theme.fontVeryQuiet)
                         .lineLimit(1)
                         // Design: the caret overlaps the gap by 12, the text follows 4 after it.
-                        .padding(.leading, 4)
+                        .padding(.leading, SwiftlyTokens.TV.Spacing.xs)
                 } else {
                     // A trailing space is not measured by `Text`; a no-break space is, so the caret
                     // moves when the space key is pressed.
@@ -113,14 +116,14 @@ struct TVSearchKeyboard: View {
                     caret
                 }
             }
-            .font(.app(size: 28))  // tv-spec: unrelated
+            .font(.app(size: 28))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)
         .frame(height: SearchLayout.fieldHeight)
         .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Titel, Serie, Person"))
+        .accessibilityLabel(Text(placeholder))
         .accessibilityValue(Text(verbatim: term))
     }
 
@@ -129,14 +132,12 @@ struct TVSearchKeyboard: View {
     /// The letter rows: six 64 keys, spread over the card's width.
     private var keys: some View {
         VStack(spacing: TVSpec.searchKeyGap) {
-            ForEach(Array(SearchKeys.rows(speech: true).dropLast().enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 0) {
-                    ForEach(Array(row.enumerated()), id: \.element.id) { i, key in
-                        if i > 0 { Spacer(minLength: 0) }
-                        keyButton(key)
-                    }
+            ForEach(Array(SearchKeys.rows(speech: true, language: AppCore.language).dropLast().enumerated()), id: \.offset) { _, row in
+                // The gap of a full row; a shorter row keeps it and starts at the left.
+                HStack(spacing: (SearchLayout.keysWidth - CGFloat(SearchKeys.columns) * TVSpec.searchKey) / CGFloat(SearchKeys.columns - 1)) {
+                    ForEach(row, id: \.id) { key in keyButton(key) }
                 }
-                .frame(width: SearchLayout.keysWidth)
+                .frame(width: SearchLayout.keysWidth, alignment: .leading)
             }
         }
     }
@@ -144,7 +145,7 @@ struct TVSearchKeyboard: View {
     /// Delete and microphone: two 36 symbols, 72 high, "space-around" in the card.
     private var bottomRow: some View {
         HStack(spacing: SearchLayout.keysWidth - 2 * width(3)) {
-            ForEach(SearchKeys.rows(speech: true).last ?? [], id: \.id) { key in
+            ForEach(SearchKeys.rows(speech: true, language: AppCore.language).last ?? [], id: \.id) { key in
                 keyButton(key)
             }
         }
@@ -162,7 +163,7 @@ struct TVSearchKeyboard: View {
             Button {
                 term = SearchKeys.typed(key.character, into: term)
             } label: {
-                Text(verbatim: key.character).font(.app(size: 30, weight: .semibold))
+                Text(verbatim: key.character).font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
             }
             .buttonStyle(SearchKeyStyle())
             .frame(width: width(key.span), height: TVSpec.searchKey)
@@ -172,7 +173,7 @@ struct TVSearchKeyboard: View {
             Button {
                 term = SearchKeys.withSpace(term)
             } label: {
-                Image(icon: "space").font(.app(size: 30, weight: .semibold))
+                Image(icon: "space").font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
             }
             // At the start of a word and after a space the key does nothing. It stays focusable so
             // that the focus paths do not jump.
@@ -187,7 +188,7 @@ struct TVSearchKeyboard: View {
                 if clearedByHold { clearedByHold = false; return }
                 term = SearchKeys.withoutLast(term)
             } label: {
-                Image(icon: "delete.left").font(.app(size: 36, weight: .medium))  // tv-spec: unrelated
+                Image(icon: "delete.left").font(.app(size: 36, weight: .medium))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
             }
             .buttonStyle(SearchKeyStyle(muted: false))
             .frame(width: width(key.span), height: SearchLayout.fieldHeight)
@@ -220,7 +221,7 @@ private struct SpeakKey: View {
     private var focused: Bool { focus.wrappedValue == .key(id) }
 
     var body: some View {
-        TextField("Titel, Serie, Person", text: $term)
+        TextField("Titel, Serie, Person", text: $term)  // lint-components: allow tv system keyboard field, package search field has no tv mode
             .textFieldStyle(.plain)
             .autocorrectionDisabled()
             .foregroundStyle(.clear)
@@ -230,7 +231,7 @@ private struct SpeakKey: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 Image(icon: "mic")
-                    .font(.app(size: 36, weight: .medium))  // tv-spec: unrelated
+                    .font(.app(size: 36, weight: .medium))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(focused ? Theme.reason : Theme.fontQuiet)
                     .allowsHitTesting(false)
             }
@@ -244,7 +245,7 @@ private struct SpeakKey: View {
 }
 
 /// A key: bare character at rest, white surface with dark character in focus, one step closer.
-private struct SearchKeyStyle: ButtonStyle {
+private struct SearchKeyStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     /// The key does nothing right now (space after a space, delete on an empty field).
     var muted = false
 

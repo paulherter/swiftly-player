@@ -1,6 +1,10 @@
+use std::pin::Pin;
 use std::time::Duration;
 
+use futures_util::{Stream, StreamExt};
 use url::Url;
+
+use crate::ErrorKind;
 
 /// HTTP method; only the ones the clients use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,6 +17,8 @@ pub enum Method {
     Put,
     /// DELETE
     Delete,
+    /// PATCH
+    Patch,
 }
 
 impl Method {
@@ -23,6 +29,7 @@ impl Method {
             Self::Post => "POST",
             Self::Put => "PUT",
             Self::Delete => "DELETE",
+            Self::Patch => "PATCH",
         }
     }
 }
@@ -175,5 +182,66 @@ impl HttpResponse {
     pub fn is_login_page(&self) -> bool {
         self.header("Content-Type")
             .is_some_and(|t| t.to_lowercase().starts_with("text/html"))
+    }
+}
+
+/// The body of a streamed answer: chunks as they arrive. Dropping it ends the transfer.
+pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, ErrorKind>> + Send>>;
+
+/// An answer whose body is still on its way: status and headers are here, the body comes chunk by chunk
+/// (a server transcode, which has no end to wait for). Dropping the value cancels the transfer.
+pub struct HttpStream {
+    /// Status code.
+    pub status: u16,
+    /// Header fields.
+    pub headers: Vec<(String, String)>,
+    /// The address that finally answered (after redirects).
+    pub url: Option<Url>,
+    /// The body, chunk by chunk.
+    pub body: BodyStream,
+}
+
+impl std::fmt::Debug for HttpStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpStream")
+            .field("status", &self.status)
+            .field("url", &self.url.as_ref().map(crate::redact::url))
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpStream {
+    /// A complete answer as a stream of one chunk (what a transport without streaming delivers).
+    pub fn from_response(response: HttpResponse) -> Self {
+        let HttpResponse {
+            status,
+            headers,
+            body,
+            url,
+        } = response;
+        let chunks: Vec<Result<Vec<u8>, ErrorKind>> = if body.is_empty() {
+            Vec::new()
+        } else {
+            vec![Ok(body)]
+        };
+        Self {
+            status,
+            headers,
+            url,
+            body: futures_util::stream::iter(chunks).boxed(),
+        }
+    }
+
+    /// The value of a header, name compared case-insensitively.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The next chunk; `None` at the end of the body. Safe to drop while waiting (a later call goes on).
+    pub async fn next_chunk(&mut self) -> Option<Result<Vec<u8>, ErrorKind>> {
+        self.body.next().await
     }
 }

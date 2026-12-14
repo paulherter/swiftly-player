@@ -20,6 +20,14 @@ import Testing
         #expect(clean.contains("server.example"))
     }
 
+    @Test func addressesInTextKeepOnlyHostAndPath() {
+        let raw = "Leitung verloren · Error \"wss://srv.example:8096/socket?ApiKey=abc123&deviceId=d1\" (x)"
+        let clean = LogRedaction.hostPath(raw)
+        #expect(clean.contains("wss://srv.example:8096/socket"))
+        for gone in ["abc123", "ApiKey", "deviceId"] { #expect(!clean.contains(gone)) }
+        #expect(LogRedaction.hostPath("kein Link hier") == "kein Link hier")
+    }
+
     @Test func givesOnlyLastHourFromOut() {
         let ring = LogRing()
         let now = Date(timeIntervalSince1970: 1_000_000)

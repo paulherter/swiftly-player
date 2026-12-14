@@ -89,6 +89,8 @@ struct TitleMark: View {
         case column
         /// A title slot of fixed height: one line of text, the logo never taller.
         case compartment(height: CGFloat)
+
+        var isPage: Bool { if case .page = self { true } else { false } }
     }
 
     let title: String
@@ -181,19 +183,31 @@ struct TitleMark: View {
         .frame(width: size.width, height: size.height)
     }
 
+    /// The title's type. The Apple TV header (home and detail) is semibold, not bold: Apple's TV weight for a title
+    /// (element-28 Änderungen 2).
+    private static func titleFont(page: Bool) -> Font {
+        #if os(tvOS)
+        Theme.titleHero
+        #else
+        page ? Theme.titleLargeScaled : Theme.titleLarge
+        #endif
+    }
+
     @ViewBuilder
     private var text: some View {
         let t = Text(title)
-            .font(Theme.titleLarge)
+            // On a page the title grows with the text under it; in a fixed compartment it keeps its size.
+            .font(Self.titleFont(page: slot.isPage))
             .tracking(Theme.lockTitle)
             .foregroundStyle(Theme.font)
         switch slot {
-        case .page: t.lineLimit(3).minimumScaleFactor(0.7)
+        // Titles keep their step of the type ladder and end in "…"; a shrunk title read as a different level.
+        case .page: t.lineLimit(3).truncationMode(.tail)
         case .column: t.lineLimit(2)
         case .compartment(let height):
             t.lineLimit(1)
-                // A long title shrinks instead of pushing the page.
-                .minimumScaleFactor(0.5)
+                // A long title ends in "…" instead of pushing the page (shrinking to half broke the type ladder).
+                .truncationMode(.tail)
                 .frame(height: height, alignment: .leading)
         }
     }

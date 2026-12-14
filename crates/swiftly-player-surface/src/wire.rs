@@ -12,7 +12,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use swiftly_playback::engine::{
-    EngineEvent, EngineLoad, EngineState, EngineTrack, PipCmd, PlaybackEngine, Rect, SubtitleRoute,
+    EngineEvent, EngineLoad, EngineState, EngineTrack, LiveKind, PipCmd, PlaybackEngine, Rect,
+    SubtitleRoute, ZapProfile,
 };
 
 /// The command names Rust queues (the `c` key) and the values of the `pip` command, in one place.
@@ -49,9 +50,12 @@ pub mod command {
     pub const STOP: &str = "stop";
     /// Picture-in-picture; the `v` value is one of [`PIP_VALUES`].
     pub const PIP: &str = "pip";
+    /// Jump to the live edge.
+    pub const LIVEEDGE: &str = "liveedge";
     /// Every command name, in the order of the engine trait.
-    pub const ALL: [&str; 14] = [
+    pub const ALL: [&str; 15] = [
         LOAD, PLAY, PAUSE, SEEK, RATE, VOLUME, DELAY, SUBDELAY, AUDIO, SUB, FILL, PLACE, STOP, PIP,
+        LIVEEDGE,
     ];
 
     /// `v` of the `pip` command: start.
@@ -64,12 +68,39 @@ pub mod command {
     pub const PIP_VALUES: [&str; 3] = [PIP_START, PIP_STOP, PIP_REFRESH];
 }
 
+/// The live event names (the `e` key) a shell sends for a live load, in one place (`engine.liveEvent` of the core words).
+pub mod live_event {
+    /// The live window: `start`, `end`, `p` (position), `behind`, all in seconds.
+    pub const LIVE: &str = "live";
+    /// The source stopped delivering.
+    pub const LIVELOST: &str = "livelost";
+    /// The playlist ended.
+    pub const LIVEENDED: &str = "liveended";
+    /// Every live event name.
+    pub const ALL: [&str; 3] = [LIVE, LIVELOST, LIVEENDED];
+}
+
 /// The wire word of a [`PipCmd`] (explicit, no `Debug` name: renaming a variant must not change the wire).
 fn pip_word(c: PipCmd) -> &'static str {
     match c {
         PipCmd::Start => command::PIP_START,
         PipCmd::Stop => command::PIP_STOP,
         PipCmd::Refresh => command::PIP_REFRESH,
+    }
+}
+
+/// The wire word of a [`ZapProfile`] (explicit, no `Debug` name).
+fn zap_word(z: ZapProfile) -> &'static str {
+    match z {
+        ZapProfile::Fast => "fast",
+    }
+}
+
+/// The wire word of a [`LiveKind`].
+fn live_kind_word(k: LiveKind) -> &'static str {
+    match k {
+        LiveKind::Hls => "hls",
+        LiveKind::Ts => "ts",
     }
 }
 
@@ -156,6 +187,14 @@ impl QueueEngine {
                 }
             }
             "duration" => EngineEvent::Duration(v["d"].as_f64().unwrap_or(0.0)),
+            live_event::LIVE => EngineEvent::Live {
+                start: v["start"].as_f64().unwrap_or(0.0),
+                end: v["end"].as_f64().unwrap_or(0.0),
+                position: v["p"].as_f64().unwrap_or(0.0),
+                behind: v["behind"].as_f64().unwrap_or(0.0),
+            },
+            live_event::LIVELOST => EngineEvent::LiveLost,
+            live_event::LIVEENDED => EngineEvent::LiveEnded,
             "size" => {
                 let (w, h) = (
                     v["w"].as_f64().unwrap_or(0.0),
@@ -204,9 +243,17 @@ impl QueueEngine {
 
 impl PlaybackEngine for QueueEngine {
     fn load(&self, r: EngineLoad) {
-        self.push(json!({"c":command::LOAD,"url":r.url,"headers":r.headers,"start":r.start,"audio":r.audio_server_index,
+        let mut line = json!({"c":command::LOAD,"url":r.url,"headers":r.headers,"start":r.start,"audio":r.audio_server_index,
             "sub":r.subtitle_server_index,"software":r.software_decode,"fps_match":r.frame_rate_match,
-            "external":r.external_subtitles.iter().map(|e| json!({"url":e.url,"name":e.name,"lang":e.language,"forced":e.is_forced})).collect::<Vec<_>>()}));
+            "external":r.external_subtitles.iter().map(|e| json!({"url":e.url,"name":e.name,"lang":e.language,"forced":e.is_forced})).collect::<Vec<_>>()});
+        // The live fields are additive: a VOD load is byte-identical to before.
+        if let (Some(l), Some(map)) = (r.live, line.as_object_mut()) {
+            map.insert("live".to_owned(), json!(true));
+            map.insert("dvr".to_owned(), json!(l.dvr_seconds));
+            map.insert("zap".to_owned(), json!(zap_word(l.zap)));
+            map.insert("kind".to_owned(), json!(live_kind_word(l.kind)));
+        }
+        self.push(line);
     }
     fn play(&self) {
         self.push(json!({"c":command::PLAY}));
@@ -254,6 +301,9 @@ impl PlaybackEngine for QueueEngine {
     }
     fn place(&self, rect: Rect) {
         self.push(json!({"c":command::PLACE,"x":rect.x,"y":rect.y,"w":rect.width,"h":rect.height}));
+    }
+    fn live_edge(&self) {
+        self.push(json!({"c":command::LIVEEDGE}));
     }
     fn stop(&self, reset_display: bool) {
         self.push(json!({"c":command::STOP,"reset":reset_display}));
@@ -337,6 +387,7 @@ mod tests {
                 software_decode: false,
                 buffer_level: BufferLevel::Normal,
                 frame_rate_match: false,
+                live: None,
             },
         );
         e.play();
@@ -358,6 +409,7 @@ mod tests {
                 height: 1.0,
             },
         );
+        e.live_edge();
         e.stop(false);
         for cmd in [PipCmd::Start, PipCmd::Stop, PipCmd::Refresh] {
             e.pip(cmd);
@@ -406,6 +458,72 @@ mod tests {
             matches!(&ev[3], EngineEvent::Tracks { audio, active_audio: Some(1), .. } if audio[0].channels == 6)
         );
         assert!(e.poll_events().is_empty());
+    }
+
+    fn load_of(live: Option<swiftly_playback::engine::LiveLoad>) -> EngineLoad {
+        EngineLoad {
+            url: "u".into(),
+            headers: Vec::new(),
+            start: None,
+            audio_server_index: None,
+            subtitle_server_index: -1,
+            external_subtitles: Vec::new(),
+            software_decode: false,
+            buffer_level: swiftly_rules::buffer_level::BufferLevel::Normal,
+            frame_rate_match: false,
+            live,
+        }
+    }
+
+    #[test]
+    fn live_load_carries_the_live_fields_and_a_vod_load_does_not() {
+        use swiftly_playback::engine::LiveLoad;
+        let e = QueueEngine::new();
+        PlaybackEngine::load(&e, load_of(None));
+        let vod: Value = serde_json::from_str(&e.take_commands()).unwrap_or(Value::Null);
+        for key in ["live", "dvr", "zap", "kind"] {
+            assert!(vod.get(key).is_none(), "a VOD load must not carry {key}");
+        }
+        PlaybackEngine::load(
+            &e,
+            load_of(Some(LiveLoad {
+                kind: LiveKind::Hls,
+                dvr_seconds: 1800,
+                zap: ZapProfile::Fast,
+            })),
+        );
+        let live: Value = serde_json::from_str(&e.take_commands()).unwrap_or(Value::Null);
+        assert_eq!(live["live"], true);
+        assert_eq!(live["dvr"], 1800);
+        assert_eq!(live["zap"], "fast");
+        assert_eq!(live["kind"], "hls");
+        assert!(live["start"].is_null(), "no start position for live");
+    }
+
+    #[test]
+    fn live_events_parse_and_live_edge_is_sent() {
+        let e = QueueEngine::new();
+        assert!(e.feed(r#"{"e":"live","start":0.0,"end":120.0,"p":100.0,"behind":20.0}"#));
+        assert!(e.feed(r#"{"e":"livelost"}"#));
+        assert!(e.feed(r#"{"e":"liveended"}"#));
+        assert_eq!(
+            e.poll_events(),
+            vec![
+                EngineEvent::Live {
+                    start: 0.0,
+                    end: 120.0,
+                    position: 100.0,
+                    behind: 20.0
+                },
+                EngineEvent::LiveLost,
+                EngineEvent::LiveEnded
+            ]
+        );
+        e.live_edge();
+        assert_eq!(e.take_commands(), r#"{"c":"liveedge"}"#);
+        for w in live_event::ALL {
+            assert!(e.feed(&format!(r#"{{"e":"{w}"}}"#)), "{w} must parse");
+        }
     }
 
     #[test]

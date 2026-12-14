@@ -37,6 +37,7 @@ import de.paulherter.swiftly.ServerKind
 import de.paulherter.swiftly.ServerKindMark
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.rememberHeaderRow
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 
@@ -139,9 +140,10 @@ private fun SignInStep(model: EmbySignInModel, serverName: String, version: Stri
         Column(Modifier.padding(top = TvSpec.signInFieldsTop).width(TvSpec.formWidth),
                verticalArrangement = Arrangement.spacedBy(TvSpec.loginFieldSpacing)) {
             TvField(model.user, { model.user = it; model.signInError = null }, translated("Benutzername"),
-                    Modifier.width(TvSpec.formWidth).focusRequester(focus), enabled = !model.signingIn)
+                    Modifier.width(TvSpec.formWidth).focusRequester(focus), enabled = !model.signingIn,
+                    content = FieldContent.Username)
             TvField(model.password, { model.password = it }, translated("Passwort"), Modifier.width(TvSpec.formWidth),
-                    secret = true, imeAction = ImeAction.Done, keyboardAction = { model.signIn() }, enabled = !model.signingIn)
+                    secret = true, content = FieldContent.Password, imeAction = ImeAction.Done, keyboardAction = { model.signIn() }, enabled = !model.signingIn)
         }
         Row(Modifier.padding(top = TvSpec.loginButtonTop), horizontalArrangement = Arrangement.spacedBy(TvSpec.onboardingButtonSpacing)) {
             TvButton(translated(if (model.signingIn) "Anmelden…" else "Anmelden"),

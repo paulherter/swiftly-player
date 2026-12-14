@@ -280,7 +280,7 @@ pub fn row_kb(
     enabled: bool,
 ) -> Node {
     row_inner(
-        cx, icons, f, key, symbol, title, under, trail, enabled, enabled, true,
+        cx, icons, f, key, symbol, title, under, trail, enabled, enabled, true, false,
     )
 }
 
@@ -300,7 +300,24 @@ pub fn row_ex(
     act: bool,
 ) -> Node {
     row_inner(
-        cx, icons, f, key, symbol, title, under, trail, enabled, act, false,
+        cx, icons, f, key, symbol, title, under, trail, enabled, act, false, false,
+    )
+}
+
+/// An action row in the accent colour (symbol and title), a keyboard stop: "Reihe hinzufügen".
+#[allow(clippy::too_many_arguments)]
+pub fn row_accent(
+    cx: &Cx,
+    icons: &Icons,
+    f: &Fm,
+    key: &str,
+    symbol: &str,
+    title: &str,
+    under: Option<&str>,
+    trail: Trail,
+) -> Node {
+    row_inner(
+        cx, icons, f, key, symbol, title, under, trail, true, true, true, true,
     )
 }
 
@@ -319,7 +336,7 @@ pub fn row_kb_ex(
     act: bool,
 ) -> Node {
     row_inner(
-        cx, icons, f, key, symbol, title, under, trail, enabled, act, true,
+        cx, icons, f, key, symbol, title, under, trail, enabled, act, true, false,
     )
 }
 
@@ -336,6 +353,7 @@ fn row_inner(
     enabled: bool,
     act: bool,
     kb: bool,
+    accent: bool,
 ) -> Node {
     let mut right: Vec<Node> = Vec::new();
     // iPhone and iPad (`ValueRow`, `Shared/PlaybackSettingsView.swift`): value and chevron in the full font colour,
@@ -411,7 +429,7 @@ fn row_inner(
         cx,
         title,
         style(f.title.0, if tv { 500 } else { f.title.1 }),
-        color::TEXT_PRIMARY,
+        if accent { color::ACCENT_SELECTION } else { color::TEXT_PRIMARY },
         max_lines,
         swiftly_text::Align::Start,
     )];
@@ -448,7 +466,7 @@ fn row_inner(
         Some(gap),
         vec![
             icons
-                .node(symbol, sym, true, color(color::TEXT_PRIMARY))
+                .node(symbol, sym, true, color(if accent { color::ACCENT_SELECTION } else { color::TEXT_PRIMARY }))
                 .frame(
                     Some(if tv { 52.0 } else { sym.max(26.0) }),
                     None,
@@ -868,32 +886,92 @@ pub fn flow_page(
     body: Vec<Node>,
     centred: bool,
 ) -> Node {
+    flow_page_with(cx, icons, env, f, title, body, centred, 0, None)
+}
+
+/// [`flow_page`] with the sign-in's top glow (`glow`: centre opacity in thousandths, 0 = none) and a panel beside the
+/// column (the Quick Connect code of Who and Password).
+#[allow(clippy::too_many_arguments)]
+pub fn flow_page_with(
+    cx: &Cx,
+    icons: &Icons,
+    env: &Env,
+    f: &Fm,
+    title: &str,
+    body: Vec<Node>,
+    centred: bool,
+    glow: u16,
+    side: Option<Node>,
+) -> Node {
+    flow_page_mid(cx, icons, env, f, title, body, centred, glow, side, false)
+}
+
+/// [`flow_page_with`]; with `mid` the column sits in the vertical middle of the window (the design's `mid` pages), under
+/// the 52 high strip, instead of hanging from the top.
+#[allow(clippy::too_many_arguments)]
+pub fn flow_page_mid(
+    cx: &Cx,
+    icons: &Icons,
+    env: &Env,
+    f: &Fm,
+    title: &str,
+    body: Vec<Node>,
+    centred: bool,
+    glow: u16,
+    side: Option<Node>,
+    mid: bool,
+) -> Node {
     if !centred || f.form != Form::Desktop {
         return page(cx, icons, env, f, title, None, body, None);
     }
-    let mut rows = vec![
-        page_title(cx, title)
-            .frame(Some(f.col), None, Alignment::LEADING)
-            .padding(ins(0.0, 0.0, 18.0, 0.0)),
-    ];
+    let mut rows = Vec::new();
+    if !(mid && title.is_empty()) {
+        rows.push(
+            page_title(cx, title)
+                .frame(Some(f.col), None, Alignment::LEADING)
+                .padding(ins(0.0, 0.0, 18.0, 0.0)),
+        );
+    }
     rows.extend(body);
     let col = Node::vstack(Align::Start, Some(0.0), rows).frame(
         Some(f.col),
         None,
         Alignment::TOP_LEADING,
     );
-    let content =
+    let col = match side {
+        Some(panel) => Node::hstack(Align::Start, Some(56.0), vec![col, panel]),
+        None => col,
+    };
+    let content = if mid {
+        // Centred in the window: the area under the 52 strip, with the same 52 kept free below.
+        col.padding(ins(0.0, 0.0, 52.0, 0.0))
+            .flex_frame(swiftly_layout::FlexFrame {
+                min_w: Some(env.size.w),
+                max_w: Some(env.size.w),
+                min_h: Some((env.size.h - 52.0).max(0.0)),
+                align: Some(Alignment::CENTER),
+                ..swiftly_layout::FlexFrame::default()
+            })
+            .padding(ins(52.0, 0.0, 0.0, 0.0))
+    } else {
         col.padding(ins(58.0, 0.0, 40.0, 0.0))
-            .frame(Some(env.size.w), None, Alignment::TOP);
+            .frame(Some(env.size.w), None, Alignment::TOP)
+    };
     let scroll = Node::scroll(Axis::Vertical, None, content).key("form-scroll");
     let strip = crate::home::state_bar(cx, title, BAR.with(Cell::get));
-    fill_frame(scroll, Alignment::TOP_LEADING)
+    let page = fill_frame(scroll, Alignment::TOP_LEADING)
         .overlay(strip, Alignment::TOP)
-        .overlay(back_arrow(icons, f), Alignment::TOP_LEADING)
-        .background(
-            Node::rect(color(color::SURFACE_BASE), 0.0),
-            Alignment::CENTER,
-        )
+        .overlay(back_arrow(icons, f), Alignment::TOP_LEADING);
+    let page = if glow > 0 {
+        page.background(crate::look_glow::login_node(env.size.w, glow), Alignment::TOP_LEADING)
+            .clipped()
+    } else {
+        page
+    };
+    page.background(
+        Node::rect(color(color::SURFACE_BASE), 0.0),
+        Alignment::CENTER,
+    )
 }
 
 /// A full page: `body` scrolls under the header (column at most `Fm::col` wide), `overlay` (a sheet) covers all.
@@ -994,7 +1072,7 @@ pub fn page_title(cx: &Cx, title: &str) -> Node {
             title,
             t,
             color::TEXT_PRIMARY,
-            Some(1),
+            Some(2),
             swiftly_text::Align::Start,
         ),
         Alignment::LEADING,

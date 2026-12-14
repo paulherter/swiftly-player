@@ -316,7 +316,8 @@ impl SectionLogic {
     }
 
     /// The section that "skip intro and outro automatically" acts on now (Sections.swift:225-240).
-    /// Only intro and outro, and only exactly where the manual button would appear.
+    /// Intro, outro and ads (`Commercial`), and only exactly where the manual button would
+    /// appear. Recap and preview stay manual.
     pub fn automatic(
         position: f64,
         duration: f64,
@@ -329,7 +330,7 @@ impl SectionLogic {
         }
         let here = Self::valid(sections)
             .into_iter()
-            .find(|s| matches!(s.art, Art::IntroSegment | Art::Credits) && s.contains(position))?;
+            .find(|s| matches!(s.art, Art::IntroSegment | Art::Credits | Art::Ads) && s.contains(position))?;
         match now {
             ButtonOffering::Skip { art, .. } if art == here.art => Some(Automatic {
                 segment: here,
@@ -440,6 +441,21 @@ impl SectionLogic {
         Self::tail_due(position, duration, sections, has_next_episode)
             && Self::offering_with_tail(position, duration, sections, has_next_episode)
                 == ButtonOffering::NextEpisode
+    }
+
+    /// The length the end-of-file rules (card, tail, countdown, auto-advance) trust, from the engine's
+    /// reading and the source's runtime (both seconds; 0, negative or NaN means unknown). A converted
+    /// stream (transcode, remux; `may_grow`) reports a short, growing length at the start: when it is under
+    /// half of a known runtime it is no length yet and the runtime stands in. Otherwise the engine's own
+    /// length wins (a direct file's length is real); with no engine length the runtime stands in.
+    pub fn effective_duration(engine: f64, runtime: f64, may_grow: bool) -> f64 {
+        let engine = if engine.is_finite() && engine > 0.0 { engine } else { 0.0 };
+        let runtime = if runtime.is_finite() && runtime > 0.0 { runtime } else { 0.0 };
+        if engine > 0.0 && !(may_grow && runtime > 0.0 && engine < runtime * 0.5) {
+            engine
+        } else {
+            runtime
+        }
     }
 
     /// How long the card's fill runs when it opens at this position: [`COUNTDOWN`], but never
@@ -826,6 +842,22 @@ mod tests {
     }
 
     #[test]
+    fn automatic_ads() {
+        let sections = [
+            Segment::new(Art::Ads, 600.0, 660.0),
+            Segment::new(Art::LookBack, 80.0, 120.0),
+            Segment::new(Art::Preview, 200.0, 240.0),
+        ];
+        let a = SectionLogic::automatic(610.0, 1400.0, &sections, true);
+        assert_eq!(a.map(|a| a.offering), Some(skip(660.0, Art::Ads)));
+        // Nothing near the end of the ad: the button is gone, so is the automatic skip.
+        assert!(SectionLogic::automatic(659.0, 1400.0, &sections, true).is_none());
+        // Recap and preview stay manual.
+        assert!(SectionLogic::automatic(90.0, 1400.0, &sections, true).is_none());
+        assert!(SectionLogic::automatic(210.0, 1400.0, &sections, true).is_none());
+    }
+
+    #[test]
     fn automatic_recap() {
         assert!(SectionLogic::automatic(90.0, 1400.0, &parts(), true).is_none());
     }
@@ -1079,5 +1111,57 @@ mod tests {
             "forward.end.fill"
         );
         assert!(!ButtonOffering::Nobody.visible());
+    }
+
+    // A short or growing engine length (a transcode, a live-ish stream) at the start must not open the end card.
+    #[test]
+    fn unknown_duration_never_offers_the_end_card() {
+        for d in [0.0, -1.0, f64::NAN] {
+            let eff = SectionLogic::effective_duration(d, 0.0, true);
+            assert!(!SectionLogic::card_due_with_tail(11.0, eff, &[], true), "{d}");
+        }
+    }
+
+    #[test]
+    fn short_engine_length_at_the_start_does_not_open_the_card() {
+        let eff = SectionLogic::effective_duration(15.0, 2002.98, true);
+        assert!(!SectionLogic::card_due_with_tail(11.0, eff, &[], true));
+        assert_eq!(
+            SectionLogic::offering_with_tail(11.0, eff, &[], true),
+            ButtonOffering::Nobody
+        );
+    }
+
+    #[test]
+    fn card_opens_at_the_end_of_the_known_runtime() {
+        let eff = SectionLogic::effective_duration(15.0, 2002.98, true);
+        assert!(SectionLogic::card_due_with_tail(1998.0, eff, &[], true));
+    }
+
+    #[test]
+    fn honest_engine_length_without_runtime_opens_the_card() {
+        let eff = SectionLogic::effective_duration(2003.0, 0.0, true);
+        assert!(SectionLogic::card_due_with_tail(1998.0, eff, &[], true));
+    }
+
+    #[test]
+    fn card_is_never_due_far_from_the_end() {
+        for engine in [0.0, 5.0, 15.0, 600.0, 2003.0] {
+            for runtime in [0.0, 2002.98] {
+                let eff = SectionLogic::effective_duration(engine, runtime, true);
+                let mut p = 0.0;
+                while p < 2000.0 {
+                    if p < eff - COUNTDOWN - 1.0 {
+                        assert!(
+                            !SectionLogic::card_due_with_tail(p, eff, &[], true),
+                            "engine {engine} runtime {runtime} at {p}"
+                        );
+                    }
+                    p += 7.0;
+                }
+            }
+        }
+        let eff = SectionLogic::effective_duration(15.0, 2002.98, true);
+        assert!(eff > 1900.0, "a short engine length yields to the runtime");
     }
 }

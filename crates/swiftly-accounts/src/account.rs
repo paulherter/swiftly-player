@@ -21,7 +21,8 @@ pub fn identity_of_address(url: &str) -> String {
 
 fn prefix(kind: ServerKind) -> &'static str {
     match kind {
-        ServerKind::Jellyfin => "",
+        // A Swiftly Engine account keys like a Jellyfin one (same wire, same bundle).
+        ServerKind::Jellyfin | ServerKind::Swiftly => "",
         ServerKind::Emby => "emby:",
         ServerKind::Plex => "plex:",
     }

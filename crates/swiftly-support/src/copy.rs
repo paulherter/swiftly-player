@@ -80,28 +80,21 @@ impl SupportCopy {
         Self::new("Neben deiner Versionsnummer", "Next to your version number");
     pub const CHOOSE_APP_ICON: Self = Self::new("App-Icon wählen", "Choose an app icon");
     pub const DONE: Self = Self::new("Fertig", "Done");
-    /// `%lld` is the watched hours; the card only appears from 2 hours on.
-    pub const CARD_WATCHED_HOURS: Self = Self::new(
-        "Du hast mit Swiftly %lld Stunden geschaut.",
-        "You have watched %lld hours with Swiftly.",
-    );
+    /// The notice at the top of Home: says it is free, supporting is a choice.
     pub const CARD_ASK: Self = Self::new(
-        "Wenn es dir einen Kaffee wert ist, freuen wir uns sehr.",
-        "If it earns a coffee, we would love that.",
+        "Swiftly ist kostenlos. Wenn es dir gefällt, kannst du es freiwillig unterstützen.",
+        "Swiftly is free. If you like it, you can support it, but you don’t have to.",
     );
     pub const CARD_SUPPORT: Self = Self::new("Unterstützen", "Support");
-    pub const NOT_NOW: Self = Self::new("Nicht jetzt", "Not now");
-    pub const DONT_SHOW_AGAIN: Self = Self::new("Nicht mehr zeigen", "Don’t show again");
+    /// The close button of the notice (the same word as on the Seerr notice).
+    pub const CLOSE: Self = Self::new("Ausblenden", "Hide");
     pub const SUPPORTER_BADGE: Self = Self::new("Unterstützer", "Supporter");
     pub const THANK_YOU: Self = Self::new("Danke", "Thank you");
     pub const APP_ICON: Self = Self::new("App-Icon", "App icon");
     pub const SUPPORTER_ICONS: Self = Self::new("Unterstützer-Icons", "Supporter icons");
 
-    /// The card names the hours only from here on.
-    pub const CARD_MINIMUM_HOURS: i64 = 2;
-
     /// Every text above, for catalogue checks. Keys are unique.
-    pub const ALL: [SupportCopy; 31] = [
+    pub const ALL: [SupportCopy; 29] = [
         Self::SUPPORT_SWIFTLY,
         Self::SAY_THANKS,
         Self::SAY_THANKS_FREE_FOR_ALL,
@@ -124,11 +117,9 @@ impl SupportCopy {
         Self::GIFT_HEART_DETAIL,
         Self::CHOOSE_APP_ICON,
         Self::DONE,
-        Self::CARD_WATCHED_HOURS,
         Self::CARD_ASK,
         Self::CARD_SUPPORT,
-        Self::NOT_NOW,
-        Self::DONT_SHOW_AGAIN,
+        Self::CLOSE,
         Self::SUPPORTER_BADGE,
         Self::THANK_YOU,
         Self::APP_ICON,

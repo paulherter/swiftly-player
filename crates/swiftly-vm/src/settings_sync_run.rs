@@ -4,17 +4,60 @@
 //!
 //! * [`SettingsSyncCore::round`] is the exchange with the server (fetch, decide, write), over plain text values.
 //! * [`StoreSync::run`] is the host side for a [`KeyValueStore`]: it reads the synced keys of the store, runs a round
-//!   and writes what the server sent back into the store, with the same bookkeeping keys as `SettingsSyncRun.swift`.
+//! and writes what the server sent back into the store, with the same bookkeeping keys as `SettingsSyncRun.swift`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use swiftly_jellyfin::OwnHeaders;
+use swiftly_jellyfin::{OwnHeaders, PrefsReply, classify_prefs_status};
 use swiftly_net::{ErrorKind, HttpRequest, HttpTransport, Method, Url};
 use swiftly_settings::KeyValueStore;
 use swiftly_sync::{Decision, DisplayPreferencesCopy, SettingsSync, Value};
 
 use crate::{AccountRef, Host};
+
+use swiftly_settings::sync::DISMISSED_NAME as DISMISSED;
+
+/// The device's list value under a synced name (empty when not set or not a list).
+fn local_list(local: &[(String, String)], name: &str) -> Vec<String> {
+    local
+        .iter()
+        .find(|(n, _)| n == name)
+        .and_then(|(_, t)| serde_json::from_str::<Vec<String>>(t).ok())
+        .unwrap_or_default()
+}
+
+/// The server's list value under a synced name.
+fn remote_list(remote: &swiftly_sync::settings::Remote, name: &str) -> Vec<String> {
+    match remote.values.get(name) {
+        Some(Value::List(l)) => l.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Values the device takes from the server although its own document is newer: the union of the closed arrival
+/// banners (when the server knows ids this device does not) and the entries that follow the server on a device without
+/// its own value.
+fn local_gaps(
+    local: &[(String, String)],
+    remote: &swiftly_sync::settings::Remote,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mine = local_list(local, DISMISSED);
+    let union = swiftly_settings::sync::union_dismissed(&mine, &remote_list(remote, DISMISSED));
+    if union != mine {
+        out.insert(DISMISSED.to_owned(), Value::List(union).encoded());
+    }
+    for name in swiftly_settings::sync::ADOPT_IF_MISSING {
+        if !local.iter().any(|(n, _)| n == name)
+            && let Some(v) = remote.values.get(name)
+        {
+            out.insert(name.to_owned(), v.encoded());
+        }
+    }
+    out
+}
+
 
 /// What the settings part of a round did.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +79,10 @@ pub enum SyncOutcome {
     Nothing,
     /// The server did not answer; try again later.
     Unreachable,
+    /// The server refused the write: this user may not save settings there (MISSING 9).
+    ReadOnly,
+    /// The server has no display preferences to read or write (an Emby that answers 404/405).
+    NoCapability,
 }
 
 /// What the Seerr part of a round did.
@@ -74,6 +121,7 @@ pub struct SettingsSyncCore<T: HttpTransport> {
     base: String,
     user_id: String,
     headers: Vec<(String, String)>,
+    kind: swiftly_jellyfin::ServerKind,
 }
 
 impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
@@ -99,16 +147,16 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
             base: account.base_url.trim_end_matches('/').to_owned(),
             user_id: account.user_id.clone(),
             headers,
+            kind: account.server_kind,
         })
     }
 
     fn request(&self, method: Method, body: Option<Vec<u8>>) -> Option<HttpRequest> {
+        // `swiftly` / `Swiftly` are `SettingsSync::DISPLAY_ID` / `CLIENT_NAME`; Emby has the root `/emby`.
         let url = Url::parse(&format!(
-            "{}/DisplayPreferences/{}?userId={}&client={}",
+            "{}/{}",
             self.base,
-            SettingsSync::DISPLAY_ID,
-            self.user_id,
-            SettingsSync::CLIENT_NAME
+            swiftly_jellyfin::display_preferences_path(self.kind, &self.user_id)
         ))
         .ok()?;
         let mut req = HttpRequest::new(method, url);
@@ -122,11 +170,14 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
         Some(req)
     }
 
-    async fn post(&self, body: Vec<u8>) -> bool {
+    async fn post(&self, body: Vec<u8>) -> PrefsReply {
         let Some(post) = self.request(Method::Post, Some(body)) else {
-            return false;
+            return PrefsReply::Unreachable;
         };
-        matches!(self.transport.send(post).await, Ok(a) if a.is_success())
+        match self.transport.send(post).await {
+            Ok(a) => classify_prefs_status(a.status, true),
+            Err(_) => PrefsReply::Unreachable,
+        }
     }
 
     /// One run that also carries the Seerr connection: `local` are the current local values (synced name, text),
@@ -146,17 +197,30 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
     ) -> SyncRound {
         use swiftly_seerr::SeerrAccess;
         use swiftly_sync::settings::SeerrStep;
-        let unreachable = || SyncRound {
-            settings: SyncOutcome::Unreachable,
+        let failed = |settings| SyncRound {
+            settings,
             remote_changed: 0.0,
             seerr: SeerrOutcome::Nothing,
+        };
+        let unreachable = || failed(SyncOutcome::Unreachable);
+        // What a refused write means: this user may not save, the server has no such call, or just no answer.
+        let refused = |reply: PrefsReply| {
+            failed(match reply {
+                PrefsReply::ReadOnly => SyncOutcome::ReadOnly,
+                PrefsReply::NoCapability => SyncOutcome::NoCapability,
+                _ => SyncOutcome::Unreachable,
+            })
         };
         let Some(get) = self.request(Method::Get, None) else {
             return unreachable();
         };
         let copy = match self.transport.send(get).await {
-            Ok(a) if a.is_success() => DisplayPreferencesCopy::from_body(&a.body),
-            _ => None,
+            Ok(a) => match classify_prefs_status(a.status, false) {
+                PrefsReply::Ok => DisplayPreferencesCopy::from_body(&a.body),
+                PrefsReply::NoCapability => return failed(SyncOutcome::NoCapability),
+                _ => None,
+            },
+            Err(_) => None,
         };
         let Some(copy) = copy else {
             return unreachable();
@@ -193,49 +257,156 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
             seerr: seerr_out.clone(),
         };
         // Each write replaces all of CustomPrefs from the copy: Seerr goes alone only without a push.
-        if decision != Decision::Push
-            && !seerr_fields.is_empty()
-            && !self.post(copy.merged(&seerr_fields)).await
-        {
-            return unreachable();
+        if decision != Decision::Push && !seerr_fields.is_empty() {
+            let reply = self.post(copy.merged(&seerr_fields)).await;
+            if reply != PrefsReply::Ok {
+                return refused(reply);
+            }
         }
         match decision {
-            Decision::Apply => done(SyncOutcome::Apply {
-                values: remote
+            Decision::Apply => {
+                let mut values: BTreeMap<String, String> = remote
                     .values
                     .iter()
-                    .map(|(name, v)| (name.clone(), v.encoded()))
-                    .collect(),
-                changed: remote_changed,
-            }),
-            Decision::Nothing => done(SyncOutcome::Nothing),
+                    .map(|(name, v)| {
+                        let text = v.encoded();
+                        (name.clone(), merged_memory(name, &text, local))
+                    })
+                    .collect();
+                let mut changed = remote_changed;
+                // The closed arrival banners never lose to the newer document: the union of both lists is applied, and
+                // when this device knew ids the server lacked, the union is written back at once.
+                let mine = local_list(local, DISMISSED);
+                let theirs = remote_list(&remote, DISMISSED);
+                let union = swiftly_settings::sync::union_dismissed(&mine, &theirs);
+                if !union.is_empty() {
+                    values.insert(DISMISSED.to_owned(), Value::List(union.clone()).encoded());
+                }
+                if union != theirs {
+                    let stamp = remote_changed + 0.001;
+                    let one = BTreeMap::from([(DISMISSED.to_owned(), Value::List(union))]);
+                    let mut fields = SettingsSync::fields(&one, stamp);
+                    fields.extend(seerr_fields.clone());
+                    if self.post(copy.merged(&fields)).await == PrefsReply::Ok {
+                        changed = stamp;
+                    }
+                }
+                SyncRound {
+                    settings: SyncOutcome::Apply {
+                        values: values.into_iter().collect(),
+                        changed,
+                    },
+                    remote_changed: changed,
+                    seerr: seerr_out.clone(),
+                }
+            }
+            Decision::Nothing => {
+                let extra = local_gaps(local, &remote);
+                if extra.is_empty() {
+                    done(SyncOutcome::Nothing)
+                } else {
+                    done(SyncOutcome::Apply {
+                        values: extra.into_iter().collect(),
+                        changed: remote_changed,
+                    })
+                }
+            }
             Decision::Push => {
-                let values: BTreeMap<String, Value> = local
+                let mut values: BTreeMap<String, Value> = local
                     .iter()
                     .filter_map(|(name, text)| {
                         let entry = SettingsSync::ENTRIES.iter().find(|e| e.name == name)?;
                         Some((name.clone(), Value::decode(text, entry.kind)?))
                     })
                     .collect();
+                // What this device lacks of the server's: ids closed elsewhere, an order it never set.
+                let extra = local_gaps(local, &remote);
+                // The closed banners of the server stay in what is written.
+                if values.contains_key(DISMISSED) {
+                    let union = swiftly_settings::sync::union_dismissed(
+                        &local_list(local, DISMISSED),
+                        &remote_list(&remote, DISMISSED),
+                    );
+                    values.insert(DISMISSED.to_owned(), Value::List(union));
+                }
                 // Nothing of the device's own to write: only the connection travels, if there is one.
                 if values.is_empty() {
-                    if !seerr_fields.is_empty() && !self.post(copy.merged(&seerr_fields)).await {
-                        return unreachable();
+                    if !seerr_fields.is_empty() {
+                        let reply = self.post(copy.merged(&seerr_fields)).await;
+                        if reply != PrefsReply::Ok {
+                            return refused(reply);
+                        }
+                    }
+                    if !extra.is_empty() {
+                        return done(SyncOutcome::Apply {
+                            values: extra.into_iter().collect(),
+                            changed: remote_changed,
+                        });
                     }
                     return done(SyncOutcome::Nothing);
                 }
                 let stamp =
                     local_changed.unwrap_or_else(|| SettingsSync::change_time(now, remote_seen));
+                let values: BTreeMap<String, Value> = values
+                    .into_iter()
+                    .map(|(name, v)| match (&v, remote.values.get(&name)) {
+                        (Value::Json(mine), Some(Value::Json(theirs)))
+                            if is_track_memory(&name) =>
+                        {
+                            let merged = swiftly_playback::track_rule::merge_memory(mine, theirs);
+                            (name, Value::Json(merged))
+                        }
+                        _ => (name, v),
+                    })
+                    .collect();
                 let mut fields = SettingsSync::fields(&values, stamp);
                 fields.extend(seerr_fields);
-                if self.post(copy.merged(&fields)).await {
-                    done(SyncOutcome::Pushed { changed: stamp })
-                } else {
-                    unreachable()
+                match self.post(copy.merged(&fields)).await {
+                    PrefsReply::Ok if extra.is_empty() => {
+                        done(SyncOutcome::Pushed { changed: stamp })
+                    }
+                    // Written, and the device takes over the gaps; its stamp is the one just written.
+                    PrefsReply::Ok => done(SyncOutcome::Apply {
+                        values: extra.into_iter().collect(),
+                        changed: stamp,
+                    }),
+                    reply => refused(reply),
                 }
             }
         }
     }
+}
+
+/// What a finished run means for the sync state ([`swiftly_settings::sync_state`]); `None` for a run that never started
+/// (switch off). `first_pull_on_device` is true when this device had never taken the server's values before.
+pub fn sync_event(
+    ran: Ran,
+    now: f64,
+    first_pull_on_device: bool,
+) -> Option<swiftly_settings::sync_state::SyncEvent> {
+    use swiftly_settings::sync_state::{Fail, SyncEvent};
+    Some(match ran {
+        Ran::Off => return None,
+        Ran::Unreachable => SyncEvent::Failed {
+            now,
+            fail: Fail::Net,
+        },
+        Ran::ReadOnly => SyncEvent::Failed {
+            now,
+            fail: Fail::ReadOnly,
+        },
+        Ran::NoCapability => SyncEvent::Capability {
+            available: false,
+            stored_on: true,
+            last: None,
+        },
+        Ran::Applied => SyncEvent::Pulled {
+            now,
+            first_on_device: first_pull_on_device,
+        },
+        Ran::Pushed => SyncEvent::Pushed { now },
+        Ran::Nothing => SyncEvent::Agreed { now },
+    })
 }
 
 /// Bookkeeping keys of the device (the names of `SettingsSyncRun.swift`).
@@ -248,6 +419,8 @@ pub mod keys {
     pub const ACCOUNT: &str = "einstellungenSyncKonto";
     /// The server's change time at the last run (milliseconds).
     pub const REMOTE: &str = "einstellungenSyncServer";
+    /// When a run last ended well, whatever it did (milliseconds since 1970); not the time of a change.
+    pub const SYNCED: &str = "einstellungenSyncAbgeglichen";
     /// The account key of the account the waiting (not yet synced) change was made on.
     pub const SET_BY: &str = "einstellungenSyncVorKonto";
 }
@@ -259,12 +432,33 @@ pub enum Ran {
     Off,
     /// The server did not answer.
     Unreachable,
+    /// The server does not let this user save (shown as unavailable, never retried in a loop).
+    ReadOnly,
+    /// The server has no display preferences (shown as "Server kann nicht abgleichen").
+    NoCapability,
     /// The server's values went into the store.
     Applied,
     /// The device's values went to the server.
     Pushed,
     /// Both sides agree.
     Nothing,
+}
+
+/// The two per-title track memories travel as whole documents; they merge by title, not by document.
+fn is_track_memory(name: &str) -> bool {
+    name == swiftly_playback::track_rule::SUBTITLE_KEY
+        || name == swiftly_playback::track_rule::AUDIO_KEY
+}
+
+/// The server's text of a synced value; a track memory also keeps the titles only this device knows.
+fn merged_memory(name: &str, remote: &str, local: &[(String, String)]) -> String {
+    if !is_track_memory(name) {
+        return remote.to_owned();
+    }
+    match local.iter().find(|(n, _)| n == name) {
+        Some((_, mine)) => swiftly_playback::track_rule::merge_memory(remote, mine),
+        None => remote.to_owned(),
+    }
 }
 
 /// The synced values of the store by synced name, as stored text.
@@ -303,7 +497,7 @@ fn parked_time_key(owner: &str) -> String {
 /// session. A foreign waiting change has its stamp parked and, before the profile slots are scoped, its values assigned
 /// to its account, so `scope_profile_slots` parks them too. This account's own parked stamp comes back. Call before
 /// `scope_profile_slots`.
-fn scope_waiting_change(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
+pub(crate) fn scope_waiting_change(store: &dyn KeyValueStore, suffix: &str, account_key: &str) {
     if let Some(by) = store
         .get_string(keys::SET_BY)
         .filter(|b| !b.is_empty() && b != account_key)
@@ -476,6 +670,47 @@ pub fn store_seerr(
     );
 }
 
+/// The store key of the Seerr cookie of one profile on one server, in the secret store (never in the key-value store).
+pub fn seerr_cookie_name(suffix: &str, account_key: &str) -> String {
+    format!("seerr-cookie|{suffix}|{account_key}")
+}
+
+/// [`store_seerr`] with the cookie kept apart: the key-value store gets the address and headers, the `secrets` get the
+/// cookie under [`seerr_cookie_name`]. With `None` both are dropped.
+pub fn store_seerr_with(
+    store: &dyn KeyValueStore,
+    secrets: &dyn swiftly_accounts::SecretStore,
+    suffix: &str,
+    account_key: &str,
+    access: Option<&swiftly_seerr::SeerrAccess>,
+    now_seconds: f64,
+) {
+    let name = seerr_cookie_name(suffix, account_key);
+    match access {
+        Some(a) if !a.cookie.is_empty() => secrets.set(&name, &a.cookie),
+        _ => secrets.remove(&name),
+    }
+    let blank = access.map(|a| swiftly_seerr::SeerrAccess {
+        cookie: String::new(),
+        ..a.clone()
+    });
+    store_seerr(store, suffix, blank.as_ref(), now_seconds);
+}
+
+/// [`stored_seerr`] with the cookie read from the `secrets`.
+pub fn stored_seerr_with(
+    store: &dyn KeyValueStore,
+    secrets: &dyn swiftly_accounts::SecretStore,
+    suffix: &str,
+    account_key: &str,
+) -> Option<swiftly_seerr::SeerrAccess> {
+    let mut access = stored_seerr(store, suffix)?;
+    access.cookie = secrets
+        .get(&seerr_cookie_name(suffix, account_key))
+        .unwrap_or_default();
+    Some(access)
+}
+
 /// The settings sync of one account over a [`KeyValueStore`].
 pub struct StoreSync<T: HttpTransport> {
     core: SettingsSyncCore<T>,
@@ -484,7 +719,32 @@ pub struct StoreSync<T: HttpTransport> {
     account_key: String,
 }
 
-fn millis(store: &dyn KeyValueStore, key: &str) -> Option<f64> {
+/// Records that a sync run ended well at `now` (seconds since 1970).
+pub(crate) fn note_synced(store: &dyn KeyValueStore, now: f64) {
+    let _ = store.set(
+        keys::SYNCED,
+        swiftly_settings::Value::Double((now * 1000.0).round()),
+    );
+}
+
+/// When the settings sync last ended well on this device (seconds since 1970); `None` = never.
+pub fn last_synced(store: &dyn KeyValueStore) -> Option<f64> {
+    millis(store, keys::SYNCED).map(|ms| ms / 1000.0)
+}
+
+/// The sync state as the device itself stored it: off when the switch is off, otherwise idle with the last good run.
+pub fn stored_sync_state(store: &dyn KeyValueStore) -> swiftly_settings::sync_state::SyncState {
+    use swiftly_settings::sync_state::SyncState;
+    if store.get_bool(keys::ON) == Some(false) {
+        SyncState::Off
+    } else {
+        SyncState::Idle {
+            last: last_synced(store),
+        }
+    }
+}
+
+pub(crate) fn millis(store: &dyn KeyValueStore, key: &str) -> Option<f64> {
     match store.get(key)? {
         swiftly_settings::Value::Double(d) => Some(d),
         #[allow(clippy::cast_precision_loss)]
@@ -522,6 +782,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             &self.account_key,
         ) {
             let _ = store.remove(keys::TIME);
+            let _ = store.remove(keys::SYNCED);
         }
         scope_waiting_change(store, &self.suffix, &self.account_key);
         let started = millis(store, keys::TIME);
@@ -551,7 +812,15 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
         if stored_seerr(store, &self.suffix) == seerr_before {
             match &round.seerr {
                 SeerrOutcome::Adopt { access, changed } => {
-                    let adopted = serde_json::from_str(access).ok();
+                    let mut adopted: Option<swiftly_seerr::SeerrAccess> =
+                        serde_json::from_str(access).ok();
+                    // No cookie travels: a device that already has a session for the same address keeps it.
+                    if let (Some(new), Some(old)) = (adopted.as_mut(), seerr_before.as_ref())
+                        && new.cookie.is_empty()
+                        && new.address == old.address
+                    {
+                        new.cookie.clone_from(&old.cookie);
+                    }
                     store_seerr(store, &self.suffix, adopted.as_ref(), *changed);
                 }
                 SeerrOutcome::Pushed { changed } => {
@@ -571,6 +840,8 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
         }
         match round.settings {
             SyncOutcome::Unreachable => Ran::Unreachable,
+            SyncOutcome::ReadOnly => Ran::ReadOnly,
+            SyncOutcome::NoCapability => Ran::NoCapability,
             SyncOutcome::Apply { values, changed } => {
                 let current = millis(store, keys::TIME);
                 // Edited here while the answer was on its way by a shell that does not stamp at the edit: stamp it
@@ -596,7 +867,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                     })
                     .collect();
                 let _ = swiftly_settings::sync::apply_to_store(store, &self.suffix, &typed);
-                self.remember(&step);
+                self.remember(&step, now);
                 Ran::Applied
             }
             SyncOutcome::Pushed { changed } => {
@@ -605,7 +876,7 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
                     started,
                     millis(store, keys::TIME),
                 );
-                self.remember(&step);
+                self.remember(&step, now);
                 let _ = store.set(
                     keys::REMOTE,
                     swiftly_settings::Value::Double(changed * 1000.0),
@@ -614,15 +885,16 @@ impl<T: HttpTransport + 'static> StoreSync<T> {
             }
             SyncOutcome::Nothing => {
                 let step = settle(Settled::Nothing, started, millis(store, keys::TIME));
-                self.remember(&step);
+                self.remember(&step, now);
                 Ran::Nothing
             }
         }
     }
 
     /// Carries out what [`settle`] decided.
-    fn remember(&self, step: &Settle) {
+    fn remember(&self, step: &Settle, now: f64) {
         let store = &*self.store;
+        note_synced(store, now);
         if let Some(ms) = step.write_time {
             let _ = store.set(keys::TIME, swiftly_settings::Value::Double(ms));
         }
@@ -750,6 +1022,7 @@ mod tests {
             base: "https://server.test".into(),
             user_id: "u1".into(),
             headers: Vec::new(),
+            kind: swiftly_jellyfin::ServerKind::Jellyfin,
         };
         let sync = StoreSync::new(
             core,
@@ -758,6 +1031,123 @@ mod tests {
             "acct",
         );
         (store, sync)
+    }
+
+    fn list(items: &[&str]) -> Stored {
+        Stored::StrList(items.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn live_tv_switched_off_on_the_phone_is_off_on_the_tablet() {
+        // Live TV switched off on the iPhone must stay off here too; the row still sat on top.
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (tablet, tablet_run) = device(&server);
+        let (phone, phone_run) = device(&server);
+        tablet.set("liveAktiv", Stored::Bool(true)).unwrap();
+        stamp_change(&*tablet, 1000.0);
+        assert_eq!(
+            futures_executor::block_on(tablet_run.run(1001.0)),
+            Ran::Pushed
+        );
+        // Both devices are in step before the switch (the phone has synced once).
+        futures_executor::block_on(phone_run.run(1500.0));
+        assert_eq!(phone.get("liveAktiv"), Some(Stored::Bool(true)));
+        phone.set("liveAktiv", Stored::Bool(false)).unwrap();
+        stamp_change(&*phone, 2000.0);
+        assert_eq!(
+            futures_executor::block_on(phone_run.run(2001.0)),
+            Ran::Pushed
+        );
+        assert_eq!(
+            futures_executor::block_on(tablet_run.run(2100.0)),
+            Ran::Applied
+        );
+        assert_eq!(tablet.get("liveAktiv"), Some(Stored::Bool(false)));
+    }
+
+    #[test]
+    fn closed_arrival_banners_of_an_old_phone_survive_a_newer_tablet_document() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (tablet, tablet_run) = device(&server);
+        let (phone, phone_run) = device(&server);
+        // The phone closed 1 and 5 weeks ago and synced then; the tablet closed 5 and 9 just now.
+        phone.set("seerrArrivalDismissed", list(&["1", "5"])).unwrap();
+        stamp_change(&*phone, 1000.0);
+        assert_eq!(futures_executor::block_on(phone_run.run(1001.0)), Ran::Pushed);
+        tablet.set("seerrArrivalDismissed", list(&["5", "9"])).unwrap();
+        stamp_change(&*tablet, 2000.0);
+        // The tablet's document is newer: the phone applies it, yet keeps 1, and writes the union back.
+        let again = futures_executor::block_on(tablet_run.run(2001.0));
+        assert!(matches!(again, Ran::Pushed | Ran::Applied), "{again:?}");
+        assert_eq!(
+            futures_executor::block_on(phone_run.run(2100.0)),
+            Ran::Applied
+        );
+        let ids = |s: &MemoryStore| match s.get("seerrArrivalDismissed") {
+            Some(Stored::StrList(l)) => l,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(ids(&phone), ["1", "5", "9"]);
+        // The tablet learns 1 from the server on its next runs.
+        for t in [2200.0, 2300.0] {
+            futures_executor::block_on(tablet_run.run(t));
+        }
+        assert_eq!(ids(&tablet), ["1", "5", "9"]);
+    }
+
+    #[test]
+    fn a_device_without_its_own_start_order_takes_the_servers_even_when_it_is_newer() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (phone, phone_run) = device(&server);
+        let (tablet, tablet_run) = device(&server);
+        let key = swiftly_settings::key::server_key("startReihenfolge", "https://server.test");
+        phone.set(&key, list(&["neueSerien", "seerr"])).unwrap();
+        phone.set("zurueckSek", Stored::Int(15)).unwrap();
+        stamp_change(&*phone, 1000.0);
+        assert_eq!(futures_executor::block_on(phone_run.run(1001.0)), Ran::Pushed);
+        // The tablet met the server already (took the document), then lost its order and changed another setting later:
+        // the order still comes back to it although its own stamp is newer.
+        assert_eq!(futures_executor::block_on(tablet_run.run(1500.0)), Ran::Applied);
+        tablet.remove(&key).unwrap();
+        tablet.set("zurueckSek", Stored::Int(30)).unwrap();
+        stamp_change(&*tablet, 2000.0);
+        futures_executor::block_on(tablet_run.run(2001.0));
+        assert_eq!(tablet.get(&key), Some(list(&["neueSerien", "seerr"])));
+        assert_eq!(tablet.get_int("zurueckSek"), Some(30));
+        // With its own order the newer device keeps it (last writer wins).
+        tablet.set(&key, list(&["seerr"])).unwrap();
+        stamp_change(&*tablet, 3000.0);
+        futures_executor::block_on(tablet_run.run(3001.0));
+        assert_eq!(tablet.get(&key), Some(list(&["seerr"])));
+    }
+
+    #[test]
+    fn a_fresh_device_takes_the_profile_values_over_defaults_it_wrote_before_its_first_pull() {
+        let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
+        let (phone, phone_run) = device(&server);
+        let key = swiftly_settings::key::server_key("startReihenfolge", "https://server.test");
+        phone.set("vorSek", Stored::Int(10)).unwrap();
+        phone.set("zurueckSek", Stored::Int(10)).unwrap();
+        phone
+            .set(&key, list(&["seerr:arrival", "weiterschauen"]))
+            .unwrap();
+        stamp_change(&*phone, 1000.0);
+        assert_eq!(futures_executor::block_on(phone_run.run(1001.0)), Ran::Pushed);
+        // The iPad is new: its defaults are written (and stamped like any change) before the first pull.
+        let (pad, pad_run) = device(&server);
+        // Same account as the phone, but it never met a server copy (no REMOTE time).
+        pad.set(keys::ACCOUNT, Stored::Str("acct".into())).unwrap();
+        pad.set("vorSek", Stored::Int(30)).unwrap();
+        pad.set("zurueckSek", Stored::Int(30)).unwrap();
+        pad.set(&key, list(&[])).unwrap();
+        stamp_change(&*pad, 5000.0);
+        assert_eq!(futures_executor::block_on(pad_run.run(5001.0)), Ran::Applied);
+        assert_eq!(pad.get_int("vorSek"), Some(10));
+        assert_eq!(pad.get_int("zurueckSek"), Some(10));
+        assert_eq!(pad.get(&key), Some(list(&["seerr:arrival", "weiterschauen"])));
+        // And the phone's profile was not overwritten by the defaults.
+        assert_eq!(futures_executor::block_on(phone_run.run(5100.0)), Ran::Nothing);
+        assert_eq!(phone.get_int("vorSek"), Some(10));
     }
 
     #[test]
@@ -815,12 +1205,138 @@ mod tests {
         );
     }
 
+    /// A server that answers with fixed statuses and records the addresses asked.
+    struct Scripted {
+        get_status: u16,
+        post_status: u16,
+        urls: Mutex<Vec<String>>,
+    }
+
+    impl HttpTransport for Scripted {
+        async fn send(&self, r: HttpRequest) -> Result<HttpResponse, ErrorKind> {
+            self.urls.lock().unwrap().push(r.url.to_string());
+            if r.body.is_some() {
+                return Ok(HttpResponse::new(self.post_status, Vec::new()));
+            }
+            Ok(HttpResponse::new(
+                self.get_status,
+                br#"{"CustomPrefs":{}}"#.to_vec(),
+            ))
+        }
+    }
+
+    fn scripted_device(
+        kind: swiftly_jellyfin::ServerKind,
+        get_status: u16,
+        post_status: u16,
+    ) -> (Arc<Scripted>, Arc<MemoryStore>, StoreSync<Scripted>) {
+        let server = Arc::new(Scripted {
+            get_status,
+            post_status,
+            urls: Mutex::new(Vec::new()),
+        });
+        let store = Arc::new(MemoryStore::new());
+        let core = SettingsSyncCore {
+            transport: Arc::clone(&server),
+            base: "https://server.test".into(),
+            user_id: "u1".into(),
+            headers: Vec::new(),
+            kind,
+        };
+        let sync = StoreSync::new(
+            core,
+            Arc::<MemoryStore>::clone(&store),
+            "https://server.test",
+            "acct",
+        );
+        (server, store, sync)
+    }
+
+    #[test]
+    fn settings_sync_run_emby_asks_under_the_emby_root() {
+        let (server, store, run) = scripted_device(swiftly_jellyfin::ServerKind::Emby, 200, 204);
+        store.set("zurueckSek", Stored::Int(15)).unwrap();
+        stamp_change(&*store, 1000.0);
+        assert_eq!(futures_executor::block_on(run.run(1001.0)), Ran::Pushed);
+        let urls = server.urls.lock().unwrap().clone();
+        assert!(
+            urls.iter().all(|u| u.starts_with(
+                "https://server.test/emby/DisplayPreferences/swiftly?userId=u1&client=Swiftly"
+            )),
+            "{urls:?}"
+        );
+        // Jellyfin keeps the plain path.
+        let (server, store, run) =
+            scripted_device(swiftly_jellyfin::ServerKind::Jellyfin, 200, 204);
+        store.set("zurueckSek", Stored::Int(15)).unwrap();
+        stamp_change(&*store, 1000.0);
+        futures_executor::block_on(run.run(1001.0));
+        assert!(
+            server.urls.lock().unwrap()[0].starts_with("https://server.test/DisplayPreferences/")
+        );
+    }
+
+    #[test]
+    fn settings_sync_run_a_server_without_the_call_is_no_capability() {
+        for status in [404, 405] {
+            let (_, store, run) = scripted_device(swiftly_jellyfin::ServerKind::Emby, status, 204);
+            store.set("zurueckSek", Stored::Int(15)).unwrap();
+            stamp_change(&*store, 1000.0);
+            assert_eq!(
+                futures_executor::block_on(run.run(1001.0)),
+                Ran::NoCapability
+            );
+            // The edit stays: nothing was marked as synced.
+            assert_eq!(store.get_int("zurueckSek"), Some(15));
+        }
+    }
+
+    #[test]
+    fn settings_sync_run_a_read_only_user_lands_in_unavailable_not_failed() {
+        use swiftly_settings::sync_state::{SyncEvent, SyncState, Why, reduce};
+        let (_, store, run) = scripted_device(swiftly_jellyfin::ServerKind::Jellyfin, 200, 403);
+        store.set("zurueckSek", Stored::Int(15)).unwrap();
+        stamp_change(&*store, 1000.0);
+        let ran = futures_executor::block_on(run.run(1001.0));
+        assert_eq!(ran, Ran::ReadOnly);
+        // The outcome feeds the state machine.
+        let running = SyncState::Running {
+            since: 1000.0,
+            failures: 0,
+        };
+        let event = sync_event(ran, 1001.0, false).unwrap();
+        assert_eq!(
+            reduce(running, event).0,
+            SyncState::Unavailable {
+                why: Why::ReadOnlyUser
+            }
+        );
+        // Net trouble stays a failure with a retry; a missing call is "no capability".
+        assert!(matches!(
+            reduce(running, sync_event(Ran::Unreachable, 5.0, false).unwrap()).0,
+            SyncState::Failed { .. }
+        ));
+        assert_eq!(
+            reduce(running, sync_event(Ran::NoCapability, 5.0, false).unwrap()).0,
+            SyncState::Unavailable {
+                why: Why::NoCapability
+            }
+        );
+        assert!(matches!(
+            reduce(running, sync_event(Ran::Applied, 5.0, true).unwrap()).1,
+            swiftly_settings::sync_state::Effect::ToastFromServer
+        ));
+        assert_eq!(sync_event(Ran::Off, 5.0, false), None::<SyncEvent>);
+    }
+
     fn session(address: &str) -> swiftly_seerr::SeerrAccess {
         swiftly_seerr::SeerrAccess::new(address, "connect.sid=abc", &[])
     }
 
+    // Rewritten from `a_seerr_session_of_the_phone_is_taken_over_without_a_sign_in` (owner decision, 30.11.): only the
+    // address and the headers travel in the sync blob, never the cookie; each device signs in to Seerr once.
     #[test]
-    fn a_seerr_session_of_the_phone_is_taken_over_without_a_sign_in() {
+    fn a_seerr_session_of_the_phone_takes_over_the_address_and_asks_once() {
         let server = Arc::new(Server(Mutex::new(br#"{"CustomPrefs":{}}"#.to_vec())));
         let (phone, phone_run) = device(&server);
         let (desktop, desktop_run) = device(&server);
@@ -837,9 +1353,19 @@ mod tests {
             1000.0,
         );
         futures_executor::block_on(phone_run.run(1001.0));
+        // The server's document never holds the cookie.
+        let doc = String::from_utf8(server.0.lock().unwrap().clone()).unwrap();
+        assert!(doc.contains("seerr.test"), "{doc}");
+        assert!(!doc.contains("connect.sid"), "{doc}");
         futures_executor::block_on(desktop_run.run(1100.0));
+        // The desktop knows the address, but has no session: it asks once.
+        let taken = stored_seerr(&*desktop, suffix).expect("address taken over");
+        assert_eq!(taken.address, "https://seerr.test");
+        assert!(taken.cookie.is_empty());
+        // The phone keeps its own cookie through the later runs.
+        futures_executor::block_on(phone_run.run(1200.0));
         assert_eq!(
-            stored_seerr(&*desktop, suffix),
+            stored_seerr(&*phone, suffix),
             Some(session("https://seerr.test"))
         );
 
@@ -848,6 +1374,34 @@ mod tests {
         futures_executor::block_on(desktop_run.run(2001.0));
         futures_executor::block_on(phone_run.run(2100.0));
         assert!(stored_seerr(&*phone, suffix).is_none());
+    }
+
+    #[test]
+    fn the_seerr_cookie_lives_in_the_secret_store_not_the_key_value_store() {
+        let store = MemoryStore::new();
+        let secrets = swiftly_accounts::MemorySecretStore::default();
+        let suffix = "https://server.test";
+        store_seerr_with(
+            &store,
+            &secrets,
+            suffix,
+            "acct",
+            Some(&session("https://seerr.test")),
+            1000.0,
+        );
+        let in_kv = format!("{:?}", stored_seerr(&store, suffix));
+        assert!(!in_kv.contains("connect.sid"), "{in_kv}");
+        assert_eq!(
+            stored_seerr_with(&store, &secrets, suffix, "acct"),
+            Some(session("https://seerr.test"))
+        );
+        // Another profile of the server never sees this cookie.
+        assert!(
+            stored_seerr_with(&store, &secrets, suffix, "other")
+                .is_none_or(|a| a.cookie.is_empty())
+        );
+        store_seerr_with(&store, &secrets, suffix, "acct", None, 2000.0);
+        assert!(stored_seerr_with(&store, &secrets, suffix, "acct").is_none());
     }
 
     #[test]
@@ -872,9 +1426,9 @@ mod tests {
         );
         futures_executor::block_on(desktop_run.run(3001.0));
         futures_executor::block_on(phone_run.run(3100.0));
-        assert_eq!(
-            stored_seerr(&*phone, suffix),
-            Some(session("https://other.test"))
-        );
+        // Reason of the change: the winning connection arrives as address only (no cookie travels).
+        let got = stored_seerr(&*phone, suffix).expect("adopted");
+        assert_eq!(got.address, "https://other.test");
+        assert!(got.cookie.is_empty());
     }
 }

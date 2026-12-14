@@ -723,9 +723,18 @@ struct State {
     last_size: (u32, u32),
     sub_text: String,
     position: f64,
+    /// The loaded file is a live channel: no duration, no end of file (the session retunes).
+    live: bool,
 }
 
 impl State {
+    /// A change of mpv's `duration`: a film reports it, a channel never does (mpv's value grows with the cache).
+    fn on_duration(&mut self, d: f64) {
+        if !self.live {
+            self.events.push(EngineEvent::Duration(d));
+        }
+    }
+
     /// Feeds the end-of-file gate and queues `Ended` when it says so.
     fn report_eof(&mut self, input: EofInput) {
         let (next, report) = self.eof.step(input, self.loaded);
@@ -1275,7 +1284,7 @@ impl MpvEngine {
             }
             "duration" => {
                 if let Some(d) = number() {
-                    lock(&self.st).events.push(EngineEvent::Duration(d));
+                    lock(&self.st).on_duration(d);
                 }
             }
             "pause" => {
@@ -1366,6 +1375,7 @@ impl Drop for MpvEngine {
 }
 
 impl PlaybackEngine for MpvEngine {
+    fn live_edge(&self) {}
     fn set_audio_output(&self, mode: &swiftly_playback::decoder_choice::AudioOutputMode) {
         for (name, value) in mode.options() {
             if !self.set_prop(name, &value) {
@@ -1390,6 +1400,7 @@ impl PlaybackEngine for MpvEngine {
                     language: e.language.clone(),
                 })
                 .collect();
+            s.live = r.live.is_some();
         }
         if r.headers.is_empty() {
             self.set_prop("http-header-fields", "");
@@ -1797,5 +1808,25 @@ mod audio_choice_tests {
         assert!(!silent_audio_needed(false, ABANDON_LIMIT - 1));
         assert!(silent_audio_needed(false, ABANDON_LIMIT));
         assert!(silent_audio_needed(true, 0));
+    }
+}
+
+#[cfg(test)]
+mod live_state_tests {
+    use super::State;
+    use swiftly_playback::engine::EngineEvent;
+
+    #[test]
+    fn a_channel_never_reports_a_duration_and_a_film_does() {
+        let mut film = State::default();
+        film.on_duration(2700.0);
+        assert_eq!(film.events, vec![EngineEvent::Duration(2700.0)]);
+        let mut channel = State {
+            live: true,
+            ..State::default()
+        };
+        channel.on_duration(14.0);
+        channel.on_duration(16.0);
+        assert!(channel.events.is_empty(), "{:?}", channel.events);
     }
 }

@@ -9,9 +9,9 @@ use swiftly_l10n::Locale;
 use swiftly_seerr::types::{RequestRow, TitleCard};
 use swiftly_seerr::{AskError, SeerrClient};
 use swiftly_vm::{
-    RailId, RequestPill, SeerrDiscoverRails, SeerrDiscoverVm, SeerrHomeInfo, SeerrHomeVm,
-    SeerrHubInfo, SeerrHubVm, SeerrRequestsInfo, SeerrSearchInfo, SeerrSearchVm, SeerrTileCard,
-    TitleCache, tile_of, today_utc,
+    RailId, RequestPill, SeerrDiscoverRails, SeerrDiscoverVm, SeerrGenre, SeerrHomeInfo,
+    SeerrHomeVm, SeerrHubInfo, SeerrHubVm, SeerrRequestsInfo, SeerrSearchInfo, SeerrSearchVm,
+    SeerrTileCard, TitleCache, genres_of, tile_of, today_utc,
 };
 
 use crate::error::CoreError;
@@ -331,6 +331,24 @@ impl SeerrListsScreen {
             lock(&self.discover).rail_loaded(id, page);
         }
         Ok(self.discover())
+    }
+
+    /// The genres Seerr offers (films and series merged by name) for the idle Search page. Empty when Seerr
+    /// is not connected or does not answer; the page then simply shows no genre block.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn load_genres(&self) -> Result<Vec<SeerrGenre>, CoreError> {
+        if !self.hub.ensure().await {
+            return Ok(Vec::new());
+        }
+        let Some(c) = self.hub.client() else {
+            return Ok(Vec::new());
+        };
+        let (movies, series) =
+            futures_util::future::join(c.genre_tiles("movie"), c.genre_tiles("tv")).await;
+        Ok(genres_of(
+            &movies.unwrap_or_default(),
+            &series.unwrap_or_default(),
+        ))
     }
 
     // ---- search merge

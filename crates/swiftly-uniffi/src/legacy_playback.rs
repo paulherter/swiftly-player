@@ -127,6 +127,14 @@ impl LegacyPlayback {
             .collect();
         self.inner.set_video_decoders(&entries);
     }
+    /// The sound formats the device decodes (`aac`, `eac3`, `truehd`, ...): a wanted track none of them covers is asked of the server.
+    pub fn set_audio_decoders(&self, codecs: Vec<String>) {
+        self.inner.set_audio_decoders(&codecs);
+    }
+    /// The language setting, the language of the device and the remembered tracks, before each open.
+    pub fn set_audio_start(&self, wish: String, device: String, memory: String) {
+        self.inner.set_audio_start(&wish, &device, &memory);
+    }
     /// Tracks sent with the title from another client.
     pub fn set_ordered(&self, item_id: String, audio: Option<i64>, subtitle: Option<i64>) {
         self.inner.set_ordered(&item_id, audio, subtitle);
@@ -169,6 +177,18 @@ impl LegacyPlayback {
     /// `Kern.audioFromHand`.
     pub fn audio_from_hand(&self, audio: String, id: i64, memory: String) -> String {
         self.inner.audio_from_hand(&audio, id, &memory)
+    }
+    /// `Kern.audioServerList`.
+    pub fn audio_server_list(&self) -> String {
+        self.inner.audio_server_list()
+    }
+    /// `Kern.audioPlayerTrack`.
+    pub fn audio_player_track(&self, audio: String, index: i64) -> i64 {
+        self.inner.audio_player_track(&audio, index)
+    }
+    /// `Kern.audioReloadOrder`.
+    pub fn audio_reload_order(&self, index: i64, memory: String) -> String {
+        self.inner.audio_reload_order(index, &memory)
     }
     /// `Kern.subtitleFromHand`.
     pub fn subtitle_from_hand(&self, subtitle: String, id: i64, memory: String) -> String {

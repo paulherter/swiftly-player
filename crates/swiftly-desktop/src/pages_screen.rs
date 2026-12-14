@@ -1077,7 +1077,7 @@ fn request_label(p: &SeerrPart) -> String {
     if !p.sheet_open || n == 0 {
         swiftly_l10n::tr("Staffeln w\u{e4}hlen").to_owned()
     } else {
-        format!("{n} Staffeln anfragen")
+        swiftly_l10n::plural("%lld Staffeln anfragen", n as i64, &[swiftly_l10n::Arg::Int(n as i64)])
     }
 }
 
@@ -1376,6 +1376,7 @@ fn item(id: &str, name: &str, kind: &str, year: i64) -> Item {
     }
 }
 
+// l10n:demo-begin (made-up titles of the `--demo` pages, never shown by the real app)
 fn demo_items() -> Vec<Item> {
     [
         "Nordlicht",
@@ -1427,6 +1428,8 @@ fn demo_hit(i: usize, state: SeerrState) -> SeerrHit {
         state,
     }
 }
+
+// l10n:demo-end
 
 /// A page screen: a UI over the view model of its kind, pushed over a transparent root.
 pub struct PageScreen {
@@ -1509,9 +1512,11 @@ impl PageScreen {
                         vm.seerr_loaded(&[]);
                     }
                     Scenario::Ready | Scenario::Worst => {
+                        // l10n:demo (made-up person of the `--demo` page)
                         let bio = "Mara Brandt wuchs an der Küste auf und stand mit siebzehn zum ersten Mal vor der Kamera. Seitdem spielt sie vor allem Frauen, die zwischen Pflicht und Heimweh wählen müssen. Für „Nordlicht“ lernte sie ein halbes Jahr lang, ein Lotsenboot zu steuern. Zwischen den Dreharbeiten schreibt sie Hörspiele, die im Radio laufen, und sie unterrichtet jeden Winter eine Woche an einer Schauspielschule im Norden. Sie lebt mit ihrer Familie in Hamburg, fährt im Sommer lieber mit dem Boot als mit dem Auto und sagt von sich, dass sie am liebsten dort arbeitet, wo es nach Salz riecht.";
                         vm.loaded(
                             Some(PersonDetail {
+                                // l10n:demo
                                 born: Some("12. März 1984".into()),
                                 places: vec!["Kiel".into()],
                                 biography: Some(bio.into()),
@@ -1531,6 +1536,7 @@ impl PageScreen {
             Kind::Playlist => {
                 let mut vm = PlaylistVm::new(
                     locale,
+                    // l10n:keep sample data of the page fixture, not a screen text
                     item("pl1", "Wochenende", "Playlist", 2024),
                     Some("movies".into()),
                 );
@@ -1574,6 +1580,7 @@ impl PageScreen {
                 if kind == Kind::SeerrDetail {
                     let _ = vm.handle(SeerrIntent::Open(hits[0].clone()));
                     let detail = (scenario == Scenario::Ready).then(|| SeerrDetail {
+                        // l10n:demo
                         description: Some("Auf einer Nachtschicht im Hafen verschwindet ein Container. Die Zöllnerin Ilse folgt der Spur bis in eine Stadt, die sie lange nicht mehr gesehen hat.".into()),
                         genres: vec!["Drama".into(), "Krimi".into()],
                         runtime: Some(118),
@@ -2903,11 +2910,15 @@ mod tests {
                 .unwrap();
             request_label(&p)
         };
-        assert_eq!(label(&s), "Staffeln wählen");
+        let pick = swiftly_l10n::tr("Staffeln w\u{e4}hlen").to_owned();
+        assert_eq!(label(&s), pick);
         tap(&mut s, "press");
-        assert_eq!(label(&s), "Staffeln wählen", "nothing ticked yet");
+        assert_eq!(label(&s), pick, "nothing ticked yet");
         tap(&mut s, "season:2");
-        assert_eq!(label(&s), "1 Staffeln anfragen");
+        assert_eq!(
+            label(&s),
+            swiftly_l10n::plural("%lld Staffeln anfragen", 1, &[swiftly_l10n::Arg::Int(1)])
+        );
     }
 
     #[test]
@@ -2955,5 +2966,63 @@ mod tests {
         assert_eq!(s.art.requests[0].hit.id, 1);
         tap(&mut s, "request:0");
         assert_eq!(s.take_seerr().map(|h| h.id), Some(1));
+    }
+
+    /// The Seerr tiles of the search page are built only near the window, like the library's grids and the home rails:
+    /// an eager grid asks for every picture at once, and each picture that lands rebuilt every tile while scrolling.
+    #[test]
+    fn seerr_search_tiles_are_built_only_near_the_window() {
+        let env = Env::new(
+            swiftly_layout::Size::new(1280.0, 800.0),
+            1.0,
+            swiftly_ui::Idiom::Desktop,
+        );
+        let cx = Cx::deterministic();
+        let card = |i: i64| swiftly_vm::SeerrTileCard {
+            announcement: String::new(),
+            art: "movie".into(),
+            tmdb: i,
+            title: format!("Titel {i}"),
+            year: Some(2024),
+            poster: None,
+            badge: None,
+            media_id: None,
+            on_server: false,
+        };
+        let tiles: Vec<swiftly_vm::SeerrTileCard> = (0..60).map(card).collect();
+        let rails = swiftly_vm::SeerrDiscoverRails {
+            rails: vec![swiftly_vm::SeerrRail {
+                id: swiftly_vm::RailId::Trending,
+                title: "Im Trend".into(),
+                tiles: tiles.clone(),
+            }],
+            version: 0,
+            load: swiftly_vm::ListLoad::Content,
+            error: None,
+        };
+        let (art, icons) = (Art::new(&cx), Icons::new(&cx, env.scale));
+        let mut ui = swiftly_ui::Ui::new(
+            move |_: &u8, env: &Env, cx: &Cx| {
+                let k = Kit {
+                    cx,
+                    env,
+                    lk: look(env),
+                    art: &art,
+                    icons: &icons,
+                    mood: (false, None),
+                };
+                let mut col = vec![seerr_views::discover_rails(&k, &rails).expect("one rail")];
+                col.push(seerr_views::seerr_card_grid(&k, &tiles, 6, "seerr-0"));
+                Node::scroll(Axis::Vertical, None, Node::vstack(Align::Start, Some(0.0), col))
+            },
+            0u8,
+            env,
+            cx,
+        );
+        let _ = ui.frame(0.0);
+        assert!(ui.frame_of("rail-0:0").is_some());
+        assert!(ui.frame_of("rail-0:59").is_none(), "the rail built every tile");
+        assert!(ui.frame_of("seerr-0:0").is_some());
+        assert!(ui.frame_of("seerr-0:59").is_none(), "the grid built every row");
     }
 }

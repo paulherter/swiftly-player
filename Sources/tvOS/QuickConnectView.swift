@@ -1,5 +1,7 @@
 import JellyfinKit
+import func SwiftlyCore.quickConnectExpiresIn
 import SwiftUI
+import SwiftlyDesign
 
 /// Sign in without typing a password. On iPhone this is a convenience; on TV it is the better way: typing a password with the remote means swiping letter by letter through a grid. The code is large and in separate fields so it can be read across the room. The flow (fetch code, poll every two seconds, valid five minutes) is in `QuickConnectModel`, shared with iPhone.
 struct QuickConnectView: View {
@@ -26,13 +28,13 @@ struct QuickConnectView: View {
                     .foregroundStyle(Theme.fontQuiet)
                     .multilineTextAlignment(.center)
                     .frame(width: 1100)
-                    .padding(.top, 16)
+                    .padding(.top, SwiftlyTokens.TV.Spacing.sm)
 
                 if let preGait = state.preGait {
-                    CodeFields(code: preGait.code)
-                        .padding(.top, 56)
+                    SwiftlyCode(Array(preGait.code), device: .tv)
+                        .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                     waitRow
-                        .padding(.top, 28)
+                        .padding(.top, SwiftlyTokens.TV.Spacing.md)
                 } else if let error = state.error {
                     Text(error)
                         .font(Theme.body)
@@ -40,28 +42,28 @@ struct QuickConnectView: View {
                         .foregroundStyle(Theme.error)
                         .multilineTextAlignment(.center)
                         .frame(width: 1100)
-                        .padding(.top, 56)
+                        .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                 } else {
                     // The code arrives shortly; until then its shape stands.
-                    LoadField(corner: Theme.corner)
+                    SwiftlySkeleton(corner: Theme.corner)
                         .frame(width: 560, height: 120)
-                        .padding(.top, 72)
+                        .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.md)
                 }
 
-                guide.padding(.top, 56)
+                guide.padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
 
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Button("Neuer Code") { Task { await state.newStart(model) } }
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                     Button("Lieber Name und Passwort") {
                         state.halt()
                         withPassword = true
                     }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     Button("Zurück", action: close)
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                 }
-                .padding(.top, 52)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xl)
             }
         }
         .overlay { if withPassword { passwordForm } }
@@ -99,26 +101,26 @@ struct QuickConnectView: View {
                                safe: true, content: .password, completion: signIn)
                 }
                 .frame(width: TVSpec.formWidth)
-                .padding(.top, 56)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
                 if let error = model.errorMessage, !model.isWorking {
                     Text(error)
                         .font(Theme.body)
                         .foregroundStyle(Theme.error)
                         .multilineTextAlignment(.center)
                         .frame(width: 1100)
-                        .padding(.top, 28)
+                        .padding(.top, SwiftlyTokens.TV.Spacing.md)
                 }
-                HStack(spacing: 24) {
+                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Button(model.isWorking ? "Anmelden…" : "Anmelden", action: signIn)
-                        .buttonStyle(ThemedButtonStyle())
+                        .buttonStyle(.tv())
                         .disabled(user.isEmpty || model.isWorking)
                     Button("Lieber Quick Connect") {
                         withPassword = false
                         Task { await state.newStart(model) }
                     }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                 }
-                .padding(.top, 52)
+                .padding(.top, SwiftlyTokens.TV.Spacing.xl)
             }
         }
     }
@@ -132,9 +134,9 @@ struct QuickConnectView: View {
     }
 
     private var waitRow: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
             // No ring: the row beside it already counts down.
-            Text("Läuft ab in \(state.secondsLeft / 60):\(String(format: "%02d", state.secondsLeft % 60))")
+            Text(verbatim: quickConnectExpiresIn(secondsLeft: Int64(state.secondsLeft), locale: AppCore.language))
                 .font(Theme.small)
                 .foregroundStyle(Theme.fontVeryQuiet)
         }
@@ -142,7 +144,7 @@ struct QuickConnectView: View {
 
     /// Wording taken from the iPhone version so the same instructions do not read differently in two places.
     private var guide: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
             GroupsTitle(text: "So gehts")
             step(1, "Jellyfin im Browser öffnen und anmelden")
             step(2, "Oben rechts aufs Profil, dann Quick Connect")
@@ -152,7 +154,7 @@ struct QuickConnectView: View {
     }
 
     private func step(_ figure: Int, _ text: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 20) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.sm) {
             Text("\(figure)")
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .frame(width: 32, alignment: .leading)

@@ -11,6 +11,16 @@ pub enum ServerKind {
     Emby,
     /// Plex; has its own client, counts as Jellyfin here.
     Plex,
+    /// Swiftly Engine: speaks the Jellyfin wire for now, so it counts as Jellyfin in the
+    /// clients; the kind only tells the app (pill, requests switch). Wire name "swiftly".
+    Swiftly,
+}
+
+impl ServerKind {
+    /// Talks the Jellyfin wire and has Jellyfin's features: Jellyfin itself and Swiftly Engine.
+    pub fn is_jellyfin_wire(self) -> bool {
+        matches!(self, Self::Jellyfin | Self::Swiftly)
+    }
 }
 
 /// A signed-in session (`Session`, JellyfinClient.swift:79-129). Stored by the app in the

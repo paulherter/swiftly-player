@@ -8,12 +8,17 @@
 
 mod address;
 mod client;
+mod device_kind;
 pub mod discovery;
 mod discovery_phase;
 mod emby;
+mod engine;
 mod endpoints;
 mod extras;
+mod livetv;
 mod login;
+mod music;
+mod music_connect;
 mod own_headers;
 mod pending;
 mod query;
@@ -29,16 +34,29 @@ mod sessions;
 
 pub use address::{ADDRESS_CHECK_DEADLINE, CheckMark, CheckState};
 pub use client::{ClientConfig, JellyfinClient};
+pub use device_kind::DeviceKind;
 pub use discovery::{DatagramSocket, FoundServer};
 pub use discovery_phase::{DiscoveryEvent, DiscoveryPhase};
 pub use emby::{
-    EmbyAttempt, EmbyProblem, classify_attempt as emby_classify_attempt,
-    classify_failure as emby_classify_failure, not_emby_jellyfin, rewrite_path as emby_rewrite,
-    sign_in_header as emby_sign_in_header, token_name,
+    EmbyAttempt, EmbyProblem, PrefsReply, classify_attempt as emby_classify_attempt,
+    classify_failure as emby_classify_failure, classify_prefs_status, display_preferences_path,
+    not_emby_jellyfin, rewrite_path as emby_rewrite, sign_in_header as emby_sign_in_header,
+    token_name,
 };
 pub use endpoints::ItemsQuery;
+pub use engine::{Detected, ENGINE_PROBE_DEADLINE, ENGINE_PRODUCT, EngineSystem};
 pub use extras::{DownloadConversion, Watcher};
+pub use livetv::{OPEN_RETRY_AFTER_CLOSE, OpenError};
 pub use login::{LoginCode, PublicUser, QuickConnectDeadline, QuickConnectState};
+pub use music::{
+    ALBUM_FIELDS, ARTIST_FIELDS, ArtistsQuery, DIRECT_CODECS, DIRECT_CONTAINERS,
+    FILTER_IS_FAVORITE, FILTER_IS_PLAYED, FILTER_IS_UNPLAYED, FavoriteHold, LyricLine, Lyrics,
+    LyricsMetadata, PLAYLIST_CHUNK, ServerDecision, TRACK_FIELDS, TRANSCODE_CODEC, TRANSCODE_KBIT,
+    audio_device_profile, can_play_direct, transcode_bitrate, transcode_bitrate_with_server,
+};
+pub use music_connect::{
+    MUSIC_COMMANDS, MusicSession, QueueEntry, RemoteRequest, SESSIONS_ACTIVE_WITHIN,
+};
 pub use own_headers::{OwnHeader, OwnHeaders};
 pub use pending::{PendingReport, PostReportOutput, PostReportRules};
 pub use query::{encode_query_value, image_key, without_secret};

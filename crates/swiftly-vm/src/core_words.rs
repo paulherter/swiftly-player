@@ -165,10 +165,48 @@ pub mod stream_watch_rat {
     }
 }
 
+/// `playback.liveCause`: why a live channel was lost (`PlayerEffect::LiveLost`).
+pub mod live_cause {
+    use swiftly_livetv::LiveLostCause;
+
+    /// The playlist ended.
+    pub const ENDED: &str = "ended";
+    /// The engine failed.
+    pub const ENGINE: &str = "engine";
+    /// The stream id is gone (404 on the playlist).
+    pub const STALE_ID: &str = "staleId";
+    /// The network dropped.
+    pub const NETWORK: &str = "network";
+    /// Every word, in declaration order.
+    pub const ALL: [&str; 4] = [ENDED, ENGINE, STALE_ID, NETWORK];
+
+    /// The word of a cause (no wildcard arm: a new cause must get a word).
+    pub fn of(c: &LiveLostCause) -> &'static str {
+        match c {
+            LiveLostCause::Ended => ENDED,
+            LiveLostCause::EngineError(_) => ENGINE,
+            LiveLostCause::StaleId => STALE_ID,
+            LiveLostCause::Network => NETWORK,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use swiftly_playback::sections::Art;
+
+    #[test]
+    fn every_live_cause_has_its_listed_word() {
+        use swiftly_livetv::LiveLostCause as C;
+        let causes = [
+            C::Ended,
+            C::EngineError(String::new()),
+            C::StaleId,
+            C::Network,
+        ];
+        assert_eq!(causes.each_ref().map(live_cause::of), live_cause::ALL);
+    }
 
     #[test]
     fn every_variant_has_its_listed_word() {

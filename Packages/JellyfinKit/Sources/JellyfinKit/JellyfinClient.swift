@@ -94,6 +94,13 @@ public struct Session: Codable, Sendable, Equatable {
     /// changes with the network, the machine does not), and the token for plex.tv. `nil`
     /// for everything else, and not written then.
     public let plex: PlexSessionDetails?
+    /// A stored kind this side has no case for (the core's Swiftly Engine, `"swiftly"`): the account works as a
+    /// Jellyfin one here and the name is written back unchanged. Throwing on it made the whole Jellyfin bundle
+    /// unreadable, and the other accounts vanished from the switcher.
+    private let wireKind: String?
+
+    /// The account is a Swiftly Engine's (the core stored kind `"swiftly"`, which this side keeps as Jellyfin on the wire).
+    public var isEngine: Bool { wireKind == "swiftly" }
 
     public init(accessToken: String, userID: String, userName: String, serverURL: URL,
                 kind: ServerKind = .jellyfin, plex: PlexSessionDetails? = nil) {
@@ -103,6 +110,7 @@ public struct Session: Codable, Sendable, Equatable {
         self.serverURL = serverURL
         self.kind = kind
         self.plex = plex
+        self.wireKind = nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -120,7 +128,10 @@ public struct Session: Codable, Sendable, Equatable {
         userID = try c.decode(String.self, forKey: .userID)
         userName = try c.decode(String.self, forKey: .userName)
         serverURL = try c.decode(URL.self, forKey: .serverURL)
-        kind = try c.decodeIfPresent(ServerKind.self, forKey: .kind) ?? .jellyfin
+        let raw = try c.decodeIfPresent(String.self, forKey: .kind)
+        let known = raw.flatMap(ServerKind.init(rawValue:))
+        kind = known ?? .jellyfin
+        wireKind = known == nil ? raw : nil
         plex = try c.decodeIfPresent(PlexSessionDetails.self, forKey: .plex)
     }
 
@@ -130,7 +141,7 @@ public struct Session: Codable, Sendable, Equatable {
         try c.encode(userID, forKey: .userID)
         try c.encode(userName, forKey: .userName)
         try c.encode(serverURL, forKey: .serverURL)
-        if kind != .jellyfin { try c.encode(kind, forKey: .kind) }
+        if let wireKind { try c.encode(wireKind, forKey: .kind) } else if kind != .jellyfin { try c.encode(kind, forKey: .kind) }
         try c.encodeIfPresent(plex, forKey: .plex)
     }
 }
@@ -239,11 +250,15 @@ public actor JellyfinClient {
     /// no backslash escaping, so the straight quote becomes a single quote, and line breaks
     /// and control characters are dropped.
     static func headerValue(_ raw: String) -> String {
-        String(String.UnicodeScalarView(raw.unicodeScalars.compactMap { z in
+        let clean = String(String.UnicodeScalarView(raw.unicodeScalars.compactMap { z in
             if z == "\"" { return "'" }
             if CharacterSet.controlCharacters.contains(z) { return nil }
             return z
         }))
+        // Not ASCII (an "ü" in "iPad für Anna"): a proxy in front of the server answers 400 to raw bytes over 0x7F in a
+        // header. Jellyfin percent-decodes the Device value, so it goes as %XX (the server lists it readable again).
+        guard clean.unicodeScalars.contains(where: { !$0.isASCII }) else { return clean }
+        return clean.unicodeScalars.map { $0.isASCII ? String($0) : String($0).utf8.map { String(format: "%%%02X", $0) }.joined() }.joined()
     }
 
     /// How the token is spelled in an address that carries it as a query value.
@@ -451,7 +466,7 @@ public actor JellyfinClient {
     /// politely even with a revoked token. A call only a valid token passes is needed.
     ///
     /// - Returns: `true` if the session holds. `false` **only** for 401 or 403; a network
-    ///   error means "unknown", and signing someone out for that would be wrong.
+    /// error means "unknown", and signing someone out for that would be wrong.
     public func sessionAppliesStill() async -> Bool {
         guard let s = session,
               let req = try? request("Users/\(s.userID)", method: "GET") else { return true }
@@ -658,7 +673,7 @@ public actor JellyfinClient {
     /// (`GET /Playlists/{id}/Items`; the server keeps the order, so no sorting).
     ///
     /// - Parameter lean: without images and user data, for the directory that only
-    ///   needs the types.
+    /// needs the types.
     public func playlistEntries(_ playlist: String, lean: Bool = false) async throws -> [Item] {
         let s = try requireSession()
         var query: [URLQueryItem] = [
@@ -688,9 +703,9 @@ public actor JellyfinClient {
     /// removed; see `Werkzeuge/vlckit-patches/`.
     ///
     /// - Parameter audioStreamIndex: Which audio track the server should use. Set only for
-    ///   AirPlay, where the AC-3 track often must be delivered instead of the default DTS
-    ///   track because the receiver does not accept DTS. With VLC it stays `nil`: VLC
-    ///   chooses itself, from all tracks.
+    /// AirPlay, where the AC-3 track often must be delivered instead of the default DTS
+    /// track because the receiver does not accept DTS. With VLC it stays `nil`: VLC
+    /// chooses itself, from all tracks.
     public func playbackInfo(
         itemID: String,
         profile: DeviceProfile = .vlc(),
@@ -1053,14 +1068,14 @@ public actor JellyfinClient {
     ///
     /// - **`IncludeItemTypes=Movie,Episode`, not `Series`.** An episode carries
     ///   `ParentIndexNumber`, `IndexNumber`, `SeriesId` and `SeriesName`; a series carries
-    ///   none of them. Only that allows "Season 20" under the tile and "S6 • E5" in the
-    ///   detail line. Merged into the series, the server only gives the count of new
-    ///   episodes, the same limitation the old `GroupItems` had. The enumeration is also
-    ///   needed so a series library does not return series **and** seasons **and** episodes
-    ///   three times over.
+    /// none of them. Only that allows "Season 20" under the tile and "S6 • E5" in the
+    /// detail line. Merged into the series, the server only gives the count of new
+    /// episodes, the same limitation the old `GroupItems` had. The enumeration is also
+    /// needed so a series library does not return series **and** seasons **and** episodes
+    /// three times over.
     /// - **Merging happens here, not on the server**
     ///   (``lastAdded(in:fetch:show:)``): one row per series, with its newest
-    ///   episode.
+    /// episode.
     ///
     /// `IsVirtualItem=false` keeps out episodes the server only knows from the index and
     /// that have no file; the same reasoning as the next-episode lookup (`isMissing=false`).
@@ -1185,6 +1200,17 @@ public actor JellyfinClient {
         }
     }
 
+    public func foreignSeek(to seconds: Double, an session: String) async throws {
+        let ticks = Int64(max(seconds, 0) * 10_000_000)
+        let req = try request("Sessions/\(session)/Playing/Seek", method: "POST",
+                              query: [URLQueryItem(name: "SeekPositionTicks", value: String(ticks))])
+        let (_, answer) = try await urlSession.data(for: req)
+        guard let http = answer as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw JellyfinError.transport(translated("Das andere Gerät hat nicht reagiert."))
+        }
+    }
+
     /// **The handover notice**: who takes over, to the one handing over.
     ///
     /// Goes out as a `DisplayMessage` with its own header (``Uebernahme/hintHeader``)
@@ -1259,7 +1285,7 @@ public actor JellyfinClient {
                 .init(name: "Fields", value: "Trickplay"),
             ])
             return try await send(req, as: TrickplayResponse.self)
-                .of(source: mediaSourceID, target: target)
+                .of(source: mediaSourceID, item: itemID, target: target)
         } catch {
             return nil
         }

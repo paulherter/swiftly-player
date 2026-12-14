@@ -1,13 +1,14 @@
 import JellyfinKit
 import SwiftlyCore
 import SwiftUI
+import SwiftlyDesign
 
 // **The content of the Folgen box** (episodes of a series, or the chapters of a film) that hangs from the player's Folgen
-// button. The box itself (surface, edge, shadow, motion from and to the other menus) is `MenuBox` through
-// `PlayerMenuLayer` with `PlayerMenuKind.folgen`; this file only draws what lies inside: the tabs "Folgen | Kapitel" (the
+// button. The box itself (surface, edge, shadow, motion from and to the other menus) is `SwiftlyMenuBox` through
+// `PlayerOptionsLayer` with `PlayerMenuKind.folgen`; this file only draws what lies inside: the tabs "Folgen | Kapitel" (the
 // first tab is the season button when a season list exists) and the rows.
 //
-// Pointer and keyboard (Mac, iPad with a keyboard) use the box's `MenuNavigator`: one cursor for hover and arrows, Return
+// Pointer and keyboard (Mac, iPad with a keyboard) use the box's `SwiftlyMenuNavigator`: one cursor for hover and arrows, Return
 // starts the row, Left goes back to the Folgen tab.
 
 struct EpisodesBox: View {
@@ -29,8 +30,8 @@ struct EpisodesBox: View {
     let close: () -> Void
     let start: (Item) -> Void
 
-    @Environment(\.menuMaxHeight) private var menuMaxHeight
-    @Environment(\.menuNavigator) private var navigator
+    @Environment(\.swiftlyMenuMaxHeight) private var menuMaxHeight
+    @Environment(\.swiftlyMenuNavigator) private var navigator
     @State private var tab: PlayerMenuPanelTab
     @Namespace private var tabLine
     private var seasons: [Item] { get { picker.seasons } nonmutating set { picker.seasons = newValue } }
@@ -73,7 +74,7 @@ struct EpisodesBox: View {
     private func pick(_ target: PlayerMenuPanelTab) {
         guard target != tab else { return }
         navigator?.cursor = nil
-        withAnimation(Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.25)) { tab = target }
+        withAnimation(Motion.select) { tab = target }
     }
 
     // MARK: Body
@@ -81,9 +82,9 @@ struct EpisodesBox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             panelTabs
-                .padding(.leading, 10)
-                .frame(height: 46, alignment: .bottomLeading)
-                .padding(.bottom, 4)
+                .padding(.leading, SwiftlyTokens.Spacing.sm)
+                .frame(height: SwiftlyPending.boxTabs, alignment: .bottomLeading)
+                .padding(.bottom, SwiftlyTokens.Spacing.xs)
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -91,15 +92,15 @@ struct EpisodesBox: View {
                             ForEach(chapters?.rows ?? [], id: \.index) { row in
                                 boxRow(id: "c\(row.index)", now: row.current,
                                        title: row.title(numberTitle: chapters?.numberTitle ?? "Kapitel %lld"),
-                                       line: row.current ? "\(String(localized: "Läuft")) · \(row.startText)" : row.startText,
+                                       line: row.line,
                                        action: { jumpToChapter(Int(row.index)); close() }) {
                                     Group {
                                         if let image = chapterPreview(row.start, row.preview) {
                                             Image(decorative: image, scale: 1).resizable().scaledToFill()
                                         } else { Theme.area }
                                     }
-                                    .frame(width: 100, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .frame(width: SwiftlyPending.boxStill.width, height: SwiftlyPending.boxStill.height)
+                                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
                                 }
                             }
                         } else {
@@ -114,8 +115,8 @@ struct EpisodesBox: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 20)
+                    .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                    .padding(.bottom, SwiftlyTokens.Spacing.page)
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: episodes.map(\.id), initial: true) { _, ids in
@@ -126,16 +127,16 @@ struct EpisodesBox: View {
                 }
                 // The arrow keys bring the cursor row into view.
                 .onChange(of: navigator?.cursor) { _, id in
-                    if let id { withAnimation(.easeOut(duration: 0.12)) { reader.scrollTo(id) } }
+                    if let id { withAnimation(SwiftlyMotion.resolve(SwiftlyMotion.quick, reduceMotion: Theme.motionReduced)) { reader.scrollTo(id) } }
                 }
             }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
-            .animation(Theme.motionReduced ? Theme.fadeReduced : .easeOut(duration: 0.15), value: tab)
+            .animation(Theme.toggle, value: tab)
         }
         // The surface, edge and shadow are the menu box's (`MenuBox`): this is only what lies inside it.
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: min(MenuMetric.folgenHeight, menuMaxHeight))
+        .frame(height: min(SwiftlyMenuMetric.folgenHeight, menuMaxHeight))
         .accessibilityAction(.escape, close)
         .task { await loader.load() }
         .onChange(of: tab, initial: true) { register() }
@@ -150,19 +151,19 @@ struct EpisodesBox: View {
                                      @ViewBuilder still: () -> Still) -> some View {
         let on = navigator?.cursor == id
         return Button(action: action) {
-            HStack(spacing: 12) {
-                still().frame(width: 100, height: 56)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title).font(.app(size: 13, weight: .semibold)).foregroundStyle(Theme.font)
+            HStack(spacing: SwiftlyTokens.Spacing.md) {
+                still().frame(width: SwiftlyPending.boxStill.width, height: SwiftlyPending.boxStill.height)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: title).font(.app(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .semibold)).foregroundStyle(Theme.font)
                         .lineLimit(2).multilineTextAlignment(.leading)
                     if let line, !line.isEmpty {
-                        Text(verbatim: line).font(.app(size: 12)).foregroundStyle(now ? Theme.accent : Theme.fontVeryQuiet).lineLimit(1)
+                        Text(verbatim: line).font(.app(size: SwiftlyTokens.TypeScale.captionSmall.size)).foregroundStyle(now ? Theme.accent : Theme.fontVeryQuiet).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
             }
-            .padding(8)
-            .background(now || on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(SwiftlyTokens.Spacing.sm)
+            .background(now || on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.control, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(Theme.PressButton())
@@ -178,7 +179,7 @@ struct EpisodesBox: View {
     /// Tabs "Folgen | Kapitel": 15 semibold, the open one white with a 2 pt line under it that glides to the other tab
     /// (smooth 0.25), the other grey; 20 between the tabs, 5 between label and line.
     private var panelTabs: some View {
-        HStack(alignment: .top, spacing: 20) {
+        HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.page) {
             ForEach(tabs, id: \.self) { t in
                 let on = t == tab
                 Button {
@@ -186,22 +187,23 @@ struct EpisodesBox: View {
                     if t == .episodes, seasonName != nil, !seasons.isEmpty, on { openSeasons(); return }
                     pick(t)
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
                         if t == .episodes, let seasonName {
                             // "Staffel N ⌄" (the open season) in place of the word "Folgen", like the detail page's season picker.
                             Text(verbatim: seasonName).contentTransition(.opacity)
-                            Image(icon: "chevron.down", size: 11).font(.app(size: 11, weight: .semibold))
+                            Image(icon: "chevron.down", size: SwiftlyTokens.TypeScale.labelIndex.size).font(.app(size: SwiftlyTokens.TypeScale.labelIndex.size, weight: .semibold))
                         } else {
                             Text(t == .episodes ? LocalizedStringKey("Folgen") : LocalizedStringKey("Kapitel"))
                         }
                     }
-                    .font(.app(size: 15, weight: .semibold))
+                    .font(.app(size: SwiftlyTokens.TypeScale.labelButton.size, weight: .semibold))
                     .foregroundStyle(on ? Theme.font : Theme.fontVeryQuiet)
-                    .padding(.bottom, 7)
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
                     .overlay(alignment: .bottom) {
-                        if on { Theme.font.frame(height: 2).matchedGeometryEffect(id: "tabline", in: tabLine) }
+                        if on { Theme.font.frame(height: SwiftlyPartsTheme.tabLine).matchedGeometryEffect(id: "tabline", in: tabLine) }
                     }
-                    .contentShape(Rectangle())
+                    // The label is 26 pt tall; the touch area reaches 9 pt further each way (44 pt) without moving anything.
+                    .contentShape(Rectangle().inset(by: -(SwiftlyTokens.Size.controlHeight - SwiftlyPending.boxTabLabel) / 2))
                 }
                 .buttonStyle(Theme.PressButton())
                 .background { if t == .episodes { Color.clear.menuAnchor(.seasons, into: $anchors) } }
@@ -211,6 +213,6 @@ struct EpisodesBox: View {
             }
         }
         .lineLimit(1)
-        .frame(height: 26, alignment: .leading)
+        .frame(height: SwiftlyPending.boxTabLabel, alignment: .leading)
     }
 }

@@ -24,7 +24,7 @@ pub use error::{
     CertificateReason, ErrorKind, ErrorTopic, NOT_TLS_ERRSSL_CODES, TransportReason,
     certificate_reason, peer_is_not_tls, url_error,
 };
-pub use http::{HttpRequest, HttpResponse, Method};
+pub use http::{BodyStream, HttpRequest, HttpResponse, HttpStream, Method};
 #[cfg(feature = "reqwest")]
 pub use layer::TokioTimer;
 pub use layer::{

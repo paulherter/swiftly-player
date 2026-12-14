@@ -1,4 +1,8 @@
+#if os(iOS) && canImport(SwiftlyDesign)
+import SwiftlyDesign
+#endif
 import JellyfinKit
+import SwiftlyCore
 import SwiftUI
 
 /// Everything about playback.
@@ -11,6 +15,7 @@ struct PlaybackSettingsView: View {
 
     @Environment(\.dismiss) private var back
     @Environment(\.wide) private var wide
+    @Environment(\.padColumnRoot) private var padColumnRoot
     @State private var openList: ListKind?
     /// Which list is **shown**; stays after closing.
     ///
@@ -25,7 +30,7 @@ struct PlaybackSettingsView: View {
     @State private var shownList: ListKind? = .audio
 
     private enum ListKind: String, Identifiable {
-        case bitrate, audio = "ton", subtitle = "untertitel", back = "zurueck", forward = "vor"
+        case quality, audio = "ton", subtitle = "untertitel", skip
         var id: String { rawValue }
     }
 
@@ -51,7 +56,8 @@ struct PlaybackSettingsView: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if wide {
+            // Not in the iPad profile's right column: that is one phone-like column already (element-18 „Wiedergabe“).
+            if wide && !padColumnRoot {
                 // **Zero, since the groups are cards.** Each card already carries `Theme.rand` on
                 // left and right; with 56 in between there were 112 pt between two cards, and
                 // they are too narrow for that. The cards carry the spacing themselves now.
@@ -70,7 +76,7 @@ struct PlaybackSettingsView: View {
             }
 
         }
-        .padding(.bottom, 40)
+        .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
     }
 
     /// The rows, their texts, dimming and validation come from the Rust core; symbols and layout
@@ -80,9 +86,9 @@ struct PlaybackSettingsView: View {
     /// A switch row of the core. Dimmed (and not operable) is the core's decision: "Always Direct
     /// Play" is fixed on when the server cannot convert.
     @ViewBuilder private func switchRow(_ key: String) -> some View {
-        if let row = feed.row(key) {
-            ChoiceRow(symbol: SettingsRowsFeed.symbol(key), title: row.titleText,
-                      under: row.underText, an: feed.binding(key))
+        if let row = feed.treeRows(.playback, model)[key], (row.showsOn.phone || row.showsOn.tablet) {
+            SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol(key), title: Text(verbatim: row.title),
+                      under: row.under.map { Text(verbatim: $0) }, isOn: feed.binding(key))
                 .disabled(!row.enabled)
         }
     }
@@ -90,60 +96,79 @@ struct PlaybackSettingsView: View {
     /// A row with a value that opens the list of its key.
     @ViewBuilder private func listRow(_ key: String, _ kind: ListKind) -> some View {
         if let row = feed.row(key) {
-            ValueRow(symbol: SettingsRowsFeed.symbol(key), title: row.titleText, under: row.underText,
-                     value: feed.shown(key), dimmedDown: !row.enabled,
+            SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol(key), title: row.titleText, under: row.underText,
+                     value: feed.shown(key), dimmed: !row.enabled,
                      action: row.enabled ? { openIt(kind) } : nil)
         }
     }
 
-    private var quality: some View {
-        SettingGroup(title: "Qualität") {
-            switchRow("immerDirectPlay")
-            SheetLine()
-            listRow("bitratenGrenze", .bitrate)
+    /// The core's tree page of playback: the merged pickers "Qualität" and "Sprungweite" live there.
+    private func treeChoice(_ key: String) -> (title: String, shown: String, options: [SwiftlyCore.SettingsOption], selected: String, enabled: Bool)? {
+        guard let page = feed.core.page(.playback, input: SettingsTreeView.input(model)) else { return nil }
+        for section in page.sections {
+            for row in section.rows where row.key == key {
+                if case .choice(let selected, let shown, let options) = row.control {
+                    return (row.title, shown, options, selected, row.enabled)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func treeLink(_ key: String) -> (title: String, value: String?)? {
+        guard let page = feed.core.page(.playback, input: SettingsTreeView.input(model)) else { return nil }
+        for section in page.sections {
+            for row in section.rows where row.key == key {
+                if case .link(_, let value, _) = row.control { return (row.title, value) }
+            }
+        }
+        return nil
+    }
+
+    @ViewBuilder private func treeRow(_ key: String, _ kind: ListKind, symbol: String) -> some View {
+        if let row = treeChoice(key) {
+            SwiftlyRow(.navigation, symbol: symbol, title: Text(verbatim: row.title), value: row.shown,
+                     dimmed: !row.enabled, action: row.enabled ? { openIt(kind) } : nil)
         }
     }
 
-    private var language: some View {
-        SettingGroup(title: "Sprache") {
-            listRow("tonSprache", .audio)
-            SheetLine()
-            listRow("utSprache", .subtitle)
-            SheetLine()
-            switchRow("utAuto")
-            SheetLine()
+    /// R5 "Bild und Ton": quality, sound, subtitles, subtitle look.
+    private var quality: some View {
+        SettingGroup(title: "Bild und Ton") {
+            treeRow("quality", .quality, symbol: "speedometer")
+            treeRow("tonSprache", .audio, symbol: SettingsRowsFeed.symbol("tonSprache"))
+            treeRow("subtitles", .subtitle, symbol: SettingsRowsFeed.symbol("utSprache"))
             // The page for size, colour, outline and so on (spec: subtitle look, section 1).
             NavigationLink(value: SubtitleLookRoute()) {
-                if let row = feed.row("utAussehen") {
-                    ValueRow(symbol: SettingsRowsFeed.symbol("utAussehen"), title: row.titleText,
-                             value: feed.shown("utAussehen"), chevron: true)
+                // Title and summary from the core's tree page ("Untertitel-Aussehen").
+                if let row = treeLink("utAussehen") {
+                    SwiftlyRow(.navigation, symbol: SettingsRowsFeed.symbol("utAussehen"), title: Text(verbatim: row.title),
+                             value: row.value)
                 }
             }
             .buttonStyle(Theme.PressRow())
         }
     }
 
+    private var language: some View { EmptyView() }
+
+    /// R5 "Ablauf" then "Im Player".
     private var behavior: some View {
         VStack(alignment: .leading, spacing: 0) {
         SettingGroup(title: "Ablauf") {
             switchRow("naechsteAuto")
-            SheetLine()
             switchRow("introAbspannAuto")
+            switchRow("naechsteKnopfAus")
+            treeRow("skip", .skip, symbol: "gobackward")
         }
         SettingGroup(title: "Im Player") {
-            listRow("zurueckSek", .back)
-            SheetLine()
-            listRow("vorSek", .forward)
-            SheetLine()
             // Moved here from Darstellung; missing on iPad on purpose, see `Orientierung`: the core
             // leaves the row out when it cannot be locked here.
-            if feed.row("querformatFest") != nil {
+            if feed.treeRows(.playback, model)["querformatFest"].map { $0.showsOn.phone || $0.showsOn.tablet } == true {
                 switchRow("querformatFest")
-                SheetLine()
             }
             // Shows what playback does, changes nothing about it. Off until someone looks for it.
             switchRow("technikschild")
-            SheetLine()
             // "Endet um 18:38" instead of the remaining time; off by default (`PlayerEndTime`).
             switchRow("endzeitImPlayer")
         }
@@ -185,7 +210,7 @@ struct PlaybackSettingsView: View {
     /// **One sheet, not five.**
     ///
     /// There was a `switch` over `shownList`, and each case built its own
-    /// `SelectionSheet` with its own generic type (`Bitrate`, `LanguageSelection`, `Span`).
+    /// `SwiftlySheet` with its own generic type (`Bitrate`, `LanguageSelection`, `Span`).
     /// To SwiftUI those are **different views**: on a switch the old one is removed
     /// and a new one inserted, and it is born with `opened == true`. The card then
     /// sits in place immediately and the slide-up is skipped.
@@ -197,7 +222,7 @@ struct PlaybackSettingsView: View {
     /// The same rule as "never in an `if opened`", only as a `switch`. Hence **one**
     /// sheet over a common row: the identity stays, only the content changes.
     private var sheet: some View {
-        SelectionSheet(opened: Binding(get: { openList != nil },
+        SwiftlySheet(opened: Binding(get: { openList != nil },
                                     set: { if !$0 { closeSheet() } }),
                      title: sheetTitle,
                      entries: sheetEntries,
@@ -208,22 +233,30 @@ struct PlaybackSettingsView: View {
 
     private var sheetKey: String? {
         switch shownList {
-        case .bitrate: "bitratenGrenze"
+        case .quality: "quality"
         case .audio: "tonSprache"
-        case .subtitle: "utSprache"
-        case .back: "zurueckSek"
-        case .forward: "vorSek"
+        case .subtitle: "subtitles"
+        case .skip: "skip"
         case nil: nil
         }
     }
 
     private var sheetTitle: LocalizedStringKey {
-        sheetKey.flatMap { feed.row($0) }.map { LocalizedStringKey($0.title) } ?? ""
+        guard let key = sheetKey else { return "" }
+        if let row = treeChoice(key) { return LocalizedStringKey(row.title) }
+        return feed.row(key).map { LocalizedStringKey($0.title) } ?? ""
     }
 
     /// The options are the core's (labels and order), validated there when picked.
     private var sheetEntries: [SelectionEntry] {
         guard let key = sheetKey else { return [] }
+        if let row = treeChoice(key) {
+            return row.options.map { option in
+                SelectionEntry(id: key + option.value, text: option.label, selected: option.value == row.selected) {
+                    feed.choose(key, option.value)
+                }
+            }
+        }
         return feed.options(key).map { option in
             SelectionEntry(id: key + option.value, text: option.label, selected: option.selected) {
                 feed.choose(key, option.value)
@@ -246,152 +279,4 @@ struct SelectionEntry: Identifiable {
     let perform: () -> Void
 }
 
-// MARK: - Zeilen
-
-/// Row with a switch.
-struct ChoiceRow: View {
-    /// **Locked means dimmed.** `ValueRow` takes `dimmedDown` from outside; here the
-    /// lock was hard-coded to `false`, and "Always Direct Play" looked operable even
-    /// though `.disabled` was attached. The state comes from the environment so the
-    /// call site's `.disabled` is enough and no second value has to sit beside it
-    /// that can drift apart.
-    @Environment(\.isEnabled) private var operable
-    let symbol: String
-    /// Deliberately `Text` and not `String` or `LocalizedStringKey`: the rows carry
-    /// either a fixed label (`Text("Sprache")`, translated) or a value from the
-    /// server such as the server name, which must stay unchanged
-    /// (`Text(verbatim:)`). `Text` can do both; two builders per row type would be
-    /// the more roundabout way to the same thing.
-    let title: Text
-    var under: Text?
-    @Binding var an: Bool
-
-    var body: some View {
-        RowsLayout(symbol: symbol, title: title, under: under,
-                     dimmedDown: !operable) {
-            ToggleSwitch(an: $an)
-        }
-        // Not only the capsule: tapping the title toggles too. The capsule stays a
-        // button of its own and catches its tap itself.
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Theme.jerk(.lightweight)
-            an.toggle()
-        }
-        // **The whole row is the switch.** VoiceOver used to read the title, the
-        // subtitle and then a switch named "On": three stops, and the last lacked what
-        // it switches.
-        .accessibilityRepresentation { Toggle(isOn: $an) { title } }
-        .accessibilityHint(under ?? Text(verbatim: ""))
-    }
-}
-
-/// Row with a value, optionally tappable.
-struct ValueRow: View {
-    let symbol: String
-    let title: Text
-    var under: Text?
-    /// The chosen value comes partly from the server (language name), partly from a
-    /// list of our own. It therefore stays a string and is translated where it
-    /// originates.
-    var value: String?
-    var dimmedDown = false
-    var action: (() -> Void)?
-    /// The arrow for a row that is the label of a `NavigationLink` (no action of its own).
-    var chevron = false
-    /// The action runs on this page, so no arrow promises another one.
-    var inPlace = false
-
-    var body: some View {
-        let shell = RowsLayout(symbol: symbol, title: title, under: under,
-                                 dimmedDown: dimmedDown) {
-            HStack(spacing: 8) {
-                if let value {
-                    Text(value)
-                        // The value grows with it like the title beside it, otherwise half the row would
-                        // follow the system font and the other half not.
-                        .growing(15)
-                        .foregroundStyle(dimmedDown ? Theme.fontVeryQuiet : Theme.font)
-                        .lineLimit(1)
-                }
-                if (action != nil && !inPlace) || chevron {
-                    Image(icon: "chevron.right", size: Theme.chevronSize)
-                        .font(.app(size: Theme.chevronSize, weight: .semibold))
-                        // See RootView: 28 percent is 2.50:1.
-                        .foregroundStyle(Theme.font)
-                        .accessibilityHidden(true)
-                }
-                if inPlace, action != nil {
-                    Image(icon: "arrow.clockwise", size: Theme.chevronSize)
-                        .font(.app(size: Theme.chevronSize, weight: .semibold))
-                        .foregroundStyle(Theme.font)
-                        .accessibilityHidden(true)
-                }
-            }
-        }
-        if let action {
-            Button(action: action) { shell }.buttonStyle(Theme.PressRow())
-        } else {
-            // Title and value as one statement ("Server, 10.9.11").
-            shell.accessibilityElement(children: .combine)
-        }
-    }
-}
-
-/// Icon, text, something on the right.
-struct RowsLayout<Right: View>: View {
-    @Environment(\.wide) private var wide
-    let symbol: String
-    let title: Text
-    var under: Text?
-    var dimmedDown: Bool
-    @ViewBuilder var right: () -> Right
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(icon: symbol, size: Theme.rowSymbolSize)
-                .font(.app(size: Theme.rowSymbolSize))
-                .foregroundStyle(dimmedDown ? Theme.fontVeryQuiet : Theme.font)
-                .frame(width: Theme.rowIconWidth)
-                // Decorative: without it VoiceOver read symbol names such as
-                // "externaldrive.connected.to.line.below".
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                // **List row: 15 semibold.** 16 regular was as loud as the explanation below it;
-                // the name leads, the value follows.
-                title.growing(Theme.rowTitleSize, .medium)
-                    // **Dimmed, not translucent**.
-                    //
-                    // `Theme.font.opacity(0.4)` was on the whole row. Two problems in one value:
-                    // computed, that is 3.57:1 on `reason`, below 4.5, and "white 40 %"
-                    // is forbidden. And the inner `foregroundStyle` of the subtitle wins over the
-                    // outer one, so the subtitle was **not** dimmed and stood at 5.58:1, brighter
-                    // than its own title. The ranking flipped exactly in the locked state.
-                    .foregroundStyle(dimmedDown ? Theme.fontVeryQuiet : Theme.font)
-                if let under {
-                    under
-                        .growing(12)
-                        // When locked, title and subtitle carry the same tone: the distance between them
-                        // is kept instead of reversing.
-                        .foregroundStyle(Theme.fontVeryQuiet)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            Spacer(minLength: 0)
-            right()
-        }
-        // The symbol on the left and everything `right()` returns follow the row's
-        // state; the text column sets its own tone.
-        .foregroundStyle(dimmedDown ? Theme.fontVeryQuiet : Theme.font)
-        .padding(.horizontal, Theme.margin(wide: wide))
-        .padding(.vertical, Theme.rowPadV)
-        .frame(minHeight: Theme.rowHeight)
-        // **The row is as tall as its content, never taller.** `ToggleSwitch` takes `maxHeight:
-        // .infinity` so that its hit area fills the row; in a column that is shorter than its
-        // neighbour (Settings > General on the iPad) the stack re-proposes the taller height at
-        // placement and the whole card stretched with it.
-        .fixedSize(horizontal: false, vertical: true)
-        .contentShape(Rectangle())
-    }
-}
 

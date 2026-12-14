@@ -80,7 +80,7 @@ final class PlayControls {
                 let wo = model.serverName ?? String(localized: "dem Server")
                 let text = String(localized: "Die Wiedergabe hat nicht geklappt. Von \(wo) kamen keine Daten zum Abspielen.")
                 error = text
-                // The strip at the bottom of the content shows it (`TileMessageStrip`).
+                // The strip at the bottom of the content shows it (`MessageStripHost`).
                 TileMessage.shared.text = text
             }
             return false

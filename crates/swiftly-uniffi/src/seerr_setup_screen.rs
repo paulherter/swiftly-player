@@ -46,6 +46,7 @@ pub struct SetupMethodRow {
     pub title: String,
     pub user_label: Option<String>,
     pub needs_password: bool,
+    pub password_required: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -60,6 +61,7 @@ pub struct SeerrSetupInfo {
     pub error: Option<String>,
     pub not_set_up: Option<String>,
     pub server_config: Option<String>,
+    pub quick_connect_note: Option<String>,
 }
 
 /// The Seerr sign-in and setup screen.

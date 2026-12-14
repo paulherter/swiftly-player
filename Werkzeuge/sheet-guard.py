@@ -3,7 +3,7 @@
 
 Apple's `.sheet` with a partial height floats on iOS 26 (margin all around, the page
 showing under it, a strip above the home indicator). The app's own `.sheet(opened:)`
-(Sources/Shared/Style.swift, `SheetModifier`) sits flush with the screen's edge. Rule:
+(Packages/SwiftlyDesign Parts/Sheet.swift, `swiftlySheet`) sits flush with the screen's edge. Rule:
 
   * `.sheet(isPresented:)` / `.sheet(item:)` in Sources/Shared and Sources/iOS must be
     full height (`.presentationDetents([.large])` within the next 30 lines) or carry the
@@ -15,7 +15,7 @@ showing under it, a strip above the home indicator). The app's own `.sheet(opene
     `.animation(nil`, no `.transaction { $0.animation = nil }` and no own
     `.transition(.move(edge: .bottom` (a background or content with its own transition
     next to the card): that cuts the content off from the card's slide-up. The card
-    (`SheetModifier`) moves everything in one view. Exception: `sheet-anim-ok` plus a reason.
+    (`swiftlySheet`) moves everything in one view. Exception: `sheet-anim-ok` plus a reason.
 
   * **Sheets open complete.** A sheet's rows must stand in its first frame and ride up with the
     card. A `.task(id: opened)` (or any `.task(id: …Open…)`) in a file that hangs a sheet loads after
@@ -23,7 +23,7 @@ showing under it, a strip above the home indicator). The app's own `.sheet(opene
     rows, the download sheet's seasons). Such a file must fill the rows before opening (`prime`, a
     prefetch, a core cache, placeholders of final size) and say so with `sheet-complete-ok` plus how.
   * **Sheet lists fade.** A list capped at `Theme.sheetListMax` scrolls; it must carry
-    `.sheetListFade()` within the next three lines (a hard edge looks like the end of the list).
+    `.swiftlySheetListFade()` within the next three lines (a hard edge looks like the end of the list).
 
 Exit code 1 lists the places. Notes: Notizen/Fallen/swiftui.md, "Apples sheet seit iOS 26".
 """
@@ -48,23 +48,23 @@ def main() -> int:
     for folder in ("Sources/Shared", "Sources/iOS"):
         for path in sorted((ROOT / folder).rglob("*.swift")):
             lines = path.read_text().splitlines()
-            hangs_sheet = any(".sheet(opened:" in l or "SheetModifier" in l for l in lines)
+            hangs_sheet = any(".sheet(opened:" in l or "swiftlySheet(" in l for l in lines)
             if hangs_sheet and path.name != "Style.swift":
                 for i, line in enumerate(lines):
                     code = line.split("//")[0]
                     if DECOUPLE.search(code) and not any(
                             "sheet-anim-ok" in lines[j] for j in range(max(0, i - 3), i + 1)):
                         problems.append((path, i + 1, "cuts a sheet's content off from its slide-up: "
-                                         "let SheetModifier move the whole card (or sheet-anim-ok)"))
+                                         "let SwiftlySheet move the whole card (or sheet-anim-ok)"))
             for i, line in enumerate(lines):
                 code = line.split("//")[0]
                 if hangs_sheet and LATE_LOAD.search(code) and not any(
                         "sheet-complete-ok" in lines[j] for j in range(max(0, i - 3), min(len(lines), i + 4))):
                     problems.append((path, i + 1, "loads after the sheet opened: fill its rows before opening "
                                      "(prime / prefetch / placeholders) and mark sheet-complete-ok"))
-                if "Theme.sheetListMax" in code and not any(
-                        ".sheetListFade()" in lines[j] for j in range(i, min(len(lines), i + 4))):
-                    problems.append((path, i + 1, "a scrolling sheet list without .sheetListFade() (hard edge)"))
+                if "sheetListMax" in code and not any(
+                        ".swiftlySheetListFade()" in lines[j] for j in range(i, min(len(lines), i + 4))):
+                    problems.append((path, i + 1, "a scrolling sheet list without .swiftlySheetListFade() (hard edge)"))
                 if SYSTEM_SHEET.search(code):
                     if marked(lines, i):
                         continue

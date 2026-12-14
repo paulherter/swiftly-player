@@ -1,5 +1,7 @@
+import SwiftlyCore
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 import enum SwiftlyCore.HomeRowOrder
 import struct SwiftlyCore.HomeRowMoveMode
 
@@ -21,8 +23,9 @@ struct ProfileView: View {
 
     /// ProfileView is only ever drawn in the settings look.
     private var look: Bool { true }
-    @State private var section: SectionSelection = .playback
+    @State private var section: SectionSelection = .home
     /// Which value row currently shows its choice.
+    @State private var treeTick = 0
     @State private var opened: String?
     @State private var verification: String?
     /// Shows Quick Connect to add another account.
@@ -38,6 +41,7 @@ struct ProfileView: View {
     /// The page behind the one "Verwaltung" / "Meine Anfragen" row (the core's entry).
     @State private var managementRoute: ManagementHubRoute?
     @State private var communityTarget: CommunityTarget?
+    @State private var logLinkOpen = false
     /// Open-source licenses: full page, building blocks on the left, text on the right.
     @State private var licensesOpen = false
     /// Subtitle look: full page, picture on the left, rows on the right.
@@ -54,7 +58,10 @@ struct ProfileView: View {
     /// at once: a step right landed somewhere in the list, geometrically, and the way
     /// back only worked with Left, because Back left the whole page immediately.
     @FocusState private var left: SectionSelection?
-    @State private var inside = false
+    @Environment(\.liveTv) private var liveTv
+    @State private var editingChannels = false
+    /// Focus is somewhere in the right column (read from the focus system, so Right, OK, Left and Back agree).
+    @FocusState private var inside: Bool
     @FocusState private var right: RightTarget?
     /// Only the top row on the right is jumped to deliberately; all others carry
     /// `.proceed` so they have the same binding.
@@ -97,7 +104,6 @@ struct ProfileView: View {
     @State private var mover = HomeRowMoveMode(order: [], visible: [])
 
     private func leaveColumn() {
-        inside = false
         left = section
     }
 
@@ -113,10 +119,10 @@ struct ProfileView: View {
 
     @ViewBuilder private func homeRow(_ id: String) -> some View {
         let moving = mover.movingRow == id
-        HStack(spacing: 24) {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
             if let library = HomeRowOrder.library(of: id) {
                 let entry = model.startLibraries.first { $0.id == library }
-                ActionRow(name: entry?.name ?? "", value: String(localized: "Entfernen")) {
+                SwiftlyRow(.choice, name: entry?.name ?? "", value: String(localized: "Entfernen")) {
                     model.startLibraries.removeAll { $0.id == library }
                 }
                 .disabled(mover.movingRow != nil)
@@ -127,13 +133,14 @@ struct ProfileView: View {
                 Button {
                     if isArrival { arrivalOn.toggle() } else { requestsOn.toggle() }
                 } label: {
-                    HStack(spacing: 24) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                         Text(name)
                         Spacer(minLength: 40)
-                        ToggleSwitch(an: on)
+                        SwiftlySwitchGlyph(isOn: on, onFill: Theme.accent, size: .tv)
                     }
                 }
-                .buttonStyle(SettingsRowsStyle())
+                .buttonStyle(SwiftlyRowTVStyle(.settings(inset: SettingsLook.groupInset)))
+                .padding(.horizontal, SwiftlyPartsTheme.rowInsetTV)
                 .disabled(mover.movingRow != nil)
                 .accessibilityRepresentation {
                     Toggle(isOn: .constant(on)) { Text(name) }
@@ -143,13 +150,14 @@ struct ProfileView: View {
                     if model.startOut.contains(rail) { model.startOut.remove(rail) }
                     else { model.startOut.insert(rail) }
                 } label: {
-                    HStack(spacing: 24) {
+                    HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                         Text(rail.name)
                         Spacer(minLength: 40)
-                        ToggleSwitch(an: !model.startOut.contains(rail))
+                        SwiftlySwitchGlyph(isOn: !model.startOut.contains(rail), onFill: Theme.accent, size: .tv)
                     }
                 }
-                .buttonStyle(SettingsRowsStyle())
+                .buttonStyle(SwiftlyRowTVStyle(.settings(inset: SettingsLook.groupInset)))
+                .padding(.horizontal, SwiftlyPartsTheme.rowInsetTV)
                 .disabled(mover.movingRow != nil)
                 .accessibilityRepresentation {
                     Toggle(isOn: .constant(!model.startOut.contains(rail))) { Text(rail.name) }
@@ -161,7 +169,7 @@ struct ProfileView: View {
                 Image(icon: moving ? "checkmark" : "arrow.up.arrow.down")
                     .font(.app(size: TVSpec.valueIcon, weight: .semibold))
             }
-            .buttonStyle(ThemedButtonStyle(onlySymbol: true, height: TVSpec.iconButtonHeight))
+            .buttonStyle(.tv(onlySymbol: true, height: TVSpec.iconButtonHeight))
             .disabled(mover.movingRow != nil && !moving)
             .onMoveCommand { direction in
                 guard moving else { return }
@@ -180,16 +188,16 @@ struct ProfileView: View {
     }
 
     enum SectionSelection: String, CaseIterable, Identifiable {
-        case playback = "wiedergabe", presentation = "darstellung", integration, server, account = "konto", community = "gemeinschaft"
+        case home = "startseite", playback = "wiedergabe", tiles = "kacheln", server, account = "konto", community = "gemeinschaft"
         var id: String { rawValue }
         /// Areas that compose their own boxes (see `rows`).
-        var hasGroups: Bool { self == .playback || self == .presentation }
+        var hasGroups: Bool { self == .home || self == .playback || self == .tiles || self == .server }
         var name: LocalizedStringKey {
             switch self {
-            case .playback:  "Wiedergabe"
-            case .presentation: "Darstellung"
-            case .integration: "Integration"
-            case .server:      "Server"
+            case .home:      LocalizedStringKey(ProfileView.coreLink("startseite"))
+            case .playback:  LocalizedStringKey(ProfileView.coreLink("wiedergabe"))
+            case .tiles:     LocalizedStringKey(ProfileView.coreLink("kachelnUndListen"))
+            case .server:    LocalizedStringKey(ProfileView.coreLink("serverUndAbgleich"))
             case .account:       "Konto"
             case .community: "Swiftly"
             }
@@ -197,9 +205,9 @@ struct ProfileView: View {
         /// The same symbols as the iPhone's settings list.
         var icon: String {
             switch self {
+            case .home:         "house"
             case .playback:     "play"
-            case .presentation: "square.grid.2x2"
-            case .integration:  "powerplug"
+            case .tiles:        "square.grid.2x2"
             case .server:       "externaldrive.connected.to.line.below"
             case .account:      "person"
             case .community:    "info.circle"
@@ -228,7 +236,6 @@ struct ProfileView: View {
             .onChange(of: left) { _, new in
                 guard let new else { return }
                 section = new
-                inside = false
             }
             .defaultFocus($left, section)
             // Once per visit: the server's genre list for "Add genre".
@@ -253,6 +260,9 @@ struct ProfileView: View {
                 guard let i = args.firstIndex(of: "-zeige"), args.indices.contains(i + 1),
                       args[i + 1] == "einstellungen" else { return }
                 try? await Task.sleep(for: .milliseconds(1200))
+                // `-SwiftlyOpenSettings server|konto|wiedergabe|...` (the area's raw value) picks the area first, as on the Mac.
+                if let k = args.firstIndex(of: "-SwiftlyOpenSettings"), args.indices.contains(k + 1),
+                   let area = SectionSelection(rawValue: args[k + 1]) { section = area }
                 toInGo()
             }
             #endif
@@ -268,25 +278,25 @@ struct ProfileView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     accountBlock
                     // Hairline between "who" and "where": margin 28 above and below (design).
-                    SheetLine()
+                    SwiftlySheetLine()
                         .padding(.vertical, SettingsLook.hairlineMargin)
-                    SettingsHeading(text: "Bereiche")
-                        .padding(.bottom, SettingsLook.leftHeadingBottom)
                     VStack(alignment: .leading, spacing: SettingsLook.sectionGap) {
-                        ForEach(SectionSelection.allCases.filter { $0 != .integration || showsIntegration }) { b in
+                        ForEach(SectionSelection.allCases) { b in
                             Button {
                                 section = b
                                 toInGo()
                             } label: {
-                                HStack(spacing: 24) {
+                                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                                     Image(icon: b.icon, size: TVSpec.rowSymbol)
                                         .font(.app(size: TVSpec.rowSymbol))
                                         .frame(width: TVSpec.rowSymbolColumn)
                                         .accessibilityHidden(true)
                                     Text(b.name)
+                                        .lineLimit(2)
+                                        .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
                                 }
                             }
-                            .buttonStyle(SectionStyle(an: section == b, rests: false))
+                            .buttonStyle(SectionStyle(an: section == b))
                             .focused($left, equals: b)
                         }
                     }
@@ -301,7 +311,11 @@ struct ProfileView: View {
                 // reaches the bottom.
                 .frame(width: TVSpec.sectionColumnWidth, alignment: .topLeading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
+                .opacity(inside ? TVSpec.settingsColumnRestingOpacity : 1)
                 .focusSection()
+                // **Left comes back to the area you came from**, not to whichever one stands level with the row you
+                // left: landing on an area switches to it.
+                .defaultFocus($left, section, priority: .userInitiated)
 
                 // **The reader is the whole motion.** When a row expands it is scrolled here,
                 // and the scrolling itself is the soft movement tvOS brings anyway. Moving the
@@ -317,7 +331,7 @@ struct ProfileView: View {
                             if section.hasGroups {
                                 rows
                             } else {
-                                TVGroup(title: section.name) { rows }
+                                SettingGroup(title: section.name) { rows }
                             }
                         }
                     }
@@ -325,6 +339,8 @@ struct ProfileView: View {
                     .scrollClipDisabled()
                     .environment(\.settingsLook, true)
                     .environment(\.settingsActive, inside)
+                    .environment(\.swiftlyRowsActive, inside)
+                    .opacity(inside ? 1 : TVSpec.settingsColumnRestingOpacity)
                     .onChange(of: opened) { _, new in
                         guard let new else { return }
                         // Same curve and duration as the expansion, otherwise two motions run against
@@ -334,30 +350,21 @@ struct ProfileView: View {
                         }
                     }
                 }
-                // Not active yet means disabled, so that a step right does not already lead in;
-                // OK goes in. The design shows the right column at full brightness when focus
-                // is on it, and the area list on the left already says which one it is, so
-                // the column is no longer dimmed.
-                .disabled(!inside)
+                // **Right goes in, like OK.** The column stays focusable, so the focus engine finds it beside the area
+                // list; the default focus says where a step in lands: the top row.
                 .focusSection()
+                .focused($inside)
+                .defaultFocus($right, .top, priority: .userInitiated)
                 .onExitCommand { leaveColumn() }
-                // **The safety net under the jump to the right.** `toInGo` sets focus one
-                // run later, because the column is still disabled in the same run. If it still
-                // has not taken effect one run later, this catches it: `onChange` runs when the
-                // new state stands and sets focus again if nothing on the right has it. Setting
-                // the same thing twice does no harm.
-                .onChange(of: inside) { _, now in
-                    if now, right == nil { right = .top }
-                }
-                .animation(Theme.motion(.easeInOut(duration: TVSpec.valueDimDuration)), value: inside)
             }
+            .animation(Theme.motion(.easeInOut(duration: TVSpec.valueDimDuration)), value: inside)
         }
         .padding(.horizontal, Theme.edgePage)
         .padding(.vertical, Theme.edgeTop)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay(alignment: .top) {
             if let verification {
-                HintStrip(text: verification) { self.verification = nil }
+                SwiftlyToast(text: verification) { self.verification = nil }
                     .padding(.top, Theme.edgeTop)
             }
         }
@@ -369,6 +376,9 @@ struct ProfileView: View {
         // **Quick Connect, not a new sign-in form.** A name and password on a remote are
         // an imposition. The code exists anyway, and `sessionAdopt` adds the
         // session to the existing account instead of replacing it.
+        .fullScreenCover(isPresented: $editingChannels) {
+            if let liveTv { TVLiveEditPage(live: liveTv) { editingChannels = false } }
+        }
         .fullScreenCover(isPresented: $accountRecord) {
             QuickConnectView(model: model) { accountRecord = false }
         }
@@ -385,7 +395,10 @@ struct ProfileView: View {
             SeerrConnectView(model: model, seerr: model.seerr) { seerrOpen = false }
         }
         .fullScreenCover(item: $communityTarget) { target in
-            CodeSheet(target: target) { communityTarget = nil }
+            CodeHost(target: target) { communityTarget = nil }
+        }
+        .fullScreenCover(isPresented: $logLinkOpen) {
+            TVLogLinkHost { logLinkOpen = false }
         }
         .fullScreenCover(isPresented: $subtitleLookOpen) {
             TVSubtitleLookView(model: model) { subtitleLookOpen = false }
@@ -397,11 +410,8 @@ struct ProfileView: View {
 
     /// Go in on the right, focus on the top row.
     ///
-    /// **One run later.** In the same run the right column is still disabled, and
-    /// focus on something disabled goes nowhere.
     private func toInGo() {
-        inside = true
-        DispatchQueue.main.async { right = .top }
+        right = .top
     }
 
     // MARK: Account
@@ -434,6 +444,7 @@ struct ProfileView: View {
                 .tracking(Theme.lockRail)
                 .foregroundStyle(Theme.font)
                 .lineLimit(1)
+                .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
                 .padding(.top, TVSpec.accountNameTop)
             // Server data, not catalog text.
             Text(verbatim: serverRow)
@@ -465,161 +476,138 @@ struct ProfileView: View {
     }
 
     /// The kind of the active server as the user reads it ("Plex (Beta)"), as on the iPhone.
-    private var kindName: String { (model.session?.kind ?? .jellyfin).shownName }
+    private var kindName: String { model.session?.serverKindShownName ?? ServerKind.jellyfin.shownName }
 
     /// Seerr signs in with the media server's account, which not every kind has.
     /// Without it the area would be empty (`SettingsView`).
-    private var showsIntegration: Bool { model.can(.seerr) }
+    private var showsIntegration: Bool { model.showsSeerrSettings }
+    private var showsLiveTv: Bool { liveTv?.showsTab == true }
 
     // MARK: Rows per area
 
     @ViewBuilder
     private var rows: some View {
         switch section {
-        case .playback:
-            // If the server does not transcode there is nothing to choose: Direct Play is
-            // fixed on, bitrate is disabled, as on the other versions.
-            // Direct Play is fixed on when the server cannot convert (the core dims the rows).
-            let free = model.convertAllowed
-            // **The anchor hangs on the topmost row that is actually available.** It was
-            // fixed on this one, which is disabled when the server forbids transcoding.
-            // Focus on something disabled goes nowhere, so it stayed on the left: OK on
-            // "Playback" did nothing visible, while it worked in all seven other areas,
-            // whose top row is never disabled.
-            //
-            // If it is disabled here, Direct Play and bitrate move out together
-            // and "Ton" is the first row you can touch.
-            // Same three boxes as on iPhone: quality, language, behaviour.
-            TVGroup(title: "Qualität") {
-            coreToggle("immerDirectPlay", icon: "play")
-            .focused($right, equals: free ? .top : .proceed)
-            SeparatorLine()
-            coreValueRow("bitratenGrenze", icon: "speedometer")
-            SeparatorLine()
-            // **The switch for frame-rate matching.**
-            //
-            // The same episode plays smoothly in Swiftfin, which does not switch the frame
-            // rate. Here it visibly stuttered while every counter stood at zero: no dropped
-            // frame, none late, nothing damaged. The only tangible difference was this
-            // switch.
-            //
-            // 24 Hz native is right on paper: every frame stands equally long. On a TV whose
-            // motion processing smooths at 60 Hz it can still look worse. That depends on
-            // the device, not the file, so the viewer decides. On stays the default.
-            coreToggle("bildrateAnpassen", icon: "film")
-            }
-            TVGroup(title: "Sprache") {
-            // The topmost row you can touch when Direct Play is fixed (`free` is false).
-            coreValueRow("tonSprache", icon: "speaker.wave.2", top: !free)
-            SeparatorLine()
-            coreValueRow("utSprache", icon: "captions.bubble")
-            SeparatorLine()
-            coreToggle("utAuto", icon: "text.alignleft")
-            SeparatorLine()
-            ActionRow(icon: "textformat.size", name: feed.titleString("utAussehen"),
-                      value: feed.shown("utAussehen")) {
-                subtitleLookOpen = true
-            }
-            }
-            TVGroup(title: "Verhalten") {
-            coreToggle("naechsteAuto", icon: "forward.end")
-            SeparatorLine()
-            coreToggle("introAbspannAuto", icon: "forward.end.alt")
-            SeparatorLine()
-            coreValueRow("zurueckSek", icon: "gobackward")
-            SeparatorLine()
-            coreValueRow("vorSek", icon: "goforward")
-            SeparatorLine()
-            // Applies from the next title; the same place and words as on iPhone.
-            // Shared setting (`PlayerEndTime`): the player shows "Endet um …" instead of the
-            // remaining time. tvOS has no Technische Daten row, so it sits under "Player".
-            coreToggle("endzeitImPlayer", icon: "clock")
-            }
-
-        case .presentation:
-            // **"Your look" first**, where the profile has one to show (see `TVLookEntry`).
-            let looksShown = TVLookEntry.shown
-            TVGroup(title: "Darstellung") {
-            if looksShown {
-                TVLookEntryRow()
-                    .focused($right, equals: .top)
-                SeparatorLine()
-            }
-            coreToggle("fortschritt", icon: "chart.bar")
-            .focused($right, equals: looksShown ? nil : .top)
-            SeparatorLine()
-            coreToggle("merklisteAn", icon: "bookmark")
-            SeparatorLine()
-            if feed.row("gesehenVonAn") != nil {
-                coreToggle("gesehenVonAn", icon: "eye")
-                SeparatorLine()
-            }
-            coreToggle("alphabetAn", icon: "textformat.abc")
-            SeparatorLine()
-            coreToggle("titelAlsLogo", icon: "textformat")
-            }
-
-            // **Which rows are on the home page, and in which order**: fixed rows, libraries and
-            // collections in ONE list. The remote has no drag: the button on the right picks a row up.
-            TVGroup(title: "Startseite") {
-            ForEach(visibleRows, id: \.self) { id in
-                homeRow(id)
-                SeparatorLine()
-            }
-            valueRow("Bibliothek hinzufügen", icon: "plus",
-                      value: freeLibraries.isEmpty ? String(localized: "Keins offen") : "",
-                      entries: freeLibraries,
-                      label: \.name,
-                      an: { _ in false },
-                      select: { model.startLibraries.append(StartLibrary($0)) })
-            SeparatorLine()
-            coreToggle("neuGetrennt", icon: "square.split.2x1")
-            SeparatorLine()
-            // Jellyfin's "Next Up" options, synced; asked of the server with the next home load.
-            coreToggle("naechsteWiederschauen", icon: "arrow.counterclockwise")
-            SeparatorLine()
-            coreValueRow("naechsteMaxTage", icon: "calendar")
-            }
-
-            // **One list, two forms.** Which genres is set once; whether they show as rows
-            // below or as chips on top is only the form.
-            TVGroup(title: "Genres") {
-            coreValueRow("genreChips", icon: "capsule")
-            ForEach(model.startGenres, id: \.self) { name in
-                SeparatorLine()
-                ActionRow(name: name, value: String(localized: "Entfernen")) {
-                    withAnimation(Theme.reveal) {
-                        model.startGenres.removeAll { $0 == name }
+        case .home:
+            // Only on a server that offers Live TV: the core gives the switch only then, and an empty group left the
+            // heading standing alone above "Startseite".
+            if model.liveTvOffered {
+                SettingGroup(title: "Live TV") {
+                    liveSwitchRow().focused($right, equals: .top)
+                    if showsLiveTv {
+                        SwiftlyRow(.action, symbol: "tv", title: "Sender bearbeiten") { editingChannels = true }
+                            .focused($right, equals: .top)
                     }
                 }
             }
-            SeparatorLine()
-            valueRow("Genre hinzufügen", icon: "plus",
-                      value: genresDisturbed && allGenres.isEmpty
-                            ? String(localized: "Server ist abgetaucht")
-                            : (freeGenres.isEmpty ? String(localized: "Keins offen") : ""),
-                      entries: freeGenres.map { GenreSelection(name: $0) },
-                      label: \.name,
-                      an: { _ in false },
-                      select: { model.startGenres.append($0.name) })
+            SettingGroup(title: corePage(.home)) {
+                ForEach(visibleRows, id: \.self) { id in
+                    // Without the Live TV group the first home row is where a press on the area lands.
+                    homeRow(id).focused($right, equals: !model.liveTvOffered && id == visibleRows.first ? .top : nil)
+                }
+                valueRow("Bibliothek hinzufügen",
+                          value: freeLibraries.isEmpty ? String(localized: "Keins offen") : "",
+                          entries: freeLibraries,
+                          label: \.name,
+                          an: { _ in false },
+                          select: { model.startLibraries.append(StartLibrary($0)) })
+                coreToggle("neuGetrennt")
+                coreToggle("weiterschauenEineReihe")
+            }
+            SettingGroup(title: coreGroup(.home, 2)) {
+                // Jellyfin's "Next Up" options, synced; asked of the server with the next home load.
+                coreToggle("naechsteWiederschauen")
+                coreValueRow("naechsteMaxTage")
+            }
+            // **One list, two forms.** Which genres is set once; whether they show as rows
+            // below or as chips on top is only the form.
+            SettingGroup(title: "Genres") {
+                coreValueRow("genreChips")
+                ForEach(model.startGenres, id: \.self) { name in
+                    SwiftlyRow(.choice, name: name, value: String(localized: "Entfernen")) {
+                        withAnimation(Theme.reveal) {
+                            model.startGenres.removeAll { $0 == name }
+                        }
+                    }
+                }
+                valueRow("Genre hinzufügen",
+                          value: genresDisturbed && allGenres.isEmpty
+                                ? String(localized: "Server ist abgetaucht")
+                                : (freeGenres.isEmpty ? String(localized: "Keins offen") : ""),
+                          entries: freeGenres.map { GenreSelection(name: $0) },
+                          label: \.name,
+                          an: { _ in false },
+                          select: { model.startGenres.append($0.name) })
             }
 
-        case .integration:
-            // **A second service, not a second server**, hence a category of its own and not
-            // under "Server". And an extra: whoever connects nothing sees nothing of it
-            // except this row.
-            if model.can(.seerr) {
-                DisplayRow(title: "Seerr",
-                             value: model.seerr.connected ? String(localized: "Verbunden")
-                                                         : String(localized: "Nicht verbunden"))
-                SeparatorLine()
-                ActionRow(icon: "sparkle.magnifyingglass", title: model.seerr.connected ? "Ändern" : "Anbinden") {
-                    seerrOpen = true
+        case .playback:
+            // Built 1:1 from the design (tv-settings.html n2): Bild und Ton (Qualität, Ton, Untertitel, Untertitel-Aussehen,
+            // Bildrate), Ablauf, Im Player. Rows, titles, values, options and dimming come from the core's `.playback` tree page,
+            // the same page the iPhone and Mac read; this view only places them. Where the design puts the frame-rate switch
+            // (Bild und Ton) the tree has it under Im Player (TV only), so it is moved here.
+            let pic = ["quality", "tonSprache", "subtitles", "utAussehen", "bildrateAnpassen"]
+            let flow = ["naechsteAuto", "introAbspannAuto", "naechsteKnopfAus", "skip"]
+            let anchor = pic.first { treeRow($0)?.enabled == true }
+            SettingGroup(title: coreGroup(.playback, 0)) { treeRows(pic, anchor: anchor) }
+            SettingGroup(title: coreGroup(.playback, 1)) { treeRows(flow, anchor: nil) }
+            SettingGroup(title: coreGroup(.playback, 2)) {
+                treeRows((tree(.playback)?.sections.last?.rows.map(\.key) ?? []).filter { $0 != "bildrateAnpassen" }, anchor: nil)
+            }
+
+        case .tiles:
+            // **"Your look" first**, where the profile has one to show (see `TVLookEntry`).
+            let looksShown = TVLookEntry.shown
+            SettingGroup(title: corePage(.tiles)) {
+                if looksShown {
+                    TVLookEntryItem()
+                        .focused($right, equals: .top)
+                }
+                coreToggle("fortschritt", icon: "chart.bar")
+                    .focused($right, equals: looksShown ? nil : .top)
+                coreToggle("merklisteAn", icon: "bookmark")
+                if feed.row("gesehenVonAn") != nil {
+                    coreToggle("gesehenVonAn", icon: "eye")
+                }
+                coreToggle("alphabetAn", icon: "textformat.abc")
+                coreToggle("titelAlsLogo", icon: "textformat")
+                if feed.row("fehlendeFolgenAn") != nil {
+                    coreToggle("fehlendeFolgenAn", icon: "rectangle.dashed")
+                }
+                if feed.row("folgenbildInListen") != nil {
+                    coreToggle("folgenbildInListen", icon: "photo")
+                }
+            }
+
+        case .server:
+            // Same order as the design: one server row (OK checks the connection), Seerr, sync, then Advanced.
+            SettingGroup(title: "Server") {
+                SwiftlyRow(.value, symbol: "externaldrive.connected.to.line.below", name: model.serverName ?? String(localized: "Server"),
+                           value: model.serverVersion.map { "\(kindName) \($0)" } ?? "—") {
+                    Task { verification = await model.connectionCheck(deadline: .seconds(12)) }
                 }
                 .focused($right, equals: .top)
-                if model.seerr.connected {
-                    SeparatorLine()
-                    TVManagementEntryRow(model: model) { managementRoute = $0 }
+                if model.showsSeerrSettings {
+                    SwiftlyRow(.navigation, symbol: "sparkle.magnifyingglass", title: Text("Seerr"), under: feed.under("seerr"),
+                               value: model.seerr.connected ? String(localized: "Verbunden") : String(localized: "Nicht verbunden")) {
+                        seerrOpen = true
+                    }
+                    if model.seerr.connected {
+                        TVManagementEntry(model: model) { managementRoute = $0 }
+                    }
+                }
+            }
+            if model.can(.settingsSync) {
+                SettingGroup(title: "Abgleich", footer: syncFooter) {
+                    coreToggle("einstellungenSync", icon: "arrow.triangle.2.circlepath")
+                }
+            }
+            SettingGroup(title: "Erweitert") {
+                // For servers behind a service like Cloudflare Access (issue #4).
+                SwiftlyRow(.navigation, symbol: "key", name: feed.titleString("eigeneHeader"), value: feed.shown("eigeneHeader")) { ownHeaders = true }
+                // The buffer level (the core offers it where the engine honours it).
+                if feed.row("pufferstufe") != nil {
+                    // The tree names it "Netzwerk" (the design); the flat row says "Puffer".
+                    coreValueRow("pufferstufe", icon: "wifi", named: treeTitle(.advanced, "pufferstufe"))
                 }
             }
 
@@ -629,78 +617,154 @@ struct ProfileView: View {
             // The support page is the shared one (`SupportModel.presented`, drawn by
             // `TVSupportPage`), and a supporter sees the status first.
             if SupportModel.shared.isSupporter {
-                TVSupportStatusRow()
-                SeparatorLine()
+                TVSupportStatusEntry()
             }
-            TVSupportEntryRow {
+            TVSupportEntry {
                 SupportModel.shared.prepare()
                 SupportModel.shared.open()
             }
             .focused($right, equals: .top)
-            SeparatorLine()
-            ActionRow(icon: "star", title: "Swiftly bewerten") { communityTarget = .rate }
-            SeparatorLine()
-            ActionRow(icon: "bubble.left.and.bubble.right", title: "Discord beitreten") { communityTarget = .discord }
-            SeparatorLine()
-            ActionRow(icon: "ladybug", title: "Fehler melden") { communityTarget = .error }
-            SeparatorLine()
+            SwiftlyRow(.navigation, symbol: "star", title: "Swiftly bewerten") { communityTarget = .rate }
+            SwiftlyRow(.navigation, symbol: "bubble.left.and.bubble.right", title: "Discord beitreten") { communityTarget = .discord }
+            SwiftlyRow(.navigation, symbol: "ladybug", title: "Fehler melden") { communityTarget = .error }
+            SwiftlyRow(.navigation, symbol: "doc.text", title: "Protokoll teilen") { logLinkOpen = true }
             // Last, because it sets nothing: it shows what is in the app and where the
             // source of VLCKit is (LGPL).
-            ActionRow(icon: "text.book.closed", title: "Open-Source-Lizenzen") { licensesOpen = true }
-
-        case .server:
-            DisplayRow(title: "Adresse", value: model.serverName ?? "—")
-            SeparatorLine()
-            DisplayRow(title: "Fassung", value: model.serverVersion.map { "\(kindName) \($0)" } ?? "—")
-            // **Without this row nobody can say what they are using.** A bug report hangs on
-            // the build number, and the TV showed only the Jellyfin version.
-            TVVersionRow()
-            SeparatorLine()
-            // **Multiple servers.** The bundle holds more than one server; this row is the
-            // way to add one.
-            ActionRow(icon: "plus", title: "Server hinzufügen") { serverRoute = ServerRoute() }
-            SeparatorLine()
-            // For servers behind a service like Cloudflare Access (issue #4).
-            ActionRow(icon: "key", title: "Eigene Header") { ownHeaders = true }
-            SeparatorLine()
-            ActionRow(icon: "wifi", title: "Verbindung prüfen") {
-                Task { verification = await model.connectionCheck(deadline: .seconds(12)) }
-            }
-            .focused($right, equals: .top)
+            SwiftlyRow(.navigation, symbol: "text.book.closed", title: "Open-Source-Lizenzen") { licensesOpen = true }
+            TVVersionEntry()
 
         case .account:
             // Settings follow the account to every device (`SettingsSyncRun`).
             // Only servers that keep display preferences (`ServerCapability.settingsSync`).
-            if model.can(.settingsSync) {
-                coreToggle("einstellungenSync", icon: "arrow.triangle.2.circlepath")
-                .focused($right, equals: .top)
-                SeparatorLine()
-            }
             // **"Add another account" is the plus in the account card**, where the accounts
             // stand. "Add server" in the Server area is the same path.
             // u7-1b (UNBUILT): accounts the core could not read: one focusable row each, a press signs in again.
             // The sentence is said once above the rows (`UnreadableAccounts`).
-            UnreadableAccountsTVRows { serverRoute = UnreadableAccounts.route(for: $0) }
-            ActionRow(icon: "plus", title: "Server hinzufügen") { serverRoute = ServerRoute() }
-                .focused($right, equals: model.can(.settingsSync) ? nil : .top)
-            SeparatorLine()
+            UnreadableAccountsTVEntries { serverRoute = UnreadableAccounts.route(for: $0) }
+            SwiftlyRow(.navigation, symbol: "externaldrive.connected.to.line.below", title: "Server hinzufügen") { serverRoute = ServerRoute() }
+                .focused($right, equals: .top)
             // The way back from "off" in the cold-start picker.
-            AskAtLaunchRow()
-            SeparatorLine()
+            AskAtLaunchEntry()
             // **Affects only the active account.** If others exist, the app switches to the
             // next one; only at the last one does it go back to sign-in. That logic lives in
             // the state holder, not here.
-            ActionRow(icon: "rectangle.portrait.and.arrow.right", title: "Abmelden") { model.signOut() }
+            SwiftlyRow(.action, symbol: "rectangle.portrait.and.arrow.right", title: "Abmelden") { model.signOut() }
+        }
+    }
+
+    /// The Live TV tab switch (SP-084) as the core's settings tree serves it: dimmed with its own line
+    /// ("Dieser Server hat kein Live TV.") when the server has none.
+    @ViewBuilder
+    private func liveSwitchRow() -> some View {
+        let kind: SwiftlyCore.ServerKind = switch model.session?.kind { case .plex: .plex; case .emby: .emby; default: .jellyfin }
+        let facts = SwiftlyCore.SettingsAppFactsNow(
+            kind: kind, liveTv: model.liveTvOffered, look: .noLook, accountName: model.session?.userName ?? "",
+            isAdministrator: false, hub: nil, downloadsRunning: 0, version: VersionNumber.outBundle,
+            supporter: false, cloudAvailable: false,
+            addable: SwiftlyCore.SettingsAddable(loaded: false, offline: false, libraries: [], genres: [], collections: []),
+            seerr: nil, diskTotalBytes: 0, severalServers: false)
+        let input = AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
+        let row = feed.core.page(.home, input: input)?.sections.flatMap(\.rows).first { $0.key == "liveAktiv" }
+        if let row, case .switch(let on) = row.control {
+            SwiftlyRow(.toggle, symbol: "tv", title: Text(row.title), under: row.under.map { Text($0) }, isOn: Binding(get: { on }, set: { _ in ({
+                try? feed.core.setSwitch(row.key, !on); liveTv?.setSwitch(!on); liveRedraw += 1; _ = feed.facts(model)
+            })() }))
+            .disabled(!row.enabled)
+            .id(liveRedraw)
+        }
+    }
+    @State private var liveRedraw = 0
+
+    /// The core's settings-tree input (same facts the Live TV switch reads).
+    private func coreTreeInput() -> SwiftlyCore.SettingsTreeInput {
+        let kind: SwiftlyCore.ServerKind = switch model.session?.kind { case .plex: .plex; case .emby: .emby; default: .jellyfin }
+        let facts = SwiftlyCore.SettingsAppFactsNow(
+            kind: kind, liveTv: model.liveTvOffered, look: .noLook, accountName: model.session?.userName ?? "",
+            isAdministrator: false, hub: nil, downloadsRunning: 0, version: VersionNumber.outBundle,
+            supporter: false, cloudAvailable: false,
+            addable: SwiftlyCore.SettingsAddable(loaded: false, offline: false, libraries: [], genres: [], collections: []),
+            seerr: nil, diskTotalBytes: 0, severalServers: false)
+        return AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
+    }
+    /// The line under the sync switch as the core words it (`stored_sync_footer`): "Auf deinem Server gespeichert. Zuletzt abgeglichen: vor ...".
+    private var syncFooter: String? {
+        feed.core.page(.serverSync, input: coreTreeInput())?.sections.first { $0.rows.contains { $0.key == "einstellungenSync" } }?.footer
+    }
+    /// Title of a group box: the core's section title of that page (never typed here).
+    private func coreGroup(_ id: SwiftlyCore.PageId, _ index: Int) -> String {
+        let sections = feed.core.page(id, input: coreTreeInput())?.sections ?? []
+        return sections.indices.contains(index) ? sections[index].title : ""
+    }
+    /// Title of a page as the core names it.
+    /// The title of one row on a page of the core's settings tree.
+    private func treeTitle(_ id: SwiftlyCore.PageId, _ key: String) -> String? {
+        feed.core.page(id, input: coreTreeInput())?.sections.flatMap(\.rows).first { $0.key == key }?.title
+    }
+    private func corePage(_ id: SwiftlyCore.PageId) -> String {
+        feed.core.page(id, input: coreTreeInput())?.title ?? ""
+    }
+    /// Title of one link row on the core's profile page (the area names on the left).
+    static func coreLink(_ key: String) -> String {
+        let kind = SwiftlyCore.ServerKind.jellyfin
+        let facts = SwiftlyCore.SettingsAppFactsNow(
+            kind: kind, liveTv: false, look: .noLook, accountName: "", isAdministrator: false, hub: nil,
+            downloadsRunning: 0, version: VersionNumber.outBundle, supporter: false, cloudAvailable: false,
+            addable: SwiftlyCore.SettingsAddable(loaded: false, offline: false, libraries: [], genres: [], collections: []),
+            seerr: nil, diskTotalBytes: 0, severalServers: false)
+        let input = AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
+        let page = SettingsRowsFeed.shared.core.page(.profile, input: input)
+        return page?.sections.flatMap(\.rows).first { $0.key == key }?.title ?? ""
+    }
+
+    /// The core's tree page, re-read after every write (`treeTick`).
+    private func tree(_ id: SwiftlyCore.PageId) -> SwiftlyCore.SettingsPage? {
+        _ = treeTick
+        return feed.core.page(id, input: coreTreeInput())
+    }
+    private func treeRow(_ key: String) -> SwiftlyCore.SettingsTreeRow? {
+        tree(.playback)?.sections.flatMap(\.rows).first { $0.key == key && $0.showsOn.tv }
+    }
+    /// The rows of one design group, in the design's order, from the core's playback page; the first touchable row carries the focus anchor.
+    @ViewBuilder
+    private func treeRows(_ keys: [String], anchor: String?) -> some View {
+        let shown = keys.compactMap { treeRow($0) }
+        ForEach(Array(shown.enumerated()), id: \.element.key) { i, row in
+            if i > 0 { SeparatorLine() }
+            treeRowView(row, top: row.key == anchor)
+        }
+    }
+    @ViewBuilder
+    private func treeRowView(_ row: SwiftlyCore.SettingsTreeRow, top: Bool) -> some View {
+        // The design draws Qualität with the gauge (the app's "speedometer") and Bildrate with the film (the tree names no symbol for it).
+        let icon = row.key == "quality" ? "speedometer" : (row.icon ?? (row.key == "bildrateAnpassen" ? "film" : "gearshape"))
+        switch row.control {
+        case .switch(let on):
+            SwiftlyRow(.toggle, symbol: icon, title: Text(verbatim: row.title), isOn: Binding(get: { on }, set: { _ in ({
+                try? feed.core.setSwitch(row.key, !on); treeTick += 1
+            })() }))
+            .disabled(!row.enabled)
+            .focused($right, equals: top ? .top : .proceed)
+        case .choice(let current, let shown, let options):
+            valueRow(named: row.title, icon: icon, value: shown,
+                     entries: options.map { CoreOption(value: $0.value, label: $0.label, selected: $0.value == current) },
+                     label: \.label, an: { $0.selected },
+                     select: { try? feed.core.setChoice(row.key, $0.value); treeTick += 1 }, top: top)
+            .disabled(!row.enabled)
+        case .link(_, let value, _):
+            SwiftlyRow(.navigation, symbol: icon, name: row.title, value: value) { subtitleLookOpen = true }
+                .disabled(!row.enabled)
+        default:
+            EmptyView()
         }
     }
 
     /// A switch row of the core: its title, second line, dimming and write; the symbol is ours.
     @ViewBuilder
-    private func coreToggle(_ key: String, icon: String) -> some View {
+    private func coreToggle(_ key: String, icon: String? = nil) -> some View {
         if let row = feed.row(key) {
-            ToggleRow(icon: icon, text: feed.title(key), underText: feed.under(key), an: feed.isOn(key)) {
+            SwiftlyRow(.toggle, symbol: icon, title: feed.title(key), under: feed.under(key), isOn: Binding(get: { feed.isOn(key) }, set: { _ in ({
                 feed.setSwitch(key, !feed.isOn(key))
-            }
+            })() }))
             .disabled(!row.enabled)
         }
     }
@@ -715,9 +779,9 @@ struct ProfileView: View {
 
     /// A value row of the core that expands its options below it; dimmed when the core says so.
     @ViewBuilder
-    private func coreValueRow(_ key: String, icon: String, top: Bool = false) -> some View {
+    private func coreValueRow(_ key: String, icon: String? = nil, top: Bool = false, named: String? = nil) -> some View {
         if let row = feed.row(key) {
-            valueRow(named: feed.titleString(key), icon: icon, value: feed.shown(key) ?? "",
+            valueRow(named: named ?? feed.titleString(key), icon: icon, value: feed.shown(key) ?? "",
                      entries: feed.options(key).map { CoreOption(value: $0.value, label: $0.label, selected: $0.selected) },
                      label: \.label, an: { $0.selected }, select: { feed.choose(key, $0.value) }, top: top)
             .disabled(!row.enabled)
@@ -732,6 +796,14 @@ struct ProfileView: View {
                  select: select, top: top)
     }
 
+    /// **One transaction for the whole list, not one per row**: a `withAnimation` on the change itself puts every row
+    /// in one movement; per-row animations made the rows below jump or lag behind each other.
+    private func toggleChoice(_ key: String) {
+        withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) {
+            opened = opened == key ? nil : key
+        }
+    }
+
     /// Row with a value on the right. Pressing expands the choice below it instead of
     /// putting it in a sheet, which costs extra steps.
     private func valueRow<E: Identifiable>(_ title: LocalizedStringKey, named: String? = nil, icon: String? = nil, value: String,
@@ -742,15 +814,11 @@ struct ProfileView: View {
                                             top: Bool = false) -> some View {
         let key = named ?? String(describing: title)
         return VStack(alignment: .leading, spacing: 0) {
-            ActionRow(icon: icon, title: title, name: named, value: value,
-                           expanded: opened == key) {
-                // **One transaction for the whole list, not one per row.** A `.animation(…,
-                // value: offen)` on every value row animates each on its own: the two directly
-                // below jumped to their new place at once, those further down slid after slowly,
-                // and in between they overlapped. A `withAnimation` on the change itself puts
-                // them all in **one** movement; the list moves as one piece.
-                withAnimation(Theme.motion(.easeInOut(duration: TVSpec.valueExpandDuration))) {
-                    opened = opened == key ? nil : key
+            Group {
+                if let named {
+                    SwiftlyRow(.choice, symbol: icon, name: named, value: value, expanded: opened == key) { toggleChoice(key) }
+                } else {
+                    SwiftlyRow(.choice, symbol: icon, title: title, value: value, expanded: opened == key) { toggleChoice(key) }
                 }
             }
             .focused($right, equals: top ? .top : .proceed)
@@ -760,26 +828,12 @@ struct ProfileView: View {
                 // the list, with a checkmark on the selected one, as every app does it.
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(entries) { entryRecord in
-                        Button {
+                        // Interpolated, not as a key: "30 s" is a value and would otherwise appear as a
+                        // gap in the catalog.
+                        SwiftlyRow(.listEntry, title: Text("\(label(entryRecord))"), selected: an(entryRecord)) {
                             select(entryRecord)
                             opened = nil
-                        } label: {
-                            HStack(spacing: 24) {
-                                Image(icon: an(entryRecord)
-                                      ? "checkmark" : "")
-                                    .font(.app(size: TVSpec.valueIcon, weight: .semibold))
-                                    .foregroundStyle(Theme.accent)
-                                    .frame(width: TVSpec.choiceCheckWidth)
-                                // Interpolated, not as a key: "30 s" is a value and would otherwise appear as a
-                                // gap in the catalog.
-                                Text("\(label(entryRecord))")
-                                Spacer(minLength: 0)
-                            }
                         }
-                        .buttonStyle(SettingsRowsStyle())
-                        // The `checkmark` says what applies; as a symbol without a label it tells
-                        // VoiceOver nothing. The trait belongs on the button.
-                        .accessibilityAddTraits(an(entryRecord) ? [.isButton, .isSelected] : .isButton)
                     }
                 }
                 .padding(.leading, look ? TVSpec.rowSymbolColumn + SettingsLook.rowGap : TVSpec.rowInset)
@@ -794,58 +848,21 @@ struct ProfileView: View {
 
 // MARK: - Group
 
-/// **One box of settings with its title above on the bare background**, like a group on
-/// iPhone. Clipped to the box, otherwise the names of an expanding row stand on the bare
-/// background for a moment while the box is still growing.
-private struct TVGroup<Content: View>: View {
-    let title: LocalizedStringKey
-    @ViewBuilder let content: Content
-    @Environment(\.settingsLook) private var look
-
-    var body: some View {
-        if look {
-            // Design: title 44/700 on the bare background, group 20 below it, #1E1E1E, r24,
-            // 26 inside on both sides and none above or below (the rows are 84 high).
-            VStack(alignment: .leading, spacing: SettingsLook.groupTitleGap) {
-                SettingsHeading(text: title)
-                VStack(alignment: .leading, spacing: 0) { content }
-                    .padding(.horizontal, SettingsLook.groupInset)
-                    .background(Theme.groupsArea,
-                                in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                GroupsTitle(text: title)
-                VStack(alignment: .leading, spacing: 0) { content }
-                    .padding(TVSpec.listCardInset)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
-                    .background(Theme.area,
-                                in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
-            }
-        }
-    }
-}
-
 // MARK: - Rows
 
 /// An area in the left column. Selected is accent, focused is the calm surface:
 /// The same rule as everywhere.
-struct SectionStyle: ButtonStyle {
+struct SectionStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     let an: Bool
-    /// **Selected but handed off.** Whoever presses OK works on the right; the area
-    /// on the left is then no longer what you are doing, only a note of where you
-    /// came from. If it kept the accent, both columns would stand equally loud and it
-    /// would look as if something on the left were still open.
-    var rests = false
+    // While focus is in the rows the whole column rests dimmed (`ProfileView`); the choice keeps its accent.
 
     func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, an: an, rests: rests)
+        ContentBody(configuration: configuration, an: an)
     }
 
     private struct ContentBody: View {
         let configuration: ButtonStyleConfiguration
         let an: Bool
-        let rests: Bool
         @Environment(\.isFocused) private var focus
 
         var body: some View {
@@ -858,7 +875,7 @@ struct SectionStyle: ButtonStyle {
                 // trait the open area sounds like any other. The filter chip and `BarsStyle`
                 // already do it this way.
                 .accessibilityAddTraits(an ? [.isButton, .isSelected] : .isButton)
-                .font(.app(size: 30, weight: .semibold))
+                .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                 .foregroundStyle(fontColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, TVSpec.rowInset)
@@ -877,45 +894,23 @@ struct SectionStyle: ButtonStyle {
         private var fontColor: Color {
             if focus { return Theme.reason }
             guard an else { return Theme.font }
-            return rests ? Theme.fontQuiet : Theme.accent
+            return Theme.accent
         }
 
         private var reason: Color {
             switch (an, focus) {
             // **Focus is white**, as on every other control; the accent tint is the choice.
             case (_, true):      .white
-            // Handed off: the calm surface instead of the tint. The row stays recognizable
-            // as a place but stops pushing forward.
-            case (true, false):  rests ? Theme.area : Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
+            case (true, false):  Theme.accent.opacity(TVSpec.sectionSelectedOpacity)
             case (false, false): .clear
             }
         }
     }
 }
 
-/// Row without action: information only.
-struct DisplayRow: View {
-    let title: LocalizedStringKey
-    let value: String
-    @Environment(\.settingsLook) private var look
-
-    var body: some View {
-        HStack(spacing: look ? SettingsLook.rowGap : 24) {
-            Text(title).font(.app(size: 30, weight: .medium))
-            Spacer(minLength: 40)
-            Text(value).font(look ? .app(size: 30, weight: .medium) : Theme.button)
-                .foregroundStyle(look ? Theme.fontVeryQuiet : Theme.fontQuiet)
-        }
-        .foregroundStyle(Theme.font)
-        .padding(.horizontal, look ? 0 : TVSpec.rowInset)
-        .frame(minHeight: Theme.rowsHeight)
-    }
-}
-
-
 /// **The symbol column of a settings row**, as on iPhone (symbol 20 in a 26 column there,
 /// double here). White like the title: the symbol names the row, it states nothing.
-private struct RowSymbol: View {
+struct EntrySymbol: View {
     let icon: String?
     var body: some View {
         if let icon {
@@ -927,197 +922,12 @@ private struct RowSymbol: View {
     }
 }
 
-/// Row that triggers something, with or without a value on the right.
-struct ActionRow: View {
-    var icon: String? = nil
-    var title: LocalizedStringKey = ""
-    /// **When the label comes from the server**: a genre is called what it is called
-    /// and must not go through the translation table.
-    var name: String? = nil
-    var value: String?
-    var expanded = false
-    let action: () -> Void
-    /// **Disabled means dimmed, on the right too.** `RowsStyle` dims the label;
-    /// value and arrow set their own color and stayed brighter than the title. The
-    /// bitrate row looked half operable at "Always Direct Play", and the value was
-    /// louder than its name.
-    @Environment(\.isEnabled) private var operable
-    @Environment(\.settingsLook) private var look
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: look ? SettingsLook.rowGap : 24) {
-                RowSymbol(icon: icon)
-                if let name { Text(verbatim: name) } else { Text(title) }
-                Spacer(minLength: 40)
-                if let value {
-                    SettingsValue(value: value, expanded: expanded, operable: operable, look: look)
-                }
-            }
-        }
-        .buttonStyle(SettingsRowsStyle())
-        // The arrow says whether the choice is open; VoiceOver does not see it. Only
-        // where there is something to expand: without a value the row is an ordinary
-        // action.
-        .accessibilityHint(value == nil ? Text("")
-                           : (expanded ? Text("Zuklappen") : Text("Aufklappen")))
-    }
-}
-
-/// Value and arrow at the right end of a row. A view of its own so that it can read focus: on the
-/// design's white focus surface both turn dark.
-private struct SettingsValue: View {
-    let value: String
-    let expanded: Bool
-    let operable: Bool
-    let look: Bool
-    @Environment(\.isFocused) private var focus
-
-    var body: some View {
-        HStack(spacing: look ? SettingsLook.valueGap : 24) {
-            Text(value)
-                .foregroundStyle(ink)
-            Image(icon: expanded ? "chevron.up" : "chevron.down")
-                .font(.app(size: 24, weight: .semibold))
-                .foregroundStyle(look ? ink : Theme.fontVeryQuiet)
-                .opacity(operable || look ? 1 : 0.5)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var ink: Color {
-        guard look else { return operable ? Theme.fontQuiet : Theme.fontVeryQuiet }
-        return focus ? Theme.reason : Theme.fontVeryQuiet
-    }
-}
-
-/// Row with a switch on the right.
-///
-/// No `Toggle`: Apple's switch brings its own dimensions, radius and animation,
-/// the same reasoning as on the iPhone. On tvOS focus also sits on the whole row,
-/// not the switch; the row is what is pressed.
-struct ToggleRow: View {
-    var icon: String? = nil
-    let title: Text
-    /// A quiet line under the title.
-    var under: Text? = nil
-    let an: Bool
-    let action: () -> Void
-
-    init(icon: String? = nil, title: LocalizedStringKey, under: LocalizedStringKey? = nil, an: Bool,
-         action: @escaping () -> Void) {
-        self.init(icon: icon, text: Text(title), underText: under.map { Text($0) }, an: an, action: action)
-    }
-
-    /// A row whose texts the core served (already translated, or with the device's own wording).
-    init(icon: String? = nil, text: Text, underText: Text? = nil, an: Bool, action: @escaping () -> Void) {
-        self.icon = icon
-        self.title = text
-        self.under = underText
-        self.an = an
-        self.action = action
-    }
-
-    @Environment(\.settingsLook) private var look
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: look ? SettingsLook.rowGap : 24) {
-                RowSymbol(icon: icon)
-                VStack(alignment: .leading, spacing: 4) {
-                    title
-                    if let under {
-                        under.font(Theme.small).foregroundStyle(Theme.fontQuiet)
-                    }
-                }
-                Spacer(minLength: 40)
-                ToggleSwitch(an: an)
-            }
-        }
-        .buttonStyle(SettingsRowsStyle())
-        .accessibilityRepresentation {
-            Toggle(isOn: .constant(an)) { title }
-        }
-    }
-}
-
 /// A server genre in the choice list.
 struct GenreSelection: Identifiable {
     let name: String
     var id: String { name }
 }
 
-/// The switch itself: display only, the row is what is pressed.
-struct ToggleSwitch: View {
-    let an: Bool
-    /// **Disabled means dimmed, here too.** `RowsStyle` dims the type, but the
-    /// switch next to it stayed in full accent, and the row looked half operable. The
-    /// state comes from the environment, so the `.disabled` at the call site is
-    /// enough and there is no second flag that can drift apart.
-    @Environment(\.isEnabled) private var operable
-    @Environment(\.settingsLook) private var look
-    @Environment(\.settingsActive) private var active
-    @Environment(\.isFocused) private var focus
-
-    /// In the settings the column itself is switched off until you go in; that is not a dimmed switch.
-    private var dimmed: Bool { !operable && (!look || active) }
-
-    var body: some View {
-        ZStack(alignment: an ? .trailing : .leading) {
-            Capsule()
-                .fill(track)
-                .frame(width: TVSpec.toggleWidth, height: TVSpec.toggleHeight)
-            Circle()
-                .fill(grip)
-                .frame(width: look ? SettingsLook.toggleKnob : TVSpec.toggleKnob,
-                       height: look ? SettingsLook.toggleKnob : TVSpec.toggleKnob)
-                .padding(.horizontal, look ? SettingsLook.toggleInset : TVSpec.toggleInset)
-        }
-        .animation(operable ? Theme.motion(.easeInOut(duration: TVSpec.toggleDuration)) : nil, value: an)
-    }
-
-    /// Dimmed, not translucent: the switch keeps its position, so you still see
-    /// whether it is on, just not that you could flip it.
-    private var track: Color {
-        guard !dimmed else {
-            return an ? Theme.accent.opacity(TVSpec.toggleTrackOnDisabledOpacity) : Color.white.opacity(TVSpec.toggleTrackOffDisabledOpacity)
-        }
-        if look {
-            // Design: off is white 18 %, on a focused row dark 18 %; on is the accent.
-            if an { return Theme.accent }
-            return focus ? Theme.reason.opacity(0.18) : Color.white.opacity(0.18)
-        }
-        return an ? Theme.accent : Color.white.opacity(TVSpec.toggleTrackOffOpacity)
-    }
-
-    private var grip: Color {
-        guard !dimmed else { return Color.white.opacity(TVSpec.toggleKnobDisabledOpacity) }
-        // Design: the knob is white in both states.
-        if look { return .white }
-        return an ? Theme.reason : Color.white
-    }
-}
-
-/// Hairline between rows.
-struct SeparatorLine: View {
-    @Environment(\.settingsLook) private var look
-
-    var body: some View {
-        if look {
-            // Design: the hairline is the last pixel inside the 84 high row, so the line takes no
-            // height of its own.
-            Color.clear
-                .frame(height: 0)
-                .overlay(alignment: .bottom) {
-                    Rectangle().fill(Theme.line).frame(height: 1).offset(y: -1)
-                }
-        } else {
-            Rectangle().fill(Theme.line)
-                .frame(height: TVSpec.hairline)
-                .padding(.horizontal, TVSpec.rowInset)
-        }
-    }
-}
 
 /// The other accounts and the plus, at the bottom of the account card.
 ///
@@ -1156,6 +966,8 @@ private struct AccountsStrip: View {
     }
 
     var body: some View {
+        // Scrolls sideways: a 6th account must not run out of the 460 pt column.
+        ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: SettingsLook.accountStripSpacing) {
             // **All accounts, not only this server's.** The bundle holds several servers;
             // with two you find both here. They are told apart by `accountKey`, because
@@ -1178,15 +990,18 @@ private struct AccountsStrip: View {
 
             Button(action: record) {
                 Image(icon: "plus")
-                    .font(.app(size: 30, weight: .semibold))
+                    .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
                     .foregroundStyle(Theme.font)
                     // Design: a round field, white 10 %, the same size as the circles next to it.
                     .frame(width: size, height: size)
-                    .background(Color.white.opacity(0.10), in: Circle())
+                    .background(SwiftlyTokens.Colors.surfaceTranslucentTv.color, in: Circle())
             }
             .buttonStyle(AccountStripStyle(size: size))
             .accessibilityLabel(Text("Weiteres Konto hinzufügen"))
         }
+        .padding(.vertical, SwiftlyTokens.TV.Spacing.sm)  // room for the focus lift
+        }
+        .scrollClipDisabled()
         .focusSection()
         #if DEBUG
         // **Self-test** (`-kontowechsellauf`): the same path as a press, without
@@ -1211,7 +1026,7 @@ private struct AccountsStrip: View {
 
 /// Focus as the tiles give it (lift, growth, the picture brightening; no ring), round or square
 /// (``View/pictureFocus(_:shape:dim:grow:)``).
-private struct AccountStripStyle: ButtonStyle {
+private struct AccountStripStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     let size: CGFloat
     var square = false
 
@@ -1261,19 +1076,16 @@ enum SettingsLook {
     static let toggleInset: CGFloat = 4
 }
 
-private struct SettingsLookKey: EnvironmentKey { static let defaultValue = false }
-private struct SettingsActiveKey: EnvironmentKey { static let defaultValue = true }
-
 extension EnvironmentValues {
     /// The rows are drawn in the settings design (white focus surface over the group, hairline in the row).
     var settingsLook: Bool {
-        get { self[SettingsLookKey.self] }
-        set { self[SettingsLookKey.self] = newValue }
+        get { swiftlyRowsSettingsLook }
+        set { swiftlyRowsSettingsLook = newValue }
     }
     /// The right column is entered. Before that it is switched off, which must not look dimmed.
     var settingsActive: Bool {
-        get { self[SettingsActiveKey.self] }
-        set { self[SettingsActiveKey.self] = newValue }
+        get { swiftlyRowsActive }
+        set { swiftlyRowsActive = newValue }
     }
 }
 
@@ -1295,55 +1107,13 @@ private struct SettingsHeading: View {
     }
 }
 
-/// **A row in the settings, drawn as the design has it**, or the old `RowsStyle` anywhere the
-/// settings look is not switched on (the rows are shared with other pages).
-///
-/// Design row: 84 high at least, 30/500 white, no surface at rest. In focus a white surface that
-/// reaches 26 over the group on both sides, r16, dark type, 1.03 larger, with the lift shadow.
-struct SettingsRowsStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration)
-    }
-
-    private struct ContentBody: View {
-        let configuration: ButtonStyleConfiguration
-        @Environment(\.settingsLook) private var look
-        @Environment(\.settingsActive) private var active
-        @Environment(\.isEnabled) private var released
-        @Environment(\.isFocused) private var focus
-
-        var body: some View {
-            if look {
-                configuration.label
-                    .font(.app(size: 30, weight: .medium))
-                    .foregroundStyle(focus ? Theme.reason : Theme.font)
-                    .frame(maxWidth: .infinity, minHeight: Theme.rowsHeight, alignment: .leading)
-                    .background {
-                        RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                            .fill(Color.white)
-                            .padding(.horizontal, -SettingsLook.groupInset)
-                            .settingsLift(true)
-                            .opacity(focus ? 1 : 0)
-                    }
-                    // A row that does not apply right now (bitrate with Direct Play) is muted; the
-                    // whole column being switched off before you enter it is not that.
-                    .opacity(released || !active ? 1 : 0.4)
-                    .scaleEffect(focus ? Theme.focusMagnifierWide : 1)
-                    .animation(Theme.focusAnimation, value: focus)
-            } else {
-                RowsStyle().makeBody(configuration: configuration)
-            }
-        }
-    }
-}
-
 /// u7-1b (UNBUILT): the notice and one focusable `ActionRow` per account the core could not read.
-struct UnreadableAccountsTVRows: View {
+struct UnreadableAccountsTVEntries: View {
     let signIn: (JellyfinKit.ServerKind) -> Void
     @State private var state = UnreadableAccounts.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
             if !state.kinds.isEmpty {
                 if let notice = state.notice {
                     Text(verbatim: notice)
@@ -1351,8 +1121,7 @@ struct UnreadableAccountsTVRows: View {
                         .foregroundStyle(Theme.fontQuiet)
                 }
                 ForEach(state.kinds, id: \.self) { kind in
-                    ActionRow(icon: "person.crop.circle.badge.exclamationmark",
-                              name: UnreadableAccounts.name(kind), value: state.label) { signIn(kind) }
+                    SwiftlyRow(.choice, symbol: "person.crop.circle.badge.exclamationmark", name: UnreadableAccounts.name(kind), value: state.label) { signIn(kind) }
                     SeparatorLine()
                 }
             }

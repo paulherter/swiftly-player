@@ -43,6 +43,9 @@ pub struct HomeStore {
     /// `neueSerien`.
     #[serde(rename = "neueSerien")]
     pub new_series: Vec<Item>,
+    /// `neueAnime`; absent in a store written before the anime row existed.
+    #[serde(rename = "neueAnime", default, skip_serializing_if = "Vec::is_empty")]
+    pub new_anime: Vec<Item>,
     /// `gattungsreihen`.
     #[serde(rename = "gattungsreihen")]
     pub genre_rails: Vec<Rail>,
@@ -67,8 +70,16 @@ impl HomeStore {
             recent,
             new_movies,
             new_series,
+            new_anime: Vec::new(),
             genre_rails,
         }
+    }
+
+    /// The same store with the new-anime row.
+    #[must_use]
+    pub fn with_new_anime(mut self, new_anime: Vec<Item>) -> Self {
+        self.new_anime = new_anime;
+        self
     }
 
     /// Nothing worth showing (:62-66).
@@ -78,6 +89,7 @@ impl HomeStore {
             && self.recent.is_empty()
             && self.new_movies.is_empty()
             && self.new_series.is_empty()
+            && self.new_anime.is_empty()
             && self.genre_rails.iter().all(|r| r.items.is_empty())
     }
 

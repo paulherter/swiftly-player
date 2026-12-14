@@ -78,6 +78,8 @@ data class TileMenuRequest(
     val row: String?,
     /** The tile is in "Continue watching". */
     val continueWatching: Boolean = false,
+    /** Where the title was left (seconds); the core's `begun` rule picks "Fortsetzen" over "Abspielen" from it. */
+    val resumeSeconds: Double? = null,
     /** Where the tile is (root coordinates); the preview lifts off from there. */
     val provenance: Rect = Rect.Zero,
     /**
@@ -215,7 +217,7 @@ fun TileMenuStatus(app: SwiftlyApplication, wish: TileMenuRequest?, open: (Desti
  */
 internal fun tileMenuEntries(app: SwiftlyApplication, w: TileMenuRequest): List<Triple<String, String, Glyph>> = buildList {
     val isSeries = w.type == "Series"
-    if (!w.inPlayer) add(Triple("abspielen", if (!isSeries && w.continueWatching) translated("Fortsetzen") else translated("Abspielen"), Glyph.Play))
+    if (!w.inPlayer) add(Triple("abspielen", if (!isSeries && KernRules.begun(w.resumeSeconds)) translated("Fortsetzen") else translated("Abspielen"), Glyph.Play))
     if (w.continueWatching) add(Triple("uebersicht", translated("Zur Übersicht"), Glyph.Info))
     // Both entries always, not just the matching one: an episode that was only skipped through counts
     // as started, and "unwatched" removes it from "Continue watching".

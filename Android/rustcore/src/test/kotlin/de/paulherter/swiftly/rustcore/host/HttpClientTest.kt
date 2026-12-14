@@ -55,6 +55,14 @@ class HttpClientTest {
         assertEquals("geheim", seen.last().second["x-emby-token"]) // same origin keeps the token
     }
 
+    @Test fun patchGoesOutAsRealPatchWithBodyAndHeaders() = runBlocking {
+        val r = client.send(req("/patch-me", NetMethod.PATCH, """{"a":1}""".toByteArray()))
+        assertEquals(200.toUShort(), r.status)
+        assertEquals("PATCH /patch-me", seen.last().first)
+        assertEquals("geheim", seen.last().second["x-emby-token"])
+        assertEquals("""{"a":1}""", server.takeRequest().body.readUtf8())
+    }
+
     @Test fun postAfter303BecomesGetWithoutBody() = runBlocking {
         client.send(req("/post303", NetMethod.POST, "{}".toByteArray()))
         assertEquals("GET /final", seen.last().first)

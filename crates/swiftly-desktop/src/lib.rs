@@ -50,6 +50,15 @@ pub mod home_data;
 pub(crate) mod home_notice;
 pub mod hub;
 pub mod ime;
+#[cfg(all(feature = "window", windows))]
+mod keep_awake;
+#[cfg(all(
+    feature = "window",
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+#[path = "keep_awake_linux.rs"]
+mod keep_awake;
 pub mod latency;
 pub mod legacy_import;
 pub mod library_screen;
@@ -59,11 +68,14 @@ pub mod live_accounts;
 pub mod live_downloads;
 pub mod live_offline;
 pub mod live_person;
+pub mod live_page;
 pub mod live_play;
 pub mod live_server;
+pub mod live_tv;
 pub mod load_panel;
 pub mod load_sheets;
 pub mod local_clock;
+pub mod login_flow;
 pub mod login_mac;
 pub mod login_screen;
 pub mod look_glow;

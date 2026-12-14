@@ -123,6 +123,8 @@ pub struct EpisodeRow {
     pub code: Option<String>,
     /// The description.
     pub overview: Option<String>,
+    /// The community rating in the writing of the app's language ("7,5"); none without one.
+    pub rating: Option<String>,
     /// "52 Min." when the runtime is a minute or more.
     pub runtime: Option<String>,
     /// "Noch 12 Min." for a started one.
@@ -135,6 +137,8 @@ pub struct EpisodeRow {
     pub image: Option<ImageRef>,
     /// The BlurHash of the still, painted in the row's final size until the still is there.
     pub image_blur_hash: Option<String>,
+    /// The server knows the episode but has no file ("Fehlende Folgen zeigen"): the row is dimmed and does not play.
+    pub missing: bool,
 }
 
 /// Where the episode list stands.
@@ -174,6 +178,34 @@ pub struct SeriesRating {
     pub age_rating: Option<String>,
 }
 
+/// Whether the title is on the watchlist, as far as the page knows. **The tile's mark is only a guess**: a page opens in
+/// `Loading` (button there, no mark, no word) and only the fresh answer of the server, or the viewer's own toggle, says
+/// `On` or `Off`. Series and film page share it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WatchlistState {
+    /// Not known yet.
+    #[default]
+    Loading,
+    /// On the watchlist.
+    On,
+    /// Not on the watchlist.
+    Off,
+}
+
+impl WatchlistState {
+    /// The state a server flag stands for.
+    #[must_use]
+    pub fn from_flag(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+
+    /// The state a stored `UserData` stands for (`Off` when it is silent), used when the fresh answer failed.
+    #[must_use]
+    pub fn from_data(data: Option<&swiftly_model::UserItemData>) -> Self {
+        Self::from_flag(data.and_then(|d| d.is_favorite).unwrap_or(false))
+    }
+}
+
 /// The head of the page, the main button and the toggles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeriesButtonPart {
@@ -211,8 +243,10 @@ pub struct SeriesButtonPart {
     pub progress: Option<f32>,
     /// The series is watched.
     pub watched: bool,
-    /// On the watchlist.
+    /// On the watchlist (`watchlist == On`).
     pub favorite: bool,
+    /// The watchlist state; `Loading` until the fresh answer.
+    pub watchlist: WatchlistState,
     /// "Gemerkt" or "Merken".
     pub favorite_caption: String,
     /// Why the last toggle failed.
@@ -423,7 +457,7 @@ struct Live<T: HttpTransport + 'static> {
     effects: Vec<SeriesEffect>,
     effect_seq: u64,
     watched: bool,
-    favorite: bool,
+    watchlist: WatchlistState,
     toggle_error: Option<String>,
     message: Option<String>,
     similar: Vec<Item>,
@@ -525,7 +559,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
             effects: Vec::new(),
             effect_seq: 0,
             watched: data.as_ref().and_then(|d| d.played).unwrap_or(false),
-            favorite: data.as_ref().and_then(|d| d.is_favorite).unwrap_or(false),
+            watchlist: WatchlistState::Loading,
             toggle_error: None,
             message: None,
             similar: Vec::new(),
@@ -568,6 +602,7 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
                 progress: None,
                 watched: false,
                 favorite: false,
+                watchlist: WatchlistState::Loading,
                 favorite_caption: String::new(),
                 toggle_error: None,
                 message: None,
@@ -836,6 +871,8 @@ impl<T: HttpTransport + 'static> SeriesVm<T> {
     pub fn play_episode(&self, id: &str, pick: Option<&str>) -> PlayAction {
         let live = self.inner.live();
         match live.episodes.iter().find(|e| e.id == id).cloned() {
+            // A placeholder has no file: a press does nothing.
+            Some(episode) if episode.is_missing_placeholder() => PlayAction::Wait,
             Some(episode) => Self::action(&live, &episode, pick),
             None => PlayAction::Wait,
         }
@@ -1072,10 +1109,15 @@ impl<T: HttpTransport + 'static> Inner<T> {
             title: episode.name.clone(),
             code: episode.episode_code_with(&self.words),
             overview: episode.overview.clone().filter(|o| !o.is_empty()),
+            rating: episode
+                .community_rating
+                .filter(|r| *r > 0.0)
+                .map(|r| crate::rating_text(r, self.text.locale().language())),
             runtime: self.text.runtime_line(episode.runtime_seconds()),
             remaining: self.text.remaining(episode),
             progress: progress(episode),
             watched: episode.is_watched(),
+            missing: episode.is_missing_placeholder(),
             image_blur_hash: still_blur_hash(episode),
             image: addr.and_then(|a| {
                 // An episode row shows the episode's OWN picture (Swift: `imageURL(for: episode)`);
@@ -1084,13 +1126,42 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 let url = if a.kind == swiftly_jellyfin::ServerKind::Plex {
                     ImageSelection::landscape(episode, a, STILL_WIDTH).map(|hit| hit.url)
                 } else {
-                    let mark = episode.image_tags.as_ref()?.get("Primary")?;
-                    a.construct(
-                        &episode.id,
-                        swiftly_images::ImageKind::Poster,
-                        Some(mark.as_str()),
-                        swiftly_images::ImageMetric::AtMostHigh(EPISODE_STILL_HEIGHT),
-                    )
+                    // Without its own still the row takes the series thumb, then the series
+                    // backdrop, as Jellyfin web does; only steps whose tag proves the image exists.
+                    let metric = swiftly_images::ImageMetric::AtMostHigh(EPISODE_STILL_HEIGHT);
+                    let series = episode.series_id.as_deref();
+                    let own = episode
+                        .image_tags
+                        .as_ref()
+                        .and_then(|t| t.get("Primary"))
+                        .map(|mark| {
+                            (
+                                episode.id.as_str(),
+                                swiftly_images::ImageKind::Poster,
+                                mark.as_str(),
+                            )
+                        });
+                    let thumb = episode
+                        .parent_thumb_item_id
+                        .as_deref()
+                        .or(series)
+                        .zip(episode.parent_thumb_image_tag.as_deref())
+                        .map(|(id, mark)| (id, swiftly_images::ImageKind::Preview, mark));
+                    let backdrop = episode
+                        .parent_backdrop_item_id
+                        .as_deref()
+                        .or(series)
+                        .zip(
+                            episode
+                                .parent_backdrop_image_tags
+                                .as_ref()
+                                .and_then(|t| t.first())
+                                .map(String::as_str),
+                        )
+                        .map(|(id, mark)| (id, swiftly_images::ImageKind::Background, mark));
+                    own.or(thumb)
+                        .or(backdrop)
+                        .and_then(|(id, kind, mark)| a.construct(id, kind, Some(mark), metric))
                 }?;
                 Some(ImageRef {
                     address: url.into(),
@@ -1213,10 +1284,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
             remaining: state.and_then(|s| self.text.resume_slot(s)),
             progress: state.and_then(progress),
             watched: live.watched,
-            favorite: live.favorite,
+            favorite: live.watchlist == WatchlistState::On,
+            watchlist: live.watchlist,
             favorite_caption: self
                 .text
-                .key(if live.favorite { "Gemerkt" } else { "Merken" }),
+                .key(if live.watchlist == WatchlistState::On { "Gemerkt" } else { "Merken" }),
             toggle_error: live.toggle_error.clone(),
             message: live.message.clone(),
             proof: ProofPart {
@@ -1473,6 +1545,10 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 }
                 live.loads = false;
                 live.item_answered = true;
+                // The fresh answer failed: the page falls back to what the list knew rather than stay unknown.
+                if live.watchlist == WatchlistState::Loading {
+                    live.watchlist = WatchlistState::from_data(inner.series.user_data.as_ref());
+                }
                 // No state episode, no plan: the proof row shows at once, without the badge.
                 if live.state.is_none() {
                     live.plan = None;
@@ -1495,7 +1571,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                         item.overview.clone().filter(|o| !o.is_empty()).or(kept.2),
                     ));
                     let data = item.user_data;
-                    live.favorite = data.as_ref().and_then(|d| d.is_favorite).unwrap_or(false);
+                    live.watchlist = WatchlistState::from_data(data.as_ref());
                     live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
                 }
                 inner.take_flight(&mut live);
@@ -1713,7 +1789,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         };
         live.toggle_error = None;
         if watchlist {
-            live.favorite = on;
+            live.watchlist = WatchlistState::from_flag(on);
         } else {
             live.watched = on;
         }
@@ -1734,7 +1810,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             }
             if let Err(e) = done {
                 if watchlist {
-                    live.favorite = !on;
+                    live.watchlist = WatchlistState::from_flag(!on);
                 } else {
                     live.watched = !on;
                 }
@@ -1954,7 +2030,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.watchers.clear();
             let data = self.series.user_data.clone();
             live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
-            live.favorite = data.as_ref().and_then(|d| d.is_favorite).unwrap_or(false);
+            live.watchlist = WatchlistState::Loading;
             self.publish(&mut live, false);
         }
         self.start_load(false);

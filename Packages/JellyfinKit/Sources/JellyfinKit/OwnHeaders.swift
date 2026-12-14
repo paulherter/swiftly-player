@@ -230,7 +230,7 @@ public enum OwnHeaders {
 
     /// The sentence for the user.
     public static var loginPageText: String {
-        translated("Vor dem Server sitzt eine Anmeldeseite, etwa Cloudflare Access oder Authelia. Trag die Header, die sie verlangt, unter „Erweitert“ ein.")
+        translated("Vor dem Server sitzt eine Anmeldeseite.")
     }
 }
 

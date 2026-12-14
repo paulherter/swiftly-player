@@ -77,3 +77,62 @@ impl Store for Blobs {
         self.0.remove(name.to_owned());
     }
 }
+
+/// What the cloud of a device can do right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CloudAvailabilityInfo {
+    /// Usable.
+    On,
+    /// The user switched it off in the system settings.
+    Off,
+    /// This device has none.
+    NoCloud,
+}
+
+/// The settings as the cloud holds them: the `swiftly.*` fields as text, exactly the `CustomPrefs` of the display preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct CloudBlobInfo {
+    /// Field name to text.
+    pub fields: std::collections::HashMap<String, String>,
+}
+
+/// The cloud copy of the settings for servers that cannot hold them (Plex): iCloud key-value store on Apple, the app
+/// folder of Google Drive on Android. Methods are synchronous and may be called from any thread.
+#[uniffi::export(with_foreign)]
+pub trait CloudStore: Send + Sync {
+    /// The blob in the cloud, `None` when nothing was written yet.
+    fn read(&self) -> Option<CloudBlobInfo>;
+    /// Writes the blob; `false` when it did not arrive.
+    fn write(&self, blob: CloudBlobInfo) -> bool;
+    /// Whether the cloud can be used.
+    fn available(&self) -> CloudAvailabilityInfo;
+    /// The id of the cloud's account (Plex account id).
+    fn account_id(&self) -> Option<String>;
+}
+
+/// The host's cloud as the core's [`swiftly_settings::cloud::CloudStore`].
+pub(crate) struct CloudAdapter(pub(crate) Arc<dyn CloudStore>);
+
+impl swiftly_settings::cloud::CloudStore for CloudAdapter {
+    fn read(&self) -> Option<swiftly_settings::cloud::CloudBlob> {
+        self.0.read().map(|b| swiftly_settings::cloud::CloudBlob {
+            fields: b.fields.into_iter().collect(),
+        })
+    }
+    fn write(&self, blob: &swiftly_settings::cloud::CloudBlob) -> bool {
+        self.0.write(CloudBlobInfo {
+            fields: blob.fields.clone().into_iter().collect(),
+        })
+    }
+    fn available(&self) -> swiftly_settings::cloud::CloudState {
+        use swiftly_settings::cloud::CloudState as S;
+        match self.0.available() {
+            CloudAvailabilityInfo::On => S::On,
+            CloudAvailabilityInfo::Off => S::Off,
+            CloudAvailabilityInfo::NoCloud => S::NoCloud,
+        }
+    }
+    fn account_id(&self) -> Option<String> {
+        self.0.account_id()
+    }
+}

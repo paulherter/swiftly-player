@@ -1,0 +1,34 @@
+transport phase=Loading position=61 duration=3600 running=true picture=false tempo=1
+offer Hidden
+stage Opening
+transport phase=Playing position=85 duration=3600 running=true picture=true tempo=1
+offer Hidden
+stage Playing
+transport phase=Playing position=3490 duration=3600 running=true picture=true tempo=1
+offer Hidden
+stage Playing
+transport phase=Ended position=3600 duration=3600 running=false picture=true tempo=1
+offer Hidden
+stage Ended
+engine calls:
+  load Some(61.0)
+  play
+  fill false
+  seek 3490
+  pause
+  pause
+  stop false
+reports:
+  Start item=ep1 seconds=61.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=71.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=81.5 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: false } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Progress { paused: true } item=ep1 seconds=3490 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+  Stop item=ep1 seconds=3600 runtime_ms=Some(3600000) tracks=TrackIndices { audio: Some(1), subtitle: Some(-1) }
+effects:
+  PrepareNext("ep2")
+  StartEpisode { id: "ep2", from_card: true, since: 0.0, paused: false }

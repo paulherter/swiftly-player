@@ -9,6 +9,10 @@ public final class DetailModel {
     public private(set) var hero: HeroPart
     public private(set) var actions: ActionsPart
     public private(set) var bottom: BottomPart
+    /// The versions a long press on Play lists, kept current like the parts (read on every change of the page), so the
+    /// Play menu is rebuilt when they arrive. A bare `versions()` call is not observed: the menu stayed empty until
+    /// something else redrew the page.
+    public private(set) var versionList: [VersionOption] = []
 
     @ObservationIgnored private let vm: DetailVm
     @ObservationIgnored private let seen: UInt64
@@ -19,6 +23,7 @@ public final class DetailModel {
         self.hero = vm.hero()
         self.actions = vm.actions()
         self.bottom = vm.bottom()
+        self.versionList = vm.versions()
     }
 
     public func load() { vm.send(intent: .load) }
@@ -49,6 +54,9 @@ public final class DetailModel {
     /// The title as the server's own JSON (the fresh copy, else the stored one, else the list entry): what the
     /// host's `Item` is decoded from.
     public func itemJSON() -> String? { vm.itemJson() }
+
+    /// The title's TMDB id (`ProviderIds.Tmdb`); the Seerr suggestions key on it.
+    public func tmdbId() -> Int64? { vm.tmdbId() }
 
     /// The playback plan the page already holds (the server's, or the copy on the device's), if any.
     public func planAnswer() -> PlanOnly? { vm.planAnswer() }
@@ -90,6 +98,8 @@ public final class DetailModel {
             if change.parts & heroBit != 0 { hero = vm.hero() }
             if change.parts & actionsBit != 0 { actions = vm.actions() }
             if change.parts & bottomBit != 0 { bottom = vm.bottom() }
+            let versions = vm.versions()
+            if versions != versionList { versionList = versions }
         }
     }
 }

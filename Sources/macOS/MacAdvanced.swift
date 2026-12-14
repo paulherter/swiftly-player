@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 
 /// **"Advanced" on the Mac**: custom headers for a service in front of the server
 /// (issue #4). Template is `Shared/AdvancedSection.swift`; same rows (`Kopfzeile`)
@@ -8,16 +9,18 @@ import SwiftUI
 struct MacAdvanced: View {
     @Binding var rows: [HeaderRow]
     var expanded = false
+    /// The intro from the core (`LoginFlowState.headersIntro`); when set it replaces the built-in text.
+    var intro: String?
 
     @State private var opened = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
             if !expanded {
                 Button {
                     withAnimation(Theme.reveal) { opened.toggle() }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         Text("Erweitert")
                         Image(icon: "chevron.right")
                             .font(Theme.badge)
@@ -37,15 +40,15 @@ struct MacAdvanced: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse.")
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+            Text(intro ?? String(localized: "Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."))
                 .font(Theme.secondLine)
                 .foregroundStyle(Theme.fontVeryQuiet)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach($rows) { $row in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.sm) {
+                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
                         InputRow(text: $row.name, symbol: "tag",
                                      placeholder: String(localized: "Header-Name"))
                         InputRow(text: $row.value, symbol: "key", secret: true,
@@ -74,7 +77,7 @@ struct MacAdvanced: View {
             Button {
                 rows.append(HeaderRow())
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     Image(icon: "plus")
                         .accessibilityHidden(true)
                     Text("Header hinzufügen")
@@ -103,15 +106,15 @@ struct MacOwnHeaders: View {
         VStack(alignment: .leading, spacing: 0) {
             MacAdvanced(rows: $rows)
             if rows.headers != secured {
-                PrimaryButton(label: "Sichern", symbol: "checkmark") {
+                SwiftlyButton("Sichern", symbol: "checkmark") {
                     guard let server else { return }
                     model.ownHeadersSafe(rows.headers, for: server)
                     secured = model.ownHeaders(for: server)
                 }
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
             }
         }
-        .padding(.top, 14)
+        .padding(.top, SwiftlyTokens.Spacing.md)
         .onAppear {
             secured = model.ownHeaders(for: server)
             rows = HeaderRow.from(secured)

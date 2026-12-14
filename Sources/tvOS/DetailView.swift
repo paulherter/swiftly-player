@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 // MARK: - Header shared by movie and series
 
@@ -19,7 +20,7 @@ import SwiftlyCore
 /// does on every other tile: on the episode in the row below.
 /// No back arrow and no tab bar: the page is pushed, not a level of the home
 /// page. Back is the Menu button on tvOS.
-struct DetailHeader<Buttons: View>: View {
+struct TVDetailHeader<Buttons: View>: View {
     let model: AppModel
     let item: Item
     let plan: PlaybackPlan?
@@ -43,9 +44,18 @@ struct DetailHeader<Buttons: View>: View {
     var proofWaiting = false
     @ViewBuilder var buttons: () -> Buttons
 
+    /// The description is cut off and so a focus target; select opens the whole text.
+    @State private var descriptionCut = false
+    @State private var descriptionOpen = false
+
     @ViewBuilder
     var body: some View {
-        if focusable { shell.focusSection() } else { shell }
+        Group {
+            if focusable { shell.focusSection() } else { shell }
+        }
+        .fullScreenCover(isPresented: $descriptionOpen) {  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
+            DescriptionFullView(title: item.name, text: item.description ?? "")
+        }
     }
 
     private var shell: some View {
@@ -89,21 +99,18 @@ struct DetailHeader<Buttons: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             // **Same component as on the home page.** The header is identical there and
             // here; only the button row is added. See `HeaderInfo`.
-            HeaderInfo(item: item, logoModel: model) {
+            HeaderInfo(item: item, logoModel: model, onMore: { descriptionOpen = true }, cut: $descriptionCut) {
                 // **The mark stands in its place from frame 1.** It hangs on `plan`, which comes from the server; until
                 // then a skeleton of its size holds the place, and the real mark replaces it in the same frame: no fade,
                 // no slide, nothing next to it moves (it is the last in the line).
+                // **The normal case says nothing**, as on the iPhone (`ProofRow`: the Direct Play sign is
+                // gone): only a title the server converts gets the quiet "Umgewandelt".
                 if let proof, proof.phase == .settled {
-                    if proof.visible, proof.directPlay || proof.hint != nil {
-                        ProofMarks(directPlayFlag: proof.directPlay, hint: proof.directPlay ? nil : proof.hint,
-                                   proofLast: true)
-                    }
+                    if proof.visible, !proof.directPlay, proof.hint != nil { ConvertedMark() }
                 } else if let plan {
-                    ProofMarks(directPlayFlag: plan.isLossless,
-                                hint: plan.isLossless ? nil : plan.method.rawValue,
-                                proofLast: true)
+                    if !plan.isLossless { ConvertedMark() }
                 } else if proofWaiting {
-                    ProofMarks(directPlayFlag: true, proofLast: true)
+                    ConvertedMark()
                         .hidden()
                         .background(RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous)
                             .fill(Theme.fontVeryQuiet.opacity(0.15)))
@@ -122,38 +129,13 @@ struct DetailHeader<Buttons: View>: View {
 
 }
 
-// MARK: - Watchlist and watched
 
-/// **Watched, Shuffle and Watch together as symbol buttons** before "…" (the panel leaves them out).
-/// Shuffle and Watch together only when the core's menu offers them. No motion of their own: the
-/// button style's focus lift is all there is.
-struct RowExtraButtons: View {
-    let watched: Bool
-    let actions: TVRowActions
-    let onWatched: () -> Void
-    let onShuffle: () -> Void
-    let onTogether: () -> Void
-
-    var body: some View {
-        Button(action: onWatched) {
-            Image(icon: watched ? "checkmark.circle.fill" : "checkmark.circle").font(Theme.button)
-        }
-        .buttonStyle(ThemedButtonStyle(onlySymbol: true, active: watched))
-        .accessibilityLabel(Text("Gesehen"))
-        .accessibilityAddTraits(watched ? [.isButton, .isSelected] : .isButton)
-
-        if let entry = actions.shuffle {
-            Button(action: onShuffle) { Image(icon: "shuffle").font(Theme.button) }
-                .buttonStyle(ThemedButtonStyle(onlySymbol: true))
-                .accessibilityLabel(Text(verbatim: entry.text))
-        }
-        if let entry = actions.together {
-            Button(action: onTogether) { Image(icon: "person.2").font(Theme.button) }
-                .buttonStyle(ThemedButtonStyle(onlySymbol: true))
-                .accessibilityLabel(Text(verbatim: entry.text))
-        }
-    }
+/// "Umgewandelt" in the facts line: the server converts this title (the iPhone's `ProofRow` word).
+private struct ConvertedMark: View {
+    var body: some View { ProofMark(word: Text("Umgewandelt"), color: Theme.fontQuiet) }
 }
+
+// MARK: - Watchlist and watched
 
 /// The watchlist button: **symbol only, no label.**
 /// The bookmark is one of the few symbols that stand alone, and filled versus
@@ -163,7 +145,7 @@ struct RowExtraButtons: View {
 /// Watchlist, More.
 /// **Without a label, the label is mandatory.** For VoiceOver a symbol button
 /// is otherwise nameless, hence the explicit name.
-struct StateButtons: View {
+struct StateActions: View {
     let model: AppModel
     let item: Item
     @Binding var remembered: Bool
@@ -190,7 +172,7 @@ struct StateButtons: View {
                     Image(icon: remembered ? "bookmark.fill" : "bookmark")
                         .font(Theme.button)
                 }
-                .buttonStyle(ThemedButtonStyle(onlySymbol: true, active: remembered))
+                .buttonStyle(.tv(onlySymbol: true, active: remembered))
                 .accessibilityLabel(Text("Merkliste"))
                 // Filled versus empty symbol is the whole difference; for VoiceOver both
                 // read "Merkliste".
@@ -215,8 +197,11 @@ struct DetailView: View {
     let model: AppModel
     let item: Item
 
-    /// The page's data owner, the core's `DetailVm` (`DetailCore`); `nil` when there is no account.
-    @State private var page: DetailCore?
+    /// The page's data owner, the core's `DetailVm` (`DetailCore`); `nil` when there is no account. Made once per page
+    /// identity on the first read (`PageCore`), never in `init`: a re-init would build a new Rust view model each time.
+    /// A core warmed when the tile was focused is taken over (`DetailWarm.take` consumes it, so only once).
+    @State private var cores = PageCore<DetailCore>()
+    private var page: DetailCore? { cores { DetailWarm.take(item.id) ?? DetailCore(app: model, item: item) } }
     @State private var message: String?
     /// The player sits in the frame; see `MainView`.
     @Environment(\.playRequest) private var play
@@ -245,20 +230,19 @@ struct DetailView: View {
         self.model = model
         self.item = item
         _entersWhole = State(initialValue: !PageEntry.fromHomeRoot)
-        _page = State(initialValue: DetailWarm.take(item.id) ?? DetailCore(app: model, item: item))
     }
 
     private var current: Item { page?.item ?? item }
     private var actions: ActionsPart? { page?.model.actions }
     private var bottom: BottomPart? { page?.model.bottom }
     private var actors: [Person] { (bottom?.cast ?? []).map(Person.init(core:)) }
-    private var similar: [Item] { (bottom?.similar ?? []).map(Item.init(rust:)) }
-    private var extras: [Item] { (bottom?.extras ?? []).map(Item.init(rust:)) }
+    private var similar: [Item] { model.standIns(bottom?.similar ?? []) }
+    private var extras: [Item] { model.standIns(bottom?.extras ?? []) }
     /// The "Part of the collection" rows, as the collection view takes them.
     private var collectionRails: [AppModel.CollectionRailsData] {
         (bottom?.collections ?? []).map { rail in
             let collection = Item(id: rail.id, name: rail.title, type: "BoxSet")
-            return (ItemCollection(item: collection, members: []), rail.tiles.map(Item.init(rust:)))
+            return (ItemCollection(item: collection, members: []), model.standIns(rail.tiles))
         }
     }
 
@@ -326,7 +310,7 @@ struct DetailView: View {
         // **The whole page background tints to the backdrop**, after `ignoresSafeArea` (see
         // `ImageReason`).
         .imageReason(url: model.landscapeImageURL(for: current, width: 1600)
-                        ?? model.headerImageURL(for: current))
+                        ?? model.headerImageURL(for: current), title: .movie)
         // The tint belongs to the header: it enters with it, or stays when Home's hero already drew it.
         .entersWhole(entersWhole, revealed: revealed)
         .revealsOnAppear($revealed)
@@ -348,13 +332,13 @@ struct DetailView: View {
         .disabled(moreOpen)
         // Under the More button, at its edge; see `PanelAnchor`.
         .panel(under: moreOpen ? "mehr" : nil) {
-            ActionPanel(actions: moreActions, opened: $moreOpen)
+            TVActionPanel(actions: moreActions, opened: $moreOpen)
                 .transition(.opacity)
         }
         .animation(Theme.motion(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)), value: moreOpen)
         .overlay(alignment: .top) {
             if let message {
-                HintStrip(text: message) { self.message = nil; page?.model.dismissMessage() }
+                SwiftlyToast(text: message) { self.message = nil; page?.model.dismissMessage() }
                     .padding(.top, Theme.edgeTop)
             }
         }
@@ -366,7 +350,7 @@ struct DetailView: View {
                     .transition(.opacity)
             }
         }
-        .animation(Theme.motion(.easeOut(duration: 0.22)), value: page?.trouble)
+        .animation(Theme.motion(SwiftlyMotion.leap), value: page?.trouble)
         .onChange(of: model.pagesRefresh) { _, _ in page?.model.refresh() }
         // The core loads the title with its plan, then cast, extras, similar and collections, and keeps
         // the page current. Cancelled (page covered) is not a failure; the task restarts on return.
@@ -386,36 +370,28 @@ struct DetailView: View {
     private var header: some View {
         let watchlist = actions?.favorite ?? false
         let hero = page?.model.hero
-        return DetailHeader(model: model, item: current, plan: page?.plan(app: model),
+        return TVDetailHeader(model: model, item: current, plan: page?.plan(app: model),
                             proof: actions?.proof,
                             blur: hero?.imageBlurHash,
                             stand: hero?.tileImages.compactMap { URL(string: $0.address) } ?? [],
                             proofWaiting: actions?.proof.phase != .settled) {
-            HStack(spacing: 24) {
+            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                 if current.resumeFrom != nil {
                     Button { launch(page?.pressPlay(), since: nil, picked: nil) } label: {
                         Label("Fortsetzen", icon: "play.fill")
                     }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv(progress: actions?.play.progress.map(Double.init)))
                     .disabled(prepares)
                     .focused($atPrimaryButton)
                     .versionMenu(page?.versions() ?? []) { version in
                         launch(page?.pressPlay(pick: version.id), since: nil, picked: version.id)
                     }
 
-                    // Explicit in the layout: otherwise someone who has started could only get
-                    // back to the beginning through the panel.
-                    Button { launch(page?.model.playFromStart(), since: nil, picked: nil) } label: {
-                        Image(icon: "arrow.counterclockwise").font(Theme.button)
-                    }
-                    .buttonStyle(ThemedButtonStyle(onlySymbol: true))
-                    .accessibilityLabel(Text("Von vorn"))
-                    .disabled(prepares)
                 } else {
                     Button { launch(page?.pressPlay(), since: nil, picked: nil) } label: {
                         Label("Abspielen", icon: "play.fill")
                     }
-                    .buttonStyle(ThemedButtonStyle())
+                    .buttonStyle(.tv())
                     .disabled(prepares)
                     .focused($atPrimaryButton)
                     .versionMenu(page?.versions() ?? []) { version in
@@ -428,25 +404,20 @@ struct DetailView: View {
                     Button { page?.model.setWatchlist(!watchlist) } label: {
                         Image(icon: watchlist ? "bookmark.fill" : "bookmark").font(Theme.button)
                     }
-                    .buttonStyle(ThemedButtonStyle(onlySymbol: true, active: watchlist))
+                    .buttonStyle(.tv(onlySymbol: true, active: watchlist))
                     .accessibilityLabel(Text("Merkliste"))
                     .accessibilityAddTraits(watchlist ? [.isButton, .isSelected] : .isButton)
                 }
 
-                // Watched and Watch together sit in the row, not in the panel.
-                RowExtraButtons(watched: actions?.watched ?? false, actions: rowActions,
-                                onWatched: { page?.model.setWatched(!(actions?.watched ?? false)) },
-                                onShuffle: { page?.model.menu(.shuffle) },
-                                onTogether: { page?.model.menu(.together) })
-
-                MoreButton(opened: $moreOpen)
+                // **Main button, watchlist, "…", nothing else** (element-28 Änderungen 1, as in v1.1.1): from
+                // start, watched and watch together are entries of the "…" panel, under the trailer.
+                MoreAction(opened: $moreOpen)
                     .focused($atMoreButton)
                     .panelTrigger("mehr")
             }
         }
     }
 
-    private var rowActions: TVRowActions { TVRowActions(menu: page?.model.moreMenu() ?? []) }
 
     // MARK: Start
 
@@ -458,10 +429,13 @@ struct DetailView: View {
         }
     }
 
-    /// The core's menu without what the row shows as buttons; the host runs what only it can.
+    /// The core's whole menu, with "Gesehen" (the host's toggle, not in the core's menu) before "Gemeinsam schauen"; the
+    /// host runs what only it can.
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
-        return rowActions.panel.map { entry in
+        let watched = actions?.watched ?? false
+        return TitleAction.withWatched(page.model.moreMenu(), watched: watched,
+                                       toggle: { page.model.setWatched(!watched) }) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 switch entry.kind {
                 case .playFromStart: launch(page.model.playFromStart(), since: nil, picked: nil)
@@ -474,9 +448,12 @@ struct DetailView: View {
     private static func symbol(of kind: MenuKind) -> String {
         switch kind {
         case .playOn: "tv"
-        case .playFromStart: "gobackward"
+        case .playFromStart, .playEpisodeFromStart: "gobackward"
+        case .nextEpisode: "forward.end"
+        case .trailer: "film"
         case .resetProgress: "arrow.counterclockwise.circle"
         case .together: "person.2"
+        case .shuffle: "shuffle"
         case .refreshMetadata: "arrow.clockwise"
         default: "ellipsis"
         }

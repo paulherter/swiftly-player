@@ -2,6 +2,7 @@ import Foundation
 import JellyfinKit
 import Observation
 import StoreKit
+import func SwiftUI.withAnimation
 import class SwiftlyCore.SupportController
 import enum SwiftlyCore.SupportPlatformKind
 import struct SwiftlyCore.SupportStatusInfo
@@ -183,11 +184,14 @@ final class SupportModel {
     /// later, bought on another device): the next visit starts with the thank-you.
     @ObservationIgnored private var thanksPending = false
     /// The sheet was opened by the rules, not by a tap; counted once it appears.
-    @ObservationIgnored private var scheduledAsk = false
 
     /// The app ran on this device before this launch (a first launch was recorded). Tells
     /// "What's New" an update apart from a fresh install.
     @ObservationIgnored private(set) var usedBeforeThisLaunch = false
+    /// Starts of the app on this device, counted by the core (`record_launch`).
+    var launchCount: Int { core.launchCount }
+    /// The profile's welcome sheet comes only once the app has been opened this often.
+    static let introAfterLaunches = 10
 
     private init() {
         status = Self.status(core.status)
@@ -203,7 +207,7 @@ final class SupportModel {
         #elseif os(macOS)
         .mac
         #else
-        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+        ProcessInfo.processInfo.isMacCatalystApp ? .mac : (UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone)
         #endif
     }
 
@@ -226,7 +230,7 @@ final class SupportModel {
         #elseif os(macOS)
         .mac
         #else
-        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+        ProcessInfo.processInfo.isMacCatalystApp ? .mac : (UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone)
         #endif
     }
 
@@ -479,14 +483,6 @@ final class SupportModel {
         }
     }
 
-    /// The sheet is on screen. Only now does an occasional ask count as shown.
-    func sheetAppeared() {
-        guard scheduledAsk else { return }
-        scheduledAsk = false
-        try? core.recordSheetShown(now: Date.now.timeIntervalSince1970)
-        AppLog.writeOut("[Support] Blatt gezeigt")
-    }
-
     /// A fresh visit: no old notice; a thank-you that arrived meanwhile comes first.
     /// For pages that present themselves (the Apple TV settings entry).
     func prepare() {
@@ -500,7 +496,6 @@ final class SupportModel {
         notice = nil
         showsThanks = false
         thanksPending = false
-        scheduledAsk = false
     }
 
     // MARK: Watch time
@@ -530,36 +525,27 @@ final class SupportModel {
 
     // MARK: The asks
 
-    /// **Decides whether the card shows and whether the sheet comes, by the rules in
-    /// the package.** Called a minute after launch, when the player closes and when the
-    /// app comes back to the front; never during playback (`isPlaying` is the open player,
-    /// paused or not).
-    ///
-    /// `sheetAllowed` is false when another question is due at the same moment
-    /// (rating, the Discord hint): one ask at a time, and never a tip next to a
-    /// rating.
-    func evaluate(isPlaying: Bool, sheetAllowed: Bool) {
+    /// **Decides whether the support notice at the top of Home shows, by the rules in the core**
+    /// (`SupportPrompt`: 14 days after the first launch, then at most every 60 days, never for supporters). Called a
+    /// minute after launch, when the player closes and when the app comes back to the front; never during playback
+    /// (`isPlaying` is the open player, paused or not). There is no popup: the sheet opens only when the person taps
+    /// "Unterstützen" on the notice or the heart.
+    func evaluate(isPlaying: Bool) {
+        guard !cardVisible else { return }
+        let now = Date.now.timeIntervalSince1970
         let decision = core.decide(
-            now: Date.now.timeIntervalSince1970, isPlaying: isPlaying,
+            now: now, isPlaying: isPlaying,
             secondsSinceLaunch: Date.now.timeIntervalSince(launchedAt), platform: Self.platformKind,
             utcOffset: Int64(TimeZone.current.secondsFromGMT()))
-        if decision.showsSheet, sheetAllowed, !presented {
-            scheduledAsk = true
-            open()
-        } else if decision.showsCard {
-            cardVisible = true
-        }
+        guard decision.showsCard else { return }
+        // Recorded the moment it appears: closing it needs no answer, the next one is 60 days away.
+        try? core.recordNoticeShown(now: now)
+        // Fades in and the rails below glide down with it, instead of jumping.
+        withAnimation(Theme.reveal) { cardVisible = true }
     }
 
-    /// "Not now" on the card: back in 30 days.
-    func snoozeCard() {
-        try? core.snoozeCard(now: Date.now.timeIntervalSince1970)
-        cardVisible = false
-    }
-
-    /// "Don't show again" on the card.
-    func dismissCard() {
-        try? core.dismissCard()
+    /// The close button on the notice.
+    func closeCard() {
         cardVisible = false
     }
 
@@ -571,7 +557,7 @@ final class SupportModel {
 // MARK: - Preview (debug builds only)
 
 extension SupportModel {
-    /// Shows the card at the end of the home page without the days of use.
+    /// Shows the notice at the top of the home page without the days of use.
     func debugShowCard() {
         if isSupporter { setStatus(.none) }
         cardVisible = true

@@ -5,6 +5,7 @@ import enum SwiftlyCore.Trouble
 import enum SwiftlyCore.PendingProgress
 import enum SwiftlyCore.HomeRowOrder
 import func SwiftlyCore.automaticSubtitlesDefault
+import func SwiftlyCore.maxBitrate
 import func SwiftlyCore.settingsSyncProfileSlots
 import struct SwiftlyCore.HomeLibraryChoice
 import class SwiftlyCore.PlayReporter
@@ -22,6 +23,9 @@ import UIKit
 @MainActor
 @Observable
 final class AppModel {
+
+    /// An offline page's "Server wechseln" was pressed: the app's root asks "Von … abmelden?" (one sheet for every tab, `MainView`).
+    var switchServerAsked = false
 
     /// **One per process, not one per `RootView.init`.**
     ///
@@ -58,7 +62,8 @@ final class AppModel {
     /// Where the account's library list stands: the libraries page shows a spinner, the list or an error from it.
     var viewsLoad: ViewsLoad = .loading
     enum ViewsLoad: Equatable { case loading, ready, failed }
-    /// For the header in the profile menu.
+    /// For the header in the profile menu. The real name is kept per server address (`ServerNameCache`, written in
+    /// `connectionCheck`), so the next cold start names the server in its first frame instead of showing the domain first.
     var serverName: String?
 
     // MARK: Settings
@@ -72,10 +77,16 @@ final class AppModel {
     var bitratesLimit: Int { didSet { remember(bitratesLimit, "bitratenGrenze" + serverKey) } }
     var landscapeFixed: Bool { didSet { remember(landscapeFixed, "querformatFest") } }
     var progressOnTiles: Bool { didSet { remember(progressOnTiles, "fortschritt") } }
+    /// Collections as landscape tiles (synced switch "sammlungenQuer"; the core carries the same switch for its cards).
+    var collectionsLandscape: Bool { didSet { remember(collectionsLandscape, "sammlungenQuer") } }
     /// **The watchlist can be switched off**: its page, its filter and the button on
     /// detail pages disappear everywhere. The favourites stay on the server, so switching
     /// it back on brings everything back.
     var watchlistShown: Bool { didSet { remember(watchlistShown, "merklisteAn") } }
+    /// The tab shows: the server offers Live TV and the switch `liveAktiv` is on (the core's tab rule, `AppTabsVm`).
+    var liveTvOn = false
+    /// The server offers Live TV (the settings page dims its switch without it).
+    var liveTvOffered = false
     /// **The letter strip beside A–Z grids** (``AlphabetIndex``), on by default.
     var alphabetShown: Bool { didSet { remember(alphabetShown, "alphabetAn") } }
     /// **"Gesehen von" on movie and series pages** (Jelly Twiggy plugin). On by default, but
@@ -99,7 +110,13 @@ final class AppModel {
     /// position, keep the file's own style). One value, stored as JSON and synced
     /// with the profile settings. Applies from the next video: VLC reads the
     /// options when its library is created (``VLCPlayerView``).
-    var subtitleLook: SubtitleLook { didSet { remember(subtitleLook.encoded(), "utAussehen") } }
+    /// The default look is stored as "not set" (what the core's reset leaves), so adopting a reset never writes it back.
+    var subtitleLook: SubtitleLook {
+        didSet {
+            if subtitleLook.isStandard { UserDefaults.standard.removeObject(forKey: "utAussehen") }
+            else { remember(subtitleLook.encoded(), "utAussehen") }
+        }
+    }
     /// Whether playback continues on its own at the end. Rule in `Weiterschalten`:
     /// own choice before account setting before "on".
     var nextAutomatic: Bool {
@@ -244,7 +261,7 @@ final class AppModel {
         HomeRowOrder.effective(
             stored: startOrder, fallbackFixed: startRails.map(\.rawValue), disconnected: newAccessDisconnected,
             libraries: startLibraries.map { HomeLibraryChoice(id: $0.id, name: $0.name, collection: $0.collection) },
-            seerr: seerr.connected)
+            seerr: seerr.connected, live: liveTvOn)
     }
     /// A drag in the combined list: stores the order and keeps the fixed rows' own list (`startReihen`) in step.
     func moveRows(from source: IndexSet, to destination: Int) {
@@ -598,7 +615,10 @@ final class AppModel {
     /// package (``Bitratengrenze``) because Linux must give the same answer and it
     /// existed there verbatim a second time.
     var profileBitrate: Int {
-        BitratesLimit.of(alwaysDirectPlay: alwaysDirectPlay, megabit: bitratesLimit)
+        // The limit on mobile data (`bitratenGrenzeMobil`, -1 = as on Wi-Fi); the choice is the core's (`max_bitrate`).
+        let mobile = UserDefaults.standard.object(forKey: "bitratenGrenzeMobil" + serverKey) as? Int ?? -1
+        return Int(maxBitrate(network: CurrentNetwork.kind, alwaysDirectPlay: alwaysDirectPlay,
+                              wifiMegabit: Int64(bitratesLimit), mobileMegabit: Int64(mobile)))
     }
     var serverVersion: String?
     var isWorking = false
@@ -648,6 +668,10 @@ final class AppModel {
     func can(_ capability: ServerCapability) -> Bool {
         (client?.capabilities ?? (session?.kind ?? .jellyfin).capabilities).contains(capability)
     }
+    /// Whether the Seerr settings (the form and every entry to it) show at all: the server kind has Seerr and the core says
+    /// requests are on. Without Seerr the app shows nothing of it.
+    /// The server offers requests and the person did not switch "Anfragen" off (Funktionen on the profile).
+    var showsSeerrSettings: Bool { can(.seerr) && seerr.requestsEnabled && UserDefaults.standard.object(forKey: "anfragenAn") as? Bool ?? true }
     /// The client as the Jellyfin-only parts see it, `nil` if the server cannot do them.
     var remoteServer: (any RemoteSessionServer)? {
         // Emby's client is a `JellyfinClient` too, so the type alone does not say.
@@ -656,7 +680,25 @@ final class AppModel {
 
     /// Keeps the settings equal across devices through the account's display preferences.
     let settingsSync = SettingsSyncRun()
-    private(set) var session: Session? { didSet { if session?.serverURL != oldValue?.serverURL || session?.accountKey != oldValue?.accountKey { playbackLoad() } } }
+    /// The last answer for this account, set the moment the session is known: the tab bar shows Live TV (or Downloads)
+    /// from its first frame instead of switching once the server has answered.
+    func recallLiveTv() {
+        guard let session, let known = UserDefaults.standard.object(forKey: Self.liveTvKey(session)) as? Bool else { return }
+        liveTvOffered = known
+        liveTvOn = known && (UserDefaults.standard.object(forKey: "liveAktiv") as? Bool ?? true)
+    }
+
+    static func liveTvKey(_ session: Session) -> String { "liveTvAngeboten." + session.accountKey }
+
+    private(set) var session: Session? { didSet { if session?.serverURL != oldValue?.serverURL || session?.accountKey != oldValue?.accountKey { playbackLoad(); recallLiveTv() } } }
+    #if DEBUG
+    /// Neighbour snapshots (`Tests/GatesIOS`) only: a signed-in model without a sign-in round trip.
+    /// With a real address (the gate seed server) the client exists too, so Filme/Serien load their lists from it.
+    func seedSessionForGates(_ s: Session) {
+        session = s
+        if s.serverURL.host == "127.0.0.1", let seeded = Self.makeServer(session: s) { client = seeded }
+    }
+    #endif
 
     /// All accounts on this server, in the order of the strip above the profile
     /// page. Empty while nobody is signed in.
@@ -695,6 +737,21 @@ final class AppModel {
     /// beat, up to ten seconds too early. Pages with progress attach their refresh
     /// here.
     private(set) var playbackEnded = 0
+    /// The player's frame is sliding away (set by `PlayerFrame.close`, cleared when the dismissal has ended).
+    private(set) var playerDismissing = false
+
+    /// Counts a finished playback at once: the reload starts while the player still closes. It is not the load that must
+    /// wait but the moment Start's rows change (`StartApplyGate`): never inside the slide, never under a finger.
+    private func playbackEndedCount() {
+        playbackEnded += 1
+        AppLog.writeOut("[Melden] Seitenzähler +1")
+    }
+
+    /// `PlayerFrame` calls this when its dismissal starts (`true`) and when it has ended (`false`).
+    func playerDismissal(_ running: Bool) {
+        playerDismissing = running
+        StartApplyGate.shared.setDismissing(running)
+    }
     /// A watch state was changed by hand (episode, season, series).
     private(set) var watchStateChanged = 0
     /// **What pages with watch state listen to.** Both change what is shown there:
@@ -831,6 +888,7 @@ final class AppModel {
         bitratesLimit = store.integer(forKey: "bitratenGrenze")
         landscapeFixed = store.object(forKey: "querformatFest") as? Bool ?? true
         progressOnTiles = store.object(forKey: "fortschritt") as? Bool ?? true
+        collectionsLandscape = store.object(forKey: "sammlungenQuer") as? Bool ?? false
         watchlistShown = store.object(forKey: "merklisteAn") as? Bool ?? true
         alphabetShown = store.object(forKey: "alphabetAn") as? Bool ?? true
         watchersShown = store.object(forKey: "gesehenVonAn") as? Bool ?? true
@@ -852,6 +910,12 @@ final class AppModel {
         // **Never set does not mean "on".** Then the Jellyfin account's setting
         // applies; whoever flipped the switch keeps it.
         nextAutomaticSelected = store.object(forKey: "naechsteAuto") as? Bool
+        #if DEBUG
+        // UI test only: the viewer's own choice "on", so the next-episode card is offered (the app's rule stays as it is).
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyNextAuto") { nextAutomaticSelected = true }
+        // UI test only: the viewer's own choice "off", so no episode starts beneath a sheet while the test is at it.
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyNextAutoOff") { nextAutomaticSelected = false }
+        #endif
         // **Split is the default.** Whoever explicitly turned it off keeps that;
         // whoever never touched it gets the two rows.
         newAccessDisconnected = store.object(forKey: "neuGetrennt") as? Bool ?? true
@@ -877,7 +941,7 @@ final class AppModel {
                        .flatMap(BufferLevel.init(rawValue:))) ?? .normal
         discordShow = store.object(forKey: "discordAnzeigen") as? Bool ?? false
         backSeconds = store.object(forKey: "zurueckSek") as? Int ?? 10
-        forwardSeconds = store.object(forKey: "vorSek") as? Int ?? 30
+        forwardSeconds = store.object(forKey: "vorSek") as? Int ?? 10
         downloadsAn = store.object(forKey: "downloadsAn") as? Bool ?? false
         onlyOverWLAN = store.object(forKey: "nurUeberWLAN") as? Bool ?? true
 
@@ -918,7 +982,39 @@ final class AppModel {
         // never written to the Keychain, and the stored accounts are not read.
         if LiveRun.inMemory, let live = LiveRun.session() {
             var only = ServerBundles()
-            let (record, _) = AccountBundle.record(live, in: nil)
+            var (record, _) = AccountBundle.record(live, in: nil)
+            // `-SwiftlyFixtureAccounts <n>`: n-1 more people on the same fixture server (proof of "Wechseln" and its sheet);
+            // the first one stays the signed-in one.
+            if let n = LiveRun.value("-SwiftlyFixtureAccounts").flatMap(Int.init), n > 1 {
+                for name in ["Mara", "Jonas", "Lea", "Tim", "Nora", "Ben", "Ida", "Emil", "Eva", "Finn"].prefix(n - 1) {
+                    record.record(Session(accessToken: "fixture", userID: "p-\(name.lowercased())", userName: name, serverURL: live.serverURL))
+                }
+                record.switchTo(toward: live.accountKey)
+            }
+            // `-SwiftlyFixtureSecondServer`: a second server where a person has the same name as the signed-in one (proof
+            // that "Wer schaut?" tells two "demo" apart by the server's name).
+            if ProcessInfo.processInfo.arguments.contains("-SwiftlyFixtureSecondServer"), let other = URL(string: "http://zweitserver.zuhause:8096") {
+                record.record(Session(accessToken: "fixture", userID: "p-zweit", userName: live.userName, serverURL: other))
+                record.switchTo(toward: live.accountKey)
+            }
+            // `-SwiftlyStoreAccounts` (store picture of Profil → Konto only): one believable account per kind besides the
+            // signed-in fixture one: a Swiftly Engine, a Plex and an Emby. Memory only, like everything under this flag.
+            if ProcessInfo.processInfo.arguments.contains("-SwiftlyStoreAccounts") {
+                let engine = URL(string: "http://engine.zuhause:8096")!
+                EngineMark.set(engine, engine: true)
+                record.record(Session(accessToken: "store", userID: "s-engine", userName: "Lena", serverURL: engine))
+                record.switchTo(toward: live.accountKey)
+                for (kind, name, address) in [(ServerKind.plex, "Familie", "http://plex.zuhause:32400"),
+                                              (ServerKind.emby, "Kino", "http://emby.zuhause:8096")] {
+                    guard let url = URL(string: address) else { continue }
+                    let plex = kind == .plex
+                        ? PlexSessionDetails(machineIdentifier: "store", serverName: "Wohnzimmer", accountToken: "store", isLocal: true)
+                        : nil
+                    let (other, _) = AccountBundle.record(Session(accessToken: "store", userID: "s-\(kind.rawValue)", userName: name,
+                                                                   serverURL: url, kind: kind, plex: plex), in: nil)
+                    only.set(other, for: kind)
+                }
+            }
             only.set(record, for: live.kind)
             only.switchTo(live.kind)
             restoreSession(from: only)
@@ -933,7 +1029,48 @@ final class AppModel {
         liveSeerr()
         #endif
         restoreSession()
+        #if DEBUG
+        proofSignIn()
+        engineSignIn()
+        #endif
     }
+
+    #if DEBUG
+    /// `-SwiftlyEngineSignIn` with the environment `SWIFTLY_ENGINE_URL`, `SWIFTLY_ENGINE_USER`, `SWIFTLY_ENGINE_PASS` (launch
+    /// them as `SIMCTL_CHILD_...`): the login form's two core calls, `check_server` then `sign_in` with the kind it found,
+    /// then `adoptSignedIn`. The password never reaches the log; the check result is logged without any secret.
+    private func engineSignIn() {
+        let info = ProcessInfo.processInfo
+        guard session == nil, info.arguments.contains("-SwiftlyEngineSignIn"),
+              let raw = info.environment["SWIFTLY_ENGINE_URL"], let address = URL(string: raw),
+              let user = info.environment["SWIFTLY_ENGINE_USER"], let password = info.environment["SWIFTLY_ENGINE_PASS"] else { return }
+        Task { [self] in
+            try? await Task.sleep(for: .seconds(3))
+            do {
+                let found = try await AccountsHost.shared.debugCheck(address: address)
+                AppLog.writeOut("[Engine] check_server: kind=\(found.kind) requestsEnabled=\(found.requestsEnabled) features=\(found.features) name=\(found.name ?? "-") version=\(found.version ?? "-")")
+                try await AccountsHost.shared.debugSignIn(address: address, kind: found.kind, user: user, password: password)
+                AppLog.writeOut("[Engine] anmeldung ok, adoptSignedIn: \(adoptSignedIn())")
+            } catch { AppLog.writeOut("[Engine] fehlgeschlagen: \(error)") }
+        }
+    }
+
+    /// `-SwiftlyProofSignIn "<url>|<user>|<password>"` (clean install): signs in through the same core call and the same
+    /// `adoptSignedIn` the form uses, so the sign-in transition runs; no input rights needed.
+    private func proofSignIn() {
+        let args = ProcessInfo.processInfo.arguments
+        guard session == nil, let i = args.firstIndex(of: "-SwiftlyProofSignIn"), args.indices.contains(i + 1) else { return }
+        let p = args[i + 1].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3, let address = URL(string: p[0]) else { return }
+        Task { [self] in
+            try? await Task.sleep(for: .seconds(3))
+            do {
+                try await AccountsHost.shared.signIn(address: address, kind: .jellyfin, user: p[1], password: p[2])
+                AppLog.writeOut("[Beleg] anmeldung ok, adoptSignedIn: \(adoptSignedIn())")
+            } catch { AppLog.writeOut("[Beleg] anmeldung fehlgeschlagen: \(error)") }
+        }
+    }
+    #endif
 
     /// Is the signed-in Jellyfin account an administrator (`Policy.IsAdministrator` of `/Users/Me`)? Only an admin types
     /// the Seerr address. Unknown (Plex, no answer, no policy block) counts as yes: the old way (everyone types it) is
@@ -1009,6 +1146,22 @@ final class AppModel {
     }
     #endif
 
+    /// Re-reads what the core knows about this server (the Engine's "Anfragen" switch). A failed probe keeps the last value.
+    func refreshServerFacts() async {
+        guard let account = coreAccount else { seerr.setRequestsEnabled(true); return }
+        var facts = core.raw.serverFacts(account: account)
+        if let fresh = try? await core.raw.probeServer(account: account) { facts = fresh }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyTestRequestsOff") { facts.requestsEnabled = false }
+        #endif
+        seerr.setRequestsEnabled(facts.requestsEnabled)
+        // Only an Engine names features; with requests on it answers the request screens itself.
+        if !facts.features.isEmpty, facts.requestsEnabled, let session {
+            AppLog.writeOut("[Anfragen] Engine selbst als Anfrage-Server")
+            seerr.useEngine(address: session.serverURL, token: session.accessToken)
+        }
+    }
+
     /// Checks whether the server answers and updates name and version.
     func connectionCheck() async -> String {
         guard let client else { return String(localized: "Nicht angemeldet.") }
@@ -1019,11 +1172,28 @@ final class AppModel {
             guard self.client === client else { return String(localized: "Nicht angemeldet.") }
             serverName = info.serverName ?? serverName
             serverVersion = info.version ?? serverVersion
+            // An Engine answers the public info as "Jellyfin Server 10.x": its own name and version come from the core's check.
+            // An account stored as Jellyfin may be an Engine's from before the two were told apart: the same check finds out.
+            if let s = session, s.isEngine || s.kind == .jellyfin, let own = await AccountsHost.shared.check(address: s.serverURL),
+               self.client === client {
+                if !s.isEngine { EngineMark.set(s.serverURL, engine: own.kind == .swiftly) }
+                if own.kind == .swiftly {
+                    serverName = own.name ?? serverName
+                    serverVersion = own.version ?? serverVersion
+                }
+            }
+            if let name = serverName, let url = session?.serverURL { ServerNameCache.store(name, for: url) }
+            #if DEBUG
+            // `-SwiftlyServerName <text>`: the profile header with a worst-case server name (never stored above).
+            let launch = ProcessInfo.processInfo.arguments
+            if let i = launch.firstIndex(of: "-SwiftlyServerName"), launch.indices.contains(i + 1) { serverName = launch[i + 1] }
+            #endif
             // **Here and not in a timer of its own.** This is the one point where it is
             // proven that the server answers, and the check runs after every connect,
             // sign-in and account switch anyway. A second timer alongside would guess.
             await pendingSubmit()
-            return String(localized: "Erreichbar — \((session?.kind ?? .jellyfin).displayName) \(info.version ?? "?")")
+            await refreshServerFacts()
+            return String(localized: "Erreichbar — \(session?.serverKindName ?? ServerKind.jellyfin.displayName) \(serverVersion ?? "?")")
         } catch {
             return readable(error)
         }
@@ -1235,9 +1405,15 @@ final class AppModel {
     /// message when the Keychain does not hold it (the write was read back, as `saveBundle` did).
     private func storedAccounts() -> (bundles: ServerBundles, session: Session)? {
         let stored = loadBundles()
-        guard let s = stored.active?.activeOne,
+        #if DEBUG
+        // Proof only: the first read-back fails, so the flow's "could not save" step shows (the retry then succeeds).
+        let blind = Self.proofAdoptFailOnce()
+        #else
+        let blind = false
+        #endif
+        guard !blind, let s = stored.active?.activeOne,
               Keychain.load(key: stored.activeKind.bundleStorageKey) != nil else {
-            Self.log.error("Keychain: Sitzung geschrieben, aber nicht lesbar")
+            Self.log.error("Keychain: Sitzung geschrieben, aber nicht lesbar (Konto \(stored.active?.activeOne == nil ? "fehlt" : "da", privacy: .public), Schlüssel \(stored.activeKind.bundleStorageKey, privacy: .public))")
             errorMessage = String(localized: "Deine Anmeldung ließ sich nicht speichern. Beim nächsten Start musst du dich neu anmelden.")
             return nil
         }
@@ -1245,15 +1421,40 @@ final class AppModel {
         return (stored, s)
     }
 
+    #if DEBUG
+    nonisolated(unsafe) private static var adoptFailUsed = false
+    /// `-SwiftlyProofAdoptFailOnce`: true for the first call only.
+    private static func proofAdoptFailOnce() -> Bool {
+        guard ProcessInfo.processInfo.arguments.contains("-SwiftlyProofAdoptFailOnce"), !adoptFailUsed else { return false }
+        adoptFailUsed = true
+        return true
+    }
+    #endif
+
     /// The core signed in at the server this client talks to (name and password): shows the sign-in
-    /// transition and adopts the account.
-    func adoptSignedIn() {
-        guard let (stored, s) = storedAccounts() else { return }
+    /// transition and adopts the account. `false` when the stored account could not be read back (nothing was adopted).
+    @discardableResult
+    func adoptSignedIn() -> Bool {
+        guard let (stored, s) = storedAccounts() else { return false }
+        holdHelloOverStart()
         // **Do not load additionally if it was a switch.** Then `sessionAdopt`
         // already cleans up and triggers the reload; a second run alongside races the
         // first, and whoever loses writes something half-finished.
         signInTransition(s) { [self] in
             if !sessionAdopt(stored: stored) { Task { await loadViews() } }
+        }
+        return true
+    }
+
+    /// The first sign-in's hand-over: the sign-in flow's last page stays over Start while Start builds its first frame
+    /// (`RootView`), so the screen never shows empty ground between them.
+    private(set) var handOverHold = false
+    private func holdHelloOverStart() {
+        guard phase == .disconnected || phase == .connecting else { return }
+        handOverHold = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            handOverHold = false
         }
     }
 
@@ -1262,6 +1463,7 @@ final class AppModel {
     func accountAdded() {
         guard let (stored, s) = storedAccounts() else { return }
         let first = session == nil
+        if first { holdHelloOverStart() }
         signInTransition(s) { [self] in
             if first { sessionAdopt(stored: stored) } else { serverRecord(stored: stored) }
         }
@@ -1360,7 +1562,7 @@ final class AppModel {
                 let answered = URL(string: found.adresse) ?? url
                 guard let c = Self.makeServer(baseURL: answered) else {
                     restore()
-                    errorMessage = String(localized: "Unter dieser Adresse antwortet kein Jellyfin.")
+                    errorMessage = String(localized: "Unter dieser Adresse antwortet kein Server.")
                     return nil
                 }
                 restore(except: answered)
@@ -2401,7 +2603,10 @@ final class AppModel {
         #endif
         // A title that starts now draws its subtitles in the look the other devices saved: let a settings run that is
         // under way (launch, new account) finish first, for two seconds at most.
+        let asked = Date()
         if !still { await settingsSync.settled() }
+        if !still { AppLog.writeOut("[Start] Einstellungen nach \(Int(Date().timeIntervalSince(asked) * 1000)) ms · Plan für \(itemID) angefragt") }
+        defer { if !still { AppLog.writeOut("[Start] Plan da nach \(Int(Date().timeIntervalSince(asked) * 1000)) ms") } }
         // A subtitle picked on a transcoded stream (the core's `reloadForSubtitle`): this one plan names the track so
         // the server burns it in (or drops it). Taken once; a download plays without the server anyway.
         let subtitle = subtitleWish.removeValue(forKey: itemID)
@@ -2454,6 +2659,13 @@ final class AppModel {
         }
     }
 
+    /// A collection tile's own landscape picture (its Backdrop, else its Thumb), like the core's `collection_landscape`.
+    /// `nil` when the server has neither; the caller then crops the poster.
+    func collectionLandscapeURL(for item: Item, width: Int = 640) -> URL? {
+        guard let images else { return nil }
+        return ImageSelection.collectionLandscape(item, addresses: images, width: width)
+    }
+
     /// Poster URL. Built here instead of in the client so views do not have to
     /// wait for the actor.
     func imageURL(for item: Item, maxHeight: Int = 480, portrait: Bool = false) -> URL? {
@@ -2464,11 +2676,26 @@ final class AppModel {
         // Portrait means, for an episode, the series poster. Why is in
         // `ImageSelection.portrait`; the same rule used to stand here a second time.
         if portrait {
+            // No tag in the item: the core's rule finds the named fallback or the untagged poster.
             return ImageSelection.portrait(item, addresses: images, maxHeight: maxHeight)
+                ?? corePoster(item, maxHeight: maxHeight)
         }
         guard let mark = item.imageTags?["Primary"] else { return nil }
         return images.construct(itemID: item.id, mark: mark,
                             mass: .atMostHigh(maxHeight))
+    }
+
+    /// The poster the core picks for an item without a picture tag (`PosterFallback`); `nil` for Plex, whose paths need a tag.
+    private func corePoster(_ item: Item, maxHeight: Int) -> URL? {
+        guard let session, session.kind != .plex else { return nil }
+        let (server, key) = liveAddress(session)
+        return PosterFallback.address(for: item, base: server, token: key, kind: session.kind, maxHeight: maxHeight)
+    }
+
+    /// A grid tile's picture, found the way the tile finds it: the core's own address first, else the poster.
+    /// The page glow reads the first tile's picture through this, so it never looks where the tile does not.
+    func gridTileImageURL(_ item: Item) -> URL? {
+        (coreServes ? rustLooks[item.id]?.image : nil) ?? imageURL(for: item, maxHeight: 500, portrait: true)
     }
 
     #if DEBUG
@@ -2739,7 +2966,7 @@ final class AppModel {
         // one stops while the player stays open; if that counted, home page, movies,
         // series and detail pages behind the player reloaded. Closing then reports the
         // last episode.
-        defer { if !playerOpen { playbackEnded += 1 } }
+        defer { if !playerOpen { playbackEndedCount() } }
         SupportModel.shared.playbackStopped()
         // Immediately, not after the response: a remote command in the meantime no
         // longer belongs to any title.
@@ -2856,10 +3083,10 @@ final class AppModel {
     /// offered for takeover.
     private func newConnect() {
         guard let s = session else { return }
-        // Another server: until its response arrives, the address is shown instead of
-        // the old name, not the previous server's name.
+        // Another server: until its response arrives, its last known name (else the address) is shown, not the previous
+        // server's name. The known name means no domain-to-name swap on a cold start.
         if client?.baseURL.absoluteString.lowercased() != s.serverURL.absoluteString.lowercased() {
-            serverName = s.serverURL.host()
+            serverName = ServerNameCache.name(for: s.serverURL) ?? s.serverURL.host()
             serverVersion = nil
         }
         // **Switching does not sign out.** `signOff()` sends `Sessions/Logout` to the
@@ -3017,7 +3244,14 @@ final class AppModel {
     private func signOutRevoked(of checked: any MediaServer) {
         guard client === checked else { return }
         let name = session?.userName
+        let revokedKind = session?.kind
+        let revokedAddress = session?.serverURL.absoluteString
         signOut()
+        // Nobody else is signed in: the core lists the kind as "needs sign-in" with its address (the same call as the
+        // page's "Neu anmelden"), so the app opens the accounts page with a row instead of the first-run page.
+        if session == nil, let revokedKind, let revokedAddress {
+            AccountsHost.shared.markRevoked(kind: revokedKind, address: revokedAddress, userName: name ?? "")
+        }
         // **After signing out an account can still be there.** Since there are several,
         // `signOut` switches to the next instead of falling back to the server sign-in,
         // and then "please sign in again" would simply be wrong: the user is signed in,
@@ -3025,7 +3259,7 @@ final class AppModel {
         if let proceed = session?.userName {
             errorMessage = String(localized: "Die Anmeldung von \(name ?? "?") gilt nicht mehr. Jetzt angemeldet als \(proceed).")
         } else {
-            errorMessage = String(localized: "Die Anmeldung gilt nicht mehr. Bitte neu anmelden.")
+            errorMessage = String(localized: "Die Anmeldung gilt nicht mehr.")
         }
     }
 
@@ -3052,6 +3286,16 @@ final class AppModel {
             }
         }
         #endif
+    }
+
+    /// The core's Live TV got a `401` (it classifies the answer; the shell only passes it on): the same single check as
+    /// for any other `401` of the session, so a token that still works is kept and a revoked one signs out.
+    func liveSessionRejected() {
+        guard let current = client else { return }
+        Task { @MainActor in
+            if let jellyfin = current as? JellyfinClient { await tokenRejected(jellyfin) }
+            else if let plex = current as? PlexClient { await plexTokenRejected(plex) }
+        }
     }
 
     /// A Jellyfin or Emby server answered `401` in the middle of the session: the same single check as for Plex.
@@ -3140,5 +3384,7 @@ extension Trouble {
 extension Notification.Name {
     /// Proof hook: the first page taps its first "needs sign-in" row (see `AppModel.signInAgainFromPage`).
     static let proofTapFirstRow = Notification.Name("swiftly.proof.tapFirstRow")
+    /// Proof hook: the Startseite page asks its "reset" question (what a click on that row does).
+    static let proofResetAsk = Notification.Name("swiftly.proof.resetAsk")
 }
 #endif

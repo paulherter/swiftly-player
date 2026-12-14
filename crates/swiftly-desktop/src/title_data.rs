@@ -1,5 +1,6 @@
 //! The scripted servers behind `--demo detail` and `--demo series`: a `MockTransport` that answers the title requests
 //! from generated Jellyfin JSON, with a `DetailVm` / `SeriesVm` over it. No network is touched.
+//! l10n:demo-file (made-up demo content, never shown by the real app).
 
 use crate::home_data::{Scenario, account};
 use futures_executor::ThreadPool;
@@ -40,6 +41,7 @@ fn host() -> Host {
         locale: swiftly_l10n::current_locale(),
         device_name: "Demo".into(),
         client_version: "0.0.0".into(),
+        zone: swiftly_vm::system_zone(),
         cache: None,
     }
 }
@@ -286,8 +288,10 @@ fn mock_detail_vm(
 }
 
 fn season(n: usize) -> String {
+    // The demo server names its seasons the way a server in the app's language does.
+    let name = swiftly_l10n::t_args("Staffel %lld", &[swiftly_l10n::Arg::Int(n as i64)]);
     format!(
-        r#"{{"Id":"se{n}","Name":"Staffel {n}","Type":"Season","IndexNumber":{n},"SeriesId":"ser"}}"#
+        r#"{{"Id":"se{n}","Name":"{name}","Type":"Season","IndexNumber":{n},"SeriesId":"ser"}}"#
     )
 }
 

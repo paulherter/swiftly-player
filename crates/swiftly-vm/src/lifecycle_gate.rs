@@ -97,6 +97,11 @@ pub enum Event {
     RouteSet(Route),
     /// The user pressed Play or Pause, or opened another title.
     UserChose,
+    /// A timer ran while the app was away (live only: ends an absence longer than [`RESUME_LIMIT`]).
+    Tick {
+        /// Wall clock seconds.
+        now: f64,
+    },
 }
 
 /// What the shell does.
@@ -111,6 +116,11 @@ pub enum Decision {
         /// Seconds to go back before playing.
         jump_back: f64,
     },
+    /// Live only: the app was away longer than [`RESUME_LIMIT`] with no Picture in Picture and no audio or
+    /// AirPlay route. Stop the channel (the live session closes the stream and frees the tuner).
+    Stop,
+    /// Live only: back within [`RESUME_LIMIT`]; jump to the live edge and play.
+    JumpToLive,
 }
 
 /// The machine.
@@ -122,12 +132,22 @@ pub struct Gate {
     pub route: Route,
     /// What the app paused itself.
     pub phase: Phase,
+    /// The title is a live channel: a long absence stops it and a short one jumps to the live edge.
+    pub live: bool,
 }
 
 impl Gate {
     /// A machine for a title that starts in the foreground on the device.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A machine for a live channel.
+    pub fn live() -> Self {
+        Self {
+            live: true,
+            ..Self::default()
+        }
     }
 
     /// Whether the app made a pause that the return may end.
@@ -163,6 +183,10 @@ impl Gate {
             Event::Returned { now } => {
                 self.app = AppState::Active;
                 match std::mem::take(&mut self.phase) {
+                    Phase::AppPaused { since } if self.live && now - since <= RESUME_LIMIT => {
+                        Decision::JumpToLive
+                    }
+                    Phase::AppPaused { .. } if self.live => Decision::Stop,
                     Phase::AppPaused { since } if now - since <= RESUME_LIMIT => Decision::Play {
                         jump_back: JUMP_BACK,
                     },
@@ -197,6 +221,13 @@ impl Gate {
                 self.phase = Phase::Idle;
                 Decision::Nothing
             }
+            Event::Tick { now } => match self.phase {
+                Phase::AppPaused { since } if self.live && now - since > RESUME_LIMIT => {
+                    self.phase = Phase::Idle;
+                    Decision::Stop
+                }
+                _ => Decision::Nothing,
+            },
         }
     }
 }

@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.smoothRoundedShape
 import de.paulherter.swiftly.support.SupporterAvatarHeart
 import androidx.compose.foundation.layout.imePadding
@@ -321,8 +322,8 @@ fun ServerOnboardingPage(app: SwiftlyApplication, preset: String?, kindPicked: B
                 }
                 if (s != null) {
                     Column(Modifier.padding(top = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        InputField(user, { user = it }, Glyph.Person, translated("Benutzername"))
-                        InputField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true) { signIn() }
+                        InputField(user, { user = it }, Glyph.Person, translated("Benutzername"), content = FieldContent.Username)
+                        InputField(password, { password = it }, Glyph.Padlock, translated("Passwort"), secret = true, content = FieldContent.Password) { signIn() }
                         PrimaryButton(translated(if (running) "Anmelden…" else "Anmelden"), released = user.isNotBlank() && !running,
                                    modifier = Modifier.padding(top = 10.dp).alpha(if (user.isBlank()) 0.4f else 1f)) { signIn() }
                         Or(Modifier.padding(top = 16.dp))

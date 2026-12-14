@@ -48,6 +48,8 @@ final class TakeoverModel {
     /// between: the view sets it, whoever holds the player clears it. Passing a
     /// closure through the environment would be the same path with more parts.
     var tapped = false
+    /// "Hier weiterschauen" on the remote player (`RemotePlayerScreen`): this session's title continues here.
+    var continueHere: RemoteSession?
 
     /// Is a handover running? Disables the button so a second press does not start
     /// two playbacks.
@@ -82,6 +84,8 @@ final class TakeoverModel {
     /// Rebuilding on that can only be verified once the control channel is not
     /// silent: before, a missing message could not be told from "nothing new".
     static let tickSeconds: Double = 5
+    /// The pace while a session is offered (the mini player shows its play/pause).
+    static let shownTickSeconds: Double = 2
 
     /// If the app is not in front (background, Mac: window inactive or minimized),
     /// the timer rests (`Foreground.wait`) and asks once immediately on return.
@@ -89,7 +93,11 @@ final class TakeoverModel {
     /// **The rules live in the core** (`HandoffFlowModel`, one state machine: when to ask,
     /// what an answer offers, hint, stop, wait for the exact position). This type only does
     /// the network and the timer and feeds the results back.
+    /// The app model the offers belong to (covers and commands of the mini player, `ElsewhereMini`).
+    @ObservationIgnored private(set) weak var owner: AppModel?
+
     func start(_ model: AppModel) {
+        owner = model
         guard tick == nil else { return }
         flow = model.session.flatMap { AppCore.shared.account($0) }
             .map { AppCore.shared.raw.handoffFlow(account: $0) }
@@ -98,7 +106,10 @@ final class TakeoverModel {
         tick = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.inTimesAsk(model)
-                await Foreground.wait(seconds: Self.tickSeconds)
+                // While another device's title stands in the mini player, its play/pause is what the person watches:
+                // ask every two seconds then, not five. The other side reports a pause at once.
+                let shown = self?.offerings.isEmpty == false
+                await Foreground.wait(seconds: shown ? Self.shownTickSeconds : Self.tickSeconds)
             }
         }
     }
@@ -131,6 +142,13 @@ final class TakeoverModel {
         var played: (id: String, since: Double)?
         var failed = false
         var clock = ContinuousClock.now
+    }
+
+    /// The page is back after a player covered it: start the flow again and have it ask the server once, so a take-over that
+    /// follows at once ("Hier weiterschauen" in the remote player) finds the session in the flow's own answer.
+    func resume(_ model: AppModel) async {
+        start(model)
+        await inTimesAsk(model)
     }
 
     private func inTimesAsk(_ model: AppModel) async {
@@ -267,7 +285,7 @@ final class TakeoverModel {
         #elseif os(macOS)
         "Mac"
         #else
-        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        ProcessInfo.processInfo.isMacCatalystApp ? "Mac" : (UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
         #endif
     }
 

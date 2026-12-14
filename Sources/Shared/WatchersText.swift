@@ -4,6 +4,14 @@ import JellyfinKit
 /// The words under a "Gesehen von" avatar, shared by all four Apple platforms so the
 /// label reads the same everywhere: "2 × · gestern".
 extension Watcher {
+    /// One formatter for every caption (building one per row is a measurable cost in a scrolling list).
+    nonisolated(unsafe) private static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.dateTimeStyle = .named
+        f.unitsStyle = .full
+        return f
+    }()
+
     var caption: String {
         var parts: [String] = []
         if playCount > 1 { parts.append("\(playCount) ×") }
@@ -13,10 +21,7 @@ extension Watcher {
             parts.append("\(Int(p.rounded())) %")
         }
         if let lastWatched {
-            let f = RelativeDateTimeFormatter()
-            f.dateTimeStyle = .named
-            f.unitsStyle = .full
-            parts.append(f.localizedString(for: lastWatched, relativeTo: Date()))
+            parts.append(Self.relative.localizedString(for: lastWatched, relativeTo: Date()))
         }
         return parts.joined(separator: " · ")
     }

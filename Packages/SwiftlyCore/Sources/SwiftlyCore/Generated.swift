@@ -828,6 +828,18 @@ public protocol AccountsModelProtocol: AnyObject, Sendable {
     func switchTo(key: String)  -> AccountRef?
     
     /**
+     * The typed reason of the last failed address check or sign-in (one read): the login flow needs the
+     * kind (no listener, unreachable, certificate) to decide on the http question, and a thrown message has lost it.
+     */
+    func takeFailedError()  -> LoginFlowError?
+    
+    /**
+     * The HTTP status of the last failed call (one read), so the login flow can pick its own text
+     * (401 = wrong password) from the same core path on every platform.
+     */
+    func takeFailedStatus()  -> UInt16?
+    
+    /**
      * The one-time notice for those accounts in the app's language, naming every server; `None` when all saved
      * accounts could be read. The shells show it once at the start (profile list), together with the
      * "needs sign-in" rows.
@@ -1251,6 +1263,32 @@ open func switchTo(key: String) -> AccountRef?  {
 }
     
     /**
+     * The typed reason of the last failed address check or sign-in (one read): the login flow needs the
+     * kind (no listener, unreachable, certificate) to decide on the http question, and a thrown message has lost it.
+     */
+open func takeFailedError() -> LoginFlowError?  {
+    return try!  FfiConverterOptionTypeLoginFlowError.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_accountsmodel_take_failed_error(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The HTTP status of the last failed call (one read), so the login flow can pick its own text
+     * (401 = wrong password) from the same core path on every platform.
+     */
+open func takeFailedStatus() -> UInt16?  {
+    return try!  FfiConverterOptionUInt16.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_accountsmodel_take_failed_status(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The one-time notice for those accounts in the app's language, naming every server; `None` when all saved
      * accounts could be read. The shells show it once at the start (profile list), together with the
      * "needs sign-in" rows.
@@ -1630,6 +1668,693 @@ public func FfiConverterTypeAppLifecycle_lower(_ value: AppLifecycle) -> UInt64 
 
 
 /**
+ * The app's tab layout as one state. The shell feeds the inputs and draws `tabs()`.
+ */
+public protocol AppTabsVmProtocol: AnyObject, Sendable {
+    
+    /**
+     * Returns the version once it is newer than `seen` (at once when it already is).
+     */
+    func changed(seen: UInt64) async throws  -> UInt64
+    
+    func inputs()  -> AppTabInputs
+    
+    func layout()  -> AppTabLayout
+    
+    func selected()  -> AppTab
+    
+    func send(intent: AppTabsIntent) 
+    
+    func tabs()  -> [AppTab]
+    
+    func version()  -> UInt64
+    
+}
+/**
+ * The app's tab layout as one state. The shell feeds the inputs and draws `tabs()`.
+ */
+open class AppTabsVm: AppTabsVmProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_apptabsvm(self.handle, $0) }
+    }
+public convenience init(inputs: AppTabInputs) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_constructor_apptabsvm_new(
+        FfiConverterTypeAppTabInputs_lower(inputs),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_apptabsvm(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Returns the version once it is newer than `seen` (at once when it already is).
+     */
+open func changed(seen: UInt64)async throws  -> UInt64  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_apptabsvm_changed(
+                        self.uniffiCloneHandle(),FfiConverterUInt64.lower(seen)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_u64,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_u64,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_u64,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_u64,
+            liftFunc: FfiConverterUInt64.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func inputs() -> AppTabInputs  {
+    return try!  FfiConverterTypeAppTabInputs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_apptabsvm_inputs(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func layout() -> AppTabLayout  {
+    return try!  FfiConverterTypeAppTabLayout_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_apptabsvm_layout(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func selected() -> AppTab  {
+    return try!  FfiConverterTypeAppTab_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_apptabsvm_selected(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func send(intent: AppTabsIntent)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_apptabsvm_send(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAppTabsIntent_lower(intent),uniffiCallStatus
+    )
+}
+}
+    
+open func tabs() -> [AppTab]  {
+    return try!  FfiConverterSequenceTypeAppTab.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_apptabsvm_tabs(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func version() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_apptabsvm_version(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppTabsVm: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = AppTabsVm
+
+    public static func lift(_ handle: UInt64) throws -> AppTabsVm {
+        return AppTabsVm(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: AppTabsVm) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppTabsVm {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: AppTabsVm, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabsVm_lift(_ handle: UInt64) throws -> AppTabsVm {
+    return try FfiConverterTypeAppTabsVm.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabsVm_lower(_ value: AppTabsVm) -> UInt64 {
+    return FfiConverterTypeAppTabsVm.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The cloud copy of the settings for servers that cannot hold them (Plex): iCloud key-value store on Apple, the app
+ * folder of Google Drive on Android. Methods are synchronous and may be called from any thread.
+ */
+public protocol CloudStore: AnyObject, Sendable {
+    
+    /**
+     * The blob in the cloud, `None` when nothing was written yet.
+     */
+    func read()  -> CloudBlobInfo?
+    
+    /**
+     * Writes the blob; `false` when it did not arrive.
+     */
+    func write(blob: CloudBlobInfo)  -> Bool
+    
+    /**
+     * Whether the cloud can be used.
+     */
+    func available()  -> CloudAvailabilityInfo
+    
+    /**
+     * The id of the cloud's account (Plex account id).
+     */
+    func accountId()  -> String?
+    
+}
+/**
+ * The cloud copy of the settings for servers that cannot hold them (Plex): iCloud key-value store on Apple, the app
+ * folder of Google Drive on Android. Methods are synchronous and may be called from any thread.
+ */
+open class CloudStoreImpl: CloudStore, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_cloudstore(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_cloudstore(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The blob in the cloud, `None` when nothing was written yet.
+     */
+open func read() -> CloudBlobInfo?  {
+    return try!  FfiConverterOptionTypeCloudBlobInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_cloudstore_read(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Writes the blob; `false` when it did not arrive.
+     */
+open func write(blob: CloudBlobInfo) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_cloudstore_write(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeCloudBlobInfo_lower(blob),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the cloud can be used.
+     */
+open func available() -> CloudAvailabilityInfo  {
+    return try!  FfiConverterTypeCloudAvailabilityInfo_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_cloudstore_available(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The id of the cloud's account (Plex account id).
+     */
+open func accountId() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_cloudstore_account_id(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCloudStore {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceCloudStore = UniffiVTableCallbackInterfaceCloudStore(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeCloudStore.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface CloudStore: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeCloudStore.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface CloudStore: handle missing in uniffiClone")
+            }
+        },
+        read: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> CloudBlobInfo? in
+                guard let uniffiObj = try? FfiConverterTypeCloudStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.read(
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionTypeCloudBlobInfo.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        write: { (
+            uniffiHandle: UInt64,
+            blob: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<Int8>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Bool in
+                guard let uniffiObj = try? FfiConverterTypeCloudStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.write(
+                     blob: try FfiConverterTypeCloudBlobInfo_lift(blob)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterBool.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        available: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> CloudAvailabilityInfo in
+                guard let uniffiObj = try? FfiConverterTypeCloudStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.available(
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeCloudAvailabilityInfo_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        accountId: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> String? in
+                guard let uniffiObj = try? FfiConverterTypeCloudStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.accountId(
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionString.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceCloudStore> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceCloudStore>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitCloudStore() {
+    uniffi_swiftly_uniffi_fn_init_callback_vtable_cloudstore(UniffiCallbackInterfaceCloudStore.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudStore: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<CloudStore>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = CloudStore
+
+    public static func lift(_ handle: UInt64) throws -> CloudStore {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return CloudStoreImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: CloudStore) -> UInt64 {
+         if let rustImpl = value as? CloudStoreImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudStore {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: CloudStore, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudStore_lift(_ handle: UInt64) throws -> CloudStore {
+    return try FfiConverterTypeCloudStore.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudStore_lower(_ value: CloudStore) -> UInt64 {
+    return FfiConverterTypeCloudStore.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The settings sync of one account over the host's cloud.
+ */
+public protocol CloudSyncModelProtocol: AnyObject, Sendable {
+    
+    /**
+     * One run; `now` is seconds since 1970.
+     */
+    func run(now: Double)  -> CloudRanInfo
+    
+}
+/**
+ * The settings sync of one account over the host's cloud.
+ */
+open class CloudSyncModel: CloudSyncModelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_cloudsyncmodel(self.handle, $0) }
+    }
+    /**
+     * The sync of `account_key` (per-server keys carry `suffix`) through `cloud`; values live in `store`.
+     */
+public convenience init(cloud: CloudStore, store: KeyValueStore, suffix: String, accountKey: String) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_constructor_cloudsyncmodel_new(
+        FfiConverterTypeCloudStore_lower(cloud),
+        FfiConverterTypeKeyValueStore_lower(store),
+        FfiConverterString.lower(suffix),
+        FfiConverterString.lower(accountKey),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_cloudsyncmodel(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * One run; `now` is seconds since 1970.
+     */
+open func run(now: Double) -> CloudRanInfo  {
+    return try!  FfiConverterTypeCloudRanInfo_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_cloudsyncmodel_run(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(now),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudSyncModel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = CloudSyncModel
+
+    public static func lift(_ handle: UInt64) throws -> CloudSyncModel {
+        return CloudSyncModel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: CloudSyncModel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudSyncModel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: CloudSyncModel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudSyncModel_lift(_ handle: UInt64) throws -> CloudSyncModel {
+    return try FfiConverterTypeCloudSyncModel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudSyncModel_lower(_ value: CloudSyncModel) -> UInt64 {
+    return FfiConverterTypeCloudSyncModel.lower(value)
+}
+
+
+
+
+
+
+/**
  * The entry point of the core. One per app.
  */
 public protocol CoreProtocol: AnyObject, Sendable {
@@ -1698,6 +2423,12 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * The downloads list over the host's transfer layer. Send `SignIn` to load the list.
      */
     func downloadsVm(host: DownloadHost, locale: String, onlyOverWlan: Bool, nextAuto: Bool)  -> DownloadsVm
+    
+    /**
+     * The client of one Swiftly Engine at `base_url` (calls under `/swiftly/v1`), over the host's HTTP. Check
+     * `engine_uses_v1` with the answer of `system()` before routing a call to it.
+     */
+    func engineModel(baseUrl: String, deviceId: String, deviceName: String, client: String, clientVersion: String) throws  -> EngineModel
     
     /**
      * The polling and hand-over flow of a signed-in user on this device.
@@ -1838,6 +2569,14 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func listsStaleVersion(account: AccountRef)  -> UInt64
     
     /**
+     * Live TV of a signed-in account: the guide, the channel list and the availability check over one
+     * shared source and guide cache. The core builds the playback profile the server gets when a channel
+     * opens (Jellyfin and Emby; Plex ignores it) from `max_streaming_bitrate` (zero or less: no limit).
+     * Nothing loads before the first `Open` intent.
+     */
+    func liveTv(account: AccountRef, locale: String, maxStreamingBitrate: Int64) throws  -> LiveTv
+    
+    /**
      * The sign-in screen over the byte store (see [`crate::login::LoginModel`]).
      */
     func loginModel(accounts: AccountsModel, locale: String)  -> LoginModel
@@ -1949,6 +2688,19 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func plexPlayCheck(account: AccountRef) throws  -> PlexPlayCheckModel
     
     /**
+     * Asks a Swiftly Engine for `/swiftly/v1/system` and keeps the answer; call it when the app connects and on
+     * every reconnect. Other servers are not asked and read as the default. A failed question keeps the last
+     * answer (a flaky network must not flip the Requests tab).
+     */
+    func probeServer(account: AccountRef) async throws  -> ServerFacts
+    
+    /**
+     * Stores the order a library opens in before its page exists (a jump from elsewhere asks for one order):
+     * `sortierung.<remember_name>`, the key the library's `LibraryVm` reads when it loads.
+     */
+    func rememberLibrarySorting(rememberName: String, sorting: Sorting) 
+    
+    /**
      * The control channel of an account (remote commands, play orders, takeover hints and
      * SyncPlay messages) over the host's WebSocket. Nothing connects before `start`.
      */
@@ -2007,6 +2759,12 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func serverAdminVm(account: AccountRef, locale: String) throws  -> ServerAdminVm
     
     /**
+     * What the core last learned about this account's server: `requests_enabled` is true until an Engine says
+     * otherwise. Cheap and offline; `probe_server` refreshes it.
+     */
+    func serverFacts(account: AccountRef)  -> ServerFacts
+    
+    /**
      * The log files of a Jellyfin account's server. Nothing is read before the first `Load`.
      */
     func serverLogsVm(account: AccountRef, locale: String) throws  -> ServerLogsVm
@@ -2029,6 +2787,12 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * keeps the default (360 and 640).
      */
     func setTileImageSizes(posterHeight: UInt32, backdropWidth: UInt32) 
+    
+    /**
+     * The device's time zone (process-wide; `None` goes back to UTC). Call once after creating the core, before the
+     * first Live TV screen; the zone is asked at every use, so a zone or DST change is followed without a new call.
+     */
+    func setTimeZone(zone: TimeZoneSource?) 
     
     /**
      * Settings that follow the account: one run reads the server copy and either hands its
@@ -2088,6 +2852,23 @@ public protocol CoreProtocol: AnyObject, Sendable {
      * season picker and episode rows in frame 1. Nothing happens for a series that is already stored or on its way.
      */
     func warmSeries(account: AccountRef, locale: String, seriesId: String) 
+    
+    /**
+     * The tree input with the core's own sync state (`sync_state`, moved by `sync_event`) and the current time:
+     * a shell passes only what it knows and never builds a sync state.
+     */
+    func settingsTreeInputNow(facts: SettingsAppFactsNow, locale: String)  -> SettingsTreeInput
+    
+    /**
+     * The one place the held sync state changes (same reducer as `settings_sync_event`); returns the new state
+     * and whether to show the "from your server" toast.
+     */
+    func syncEvent(event: SyncEventInfo)  -> SyncReduced
+    
+    /**
+     * Where the settings sync of the active account is.
+     */
+    func syncState()  -> SyncStateInfo
     
     /**
      * Asks GitHub for the latest release through the host's HTTP. On request only, never at
@@ -2322,6 +3103,24 @@ open func downloadsVm(host: DownloadHost, locale: String, onlyOverWlan: Bool, ne
         FfiConverterString.lower(locale),
         FfiConverterBool.lower(onlyOverWlan),
         FfiConverterBool.lower(nextAuto),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The client of one Swiftly Engine at `base_url` (calls under `/swiftly/v1`), over the host's HTTP. Check
+     * `engine_uses_v1` with the answer of `system()` before routing a call to it.
+     */
+open func engineModel(baseUrl: String, deviceId: String, deviceName: String, client: String, clientVersion: String)throws  -> EngineModel  {
+    return try  FfiConverterTypeEngineModel_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_engine_model(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(baseUrl),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(deviceName),
+        FfiConverterString.lower(client),
+        FfiConverterString.lower(clientVersion),uniffiCallStatus
     )
 })
 }
@@ -2739,6 +3538,24 @@ open func listsStaleVersion(account: AccountRef) -> UInt64  {
 }
     
     /**
+     * Live TV of a signed-in account: the guide, the channel list and the availability check over one
+     * shared source and guide cache. The core builds the playback profile the server gets when a channel
+     * opens (Jellyfin and Emby; Plex ignores it) from `max_streaming_bitrate` (zero or less: no limit).
+     * Nothing loads before the first `Open` intent.
+     */
+open func liveTv(account: AccountRef, locale: String, maxStreamingBitrate: Int64)throws  -> LiveTv  {
+    return try  FfiConverterTypeLiveTv_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_live_tv(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountRef_lower(account),
+        FfiConverterString.lower(locale),
+        FfiConverterInt64.lower(maxStreamingBitrate),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The sign-in screen over the byte store (see [`crate::login::LoginModel`]).
      */
 open func loginModel(accounts: AccountsModel, locale: String) -> LoginModel  {
@@ -3069,6 +3886,42 @@ open func plexPlayCheck(account: AccountRef)throws  -> PlexPlayCheckModel  {
 }
     
     /**
+     * Asks a Swiftly Engine for `/swiftly/v1/system` and keeps the answer; call it when the app connects and on
+     * every reconnect. Other servers are not asked and read as the default. A failed question keeps the last
+     * answer (a flaky network must not flip the Requests tab).
+     */
+open func probeServer(account: AccountRef)async throws  -> ServerFacts  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_core_probe_server(
+                        self.uniffiCloneHandle(),FfiConverterTypeAccountRef_lower(account)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeServerFacts_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Stores the order a library opens in before its page exists (a jump from elsewhere asks for one order):
+     * `sortierung.<remember_name>`, the key the library's `LibraryVm` reads when it loads.
+     */
+open func rememberLibrarySorting(rememberName: String, sorting: Sorting)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_remember_library_sorting(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rememberName),
+        FfiConverterTypeSorting_lower(sorting),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The control channel of an account (remote commands, play orders, takeover hints and
      * SyncPlay messages) over the host's WebSocket. Nothing connects before `start`.
      */
@@ -3244,6 +4097,20 @@ open func serverAdminVm(account: AccountRef, locale: String)throws  -> ServerAdm
 }
     
     /**
+     * What the core last learned about this account's server: `requests_enabled` is true until an Engine says
+     * otherwise. Cheap and offline; `probe_server` refreshes it.
+     */
+open func serverFacts(account: AccountRef) -> ServerFacts  {
+    return try!  FfiConverterTypeServerFacts_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_server_facts(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountRef_lower(account),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The log files of a Jellyfin account's server. Nothing is read before the first `Load`.
      */
 open func serverLogsVm(account: AccountRef, locale: String)throws  -> ServerLogsVm  {
@@ -3294,6 +4161,19 @@ open func setTileImageSizes(posterHeight: UInt32, backdropWidth: UInt32)  {try! 
             self.uniffiCloneHandle(),
         FfiConverterUInt32.lower(posterHeight),
         FfiConverterUInt32.lower(backdropWidth),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The device's time zone (process-wide; `None` goes back to UTC). Call once after creating the core, before the
+     * first Live TV screen; the zone is asked at every use, so a zone or DST change is followed without a new call.
+     */
+open func setTimeZone(zone: TimeZoneSource?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_set_time_zone(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeTimeZoneSource.lower(zone),uniffiCallStatus
     )
 }
 }
@@ -3450,6 +4330,47 @@ open func warmSeries(account: AccountRef, locale: String, seriesId: String)  {tr
 }
     
     /**
+     * The tree input with the core's own sync state (`sync_state`, moved by `sync_event`) and the current time:
+     * a shell passes only what it knows and never builds a sync state.
+     */
+open func settingsTreeInputNow(facts: SettingsAppFactsNow, locale: String) -> SettingsTreeInput  {
+    return try!  FfiConverterTypeSettingsTreeInput_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_settings_tree_input_now(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSettingsAppFactsNow_lower(facts),
+        FfiConverterString.lower(locale),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The one place the held sync state changes (same reducer as `settings_sync_event`); returns the new state
+     * and whether to show the "from your server" toast.
+     */
+open func syncEvent(event: SyncEventInfo) -> SyncReduced  {
+    return try!  FfiConverterTypeSyncReduced_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_sync_event(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeSyncEventInfo_lower(event),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where the settings sync of the active account is.
+     */
+open func syncState() -> SyncStateInfo  {
+    return try!  FfiConverterTypeSyncStateInfo_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_sync_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Asks GitHub for the latest release through the host's HTTP. On request only, never at
      * start. `None` means nothing newer.
      */
@@ -3513,6 +4434,164 @@ public func FfiConverterTypeCore_lift(_ handle: UInt64) throws -> Core {
 #endif
 public func FfiConverterTypeCore_lower(_ value: Core) -> UInt64 {
     return FfiConverterTypeCore.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The notice offered on the next start: state of one pending report.
+ */
+public protocol CrashNoticeModelProtocol: AnyObject, Sendable {
+    
+    /**
+     * Shared or dismissed: true when the file has to be deleted now.
+     */
+    func answered()  -> Bool
+    
+    /**
+     * The text to share while the notice is open.
+     */
+    func report()  -> String?
+    
+}
+/**
+ * The notice offered on the next start: state of one pending report.
+ */
+open class CrashNoticeModel: CrashNoticeModelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_crashnoticemodel(self.handle, $0) }
+    }
+    /**
+     * `file_text`: the content of the pending file, or none.
+     */
+public convenience init(fileText: String?) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_constructor_crashnoticemodel_new(
+        FfiConverterOptionString.lower(fileText),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_crashnoticemodel(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Shared or dismissed: true when the file has to be deleted now.
+     */
+open func answered() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_crashnoticemodel_answered(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The text to share while the notice is open.
+     */
+open func report() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_crashnoticemodel_report(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCrashNoticeModel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = CrashNoticeModel
+
+    public static func lift(_ handle: UInt64) throws -> CrashNoticeModel {
+        return CrashNoticeModel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: CrashNoticeModel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CrashNoticeModel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: CrashNoticeModel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCrashNoticeModel_lift(_ handle: UInt64) throws -> CrashNoticeModel {
+    return try FfiConverterTypeCrashNoticeModel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCrashNoticeModel_lower(_ value: CrashNoticeModel) -> UInt64 {
+    return FfiConverterTypeCrashNoticeModel.lower(value)
 }
 
 
@@ -5564,6 +6643,810 @@ public func FfiConverterTypeDownloadsVm_lower(_ value: DownloadsVm) -> UInt64 {
 
 
 /**
+ * The client of one Swiftly Engine: one async method per v1 call. A failed call throws `CoreError.Failed` whose
+ * message [`engine_failure_info`] turns into an [`EngineFailureInfo`] (status, v1 `code`).
+ */
+public protocol EngineModelProtocol: AnyObject, Sendable {
+    
+    /**
+     * `GET /playback/bandwidth/last`: the speed of this account's last test in kbit/s, if a young one exists.
+     */
+    func bandwidthLast() async throws  -> UInt32?
+    
+    /**
+     * `GET /playback/bandwidth`: downloads the test bytes and times them.
+     */
+    func bandwidthTest() async throws  -> EngineBandwidthTest
+    
+    /**
+     * `GET /items/{id}/extras`: trailers first.
+     */
+    func extras(id: String) async throws  -> [EngineExtra]
+    
+    /**
+     * `GET /home`: continue watching, next up and the latest rows.
+     */
+    func home(limit: UInt32?) async throws  -> EngineHome
+    
+    /**
+     * `GET /items/{id}`.
+     */
+    func item(id: String) async throws  -> EngineItem
+    
+    /**
+     * `GET /items`.
+     */
+    func items(query: EngineItemsQuery) async throws  -> EngineItemPage
+    
+    /**
+     * `GET /libraries`.
+     */
+    func libraries() async throws  -> [EngineLibrary]
+    
+    /**
+     * `POST /auth/login`: keeps the token for the calls that follow.
+     */
+    func login(username: String, password: String?) async throws  -> EngineLogin
+    
+    /**
+     * `GET /me`.
+     */
+    func me() async throws  -> EngineMe
+    
+    /**
+     * `PATCH /user-data/{id}`: only the set fields change; answers the new state.
+     */
+    func patchUserData(id: String, patch: EngineUserDataPatch) async throws  -> EngineUserData
+    
+    /**
+     * `GET /items/{id}/people`: cast and crew.
+     */
+    func people(id: String) async throws  -> [EnginePerson]
+    
+    /**
+     * `GET /persons/{id}`: one person with their credits.
+     */
+    func person(id: String) async throws  -> EnginePersonDetail
+    
+    /**
+     * `POST /playback/capabilities`: sends the profile once; answers the id later plans carry.
+     */
+    func playbackCapabilities(capabilities: EngineCapabilities) async throws  -> String
+    
+    /**
+     * `POST /playback/plan`: how to play a file, with segments, trickplay and chapters.
+     */
+    func playbackPlan(request: EnginePlanRequest) async throws  -> EnginePlan
+    
+    /**
+     * `POST /playback/prepare`: warms a file up while the detail page is open.
+     */
+    func playbackPrepare(itemId: String, fileId: String?) async throws  -> EnginePrepared
+    
+    /**
+     * `POST /playback/{playSessionId}/progress`: position report, about every 10 seconds.
+     */
+    func playbackProgress(playSessionId: String, progress: EngineProgress) async throws 
+    
+    /**
+     * `POST /playback/{playSessionId}/stop`: the final position.
+     */
+    func playbackStop(playSessionId: String, positionMs: Int64) async throws 
+    
+    /**
+     * `POST /auth/quick-connect/{code}/approve`: let the device behind `code` in. Needs sign-in. A dead,
+     * unknown, approved or malformed code fails with `not_found` (404); no sign-in fails with 401.
+     */
+    func quickConnectApprove(code: String) async throws 
+    
+    /**
+     * `POST /auth/quick-connect/{code}/deny`: refuse the device behind `code`. Same answers as approve.
+     */
+    func quickConnectDeny(code: String) async throws 
+    
+    /**
+     * `GET /auth/quick-connect/{code}`: what the approving device shows.
+     */
+    func quickConnectInfo(code: String) async throws  -> EngineQuickConnectInfo
+    
+    /**
+     * `POST /auth/quick-connect/poll`: the long poll. `Some` once approved (the token is kept, like `login`);
+     * `None` = the wait ended without an answer, ask again. An unknown or dead code fails with `not_found`.
+     */
+    func quickConnectPoll(secret: String) async throws  -> EngineLogin?
+    
+    /**
+     * `POST /auth/quick-connect`: this device asks for a code. Needs no sign-in.
+     */
+    func quickConnectStart() async throws  -> EngineQuickConnectStart
+    
+    /**
+     * `GET /search`: hits grouped by kind. `kinds` narrows the groups (snake_case words); empty = all.
+     */
+    func search(query: String, kinds: [String], limit: UInt32?) async throws  -> EngineSearchResults
+    
+    /**
+     * Sets or clears the bearer token (a stored sign-in).
+     */
+    func setToken(token: String?) 
+    
+    /**
+     * `GET /sync`: changes since `since` (opaque; `None` = full sync). The failure code `cursor_expired` means
+     * start a full sync.
+     */
+    func sync(since: String?, limit: UInt32?) async throws  -> EngineSyncPage
+    
+    /**
+     * `GET /system`: needs no sign-in.
+     */
+    func system() async throws  -> EngineSystemInfo
+    
+    /**
+     * The bearer token of the sign-in (for the host's secret store).
+     */
+    func token()  -> String?
+    
+    /**
+     * `GET /user-data/{id}`.
+     */
+    func userData(id: String) async throws  -> EngineUserData
+    
+}
+/**
+ * The client of one Swiftly Engine: one async method per v1 call. A failed call throws `CoreError.Failed` whose
+ * message [`engine_failure_info`] turns into an [`EngineFailureInfo`] (status, v1 `code`).
+ */
+open class EngineModel: EngineModelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_enginemodel(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_enginemodel(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * `GET /playback/bandwidth/last`: the speed of this account's last test in kbit/s, if a young one exists.
+     */
+open func bandwidthLast()async throws  -> UInt32?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_bandwidth_last(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterOptionUInt32.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /playback/bandwidth`: downloads the test bytes and times them.
+     */
+open func bandwidthTest()async throws  -> EngineBandwidthTest  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_bandwidth_test(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineBandwidthTest_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /items/{id}/extras`: trailers first.
+     */
+open func extras(id: String)async throws  -> [EngineExtra]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_extras(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeEngineExtra.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /home`: continue watching, next up and the latest rows.
+     */
+open func home(limit: UInt32?)async throws  -> EngineHome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_home(
+                        self.uniffiCloneHandle(),FfiConverterOptionUInt32.lower(limit)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineHome_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /items/{id}`.
+     */
+open func item(id: String)async throws  -> EngineItem  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_item(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineItem_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /items`.
+     */
+open func items(query: EngineItemsQuery)async throws  -> EngineItemPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_items(
+                        self.uniffiCloneHandle(),FfiConverterTypeEngineItemsQuery_lower(query)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineItemPage_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /libraries`.
+     */
+open func libraries()async throws  -> [EngineLibrary]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_libraries(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeEngineLibrary.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /auth/login`: keeps the token for the calls that follow.
+     */
+open func login(username: String, password: String?)async throws  -> EngineLogin  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_login(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(username),FfiConverterOptionString.lower(password)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineLogin_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /me`.
+     */
+open func me()async throws  -> EngineMe  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_me(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineMe_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `PATCH /user-data/{id}`: only the set fields change; answers the new state.
+     */
+open func patchUserData(id: String, patch: EngineUserDataPatch)async throws  -> EngineUserData  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_patch_user_data(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id),FfiConverterTypeEngineUserDataPatch_lower(patch)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineUserData_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /items/{id}/people`: cast and crew.
+     */
+open func people(id: String)async throws  -> [EnginePerson]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_people(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeEnginePerson.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /persons/{id}`: one person with their credits.
+     */
+open func person(id: String)async throws  -> EnginePersonDetail  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_person(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEnginePersonDetail_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /playback/capabilities`: sends the profile once; answers the id later plans carry.
+     */
+open func playbackCapabilities(capabilities: EngineCapabilities)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_playback_capabilities(
+                        self.uniffiCloneHandle(),FfiConverterTypeEngineCapabilities_lower(capabilities)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /playback/plan`: how to play a file, with segments, trickplay and chapters.
+     */
+open func playbackPlan(request: EnginePlanRequest)async throws  -> EnginePlan  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_playback_plan(
+                        self.uniffiCloneHandle(),FfiConverterTypeEnginePlanRequest_lower(request)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEnginePlan_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /playback/prepare`: warms a file up while the detail page is open.
+     */
+open func playbackPrepare(itemId: String, fileId: String?)async throws  -> EnginePrepared  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_playback_prepare(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(itemId),FfiConverterOptionString.lower(fileId)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEnginePrepared_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /playback/{playSessionId}/progress`: position report, about every 10 seconds.
+     */
+open func playbackProgress(playSessionId: String, progress: EngineProgress)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_playback_progress(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(playSessionId),FfiConverterTypeEngineProgress_lower(progress)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_void,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_void,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_void,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /playback/{playSessionId}/stop`: the final position.
+     */
+open func playbackStop(playSessionId: String, positionMs: Int64)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_playback_stop(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(playSessionId),FfiConverterInt64.lower(positionMs)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_void,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_void,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_void,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /auth/quick-connect/{code}/approve`: let the device behind `code` in. Needs sign-in. A dead,
+     * unknown, approved or malformed code fails with `not_found` (404); no sign-in fails with 401.
+     */
+open func quickConnectApprove(code: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_quick_connect_approve(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(code)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_void,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_void,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_void,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /auth/quick-connect/{code}/deny`: refuse the device behind `code`. Same answers as approve.
+     */
+open func quickConnectDeny(code: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_quick_connect_deny(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(code)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_void,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_void,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_void,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /auth/quick-connect/{code}`: what the approving device shows.
+     */
+open func quickConnectInfo(code: String)async throws  -> EngineQuickConnectInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_quick_connect_info(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(code)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineQuickConnectInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /auth/quick-connect/poll`: the long poll. `Some` once approved (the token is kept, like `login`);
+     * `None` = the wait ended without an answer, ask again. An unknown or dead code fails with `not_found`.
+     */
+open func quickConnectPoll(secret: String)async throws  -> EngineLogin?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_quick_connect_poll(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(secret)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterOptionTypeEngineLogin.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `POST /auth/quick-connect`: this device asks for a code. Needs no sign-in.
+     */
+open func quickConnectStart()async throws  -> EngineQuickConnectStart  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_quick_connect_start(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineQuickConnectStart_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /search`: hits grouped by kind. `kinds` narrows the groups (snake_case words); empty = all.
+     */
+open func search(query: String, kinds: [String], limit: UInt32?)async throws  -> EngineSearchResults  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_search(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(query),FfiConverterSequenceString.lower(kinds),FfiConverterOptionUInt32.lower(limit)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineSearchResults_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Sets or clears the bearer token (a stored sign-in).
+     */
+open func setToken(token: String?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_enginemodel_set_token(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(token),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * `GET /sync`: changes since `since` (opaque; `None` = full sync). The failure code `cursor_expired` means
+     * start a full sync.
+     */
+open func sync(since: String?, limit: UInt32?)async throws  -> EngineSyncPage  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_sync(
+                        self.uniffiCloneHandle(),FfiConverterOptionString.lower(since),FfiConverterOptionUInt32.lower(limit)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineSyncPage_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * `GET /system`: needs no sign-in.
+     */
+open func system()async throws  -> EngineSystemInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_system(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineSystemInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The bearer token of the sign-in (for the host's secret store).
+     */
+open func token() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_enginemodel_token(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `GET /user-data/{id}`.
+     */
+open func userData(id: String)async throws  -> EngineUserData  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_enginemodel_user_data(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeEngineUserData_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineModel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = EngineModel
+
+    public static func lift(_ handle: UInt64) throws -> EngineModel {
+        return EngineModel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: EngineModel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineModel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: EngineModel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineModel_lift(_ handle: UInt64) throws -> EngineModel {
+    return try FfiConverterTypeEngineModel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineModel_lower(_ value: EngineModel) -> UInt64 {
+    return FfiConverterTypeEngineModel.lower(value)
+}
+
+
+
+
+
+
+/**
  * Core -> driver. Implemented in Swift (`AetherDriver`), Kotlin (`Media3Driver`).
  */
 public protocol EngineProbe: AnyObject, Sendable {
@@ -6792,6 +8675,12 @@ public protocol HomeVmProtocol: AnyObject, Sendable {
     func heroImage(id: String, width: UInt32)  -> ImageRef?
     
     /**
+     * The pictures of the rows the first screen shows (Continue Watching, Next Up, newest series), `per_rail` tiles
+     * each: load these before the launch screen goes (the rows come from the stored preview of the last session).
+     */
+    func launchPictures(perRail: UInt32)  -> [ImageRef]
+    
+    /**
      * The shared load state (additive to `status`).
      */
     func load()  -> LoadPart
@@ -6811,6 +8700,12 @@ public protocol HomeVmProtocol: AnyObject, Sendable {
      * An intent. Never blocks.
      */
     func send(intent: HomeIntent) 
+    
+    /**
+     * The titles downloaded to this device, newest first, each in the server's own wire format (bad ones are skipped).
+     * While the server does not answer they are the first row ("Geladen").
+     */
+    func setDownloaded(itemsJson: [String]) 
     
     /**
      * The libraries that are switched off (`bibliothekenAus`, per server); empty: every request is as before.
@@ -6953,6 +8848,20 @@ open func heroImage(id: String, width: UInt32) -> ImageRef?  {
 }
     
     /**
+     * The pictures of the rows the first screen shows (Continue Watching, Next Up, newest series), `per_rail` tiles
+     * each: load these before the launch screen goes (the rows come from the stored preview of the last session).
+     */
+open func launchPictures(perRail: UInt32) -> [ImageRef]  {
+    return try!  FfiConverterSequenceTypeImageRef.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_homevm_launch_pictures(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(perRail),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The shared load state (additive to `status`).
      */
 open func load() -> LoadPart  {
@@ -6997,6 +8906,19 @@ open func send(intent: HomeIntent)  {try! rustCall() {
     uniffi_swiftly_uniffi_fn_method_homevm_send(
             self.uniffiCloneHandle(),
         FfiConverterTypeHomeIntent_lower(intent),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The titles downloaded to this device, newest first, each in the server's own wire format (bad ones are skipped).
+     * While the server does not answer they are the first row ("Geladen").
+     */
+open func setDownloaded(itemsJson: [String])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_homevm_set_downloaded(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(itemsJson),uniffiCallStatus
     )
 }
 }
@@ -8473,6 +10395,11 @@ public protocol LegacyDetailProtocol: AnyObject, Sendable {
     func playbackSelection(alwaysDirectPlay: Bool, megabit: Int64) 
     
     /**
+     * `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
+     */
+    func playerEpisodes(series: String, season: String) async throws  -> String
+    
+    /**
      * `Kern.remember`: empty means done, otherwise the sentence for the failure.
      */
     func remember(id: String, on: Bool) async throws  -> String
@@ -8960,6 +10887,26 @@ open func playbackSelection(alwaysDirectPlay: Bool, megabit: Int64)  {try! rustC
         FfiConverterInt64.lower(megabit),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
+     */
+open func playerEpisodes(series: String, season: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_legacydetail_player_episodes(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(series),FfiConverterString.lower(season)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -10004,6 +11951,16 @@ public protocol LegacyLoginProtocol: AnyObject, Sendable {
      */
     func signOff() async 
     
+    /**
+     * The typed reason of the last failed address check (one read): no listener, unreachable or a certificate cause.
+     */
+    func takeFailedError()  -> LoginFlowError?
+    
+    /**
+     * The HTTP status of the last failed call of this login (one read): 401 is a wrong password.
+     */
+    func takeFailedStatus()  -> UInt16?
+    
 }
 /**
  * The server and sign-in calls of one app.
@@ -10483,6 +12440,30 @@ open func signOff()async   {
         )
 }
     
+    /**
+     * The typed reason of the last failed address check (one read): no listener, unreachable or a certificate cause.
+     */
+open func takeFailedError() -> LoginFlowError?  {
+    return try!  FfiConverterOptionTypeLoginFlowError.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacylogin_take_failed_error(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The HTTP status of the last failed call of this login (one read): 401 is a wrong password.
+     */
+open func takeFailedStatus() -> UInt16?  {
+    return try!  FfiConverterOptionUInt16.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacylogin_take_failed_status(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 
     
 }
@@ -10542,6 +12523,21 @@ public protocol LegacyPlaybackProtocol: AnyObject, Sendable {
      * `Kern.audioFromHand`.
      */
     func audioFromHand(audio: String, id: Int64, memory: String)  -> String
+    
+    /**
+     * `Kern.audioPlayerTrack`.
+     */
+    func audioPlayerTrack(audio: String, index: Int64)  -> Int64
+    
+    /**
+     * `Kern.audioReloadOrder`.
+     */
+    func audioReloadOrder(index: Int64, memory: String)  -> String
+    
+    /**
+     * `Kern.audioServerList`.
+     */
+    func audioServerList()  -> String
     
     /**
      * `Kern.backgroundReport`.
@@ -10723,6 +12719,16 @@ public protocol LegacyPlaybackProtocol: AnyObject, Sendable {
      * `Kern.runStateReported`.
      */
     func runStateReported(running: Bool, position: Double) 
+    
+    /**
+     * The sound formats the device decodes (`aac`, `eac3`, `truehd`, ...): a wanted track none of them covers is asked of the server.
+     */
+    func setAudioDecoders(codecs: [String]) 
+    
+    /**
+     * The language setting, the language of the device and the remembered tracks, before each open.
+     */
+    func setAudioStart(wish: String, device: String, memory: String) 
     
     /**
      * The downloads list and the network state: where "next episode" comes from.
@@ -10908,6 +12914,46 @@ open func audioFromHand(audio: String, id: Int64, memory: String) -> String  {
         FfiConverterString.lower(audio),
         FfiConverterInt64.lower(id),
         FfiConverterString.lower(memory),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `Kern.audioPlayerTrack`.
+     */
+open func audioPlayerTrack(audio: String, index: Int64) -> Int64  {
+    return try!  FfiConverterInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacyplayback_audio_player_track(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(audio),
+        FfiConverterInt64.lower(index),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `Kern.audioReloadOrder`.
+     */
+open func audioReloadOrder(index: Int64, memory: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacyplayback_audio_reload_order(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(index),
+        FfiConverterString.lower(memory),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `Kern.audioServerList`.
+     */
+open func audioServerList() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacyplayback_audio_server_list(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -11442,6 +13488,32 @@ open func runStateReported(running: Bool, position: Double)  {try! rustCall() {
 }
     
     /**
+     * The sound formats the device decodes (`aac`, `eac3`, `truehd`, ...): a wanted track none of them covers is asked of the server.
+     */
+open func setAudioDecoders(codecs: [String])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacyplayback_set_audio_decoders(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(codecs),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The language setting, the language of the device and the remembered tracks, before each open.
+     */
+open func setAudioStart(wish: String, device: String, memory: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_legacyplayback_set_audio_start(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(wish),
+        FfiConverterString.lower(device),
+        FfiConverterString.lower(memory),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The downloads list and the network state: where "next episode" comes from.
      */
 open func setDownloads(list: String, withoutNetwork: Bool)  {try! rustCall() {
@@ -11873,6 +13945,11 @@ public protocol LegacyPlexDetailProtocol: AnyObject, Sendable {
     func playbackSelection(alwaysDirectPlay: Bool, megabit: Int64) 
     
     /**
+     * `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
+     */
+    func playerEpisodes(series: String, season: String) async throws  -> String
+    
+    /**
      * `Kern.remember`: empty means done, otherwise the sentence for the failure.
      */
     func remember(id: String, on: Bool) async throws  -> String
@@ -12295,6 +14372,26 @@ open func playbackSelection(alwaysDirectPlay: Bool, megabit: Int64)  {try! rustC
         FfiConverterInt64.lower(megabit),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * `Kern.playerEpisodes`: the player's episode strip, without placeholders for missing episodes.
+     */
+open func playerEpisodes(series: String, season: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_legacyplexdetail_player_episodes(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(series),FfiConverterString.lower(season)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -13058,9 +15155,20 @@ public protocol LibraryVmProtocol: AnyObject, Sendable {
     func pillText()  -> String
     
     /**
+     * The kind the Merkliste page last showed (key `gattung.merkliste`); `All` before anything was chosen.
+     */
+    func rememberedKind()  -> RememberGenre
+    
+    /**
      * An intent. Never blocks.
      */
     func send(intent: LibraryIntent) 
+    
+    /**
+     * Turns this grid into the Merkliste page of `kind` and keeps the choice; another kind reloads, the same kind
+     * again does nothing. Returns whether anything changed.
+     */
+    func setRememberKind(kind: RememberGenre)  -> Bool
     
     /**
      * State, sort, filter, paging flags, toggle error.
@@ -13291,6 +15399,18 @@ open func pillText() -> String  {
 }
     
     /**
+     * The kind the Merkliste page last showed (key `gattung.merkliste`); `All` before anything was chosen.
+     */
+open func rememberedKind() -> RememberGenre  {
+    return try!  FfiConverterTypeRememberGenre_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_libraryvm_remembered_kind(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * An intent. Never blocks.
      */
 open func send(intent: LibraryIntent)  {try! rustCall() {
@@ -13300,6 +15420,20 @@ open func send(intent: LibraryIntent)  {try! rustCall() {
         FfiConverterTypeLibraryIntent_lower(intent),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Turns this grid into the Merkliste page of `kind` and keeps the choice; another kind reloads, the same kind
+     * again does nothing. Returns whether anything changed.
+     */
+open func setRememberKind(kind: RememberGenre) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_libraryvm_set_remember_kind(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeRememberGenre_lower(kind),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -13381,6 +15515,1915 @@ public func FfiConverterTypeLibraryVm_lift(_ handle: UInt64) throws -> LibraryVm
 #endif
 public func FfiConverterTypeLibraryVm_lower(_ value: LibraryVm) -> UInt64 {
     return FfiConverterTypeLibraryVm.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The channel list view model.
+ */
+public protocol LiveChannelsVmProtocol: AnyObject, Sendable {
+    
+    func activeGroup()  -> String
+    
+    /**
+     * Returns at once when the view model is newer than `seen`, else waits (changes coalesce).
+     * `Change.parts` holds the `live_channels_part_*` bits.
+     */
+    func changed(seen: UInt64) async throws  -> Change
+    
+    func entry()  -> LiveEntryPart
+    
+    /**
+     * Whether favourites live on the server (Jellyfin, Emby) or on this device (Plex): decides the edit page text.
+     */
+    func favouritesOnServer()  -> Bool
+    
+    /**
+     * When the list on screen was fetched (unix ms): the stored copy or the last server answer.
+     */
+    func fetched()  -> Int64?
+    
+    func groups()  -> [LiveChannelGroup]
+    
+    /**
+     * The channels the user hid (edit page).
+     */
+    func hiddenChannels()  -> [LiveChannelCard]
+    
+    /**
+     * The channel tuned last.
+     */
+    func lastChannel()  -> LiveChannelCard?
+    
+    /**
+     * The channels of a group for the player's list.
+     */
+    func miniList(group: String)  -> [LiveChannelCard]
+    
+    /**
+     * The on-now shelf (home page and list header).
+     */
+    func onNow()  -> [LiveOnNowCard]
+    
+    /**
+     * The channel before the current one ("Zurück zu X").
+     */
+    func previousChannel()  -> LiveChannelCard?
+    
+    /**
+     * `count` rows of the list from row `start`.
+     */
+    func rows(start: UInt32, count: UInt32)  -> [LiveChannelRow]
+    
+    /**
+     * The search result of the list: channel rows, programs on air now, programs that start later.
+     */
+    func search()  -> LiveSearchHits
+    
+    /**
+     * Row indexes of the search hits.
+     */
+    func searchHits()  -> [UInt32]
+    
+    /**
+     * Applies an intent; the effects returned are the ones the shell acts on.
+     */
+    func send(intent: LiveChannelsIntent)  -> [LiveChannelsEffect]
+    
+    /**
+     * Effects that came out of background answers (a refused favourite, a number typed that has no channel); each is
+     * returned once. Call it after `changed`.
+     */
+    func takeEffects()  -> [LiveChannelsEffect]
+    
+    /**
+     * The host clock tick (every 60 s while the screen is on): moves progress bars and the typing pause.
+     */
+    func tick() 
+    
+    /**
+     * A channel was tuned (feeds `last_channel` and `previous_channel`).
+     */
+    func tuned(channelId: String) 
+    
+    /**
+     * "Aktualisiert vor 2 Min." while the list is stale or offline and its fetch time is known;
+     * nothing otherwise.
+     */
+    func updatedText()  -> String?
+    
+    func version()  -> UInt64
+    
+    func view()  -> LiveListView
+    
+    /**
+     * Channel ids in zap order (up/down in the player).
+     */
+    func zapOrder()  -> [String]
+    
+    /**
+     * "Sender bearbeiten": the shown channels in list order, then the hidden ones.
+     */
+    func editList()  -> [LiveEditEntry]
+    
+    /**
+     * The shelf on Home: the channel tuned last first ("Weiter auf …"), then what airs on the others.
+     */
+    func homeRail()  -> LiveHomeRail
+    
+    /**
+     * How many channels the list shows (the active group).
+     */
+    func rowCount()  -> UInt32
+    
+}
+/**
+ * The channel list view model.
+ */
+open class LiveChannelsVm: LiveChannelsVmProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_livechannelsvm(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_livechannelsvm(handle, $0) }
+    }
+
+    
+
+    
+open func activeGroup() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_active_group(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns at once when the view model is newer than `seen`, else waits (changes coalesce).
+     * `Change.parts` holds the `live_channels_part_*` bits.
+     */
+open func changed(seen: UInt64)async throws  -> Change  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_livechannelsvm_changed(
+                        self.uniffiCloneHandle(),FfiConverterUInt64.lower(seen)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeChange_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func entry() -> LiveEntryPart  {
+    return try!  FfiConverterTypeLiveEntryPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_entry(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether favourites live on the server (Jellyfin, Emby) or on this device (Plex): decides the edit page text.
+     */
+open func favouritesOnServer() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_favourites_on_server(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * When the list on screen was fetched (unix ms): the stored copy or the last server answer.
+     */
+open func fetched() -> Int64?  {
+    return try!  FfiConverterOptionInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_fetched(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func groups() -> [LiveChannelGroup]  {
+    return try!  FfiConverterSequenceTypeLiveChannelGroup.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_groups(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The channels the user hid (edit page).
+     */
+open func hiddenChannels() -> [LiveChannelCard]  {
+    return try!  FfiConverterSequenceTypeLiveChannelCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_hidden_channels(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The channel tuned last.
+     */
+open func lastChannel() -> LiveChannelCard?  {
+    return try!  FfiConverterOptionTypeLiveChannelCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_last_channel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The channels of a group for the player's list.
+     */
+open func miniList(group: String) -> [LiveChannelCard]  {
+    return try!  FfiConverterSequenceTypeLiveChannelCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_mini_list(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(group),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The on-now shelf (home page and list header).
+     */
+open func onNow() -> [LiveOnNowCard]  {
+    return try!  FfiConverterSequenceTypeLiveOnNowCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_on_now(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The channel before the current one ("Zurück zu X").
+     */
+open func previousChannel() -> LiveChannelCard?  {
+    return try!  FfiConverterOptionTypeLiveChannelCard.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_previous_channel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `count` rows of the list from row `start`.
+     */
+open func rows(start: UInt32, count: UInt32) -> [LiveChannelRow]  {
+    return try!  FfiConverterSequenceTypeLiveChannelRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_rows(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(start),
+        FfiConverterUInt32.lower(count),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The search result of the list: channel rows, programs on air now, programs that start later.
+     */
+open func search() -> LiveSearchHits  {
+    return try!  FfiConverterTypeLiveSearchHits_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_search(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Row indexes of the search hits.
+     */
+open func searchHits() -> [UInt32]  {
+    return try!  FfiConverterSequenceUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_search_hits(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Applies an intent; the effects returned are the ones the shell acts on.
+     */
+open func send(intent: LiveChannelsIntent) -> [LiveChannelsEffect]  {
+    return try!  FfiConverterSequenceTypeLiveChannelsEffect.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_send(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveChannelsIntent_lower(intent),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Effects that came out of background answers (a refused favourite, a number typed that has no channel); each is
+     * returned once. Call it after `changed`.
+     */
+open func takeEffects() -> [LiveChannelsEffect]  {
+    return try!  FfiConverterSequenceTypeLiveChannelsEffect.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_take_effects(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The host clock tick (every 60 s while the screen is on): moves progress bars and the typing pause.
+     */
+open func tick()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_tick(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * A channel was tuned (feeds `last_channel` and `previous_channel`).
+     */
+open func tuned(channelId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_tuned(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(channelId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * "Aktualisiert vor 2 Min." while the list is stale or offline and its fetch time is known;
+     * nothing otherwise.
+     */
+open func updatedText() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_updated_text(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func version() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_version(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func view() -> LiveListView  {
+    return try!  FfiConverterTypeLiveListView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_view(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Channel ids in zap order (up/down in the player).
+     */
+open func zapOrder() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_zap_order(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * "Sender bearbeiten": the shown channels in list order, then the hidden ones.
+     */
+open func editList() -> [LiveEditEntry]  {
+    return try!  FfiConverterSequenceTypeLiveEditEntry.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_edit_list(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The shelf on Home: the channel tuned last first ("Weiter auf …"), then what airs on the others.
+     */
+open func homeRail() -> LiveHomeRail  {
+    return try!  FfiConverterTypeLiveHomeRail_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_home_rail(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * How many channels the list shows (the active group).
+     */
+open func rowCount() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livechannelsvm_row_count(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveChannelsVm: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LiveChannelsVm
+
+    public static func lift(_ handle: UInt64) throws -> LiveChannelsVm {
+        return LiveChannelsVm(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LiveChannelsVm) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveChannelsVm {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LiveChannelsVm, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelsVm_lift(_ handle: UInt64) throws -> LiveChannelsVm {
+    return try FfiConverterTypeLiveChannelsVm.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelsVm_lower(_ value: LiveChannelsVm) -> UInt64 {
+    return FfiConverterTypeLiveChannelsVm.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The guide view model.
+ */
+public protocol LiveGuideVmProtocol: AnyObject, Sendable {
+    
+    /**
+     * OK or a tap on a cell: a program on air is tuned, another one answers with its detail.
+     */
+    func activate(row: UInt32, cell: UInt32)  -> LiveActivation
+    
+    /**
+     * What the grid area shows: the rows, or the text of an empty group.
+     */
+    func body()  -> LiveGuideBody
+    
+    /**
+     * The cell of a row at an instant (UTC ms), `None` for a gap.
+     */
+    func cellAt(row: UInt32, at: Int64)  -> UInt32?
+    
+    /**
+     * What a selected cell says (title, resolved time text, genre).
+     */
+    func cellDetail(row: UInt32, cell: UInt32)  -> LiveCellDetail?
+    
+    /**
+     * Returns at once when the view model is newer than `seen`, else waits (changes coalesce).
+     * `Change.parts` holds the `live_guide_part_*` bits.
+     */
+    func changed(seen: UInt64) async throws  -> Change
+    
+    /**
+     * The footnote of the day sheet ("Dein Server hat Programm für 7 Tage."), in the user's language.
+     */
+    func daySheetFootnote()  -> String
+    
+    /**
+     * The title of the day sheet ("Tag"), in the user's language.
+     */
+    func daySheetTitle()  -> String
+    
+    func days()  -> [LiveDayChip]
+    
+    /**
+     * Where the focus starts when the guide opens.
+     */
+    func initialFocus()  -> LiveFocus
+    
+    /**
+     * The row the focus starts on when the guide opens.
+     */
+    func initialFocusRow()  -> UInt32
+    
+    /**
+     * Where a step on the grid lands.
+     */
+    func neighbour(row: UInt32, cell: UInt32, dir: LiveDir)  -> LiveNeighbour
+    
+    /**
+     * The text of the now tag on the ruler, the local clock as `14:32`.
+     */
+    func nowLabel()  -> String
+    
+    /**
+     * The minute of the now line, clamped into the window.
+     */
+    func nowLineMin()  -> UInt32
+    
+    /**
+     * The ready lines of row `row` as a channel row shows them: `at` is `None` for the airing row ("Jetzt"), else the
+     * chosen time (UTC ms). `None` when the row does not exist.
+     */
+    func rowTexts(row: UInt32, at: Int64?)  -> LiveRowTexts?
+    
+    /**
+     * `count` rows from row `start`, read from the cache.
+     */
+    func rows(start: UInt32, count: UInt32)  -> [LiveGuideRow]
+    
+    /**
+     * The ruler ticks of the window (every 30 minutes).
+     */
+    func ruler()  -> [LiveRulerTick]
+    
+    /**
+     * Row indexes of the channel list's search hits in the shown rows.
+     */
+    func searchHits()  -> [UInt32]
+    
+    func send(intent: LiveGuideIntent) 
+    
+    func state()  -> LiveGuideStatePart
+    
+    /**
+     * "Aktualisiert vor 2 Min." while the guide is stale (or offline with a stored copy); `None` otherwise. Read it again
+     * on the 60 s tick.
+     */
+    func updatedText()  -> String?
+    
+    func version()  -> UInt64
+    
+    func window()  -> LiveGuideWindowPart
+    
+    /**
+     * The id of the programme on air on a channel.
+     */
+    func airingId(channelId: String)  -> String?
+    
+    /**
+     * What airs now on a channel (genre, text), from the guide row the core serves for it.
+     */
+    func nowDetail(channelId: String)  -> LiveCellDetail?
+    
+    /**
+     * The day chip the window starts in: the last day that began at or before the window's origin, else the first.
+     */
+    func shownDay()  -> LiveDayChip?
+    
+}
+/**
+ * The guide view model.
+ */
+open class LiveGuideVm: LiveGuideVmProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_liveguidevm(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_liveguidevm(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * OK or a tap on a cell: a program on air is tuned, another one answers with its detail.
+     */
+open func activate(row: UInt32, cell: UInt32) -> LiveActivation  {
+    return try!  FfiConverterTypeLiveActivation_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_activate(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(row),
+        FfiConverterUInt32.lower(cell),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What the grid area shows: the rows, or the text of an empty group.
+     */
+open func body() -> LiveGuideBody  {
+    return try!  FfiConverterTypeLiveGuideBody_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_body(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The cell of a row at an instant (UTC ms), `None` for a gap.
+     */
+open func cellAt(row: UInt32, at: Int64) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_cell_at(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(row),
+        FfiConverterInt64.lower(at),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a selected cell says (title, resolved time text, genre).
+     */
+open func cellDetail(row: UInt32, cell: UInt32) -> LiveCellDetail?  {
+    return try!  FfiConverterOptionTypeLiveCellDetail.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_cell_detail(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(row),
+        FfiConverterUInt32.lower(cell),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns at once when the view model is newer than `seen`, else waits (changes coalesce).
+     * `Change.parts` holds the `live_guide_part_*` bits.
+     */
+open func changed(seen: UInt64)async throws  -> Change  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_liveguidevm_changed(
+                        self.uniffiCloneHandle(),FfiConverterUInt64.lower(seen)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeChange_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The footnote of the day sheet ("Dein Server hat Programm für 7 Tage."), in the user's language.
+     */
+open func daySheetFootnote() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_day_sheet_footnote(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The title of the day sheet ("Tag"), in the user's language.
+     */
+open func daySheetTitle() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_day_sheet_title(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func days() -> [LiveDayChip]  {
+    return try!  FfiConverterSequenceTypeLiveDayChip.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_days(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where the focus starts when the guide opens.
+     */
+open func initialFocus() -> LiveFocus  {
+    return try!  FfiConverterTypeLiveFocus_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_initial_focus(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The row the focus starts on when the guide opens.
+     */
+open func initialFocusRow() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_initial_focus_row(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Where a step on the grid lands.
+     */
+open func neighbour(row: UInt32, cell: UInt32, dir: LiveDir) -> LiveNeighbour  {
+    return try!  FfiConverterTypeLiveNeighbour_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_neighbour(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(row),
+        FfiConverterUInt32.lower(cell),
+        FfiConverterTypeLiveDir_lower(dir),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The text of the now tag on the ruler, the local clock as `14:32`.
+     */
+open func nowLabel() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_now_label(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The minute of the now line, clamped into the window.
+     */
+open func nowLineMin() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_now_line_min(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The ready lines of row `row` as a channel row shows them: `at` is `None` for the airing row ("Jetzt"), else the
+     * chosen time (UTC ms). `None` when the row does not exist.
+     */
+open func rowTexts(row: UInt32, at: Int64?) -> LiveRowTexts?  {
+    return try!  FfiConverterOptionTypeLiveRowTexts.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_row_texts(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(row),
+        FfiConverterOptionInt64.lower(at),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `count` rows from row `start`, read from the cache.
+     */
+open func rows(start: UInt32, count: UInt32) -> [LiveGuideRow]  {
+    return try!  FfiConverterSequenceTypeLiveGuideRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_rows(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(start),
+        FfiConverterUInt32.lower(count),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The ruler ticks of the window (every 30 minutes).
+     */
+open func ruler() -> [LiveRulerTick]  {
+    return try!  FfiConverterSequenceTypeLiveRulerTick.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_ruler(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Row indexes of the channel list's search hits in the shown rows.
+     */
+open func searchHits() -> [UInt32]  {
+    return try!  FfiConverterSequenceUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_search_hits(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func send(intent: LiveGuideIntent)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_send(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveGuideIntent_lower(intent),uniffiCallStatus
+    )
+}
+}
+    
+open func state() -> LiveGuideStatePart  {
+    return try!  FfiConverterTypeLiveGuideStatePart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * "Aktualisiert vor 2 Min." while the guide is stale (or offline with a stored copy); `None` otherwise. Read it again
+     * on the 60 s tick.
+     */
+open func updatedText() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_updated_text(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func version() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_version(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func window() -> LiveGuideWindowPart  {
+    return try!  FfiConverterTypeLiveGuideWindowPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_window(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The id of the programme on air on a channel.
+     */
+open func airingId(channelId: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_airing_id(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(channelId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What airs now on a channel (genre, text), from the guide row the core serves for it.
+     */
+open func nowDetail(channelId: String) -> LiveCellDetail?  {
+    return try!  FfiConverterOptionTypeLiveCellDetail.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_now_detail(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(channelId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The day chip the window starts in: the last day that began at or before the window's origin, else the first.
+     */
+open func shownDay() -> LiveDayChip?  {
+    return try!  FfiConverterOptionTypeLiveDayChip.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_liveguidevm_shown_day(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideVm: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LiveGuideVm
+
+    public static func lift(_ handle: UInt64) throws -> LiveGuideVm {
+        return LiveGuideVm(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LiveGuideVm) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideVm {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LiveGuideVm, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideVm_lift(_ handle: UInt64) throws -> LiveGuideVm {
+    return try FfiConverterTypeLiveGuideVm.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideVm_lower(_ value: LiveGuideVm) -> UInt64 {
+    return FfiConverterTypeLiveGuideVm.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Live TV of one signed-in account.
+ */
+public protocol LiveTvProtocol: AnyObject, Sendable {
+    
+    /**
+     * Whether Live TV is offered (re-read on a server switch and after sign-in; feeds `AppTabsVm`).
+     */
+    func availability() async throws  -> LiveAvailability
+    
+    /**
+     * The channel list. `local_favourites` is the setting `liveFavoritenLokal` (used on Plex), `hidden` the setting
+     * `liveVersteckt`. Nothing loads before `LiveChannelsIntent::Open`.
+     */
+    func channelsVm(localFavourites: [String], hidden: [String])  -> LiveChannelsVm
+    
+    /**
+     * The sentence for a failed guide or list load, one text per kind (the shell shows it as it is).
+     */
+    func failureText(failure: LiveFailure)  -> String
+    
+    /**
+     * The server family of the account.
+     */
+    func family()  -> LiveServerFamily
+    
+    /**
+     * The guide. Nothing loads before `LiveGuideIntent::Open`.
+     */
+    func guideVm()  -> LiveGuideVm
+    
+    /**
+     * Live TV as ONE object: the channel list, the guide, the live session and the player they play into, wired
+     * in the core. The shell reads the parts through `channels()`, `guide()`, `session()` and `player()` and sends
+     * intents there; a tune (row, typed number, "previous", guide cell) reaches the session by itself.
+     *
+     * * `engine` is the shell's engine; the session loads each channel into it (`PlayerLoad.live`) and the player
+     * steps to the live edge (`PlayerEngine.live_edge`). Pass the same engine object the shell gives
+     * `PlayerVm` for normal playback (iOS and tvOS `AetherPlayerEngine`, macOS its engine): tuning then plays in
+     * the app's own player, and `LiveTvVm::player()` is the `PlayerVm` that screen shows.
+     * * `session_id` is a new uuid per player (Plex sends it as `X-Plex-Session-Identifier`).
+     * * `tabs` are the first tab inputs; `local_favourites` and `hidden` are the settings `liveFavoritenLokal` and
+     * `liveVersteckt`.
+     * * Set the owner flag (`set_server_owner`) or run `refresh_admin` first: it decides whether the user may end
+     * another viewer's stream.
+     */
+    func liveTvVm(engine: PlayerEngine, prefs: PlayerPrefs, sessionId: String, tabs: AppTabInputs, localFavourites: [String], hidden: [String])  -> LiveTvVm
+    
+    /**
+     * Reads the admin state of the signed-in user from a Jellyfin or Emby server; run once after sign-in.
+     */
+    func refreshAdmin() async throws 
+    
+    /**
+     * Plex: whether the signed-in account owns the server (the owner flag of the server resource); only an
+     * owner may end another viewer's stream. Jellyfin and Emby read the admin flag themselves
+     * (`refresh_admin`).
+     */
+    func setServerOwner(owner: Bool) 
+    
+}
+/**
+ * Live TV of one signed-in account.
+ */
+open class LiveTv: LiveTvProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_livetv(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_livetv(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Whether Live TV is offered (re-read on a server switch and after sign-in; feeds `AppTabsVm`).
+     */
+open func availability()async throws  -> LiveAvailability  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_livetv_availability(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeLiveAvailability_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The channel list. `local_favourites` is the setting `liveFavoritenLokal` (used on Plex), `hidden` the setting
+     * `liveVersteckt`. Nothing loads before `LiveChannelsIntent::Open`.
+     */
+open func channelsVm(localFavourites: [String], hidden: [String]) -> LiveChannelsVm  {
+    return try!  FfiConverterTypeLiveChannelsVm_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetv_channels_vm(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(localFavourites),
+        FfiConverterSequenceString.lower(hidden),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The sentence for a failed guide or list load, one text per kind (the shell shows it as it is).
+     */
+open func failureText(failure: LiveFailure) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetv_failure_text(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveFailure_lower(failure),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The server family of the account.
+     */
+open func family() -> LiveServerFamily  {
+    return try!  FfiConverterTypeLiveServerFamily_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetv_family(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The guide. Nothing loads before `LiveGuideIntent::Open`.
+     */
+open func guideVm() -> LiveGuideVm  {
+    return try!  FfiConverterTypeLiveGuideVm_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetv_guide_vm(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Live TV as ONE object: the channel list, the guide, the live session and the player they play into, wired
+     * in the core. The shell reads the parts through `channels()`, `guide()`, `session()` and `player()` and sends
+     * intents there; a tune (row, typed number, "previous", guide cell) reaches the session by itself.
+     *
+     * * `engine` is the shell's engine; the session loads each channel into it (`PlayerLoad.live`) and the player
+     * steps to the live edge (`PlayerEngine.live_edge`). Pass the same engine object the shell gives
+     * `PlayerVm` for normal playback (iOS and tvOS `AetherPlayerEngine`, macOS its engine): tuning then plays in
+     * the app's own player, and `LiveTvVm::player()` is the `PlayerVm` that screen shows.
+     * * `session_id` is a new uuid per player (Plex sends it as `X-Plex-Session-Identifier`).
+     * * `tabs` are the first tab inputs; `local_favourites` and `hidden` are the settings `liveFavoritenLokal` and
+     * `liveVersteckt`.
+     * * Set the owner flag (`set_server_owner`) or run `refresh_admin` first: it decides whether the user may end
+     * another viewer's stream.
+     */
+open func liveTvVm(engine: PlayerEngine, prefs: PlayerPrefs, sessionId: String, tabs: AppTabInputs, localFavourites: [String], hidden: [String]) -> LiveTvVm  {
+    return try!  FfiConverterTypeLiveTvVm_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetv_live_tv_vm(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePlayerEngine_lower(engine),
+        FfiConverterTypePlayerPrefs_lower(prefs),
+        FfiConverterString.lower(sessionId),
+        FfiConverterTypeAppTabInputs_lower(tabs),
+        FfiConverterSequenceString.lower(localFavourites),
+        FfiConverterSequenceString.lower(hidden),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Reads the admin state of the signed-in user from a Jellyfin or Emby server; run once after sign-in.
+     */
+open func refreshAdmin()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_livetv_refresh_admin(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_void,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_void,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_void,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Plex: whether the signed-in account owns the server (the owner flag of the server resource); only an
+     * owner may end another viewer's stream. Jellyfin and Emby read the admin flag themselves
+     * (`refresh_admin`).
+     */
+open func setServerOwner(owner: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetv_set_server_owner(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(owner),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTv: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LiveTv
+
+    public static func lift(_ handle: UInt64) throws -> LiveTv {
+        return LiveTv(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LiveTv) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTv {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LiveTv, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTv_lift(_ handle: UInt64) throws -> LiveTv {
+    return try FfiConverterTypeLiveTv.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTv_lower(_ value: LiveTv) -> UInt64 {
+    return FfiConverterTypeLiveTv.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Live TV as one object: channel list, guide, live session and player. See `LiveTv::live_tv_vm`.
+ */
+public protocol LiveTvVmProtocol: AnyObject, Sendable {
+    
+    /**
+     * Switches the audio or subtitle track of the playing channel (server indexes).
+     */
+    func changeTracks(audio: Int64?, subtitle: Int64?) 
+    
+    /**
+     * Returns at once when the facade's part is newer than `seen`, else waits. `Change.parts` holds
+     * `live_tv_part_*` bits.
+     */
+    func changed(seen: UInt64) async throws  -> Change
+    
+    /**
+     * The channel list (its tunes reach the session by themselves).
+     */
+    func channels()  -> LiveChannelsVm
+    
+    /**
+     * The result (`Sent`, `Failed`) was seen: back to `Idle`.
+     */
+    func dismissHandoff() 
+    
+    /**
+     * Ends the other viewer's session (one of `LiveBusy.candidates`) and tunes the channel again, once.
+     */
+    func endSession(sessionId: String) 
+    
+    /**
+     * The guide (activating a cell that airs now tunes it).
+     */
+    func guide()  -> LiveGuideVm
+    
+    /**
+     * Hands the channel on air to another device (a `PlayerMenuAction::Handoff(id)` of the live player): sets
+     * `Handing` at once (read `handoff_state`), asks the server, and answers `Sent` or `Failed`. Nothing happens
+     * when no channel can be handed over or another hand-over runs. No position goes out.
+     */
+    func handOver(calls: TakeoverCalls, deviceId: String, name: String) async throws  -> LiveHandoffPart
+    
+    /**
+     * The device list of the player's "Übergeben an …" level, with the device being handed to marked busy.
+     */
+    func handoffMenuInput(devices: [PlayerMenuHandoffDevice])  -> PlayerMenuHandoffInput
+    
+    /**
+     * The hand-over of the channel on air. `Unavailable`: show no "Übergeben an …" for it.
+     */
+    func handoffState()  -> LiveHandoffPart
+    
+    /**
+     * The player the session plays into: the hand-off to the player screen (`PlayerLoad.live`, `live_edge`).
+     */
+    func player()  -> PlayerVm
+    
+    /**
+     * Tunes a channel.
+     */
+    func select(channelId: String) 
+    
+    func sendSession(intent: LiveSessionIntent) 
+    
+    /**
+     * A change of the tab inputs or the selection.
+     */
+    func sendTabs(intent: AppTabsIntent) 
+    
+    /**
+     * What the session is doing.
+     */
+    func session()  -> LiveSessionPart
+    
+    /**
+     * Returns at once when the session is newer than `seen`, else waits.
+     */
+    func sessionChanged(seen: UInt64) async throws  -> Change
+    
+    /**
+     * The version of the live session.
+     */
+    func sessionVersion()  -> UInt64
+    
+    func state()  -> LiveTvPart
+    
+    /**
+     * The busy tuner and the tabs.
+     */
+    func tuneFailureText(failure: LiveTuneFailure)  -> LiveTuneFailureText
+    
+    /**
+     * The version of the facade's own part (busy tuner, tabs).
+     */
+    func version()  -> UInt64
+    
+    /**
+     * The detail of a programme that starts later, from a search hit.
+     */
+    func hitDetail(hit: LiveProgramHit)  -> LiveCellDetail
+    
+    /**
+     * The two lines of a channel without guide data.
+     */
+    func noDataTexts()  -> LiveNoData
+    
+    /**
+     * The information of the programme on air on a channel (the guide's cell, else what the channel list knows).
+     */
+    func nowInfo(channelId: String)  -> LiveCellDetail?
+    
+    /**
+     * What the Live TV page shows now.
+     */
+    func page()  -> LivePageState
+    
+    /**
+     * What the page shows for a given list and guide state, everything else as it is now. For proofs and gates that
+     * need a state the server does not produce on demand (an empty group, a failed load).
+     */
+    func pageFor(list: LiveListView, guide: LiveGuideState)  -> LivePageState
+    
+}
+/**
+ * Live TV as one object: channel list, guide, live session and player. See `LiveTv::live_tv_vm`.
+ */
+open class LiveTvVm: LiveTvVmProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_livetvvm(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_livetvvm(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Switches the audio or subtitle track of the playing channel (server indexes).
+     */
+open func changeTracks(audio: Int64?, subtitle: Int64?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_change_tracks(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionInt64.lower(audio),
+        FfiConverterOptionInt64.lower(subtitle),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Returns at once when the facade's part is newer than `seen`, else waits. `Change.parts` holds
+     * `live_tv_part_*` bits.
+     */
+open func changed(seen: UInt64)async throws  -> Change  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_livetvvm_changed(
+                        self.uniffiCloneHandle(),FfiConverterUInt64.lower(seen)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeChange_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The channel list (its tunes reach the session by themselves).
+     */
+open func channels() -> LiveChannelsVm  {
+    return try!  FfiConverterTypeLiveChannelsVm_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_channels(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The result (`Sent`, `Failed`) was seen: back to `Idle`.
+     */
+open func dismissHandoff()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_dismiss_handoff(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Ends the other viewer's session (one of `LiveBusy.candidates`) and tunes the channel again, once.
+     */
+open func endSession(sessionId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_end_session(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sessionId),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The guide (activating a cell that airs now tunes it).
+     */
+open func guide() -> LiveGuideVm  {
+    return try!  FfiConverterTypeLiveGuideVm_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_guide(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Hands the channel on air to another device (a `PlayerMenuAction::Handoff(id)` of the live player): sets
+     * `Handing` at once (read `handoff_state`), asks the server, and answers `Sent` or `Failed`. Nothing happens
+     * when no channel can be handed over or another hand-over runs. No position goes out.
+     */
+open func handOver(calls: TakeoverCalls, deviceId: String, name: String)async throws  -> LiveHandoffPart  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_livetvvm_hand_over(
+                        self.uniffiCloneHandle(),FfiConverterTypeTakeoverCalls_lower(calls),FfiConverterString.lower(deviceId),FfiConverterString.lower(name)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeLiveHandoffPart_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The device list of the player's "Übergeben an …" level, with the device being handed to marked busy.
+     */
+open func handoffMenuInput(devices: [PlayerMenuHandoffDevice]) -> PlayerMenuHandoffInput  {
+    return try!  FfiConverterTypePlayerMenuHandoffInput_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_handoff_menu_input(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypePlayerMenuHandoffDevice.lower(devices),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The hand-over of the channel on air. `Unavailable`: show no "Übergeben an …" for it.
+     */
+open func handoffState() -> LiveHandoffPart  {
+    return try!  FfiConverterTypeLiveHandoffPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_handoff_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The player the session plays into: the hand-off to the player screen (`PlayerLoad.live`, `live_edge`).
+     */
+open func player() -> PlayerVm  {
+    return try!  FfiConverterTypePlayerVm_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_player(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Tunes a channel.
+     */
+open func select(channelId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_select(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(channelId),uniffiCallStatus
+    )
+}
+}
+    
+open func sendSession(intent: LiveSessionIntent)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_send_session(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveSessionIntent_lower(intent),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * A change of the tab inputs or the selection.
+     */
+open func sendTabs(intent: AppTabsIntent)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_send_tabs(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAppTabsIntent_lower(intent),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What the session is doing.
+     */
+open func session() -> LiveSessionPart  {
+    return try!  FfiConverterTypeLiveSessionPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_session(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Returns at once when the session is newer than `seen`, else waits.
+     */
+open func sessionChanged(seen: UInt64)async throws  -> Change  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_livetvvm_session_changed(
+                        self.uniffiCloneHandle(),FfiConverterUInt64.lower(seen)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeChange_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The version of the live session.
+     */
+open func sessionVersion() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_session_version(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func state() -> LiveTvPart  {
+    return try!  FfiConverterTypeLiveTvPart_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The busy tuner and the tabs.
+     */
+open func tuneFailureText(failure: LiveTuneFailure) -> LiveTuneFailureText  {
+    return try!  FfiConverterTypeLiveTuneFailureText_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_tune_failure_text(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveTuneFailure_lower(failure),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The version of the facade's own part (busy tuner, tabs).
+     */
+open func version() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_version(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The detail of a programme that starts later, from a search hit.
+     */
+open func hitDetail(hit: LiveProgramHit) -> LiveCellDetail  {
+    return try!  FfiConverterTypeLiveCellDetail_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_hit_detail(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveProgramHit_lower(hit),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The two lines of a channel without guide data.
+     */
+open func noDataTexts() -> LiveNoData  {
+    return try!  FfiConverterTypeLiveNoData_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_no_data_texts(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The information of the programme on air on a channel (the guide's cell, else what the channel list knows).
+     */
+open func nowInfo(channelId: String) -> LiveCellDetail?  {
+    return try!  FfiConverterOptionTypeLiveCellDetail.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_now_info(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(channelId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What the Live TV page shows now.
+     */
+open func page() -> LivePageState  {
+    return try!  FfiConverterTypeLivePageState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_page(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What the page shows for a given list and guide state, everything else as it is now. For proofs and gates that
+     * need a state the server does not produce on demand (an empty group, a failed load).
+     */
+open func pageFor(list: LiveListView, guide: LiveGuideState) -> LivePageState  {
+    return try!  FfiConverterTypeLivePageState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_livetvvm_page_for(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveListView_lower(list),
+        FfiConverterTypeLiveGuideState_lower(guide),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTvVm: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LiveTvVm
+
+    public static func lift(_ handle: UInt64) throws -> LiveTvVm {
+        return LiveTvVm(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LiveTvVm) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTvVm {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LiveTvVm, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTvVm_lift(_ handle: UInt64) throws -> LiveTvVm {
+    return try FfiConverterTypeLiveTvVm.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTvVm_lower(_ value: LiveTvVm) -> UInt64 {
+    return FfiConverterTypeLiveTvVm.lower(value)
 }
 
 
@@ -13699,6 +17742,221 @@ public func FfiConverterTypeLoadSelectionModel_lower(_ value: LoadSelectionModel
 
 
 /**
+ * The log file of a TV for a short time on the local network (`swiftly_support::log_link`): the host opens the
+ * socket, shows `url` as a QR code and passes each request head to `answer`.
+ */
+public protocol LogLinkModelProtocol: AnyObject, Sendable {
+    
+    /**
+     * Whether the file may still go out.
+     */
+    func alive()  -> Bool
+    
+    /**
+     * The answer to one request head.
+     */
+    func answer(request: Data)  -> LogLinkAnswer
+    
+    /**
+     * The most bytes of a request head the host should read.
+     */
+    func maxRequest()  -> UInt32
+    
+    /**
+     * The secret part of the path.
+     */
+    func token()  -> String
+    
+    /**
+     * The address for the QR code.
+     */
+    func url(host: String, port: UInt16)  -> String
+    
+}
+/**
+ * The log file of a TV for a short time on the local network (`swiftly_support::log_link`): the host opens the
+ * socket, shows `url` as a QR code and passes each request head to `answer`.
+ */
+open class LogLinkModel: LogLinkModelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_loglinkmodel(self.handle, $0) }
+    }
+    /**
+     * `random`: at least 12 bytes from the system's secure source. `body`: the "Share log" file text.
+     */
+public convenience init(random: Data, body: String) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_constructor_loglinkmodel_new(
+        FfiConverterData.lower(random),
+        FfiConverterString.lower(body),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_loglinkmodel(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Whether the file may still go out.
+     */
+open func alive() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loglinkmodel_alive(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The answer to one request head.
+     */
+open func answer(request: Data) -> LogLinkAnswer  {
+    return try!  FfiConverterTypeLogLinkAnswer_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loglinkmodel_answer(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The most bytes of a request head the host should read.
+     */
+open func maxRequest() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loglinkmodel_max_request(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The secret part of the path.
+     */
+open func token() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loglinkmodel_token(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The address for the QR code.
+     */
+open func url(host: String, port: UInt16) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loglinkmodel_url(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(host),
+        FfiConverterUInt16.lower(port),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLogLinkModel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LogLinkModel
+
+    public static func lift(_ handle: UInt64) throws -> LogLinkModel {
+        return LogLinkModel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LogLinkModel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LogLinkModel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LogLinkModel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLogLinkModel_lift(_ handle: UInt64) throws -> LogLinkModel {
+    return try FfiConverterTypeLogLinkModel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLogLinkModel_lower(_ value: LogLinkModel) -> UInt64 {
+    return FfiConverterTypeLogLinkModel.lower(value)
+}
+
+
+
+
+
+
+/**
  * The last log lines in memory (`LogRing`): redacted on entry, trimmed in batches. Times are Unix
  * seconds, `utc_offset` is the local time zone in seconds east of UTC.
  */
@@ -13906,6 +18164,222 @@ public func FfiConverterTypeLogRingModel_lift(_ handle: UInt64) throws -> LogRin
 #endif
 public func FfiConverterTypeLogRingModel_lower(_ value: LogRingModel) -> UInt64 {
     return FfiConverterTypeLogRingModel.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The sign-in flow of one run of the login screens.
+ */
+public protocol LoginFlowModelProtocol: AnyObject, Sendable {
+    
+    /**
+     * One intent; returns the new state.
+     */
+    func send(intent: LoginFlowIntent)  -> LoginFlowState
+    
+    /**
+     * Tells the flow how this device types the profile PIN (once, after `new`).
+     */
+    func setPinInput(input: LoginPinInput) 
+    
+    /**
+     * Layouts with the Quick Connect panel beside "Wer schaut?" and the password (TV, desktop, tablet) switch it on
+     * once; the code then comes in `LoginFlowState.code` on those steps (Jellyfin with Quick Connect on) and the
+     * effects (`StartQuickConnect`, `PollQuickConnect`, `StopQuickConnect`) wait in `take_effects`.
+     */
+    func setSideCode(on: Bool)  -> LoginFlowState
+    
+    /**
+     * The state to draw.
+     */
+    func state()  -> LoginFlowState
+    
+    /**
+     * What the host must run now; empties the list.
+     */
+    func takeEffects()  -> [LoginFlowEffect]
+    
+}
+/**
+ * The sign-in flow of one run of the login screens.
+ */
+open class LoginFlowModel: LoginFlowModelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_loginflowmodel(self.handle, $0) }
+    }
+    /**
+     * Opens the flow; the first effects (a started discovery, a stored account) wait in `take_effects`.
+     */
+public convenience init(entry: LoginFlowEntry, locale: String) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_constructor_loginflowmodel_new(
+        FfiConverterTypeLoginFlowEntry_lower(entry),
+        FfiConverterString.lower(locale),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_loginflowmodel(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * One intent; returns the new state.
+     */
+open func send(intent: LoginFlowIntent) -> LoginFlowState  {
+    return try!  FfiConverterTypeLoginFlowState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loginflowmodel_send(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLoginFlowIntent_lower(intent),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Tells the flow how this device types the profile PIN (once, after `new`).
+     */
+open func setPinInput(input: LoginPinInput)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loginflowmodel_set_pin_input(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLoginPinInput_lower(input),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Layouts with the Quick Connect panel beside "Wer schaut?" and the password (TV, desktop, tablet) switch it on
+     * once; the code then comes in `LoginFlowState.code` on those steps (Jellyfin with Quick Connect on) and the
+     * effects (`StartQuickConnect`, `PollQuickConnect`, `StopQuickConnect`) wait in `take_effects`.
+     */
+open func setSideCode(on: Bool) -> LoginFlowState  {
+    return try!  FfiConverterTypeLoginFlowState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loginflowmodel_set_side_code(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The state to draw.
+     */
+open func state() -> LoginFlowState  {
+    return try!  FfiConverterTypeLoginFlowState_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loginflowmodel_state(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What the host must run now; empties the list.
+     */
+open func takeEffects() -> [LoginFlowEffect]  {
+    return try!  FfiConverterSequenceTypeLoginFlowEffect.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_loginflowmodel_take_effects(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowModel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LoginFlowModel
+
+    public static func lift(_ handle: UInt64) throws -> LoginFlowModel {
+        return LoginFlowModel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LoginFlowModel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowModel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LoginFlowModel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowModel_lift(_ handle: UInt64) throws -> LoginFlowModel {
+    return try FfiConverterTypeLoginFlowModel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowModel_lower(_ value: LoginFlowModel) -> UInt64 {
+    return FfiConverterTypeLoginFlowModel.lower(value)
 }
 
 
@@ -14523,6 +18997,12 @@ public protocol LookModelProtocol: AnyObject, Sendable {
     func endPreview() throws 
     
     /**
+     * The season of the worn look is over: back to the look worn before it (or the original).
+     * Call once at start; `true` when it switched, so the host sets the app icon.
+     */
+    func endSeason(now: Double, utcOffset: Int64) throws  -> Bool
+    
+    /**
      * Ids of the looks this person can pick from right now.
      */
     func freeLooks(now: Double, utcOffset: Int64)  -> [String]
@@ -14732,6 +19212,21 @@ open func endPreview()throws   {try rustCallWithError(FfiConverterTypeCoreError_
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The season of the worn look is over: back to the look worn before it (or the original).
+     * Call once at start; `true` when it switched, so the host sets the app icon.
+     */
+open func endSeason(now: Double, utcOffset: Int64)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_lookmodel_end_season(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(now),
+        FfiConverterInt64.lower(utcOffset),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -15812,11 +20307,21 @@ public protocol PlayerEngine: AnyObject, Sendable {
     
     func setFill(on: Bool) 
     
+    /**
+     * The picture format; `Zoom` cuts burnt-in bars away.
+     */
+    func setPicture(mode: PlayerPictureMode) 
+    
     func place(rect: PlayerRect) 
     
     func stop(resetDisplay: Bool) 
     
     func pip(command: PlayerPip) 
+    
+    /**
+     * Jump to the live edge of a channel.
+     */
+    func liveEdge() 
     
 }
 /**
@@ -15984,6 +20489,18 @@ open func setFill(on: Bool)  {try! rustCall() {
 }
 }
     
+    /**
+     * The picture format; `Zoom` cuts burnt-in bars away.
+     */
+open func setPicture(mode: PlayerPictureMode)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_playerengine_set_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePlayerPictureMode_lower(mode),uniffiCallStatus
+    )
+}
+}
+    
 open func place(rect: PlayerRect)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_method_playerengine_place(
@@ -16007,6 +20524,17 @@ open func pip(command: PlayerPip)  {try! rustCall() {
     uniffi_swiftly_uniffi_fn_method_playerengine_pip(
             self.uniffiCloneHandle(),
         FfiConverterTypePlayerPip_lower(command),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Jump to the live edge of a channel.
+     */
+open func liveEdge()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_playerengine_live_edge(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -16299,6 +20827,30 @@ fileprivate struct UniffiCallbackInterfacePlayerEngine {
                 writeReturn: writeReturn
             )
         },
+        setPicture: { (
+            uniffiHandle: UInt64,
+            mode: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypePlayerEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.setPicture(
+                     mode: try FfiConverterTypePlayerPictureMode_lift(mode)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
         place: { (
             uniffiHandle: UInt64,
             rect: RustBuffer,
@@ -16360,6 +20912,28 @@ fileprivate struct UniffiCallbackInterfacePlayerEngine {
                 }
                 return uniffiObj.pip(
                      command: try FfiConverterTypePlayerPip_lift(command)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        liveEdge: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypePlayerEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.liveEdge(
                 )
             }
 
@@ -21978,6 +26552,12 @@ public protocol SeerrListsScreenProtocol: AnyObject, Sendable {
     func loadDiscover() async throws  -> SeerrDiscoverRails
     
     /**
+     * The genres Seerr offers (films and series merged by name) for the idle Search page. Empty when Seerr
+     * is not connected or does not answer; the page then simply shows no genre block.
+     */
+    func loadGenres() async throws  -> [SeerrGenre]
+    
+    /**
      * Reads what the home block needs. `dismissed` are the request ids the host stored,
      * `arrival_on` is the setting `seerrArrivalHint`, `requests_on` the setting `seerrRequestsRail`.
      */
@@ -22228,6 +26808,27 @@ open func loadDiscover()async throws  -> SeerrDiscoverRails  {
             freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeSeerrDiscoverRails_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The genres Seerr offers (films and series merged by name) for the idle Search page. Empty when Seerr
+     * is not connected or does not answer; the page then simply shows no genre block.
+     */
+open func loadGenres()async throws  -> [SeerrGenre]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_seerrlistsscreen_load_genres(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeSeerrGenre.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -25468,6 +30069,12 @@ public protocol SettingsVmProtocol: AnyObject, Sendable {
     
     func version()  -> UInt64
     
+    /**
+     * One page of the tree, or `None` where it does not exist for this input or the shell draws it itself
+     * (`Headers`, `DownloadsList`, `Looks`, `Management`). Call again after `changed` moved.
+     */
+    func page(id: PageId, input: SettingsTreeInput)  -> SettingsPage?
+    
 }
 open class SettingsVm: SettingsVmProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -25599,6 +30206,21 @@ open func version() -> UInt64  {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_method_settingsvm_version(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * One page of the tree, or `None` where it does not exist for this input or the shell draws it itself
+     * (`Headers`, `DownloadsList`, `Looks`, `Management`). Call again after `changed` moved.
+     */
+open func page(id: PageId, input: SettingsTreeInput) -> SettingsPage?  {
+    return try!  FfiConverterOptionTypeSettingsPage.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_settingsvm_page(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePageId_lower(id),
+        FfiConverterTypeSettingsTreeInput_lower(input),uniffiCallStatus
     )
 })
 }
@@ -26672,9 +31294,9 @@ public protocol SupportModelProtocol: AnyObject, Sendable {
     func decide(now: Double, isPlaying: Bool, secondsSinceLaunch: Double, platform: SupportPlatformKind, utcOffset: Int64)  -> SupportDecision
     
     /**
-     * The card was dismissed for good.
+     * How many times the app was started on this device (the support welcome sheet waits for the 10th).
      */
-    func dismissCard() throws 
+    func launchCount()  -> UInt32
     
     /**
      * One observation of playback; saves about once a minute.
@@ -26692,19 +31314,14 @@ public protocol SupportModelProtocol: AnyObject, Sendable {
     func recordLaunch(now: Double) throws 
     
     /**
-     * The thank-you sheet was shown.
+     * The notice at the top of Home appeared: the next one comes no earlier than 60 days later.
      */
-    func recordSheetShown(now: Double) throws 
+    func recordNoticeShown(now: Double) throws 
     
     /**
      * Stores the status; a source other than `store` or `key` counts as `store`.
      */
     func setStatus(status: SupportStatusInfo) throws 
-    
-    /**
-     * The card was snoozed.
-     */
-    func snoozeCard(now: Double) throws 
     
     /**
      * The status.
@@ -26791,14 +31408,15 @@ open func decide(now: Double, isPlaying: Bool, secondsSinceLaunch: Double, platf
 }
     
     /**
-     * The card was dismissed for good.
+     * How many times the app was started on this device (the support welcome sheet waits for the 10th).
      */
-open func dismissCard()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+open func launchCount() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_swiftly_uniffi_fn_method_supportmodel_dismiss_card(
+    uniffi_swiftly_uniffi_fn_method_supportmodel_launch_count(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
-}
+})
 }
     
     /**
@@ -26839,11 +31457,11 @@ open func recordLaunch(now: Double)throws   {try rustCallWithError(FfiConverterT
 }
     
     /**
-     * The thank-you sheet was shown.
+     * The notice at the top of Home appeared: the next one comes no earlier than 60 days later.
      */
-open func recordSheetShown(now: Double)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+open func recordNoticeShown(now: Double)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
-    uniffi_swiftly_uniffi_fn_method_supportmodel_record_sheet_shown(
+    uniffi_swiftly_uniffi_fn_method_supportmodel_record_notice_shown(
             self.uniffiCloneHandle(),
         FfiConverterDouble.lower(now),uniffiCallStatus
     )
@@ -26858,18 +31476,6 @@ open func setStatus(status: SupportStatusInfo)throws   {try rustCallWithError(Ff
     uniffi_swiftly_uniffi_fn_method_supportmodel_set_status(
             self.uniffiCloneHandle(),
         FfiConverterTypeSupportStatusInfo_lower(status),uniffiCallStatus
-    )
-}
-}
-    
-    /**
-     * The card was snoozed.
-     */
-open func snoozeCard(now: Double)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
-        uniffiCallStatus in
-    uniffi_swiftly_uniffi_fn_method_supportmodel_snooze_card(
-            self.uniffiCloneHandle(),
-        FfiConverterDouble.lower(now),uniffiCallStatus
     )
 }
 }
@@ -28237,6 +32843,223 @@ public func FfiConverterTypeTakeoverModel_lower(_ value: TakeoverModel) -> UInt6
 
 
 /**
+ * The device's time zone, for the guide ruler, day cuts and program times. Optional; install it with
+ * [`Core::set_time_zone`]. Without it the core counts UTC.
+ */
+public protocol TimeZoneSource: AnyObject, Sendable {
+    
+    /**
+     * Minutes the local clock is ahead of UTC at the instant `utc_ms` (milliseconds since 1970), DST included.
+     * Apple: `TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(utcMs) / 1000)) / 60`;
+     * Android: `ZoneId.systemDefault().rules.getOffset(Instant.ofEpochMilli(utcMs)).totalSeconds / 60`.
+     */
+    func offsetMinutes(utcMs: Int64)  -> Int32
+    
+}
+/**
+ * The device's time zone, for the guide ruler, day cuts and program times. Optional; install it with
+ * [`Core::set_time_zone`]. Without it the core counts UTC.
+ */
+open class TimeZoneSourceImpl: TimeZoneSource, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_swiftly_uniffi_fn_clone_timezonesource(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_swiftly_uniffi_fn_free_timezonesource(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Minutes the local clock is ahead of UTC at the instant `utc_ms` (milliseconds since 1970), DST included.
+     * Apple: `TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(utcMs) / 1000)) / 60`;
+     * Android: `ZoneId.systemDefault().rules.getOffset(Instant.ofEpochMilli(utcMs)).totalSeconds / 60`.
+     */
+open func offsetMinutes(utcMs: Int64) -> Int32  {
+    return try!  FfiConverterInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_timezonesource_offset_minutes(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(utcMs),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceTimeZoneSource {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceTimeZoneSource = UniffiVTableCallbackInterfaceTimeZoneSource(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeTimeZoneSource.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface TimeZoneSource: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeTimeZoneSource.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface TimeZoneSource: handle missing in uniffiClone")
+            }
+        },
+        offsetMinutes: { (
+            uniffiHandle: UInt64,
+            utcMs: Int64,
+            uniffiOutReturn: UnsafeMutablePointer<Int32>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Int32 in
+                guard let uniffiObj = try? FfiConverterTypeTimeZoneSource.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.offsetMinutes(
+                     utcMs: try FfiConverterInt64.lift(utcMs)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterInt32.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceTimeZoneSource> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceTimeZoneSource>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitTimeZoneSource() {
+    uniffi_swiftly_uniffi_fn_init_callback_vtable_timezonesource(UniffiCallbackInterfaceTimeZoneSource.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTimeZoneSource: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<TimeZoneSource>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = TimeZoneSource
+
+    public static func lift(_ handle: UInt64) throws -> TimeZoneSource {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return TimeZoneSourceImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: TimeZoneSource) -> UInt64 {
+         if let rustImpl = value as? TimeZoneSourceImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TimeZoneSource {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TimeZoneSource, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTimeZoneSource_lift(_ handle: UInt64) throws -> TimeZoneSource {
+    return try FfiConverterTypeTimeZoneSource.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTimeZoneSource_lower(_ value: TimeZoneSource) -> UInt64 {
+    return FfiConverterTypeTimeZoneSource.lower(value)
+}
+
+
+
+
+
+
+/**
  * The host's WebSocket. One object serves all reconnects: `connect` replaces the socket behind it.
  */
 public protocol WebSocketLink: AnyObject, Sendable {
@@ -29033,6 +33856,7 @@ public struct ActionsPart: Equatable, Hashable {
     public var play: PlayButton
     public var watched: Bool
     public var favorite: Bool
+    public var watchlist: WatchlistState
     public var favoriteCaption: String
     public var toggleError: String?
     public var proof: ProofPart
@@ -29042,11 +33866,12 @@ public struct ActionsPart: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(version: UInt64, play: PlayButton, watched: Bool, favorite: Bool, favoriteCaption: String, toggleError: String?, proof: ProofPart, download: DownloadField?, message: String?, effectSeq: UInt64) {
+    public init(version: UInt64, play: PlayButton, watched: Bool, favorite: Bool, watchlist: WatchlistState, favoriteCaption: String, toggleError: String?, proof: ProofPart, download: DownloadField?, message: String?, effectSeq: UInt64) {
         self.version = version
         self.play = play
         self.watched = watched
         self.favorite = favorite
+        self.watchlist = watchlist
         self.favoriteCaption = favoriteCaption
         self.toggleError = toggleError
         self.proof = proof
@@ -29075,6 +33900,7 @@ public struct FfiConverterTypeActionsPart: FfiConverterRustBuffer {
                 play: FfiConverterTypePlayButton.read(from: &buf), 
                 watched: FfiConverterBool.read(from: &buf), 
                 favorite: FfiConverterBool.read(from: &buf), 
+                watchlist: FfiConverterTypeWatchlistState.read(from: &buf), 
                 favoriteCaption: FfiConverterString.read(from: &buf), 
                 toggleError: FfiConverterOptionString.read(from: &buf), 
                 proof: FfiConverterTypeProofPart.read(from: &buf), 
@@ -29089,6 +33915,7 @@ public struct FfiConverterTypeActionsPart: FfiConverterRustBuffer {
         FfiConverterTypePlayButton.write(value.play, into: &buf)
         FfiConverterBool.write(value.watched, into: &buf)
         FfiConverterBool.write(value.favorite, into: &buf)
+        FfiConverterTypeWatchlistState.write(value.watchlist, into: &buf)
         FfiConverterString.write(value.favoriteCaption, into: &buf)
         FfiConverterOptionString.write(value.toggleError, into: &buf)
         FfiConverterTypeProofPart.write(value.proof, into: &buf)
@@ -29593,6 +34420,80 @@ public func FfiConverterTypeAlphabetPart_lower(_ value: AlphabetPart) -> RustBuf
 }
 
 
+public struct AppTabInputs: Equatable, Hashable {
+    public var liveAvailable: Bool
+    public var liveEnabled: Bool
+    public var wide: Bool
+    public var watchlist: Bool
+    public var downloadsOn: Bool
+    public var hidden: [AppTab]
+    public var activeDownloads: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(liveAvailable: Bool, liveEnabled: Bool, wide: Bool, watchlist: Bool, downloadsOn: Bool, hidden: [AppTab], activeDownloads: UInt32) {
+        self.liveAvailable = liveAvailable
+        self.liveEnabled = liveEnabled
+        self.wide = wide
+        self.watchlist = watchlist
+        self.downloadsOn = downloadsOn
+        self.hidden = hidden
+        self.activeDownloads = activeDownloads
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AppTabInputs: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppTabInputs: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppTabInputs {
+        return
+            try AppTabInputs(
+                liveAvailable: FfiConverterBool.read(from: &buf), 
+                liveEnabled: FfiConverterBool.read(from: &buf), 
+                wide: FfiConverterBool.read(from: &buf), 
+                watchlist: FfiConverterBool.read(from: &buf), 
+                downloadsOn: FfiConverterBool.read(from: &buf), 
+                hidden: FfiConverterSequenceTypeAppTab.read(from: &buf), 
+                activeDownloads: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppTabInputs, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.liveAvailable, into: &buf)
+        FfiConverterBool.write(value.liveEnabled, into: &buf)
+        FfiConverterBool.write(value.wide, into: &buf)
+        FfiConverterBool.write(value.watchlist, into: &buf)
+        FfiConverterBool.write(value.downloadsOn, into: &buf)
+        FfiConverterSequenceTypeAppTab.write(value.hidden, into: &buf)
+        FfiConverterUInt32.write(value.activeDownloads, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabInputs_lift(_ buf: RustBuffer) throws -> AppTabInputs {
+    return try FfiConverterTypeAppTabInputs.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabInputs_lower(_ value: AppTabInputs) -> RustBuffer {
+    return FfiConverterTypeAppTabInputs.lower(value)
+}
+
+
 /**
  * A BlurHash decoded to a small opaque picture (`width * height * 4` RGBA bytes) a page draws, scaled up, in place of a
  * picture that has not arrived. `None` for a hash that is not valid.
@@ -29951,6 +34852,188 @@ public func FfiConverterTypeChange_lift(_ buf: RustBuffer) throws -> Change {
 #endif
 public func FfiConverterTypeChange_lower(_ value: Change) -> RustBuffer {
     return FfiConverterTypeChange.lower(value)
+}
+
+
+/**
+ * The settings as the cloud holds them: the `swiftly.*` fields as text, exactly the `CustomPrefs` of the display preferences.
+ */
+public struct CloudBlobInfo: Equatable, Hashable {
+    /**
+     * Field name to text.
+     */
+    public var fields: [String: String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Field name to text.
+         */fields: [String: String]) {
+        self.fields = fields
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CloudBlobInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudBlobInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudBlobInfo {
+        return
+            try CloudBlobInfo(
+                fields: FfiConverterDictionaryStringString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CloudBlobInfo, into buf: inout [UInt8]) {
+        FfiConverterDictionaryStringString.write(value.fields, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudBlobInfo_lift(_ buf: RustBuffer) throws -> CloudBlobInfo {
+    return try FfiConverterTypeCloudBlobInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudBlobInfo_lower(_ value: CloudBlobInfo) -> RustBuffer {
+    return FfiConverterTypeCloudBlobInfo.lower(value)
+}
+
+
+/**
+ * The wait for a code (Quick Connect on the code page or beside the list on a TV).
+ */
+public struct CodeWaitPart: Equatable, Hashable {
+    /**
+     * `None` while a new one is fetched.
+     */
+    public var code: String?
+    public var secondsLeft: Int64
+    /**
+     * 1.0 = full ring, 0.0 = empty.
+     */
+    public var fraction: Double
+    /**
+     * The polls failed too often: show the button for a new code.
+     */
+    public var gaveUp: Bool
+    /**
+     * The hint line under the code ("Öffne Jellyfin auf einem anderen Gerät ...").
+     */
+    public var hint: String
+    /**
+     * The countdown as text, "Noch 4:32"; refresh it with every clock tick.
+     */
+    public var remaining: String
+    /**
+     * "Läuft ab in 4:32" under the code; refresh it with every clock tick.
+     */
+    public var expiresIn: String
+    /**
+     * The wait line with the countdown in it, "Warte auf Freigabe · noch 4:32".
+     */
+    public var waitLine: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `None` while a new one is fetched.
+         */code: String?, secondsLeft: Int64, 
+        /**
+         * 1.0 = full ring, 0.0 = empty.
+         */fraction: Double, 
+        /**
+         * The polls failed too often: show the button for a new code.
+         */gaveUp: Bool, 
+        /**
+         * The hint line under the code ("Öffne Jellyfin auf einem anderen Gerät ...").
+         */hint: String, 
+        /**
+         * The countdown as text, "Noch 4:32"; refresh it with every clock tick.
+         */remaining: String, 
+        /**
+         * "Läuft ab in 4:32" under the code; refresh it with every clock tick.
+         */expiresIn: String, 
+        /**
+         * The wait line with the countdown in it, "Warte auf Freigabe · noch 4:32".
+         */waitLine: String) {
+        self.code = code
+        self.secondsLeft = secondsLeft
+        self.fraction = fraction
+        self.gaveUp = gaveUp
+        self.hint = hint
+        self.remaining = remaining
+        self.expiresIn = expiresIn
+        self.waitLine = waitLine
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CodeWaitPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCodeWaitPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CodeWaitPart {
+        return
+            try CodeWaitPart(
+                code: FfiConverterOptionString.read(from: &buf), 
+                secondsLeft: FfiConverterInt64.read(from: &buf), 
+                fraction: FfiConverterDouble.read(from: &buf), 
+                gaveUp: FfiConverterBool.read(from: &buf), 
+                hint: FfiConverterString.read(from: &buf), 
+                remaining: FfiConverterString.read(from: &buf), 
+                expiresIn: FfiConverterString.read(from: &buf), 
+                waitLine: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CodeWaitPart, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.code, into: &buf)
+        FfiConverterInt64.write(value.secondsLeft, into: &buf)
+        FfiConverterDouble.write(value.fraction, into: &buf)
+        FfiConverterBool.write(value.gaveUp, into: &buf)
+        FfiConverterString.write(value.hint, into: &buf)
+        FfiConverterString.write(value.remaining, into: &buf)
+        FfiConverterString.write(value.expiresIn, into: &buf)
+        FfiConverterString.write(value.waitLine, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCodeWaitPart_lift(_ buf: RustBuffer) throws -> CodeWaitPart {
+    return try FfiConverterTypeCodeWaitPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCodeWaitPart_lower(_ value: CodeWaitPart) -> RustBuffer {
+    return FfiConverterTypeCodeWaitPart.lower(value)
 }
 
 
@@ -31342,6 +36425,1492 @@ public func FfiConverterTypeDownloadWatchState_lower(_ value: DownloadWatchState
 }
 
 
+/**
+ * The result of a bandwidth test: the host reads `kbps`.
+ */
+public struct EngineBandwidthTest: Equatable, Hashable {
+    /**
+     * Bytes received.
+     */
+    public var bytes: UInt64
+    /**
+     * Time the download took, in milliseconds.
+     */
+    public var elapsedMs: UInt64
+    /**
+     * Speed in kbit/s (0 when nothing arrived).
+     */
+    public var kbps: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Bytes received.
+         */bytes: UInt64, 
+        /**
+         * Time the download took, in milliseconds.
+         */elapsedMs: UInt64, 
+        /**
+         * Speed in kbit/s (0 when nothing arrived).
+         */kbps: UInt32) {
+        self.bytes = bytes
+        self.elapsedMs = elapsedMs
+        self.kbps = kbps
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineBandwidthTest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineBandwidthTest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineBandwidthTest {
+        return
+            try EngineBandwidthTest(
+                bytes: FfiConverterUInt64.read(from: &buf), 
+                elapsedMs: FfiConverterUInt64.read(from: &buf), 
+                kbps: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineBandwidthTest, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.bytes, into: &buf)
+        FfiConverterUInt64.write(value.elapsedMs, into: &buf)
+        FfiConverterUInt32.write(value.kbps, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineBandwidthTest_lift(_ buf: RustBuffer) throws -> EngineBandwidthTest {
+    return try FfiConverterTypeEngineBandwidthTest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineBandwidthTest_lower(_ value: EngineBandwidthTest) -> RustBuffer {
+    return FfiConverterTypeEngineBandwidthTest.lower(value)
+}
+
+
+/**
+ * What a player can do (`POST /playback/plan`).
+ */
+public struct EngineCapabilities: Equatable, Hashable {
+    /**
+     * Containers.
+     */
+    public var containers: [String]
+    /**
+     * Video codecs.
+     */
+    public var videoCodecs: [String]
+    /**
+     * Audio codecs.
+     */
+    public var audioCodecs: [String]
+    /**
+     * Subtitle formats.
+     */
+    public var subtitles: [String]
+    /**
+     * Tallest picture.
+     */
+    public var maxHeight: UInt32?
+    /**
+     * Highest bitrate in bits per second.
+     */
+    public var maxBitrate: UInt64?
+    /**
+     * HDR.
+     */
+    public var hdr: Bool
+    /**
+     * Dolby Vision.
+     */
+    public var dv: Bool
+    /**
+     * Media Source Extensions (web players).
+     */
+    public var mse: Bool
+    /**
+     * Software video decoding.
+     */
+    public var swVideo: Bool
+    /**
+     * Audio decoding in WebAssembly.
+     */
+    public var wasmAudio: Bool
+    /**
+     * Tallest picture decoded in software.
+     */
+    public var maxSwHeight: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Containers.
+         */containers: [String] = [], 
+        /**
+         * Video codecs.
+         */videoCodecs: [String] = [], 
+        /**
+         * Audio codecs.
+         */audioCodecs: [String] = [], 
+        /**
+         * Subtitle formats.
+         */subtitles: [String] = [], 
+        /**
+         * Tallest picture.
+         */maxHeight: UInt32? = nil, 
+        /**
+         * Highest bitrate in bits per second.
+         */maxBitrate: UInt64? = nil, 
+        /**
+         * HDR.
+         */hdr: Bool = false, 
+        /**
+         * Dolby Vision.
+         */dv: Bool = false, 
+        /**
+         * Media Source Extensions (web players).
+         */mse: Bool = false, 
+        /**
+         * Software video decoding.
+         */swVideo: Bool = false, 
+        /**
+         * Audio decoding in WebAssembly.
+         */wasmAudio: Bool = false, 
+        /**
+         * Tallest picture decoded in software.
+         */maxSwHeight: UInt32? = nil) {
+        self.containers = containers
+        self.videoCodecs = videoCodecs
+        self.audioCodecs = audioCodecs
+        self.subtitles = subtitles
+        self.maxHeight = maxHeight
+        self.maxBitrate = maxBitrate
+        self.hdr = hdr
+        self.dv = dv
+        self.mse = mse
+        self.swVideo = swVideo
+        self.wasmAudio = wasmAudio
+        self.maxSwHeight = maxSwHeight
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineCapabilities: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineCapabilities: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineCapabilities {
+        return
+            try EngineCapabilities(
+                containers: FfiConverterSequenceString.read(from: &buf), 
+                videoCodecs: FfiConverterSequenceString.read(from: &buf), 
+                audioCodecs: FfiConverterSequenceString.read(from: &buf), 
+                subtitles: FfiConverterSequenceString.read(from: &buf), 
+                maxHeight: FfiConverterOptionUInt32.read(from: &buf), 
+                maxBitrate: FfiConverterOptionUInt64.read(from: &buf), 
+                hdr: FfiConverterBool.read(from: &buf), 
+                dv: FfiConverterBool.read(from: &buf), 
+                mse: FfiConverterBool.read(from: &buf), 
+                swVideo: FfiConverterBool.read(from: &buf), 
+                wasmAudio: FfiConverterBool.read(from: &buf), 
+                maxSwHeight: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineCapabilities, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.containers, into: &buf)
+        FfiConverterSequenceString.write(value.videoCodecs, into: &buf)
+        FfiConverterSequenceString.write(value.audioCodecs, into: &buf)
+        FfiConverterSequenceString.write(value.subtitles, into: &buf)
+        FfiConverterOptionUInt32.write(value.maxHeight, into: &buf)
+        FfiConverterOptionUInt64.write(value.maxBitrate, into: &buf)
+        FfiConverterBool.write(value.hdr, into: &buf)
+        FfiConverterBool.write(value.dv, into: &buf)
+        FfiConverterBool.write(value.mse, into: &buf)
+        FfiConverterBool.write(value.swVideo, into: &buf)
+        FfiConverterBool.write(value.wasmAudio, into: &buf)
+        FfiConverterOptionUInt32.write(value.maxSwHeight, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineCapabilities_lift(_ buf: RustBuffer) throws -> EngineCapabilities {
+    return try FfiConverterTypeEngineCapabilities.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineCapabilities_lower(_ value: EngineCapabilities) -> RustBuffer {
+    return FfiConverterTypeEngineCapabilities.lower(value)
+}
+
+
+/**
+ * A trailer, featurette or other extra; its id plays through the normal playback calls.
+ */
+public struct EngineExtra: Equatable, Hashable {
+    /**
+     * Id (32 hex).
+     */
+    public var id: String
+    /**
+     * What it is.
+     */
+    public var kind: EngineExtraKind
+    /**
+     * Title.
+     */
+    public var title: String
+    /**
+     * Length in milliseconds.
+     */
+    public var runtimeMs: Int64?
+    /**
+     * Picture.
+     */
+    public var image: EngineImage?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Id (32 hex).
+         */id: String, 
+        /**
+         * What it is.
+         */kind: EngineExtraKind, 
+        /**
+         * Title.
+         */title: String, 
+        /**
+         * Length in milliseconds.
+         */runtimeMs: Int64?, 
+        /**
+         * Picture.
+         */image: EngineImage?) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.runtimeMs = runtimeMs
+        self.image = image
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineExtra: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineExtra: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineExtra {
+        return
+            try EngineExtra(
+                id: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeEngineExtraKind.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                runtimeMs: FfiConverterOptionInt64.read(from: &buf), 
+                image: FfiConverterOptionTypeEngineImage.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineExtra, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterTypeEngineExtraKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionInt64.write(value.runtimeMs, into: &buf)
+        FfiConverterOptionTypeEngineImage.write(value.image, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineExtra_lift(_ buf: RustBuffer) throws -> EngineExtra {
+    return try FfiConverterTypeEngineExtra.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineExtra_lower(_ value: EngineExtra) -> RustBuffer {
+    return FfiConverterTypeEngineExtra.lower(value)
+}
+
+
+/**
+ * The structured form of a failed Engine call. Async exports can only throw `CoreError`, so the message of the
+ * thrown `CoreError.Failed` carries it; [`engine_failure_info`] reads it back.
+ */
+public struct EngineFailureInfo: Equatable, Hashable {
+    /**
+     * Which kind of failure.
+     */
+    public var kind: EngineFailureKind
+    /**
+     * HTTP status (`Api`, `Status`), else 0.
+     */
+    public var status: UInt16
+    /**
+     * The stable v1 `code` word (`not_found`, `cursor_expired`, `capabilities_unknown`, ...), `Api` only.
+     */
+    public var code: String?
+    /**
+     * Developer text for the log; never shown to the user.
+     */
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Which kind of failure.
+         */kind: EngineFailureKind, 
+        /**
+         * HTTP status (`Api`, `Status`), else 0.
+         */status: UInt16, 
+        /**
+         * The stable v1 `code` word (`not_found`, `cursor_expired`, `capabilities_unknown`, ...), `Api` only.
+         */code: String?, 
+        /**
+         * Developer text for the log; never shown to the user.
+         */text: String) {
+        self.kind = kind
+        self.status = status
+        self.code = code
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineFailureInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineFailureInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineFailureInfo {
+        return
+            try EngineFailureInfo(
+                kind: FfiConverterTypeEngineFailureKind.read(from: &buf), 
+                status: FfiConverterUInt16.read(from: &buf), 
+                code: FfiConverterOptionString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineFailureInfo, into buf: inout [UInt8]) {
+        FfiConverterTypeEngineFailureKind.write(value.kind, into: &buf)
+        FfiConverterUInt16.write(value.status, into: &buf)
+        FfiConverterOptionString.write(value.code, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineFailureInfo_lift(_ buf: RustBuffer) throws -> EngineFailureInfo {
+    return try FfiConverterTypeEngineFailureInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineFailureInfo_lower(_ value: EngineFailureInfo) -> RustBuffer {
+    return FfiConverterTypeEngineFailureInfo.lower(value)
+}
+
+
+/**
+ * `GET /home`.
+ */
+public struct EngineHome: Equatable, Hashable {
+    /**
+     * Continue watching.
+     */
+    public var continueWatching: [EngineItem]
+    /**
+     * Next up.
+     */
+    public var nextUp: [EngineItem]
+    /**
+     * Latest per library.
+     */
+    public var latest: [EngineLatestRow]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Continue watching.
+         */continueWatching: [EngineItem], 
+        /**
+         * Next up.
+         */nextUp: [EngineItem], 
+        /**
+         * Latest per library.
+         */latest: [EngineLatestRow]) {
+        self.continueWatching = continueWatching
+        self.nextUp = nextUp
+        self.latest = latest
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineHome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineHome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineHome {
+        return
+            try EngineHome(
+                continueWatching: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                nextUp: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                latest: FfiConverterSequenceTypeEngineLatestRow.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineHome, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeEngineItem.write(value.continueWatching, into: &buf)
+        FfiConverterSequenceTypeEngineItem.write(value.nextUp, into: &buf)
+        FfiConverterSequenceTypeEngineLatestRow.write(value.latest, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineHome_lift(_ buf: RustBuffer) throws -> EngineHome {
+    return try FfiConverterTypeEngineHome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineHome_lower(_ value: EngineHome) -> RustBuffer {
+    return FfiConverterTypeEngineHome.lower(value)
+}
+
+
+/**
+ * One picture of an item; the tag changes whenever the picture does.
+ */
+public struct EngineImage: Equatable, Hashable {
+    /**
+     * Cache tag.
+     */
+    public var tag: String
+    /**
+     * Blurhash.
+     */
+    public var blurhash: String?
+    /**
+     * Dominant colour `#rrggbb`.
+     */
+    public var color: String?
+    /**
+     * Width in pixels.
+     */
+    public var width: UInt32?
+    /**
+     * Height in pixels.
+     */
+    public var height: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Cache tag.
+         */tag: String, 
+        /**
+         * Blurhash.
+         */blurhash: String?, 
+        /**
+         * Dominant colour `#rrggbb`.
+         */color: String?, 
+        /**
+         * Width in pixels.
+         */width: UInt32?, 
+        /**
+         * Height in pixels.
+         */height: UInt32?) {
+        self.tag = tag
+        self.blurhash = blurhash
+        self.color = color
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineImage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineImage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineImage {
+        return
+            try EngineImage(
+                tag: FfiConverterString.read(from: &buf), 
+                blurhash: FfiConverterOptionString.read(from: &buf), 
+                color: FfiConverterOptionString.read(from: &buf), 
+                width: FfiConverterOptionUInt32.read(from: &buf), 
+                height: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineImage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tag, into: &buf)
+        FfiConverterOptionString.write(value.blurhash, into: &buf)
+        FfiConverterOptionString.write(value.color, into: &buf)
+        FfiConverterOptionUInt32.write(value.width, into: &buf)
+        FfiConverterOptionUInt32.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineImage_lift(_ buf: RustBuffer) throws -> EngineImage {
+    return try FfiConverterTypeEngineImage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineImage_lower(_ value: EngineImage) -> RustBuffer {
+    return FfiConverterTypeEngineImage.lower(value)
+}
+
+
+/**
+ * One title.
+ */
+public struct EngineItem: Equatable, Hashable {
+    /**
+     * Id (32 hex).
+     */
+    public var id: String
+    /**
+     * Library id.
+     */
+    public var libraryId: String
+    /**
+     * Kind.
+     */
+    public var kind: EngineItemKind
+    /**
+     * Parent id.
+     */
+    public var parentId: String?
+    /**
+     * Title.
+     */
+    public var title: String
+    /**
+     * Sort title.
+     */
+    public var sortTitle: String
+    /**
+     * Original title.
+     */
+    public var originalTitle: String?
+    /**
+     * Year.
+     */
+    public var year: Int32?
+    /**
+     * Overview.
+     */
+    public var overview: String?
+    /**
+     * Runtime in milliseconds.
+     */
+    public var runtimeMs: Int64?
+    /**
+     * Official rating.
+     */
+    public var officialRating: String?
+    /**
+     * Community rating.
+     */
+    public var communityRating: Double?
+    /**
+     * Season number.
+     */
+    public var seasonNumber: UInt32?
+    /**
+     * Episode number.
+     */
+    public var episodeNumber: UInt32?
+    /**
+     * Unix milliseconds the item was added.
+     */
+    public var addedAt: Int64
+    /**
+     * Unix milliseconds the item changed.
+     */
+    public var modifiedAt: Int64
+    /**
+     * Revision.
+     */
+    public var rev: UInt64
+    /**
+     * Files.
+     */
+    public var files: [EngineMediaFile]
+    /**
+     * Play state.
+     */
+    public var userData: EngineUserData?
+    /**
+     * Primary picture.
+     */
+    public var image: EngineImage?
+    /**
+     * Every own picture by kind (`primary`, `backdrop`, `logo`, `thumb`, `banner`, `art`, `disc`).
+     */
+    public var images: [String: EngineImage]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Id (32 hex).
+         */id: String, 
+        /**
+         * Library id.
+         */libraryId: String, 
+        /**
+         * Kind.
+         */kind: EngineItemKind, 
+        /**
+         * Parent id.
+         */parentId: String?, 
+        /**
+         * Title.
+         */title: String, 
+        /**
+         * Sort title.
+         */sortTitle: String, 
+        /**
+         * Original title.
+         */originalTitle: String?, 
+        /**
+         * Year.
+         */year: Int32?, 
+        /**
+         * Overview.
+         */overview: String?, 
+        /**
+         * Runtime in milliseconds.
+         */runtimeMs: Int64?, 
+        /**
+         * Official rating.
+         */officialRating: String?, 
+        /**
+         * Community rating.
+         */communityRating: Double?, 
+        /**
+         * Season number.
+         */seasonNumber: UInt32?, 
+        /**
+         * Episode number.
+         */episodeNumber: UInt32?, 
+        /**
+         * Unix milliseconds the item was added.
+         */addedAt: Int64, 
+        /**
+         * Unix milliseconds the item changed.
+         */modifiedAt: Int64, 
+        /**
+         * Revision.
+         */rev: UInt64, 
+        /**
+         * Files.
+         */files: [EngineMediaFile], 
+        /**
+         * Play state.
+         */userData: EngineUserData?, 
+        /**
+         * Primary picture.
+         */image: EngineImage?, 
+        /**
+         * Every own picture by kind (`primary`, `backdrop`, `logo`, `thumb`, `banner`, `art`, `disc`).
+         */images: [String: EngineImage]) {
+        self.id = id
+        self.libraryId = libraryId
+        self.kind = kind
+        self.parentId = parentId
+        self.title = title
+        self.sortTitle = sortTitle
+        self.originalTitle = originalTitle
+        self.year = year
+        self.overview = overview
+        self.runtimeMs = runtimeMs
+        self.officialRating = officialRating
+        self.communityRating = communityRating
+        self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
+        self.addedAt = addedAt
+        self.modifiedAt = modifiedAt
+        self.rev = rev
+        self.files = files
+        self.userData = userData
+        self.image = image
+        self.images = images
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineItem {
+        return
+            try EngineItem(
+                id: FfiConverterString.read(from: &buf), 
+                libraryId: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeEngineItemKind.read(from: &buf), 
+                parentId: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                sortTitle: FfiConverterString.read(from: &buf), 
+                originalTitle: FfiConverterOptionString.read(from: &buf), 
+                year: FfiConverterOptionInt32.read(from: &buf), 
+                overview: FfiConverterOptionString.read(from: &buf), 
+                runtimeMs: FfiConverterOptionInt64.read(from: &buf), 
+                officialRating: FfiConverterOptionString.read(from: &buf), 
+                communityRating: FfiConverterOptionDouble.read(from: &buf), 
+                seasonNumber: FfiConverterOptionUInt32.read(from: &buf), 
+                episodeNumber: FfiConverterOptionUInt32.read(from: &buf), 
+                addedAt: FfiConverterInt64.read(from: &buf), 
+                modifiedAt: FfiConverterInt64.read(from: &buf), 
+                rev: FfiConverterUInt64.read(from: &buf), 
+                files: FfiConverterSequenceTypeEngineMediaFile.read(from: &buf), 
+                userData: FfiConverterOptionTypeEngineUserData.read(from: &buf), 
+                image: FfiConverterOptionTypeEngineImage.read(from: &buf), 
+                images: FfiConverterDictionaryStringTypeEngineImage.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.libraryId, into: &buf)
+        FfiConverterTypeEngineItemKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.parentId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.sortTitle, into: &buf)
+        FfiConverterOptionString.write(value.originalTitle, into: &buf)
+        FfiConverterOptionInt32.write(value.year, into: &buf)
+        FfiConverterOptionString.write(value.overview, into: &buf)
+        FfiConverterOptionInt64.write(value.runtimeMs, into: &buf)
+        FfiConverterOptionString.write(value.officialRating, into: &buf)
+        FfiConverterOptionDouble.write(value.communityRating, into: &buf)
+        FfiConverterOptionUInt32.write(value.seasonNumber, into: &buf)
+        FfiConverterOptionUInt32.write(value.episodeNumber, into: &buf)
+        FfiConverterInt64.write(value.addedAt, into: &buf)
+        FfiConverterInt64.write(value.modifiedAt, into: &buf)
+        FfiConverterUInt64.write(value.rev, into: &buf)
+        FfiConverterSequenceTypeEngineMediaFile.write(value.files, into: &buf)
+        FfiConverterOptionTypeEngineUserData.write(value.userData, into: &buf)
+        FfiConverterOptionTypeEngineImage.write(value.image, into: &buf)
+        FfiConverterDictionaryStringTypeEngineImage.write(value.images, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItem_lift(_ buf: RustBuffer) throws -> EngineItem {
+    return try FfiConverterTypeEngineItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItem_lower(_ value: EngineItem) -> RustBuffer {
+    return FfiConverterTypeEngineItem.lower(value)
+}
+
+
+/**
+ * One page of `GET /items`.
+ */
+public struct EngineItemPage: Equatable, Hashable {
+    /**
+     * Items.
+     */
+    public var items: [EngineItem]
+    /**
+     * Cursor of the next page; `None` on the last.
+     */
+    public var nextCursor: String?
+    /**
+     * Total count.
+     */
+    public var total: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Items.
+         */items: [EngineItem], 
+        /**
+         * Cursor of the next page; `None` on the last.
+         */nextCursor: String?, 
+        /**
+         * Total count.
+         */total: UInt64) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.total = total
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineItemPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineItemPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineItemPage {
+        return
+            try EngineItemPage(
+                items: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                nextCursor: FfiConverterOptionString.read(from: &buf), 
+                total: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineItemPage, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeEngineItem.write(value.items, into: &buf)
+        FfiConverterOptionString.write(value.nextCursor, into: &buf)
+        FfiConverterUInt64.write(value.total, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItemPage_lift(_ buf: RustBuffer) throws -> EngineItemPage {
+    return try FfiConverterTypeEngineItemPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItemPage_lower(_ value: EngineItemPage) -> RustBuffer {
+    return FfiConverterTypeEngineItemPage.lower(value)
+}
+
+
+/**
+ * Filters of `GET /items`; every field is optional.
+ */
+public struct EngineItemsQuery: Equatable, Hashable {
+    /**
+     * Only this library (32 hex).
+     */
+    public var libraryId: String?
+    /**
+     * Only children of this item (32 hex).
+     */
+    public var parentId: String?
+    /**
+     * Item kind, snake_case (`"movie"`).
+     */
+    public var kind: String?
+    /**
+     * Free text.
+     */
+    public var search: String?
+    /**
+     * Include descendants.
+     */
+    public var recursive: Bool?
+    /**
+     * Only favourites.
+     */
+    public var favorite: Bool?
+    /**
+     * Opaque cursor of the last page.
+     */
+    public var cursor: String?
+    /**
+     * Page size.
+     */
+    public var limit: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Only this library (32 hex).
+         */libraryId: String? = nil, 
+        /**
+         * Only children of this item (32 hex).
+         */parentId: String? = nil, 
+        /**
+         * Item kind, snake_case (`"movie"`).
+         */kind: String? = nil, 
+        /**
+         * Free text.
+         */search: String? = nil, 
+        /**
+         * Include descendants.
+         */recursive: Bool? = nil, 
+        /**
+         * Only favourites.
+         */favorite: Bool? = nil, 
+        /**
+         * Opaque cursor of the last page.
+         */cursor: String? = nil, 
+        /**
+         * Page size.
+         */limit: UInt32? = nil) {
+        self.libraryId = libraryId
+        self.parentId = parentId
+        self.kind = kind
+        self.search = search
+        self.recursive = recursive
+        self.favorite = favorite
+        self.cursor = cursor
+        self.limit = limit
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineItemsQuery: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineItemsQuery: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineItemsQuery {
+        return
+            try EngineItemsQuery(
+                libraryId: FfiConverterOptionString.read(from: &buf), 
+                parentId: FfiConverterOptionString.read(from: &buf), 
+                kind: FfiConverterOptionString.read(from: &buf), 
+                search: FfiConverterOptionString.read(from: &buf), 
+                recursive: FfiConverterOptionBool.read(from: &buf), 
+                favorite: FfiConverterOptionBool.read(from: &buf), 
+                cursor: FfiConverterOptionString.read(from: &buf), 
+                limit: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineItemsQuery, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.libraryId, into: &buf)
+        FfiConverterOptionString.write(value.parentId, into: &buf)
+        FfiConverterOptionString.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.search, into: &buf)
+        FfiConverterOptionBool.write(value.recursive, into: &buf)
+        FfiConverterOptionBool.write(value.favorite, into: &buf)
+        FfiConverterOptionString.write(value.cursor, into: &buf)
+        FfiConverterOptionUInt32.write(value.limit, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItemsQuery_lift(_ buf: RustBuffer) throws -> EngineItemsQuery {
+    return try FfiConverterTypeEngineItemsQuery.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItemsQuery_lower(_ value: EngineItemsQuery) -> RustBuffer {
+    return FfiConverterTypeEngineItemsQuery.lower(value)
+}
+
+
+/**
+ * The tunable numbers of the rule; start from [`engine_ladder_default_config`].
+ */
+public struct EngineLadderConfig: Equatable, Hashable {
+    /**
+     * A version fits when its rate is at most this share of the estimate (down side).
+     */
+    public var fitPct: UInt32
+    /**
+     * A higher version may be tried only within this stricter share (up side).
+     */
+    public var upPct: UInt32
+    /**
+     * Without a first sample after this long the original plays.
+     */
+    public var measureTimeoutMs: UInt64
+    /**
+     * The playing version must stay too heavy this long before a normal switch down.
+     */
+    public var downConfirmMs: UInt64
+    /**
+     * After a switch no normal switch down for this long.
+     */
+    public var settleMs: UInt64
+    /**
+     * Headroom must last this long, and the last switch be this old, before going up.
+     */
+    public var upHoldMs: UInt64
+    /**
+     * Hard floor between any two switches.
+     */
+    public var minGapMs: UInt64
+    /**
+     * Below this buffer a too heavy version is left at once.
+     */
+    public var lowBufferMs: UInt64
+    /**
+     * Below this buffer the version is left at once.
+     */
+    public var criticalBufferMs: UInt64
+    /**
+     * Going up needs at least this much buffer.
+     */
+    public var upMinBufferMs: UInt64
+    /**
+     * The host has this long to finish a switch.
+     */
+    public var switchTimeoutMs: UInt64
+    /**
+     * After a failed switch no going up for this long.
+     */
+    public var failCooldownMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * A version fits when its rate is at most this share of the estimate (down side).
+         */fitPct: UInt32, 
+        /**
+         * A higher version may be tried only within this stricter share (up side).
+         */upPct: UInt32, 
+        /**
+         * Without a first sample after this long the original plays.
+         */measureTimeoutMs: UInt64, 
+        /**
+         * The playing version must stay too heavy this long before a normal switch down.
+         */downConfirmMs: UInt64, 
+        /**
+         * After a switch no normal switch down for this long.
+         */settleMs: UInt64, 
+        /**
+         * Headroom must last this long, and the last switch be this old, before going up.
+         */upHoldMs: UInt64, 
+        /**
+         * Hard floor between any two switches.
+         */minGapMs: UInt64, 
+        /**
+         * Below this buffer a too heavy version is left at once.
+         */lowBufferMs: UInt64, 
+        /**
+         * Below this buffer the version is left at once.
+         */criticalBufferMs: UInt64, 
+        /**
+         * Going up needs at least this much buffer.
+         */upMinBufferMs: UInt64, 
+        /**
+         * The host has this long to finish a switch.
+         */switchTimeoutMs: UInt64, 
+        /**
+         * After a failed switch no going up for this long.
+         */failCooldownMs: UInt64) {
+        self.fitPct = fitPct
+        self.upPct = upPct
+        self.measureTimeoutMs = measureTimeoutMs
+        self.downConfirmMs = downConfirmMs
+        self.settleMs = settleMs
+        self.upHoldMs = upHoldMs
+        self.minGapMs = minGapMs
+        self.lowBufferMs = lowBufferMs
+        self.criticalBufferMs = criticalBufferMs
+        self.upMinBufferMs = upMinBufferMs
+        self.switchTimeoutMs = switchTimeoutMs
+        self.failCooldownMs = failCooldownMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineLadderConfig: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLadderConfig: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLadderConfig {
+        return
+            try EngineLadderConfig(
+                fitPct: FfiConverterUInt32.read(from: &buf), 
+                upPct: FfiConverterUInt32.read(from: &buf), 
+                measureTimeoutMs: FfiConverterUInt64.read(from: &buf), 
+                downConfirmMs: FfiConverterUInt64.read(from: &buf), 
+                settleMs: FfiConverterUInt64.read(from: &buf), 
+                upHoldMs: FfiConverterUInt64.read(from: &buf), 
+                minGapMs: FfiConverterUInt64.read(from: &buf), 
+                lowBufferMs: FfiConverterUInt64.read(from: &buf), 
+                criticalBufferMs: FfiConverterUInt64.read(from: &buf), 
+                upMinBufferMs: FfiConverterUInt64.read(from: &buf), 
+                switchTimeoutMs: FfiConverterUInt64.read(from: &buf), 
+                failCooldownMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineLadderConfig, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.fitPct, into: &buf)
+        FfiConverterUInt32.write(value.upPct, into: &buf)
+        FfiConverterUInt64.write(value.measureTimeoutMs, into: &buf)
+        FfiConverterUInt64.write(value.downConfirmMs, into: &buf)
+        FfiConverterUInt64.write(value.settleMs, into: &buf)
+        FfiConverterUInt64.write(value.upHoldMs, into: &buf)
+        FfiConverterUInt64.write(value.minGapMs, into: &buf)
+        FfiConverterUInt64.write(value.lowBufferMs, into: &buf)
+        FfiConverterUInt64.write(value.criticalBufferMs, into: &buf)
+        FfiConverterUInt64.write(value.upMinBufferMs, into: &buf)
+        FfiConverterUInt64.write(value.switchTimeoutMs, into: &buf)
+        FfiConverterUInt64.write(value.failCooldownMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderConfig_lift(_ buf: RustBuffer) throws -> EngineLadderConfig {
+    return try FfiConverterTypeEngineLadderConfig.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderConfig_lower(_ value: EngineLadderConfig) -> RustBuffer {
+    return FfiConverterTypeEngineLadderConfig.lower(value)
+}
+
+
+/**
+ * The new state and the action that goes with it.
+ */
+public struct EngineLadderStep: Equatable, Hashable {
+    public var state: EngineLadderState
+    public var action: EngineLadderAction
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(state: EngineLadderState, action: EngineLadderAction) {
+        self.state = state
+        self.action = action
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineLadderStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLadderStep: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLadderStep {
+        return
+            try EngineLadderStep(
+                state: FfiConverterTypeEngineLadderState.read(from: &buf), 
+                action: FfiConverterTypeEngineLadderAction.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineLadderStep, into buf: inout [UInt8]) {
+        FfiConverterTypeEngineLadderState.write(value.state, into: &buf)
+        FfiConverterTypeEngineLadderAction.write(value.action, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderStep_lift(_ buf: RustBuffer) throws -> EngineLadderStep {
+    return try FfiConverterTypeEngineLadderStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderStep_lower(_ value: EngineLadderStep) -> RustBuffer {
+    return FfiConverterTypeEngineLadderStep.lower(value)
+}
+
+
+/**
+ * New items of one library.
+ */
+public struct EngineLatestRow: Equatable, Hashable {
+    /**
+     * Library id.
+     */
+    public var libraryId: String
+    /**
+     * Library name.
+     */
+    public var name: String
+    /**
+     * Items.
+     */
+    public var items: [EngineItem]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Library id.
+         */libraryId: String, 
+        /**
+         * Library name.
+         */name: String, 
+        /**
+         * Items.
+         */items: [EngineItem]) {
+        self.libraryId = libraryId
+        self.name = name
+        self.items = items
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineLatestRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLatestRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLatestRow {
+        return
+            try EngineLatestRow(
+                libraryId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                items: FfiConverterSequenceTypeEngineItem.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineLatestRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.libraryId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceTypeEngineItem.write(value.items, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLatestRow_lift(_ buf: RustBuffer) throws -> EngineLatestRow {
+    return try FfiConverterTypeEngineLatestRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLatestRow_lower(_ value: EngineLatestRow) -> RustBuffer {
+    return FfiConverterTypeEngineLatestRow.lower(value)
+}
+
+
+/**
+ * One library.
+ */
+public struct EngineLibrary: Equatable, Hashable {
+    /**
+     * Id (32 hex).
+     */
+    public var id: String
+    /**
+     * Name.
+     */
+    public var name: String
+    /**
+     * Kind.
+     */
+    public var kind: EngineLibraryKind
+    /**
+     * `idle`, `scanning`, `done`, `failed` or `offline`.
+     */
+    public var scanState: String
+    /**
+     * Revision.
+     */
+    public var rev: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Id (32 hex).
+         */id: String, 
+        /**
+         * Name.
+         */name: String, 
+        /**
+         * Kind.
+         */kind: EngineLibraryKind, 
+        /**
+         * `idle`, `scanning`, `done`, `failed` or `offline`.
+         */scanState: String, 
+        /**
+         * Revision.
+         */rev: UInt64) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.scanState = scanState
+        self.rev = rev
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineLibrary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLibrary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLibrary {
+        return
+            try EngineLibrary(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeEngineLibraryKind.read(from: &buf), 
+                scanState: FfiConverterString.read(from: &buf), 
+                rev: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineLibrary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeEngineLibraryKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.scanState, into: &buf)
+        FfiConverterUInt64.write(value.rev, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLibrary_lift(_ buf: RustBuffer) throws -> EngineLibrary {
+    return try FfiConverterTypeEngineLibrary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLibrary_lower(_ value: EngineLibrary) -> RustBuffer {
+    return FfiConverterTypeEngineLibrary.lower(value)
+}
+
+
 public struct EngineLoad: Equatable, Hashable {
     public var url: String
     public var startSeconds: Double
@@ -31401,6 +37970,2313 @@ public func FfiConverterTypeEngineLoad_lift(_ buf: RustBuffer) throws -> EngineL
 #endif
 public func FfiConverterTypeEngineLoad_lower(_ value: EngineLoad) -> RustBuffer {
     return FfiConverterTypeEngineLoad.lower(value)
+}
+
+
+/**
+ * `POST /auth/login`. The token stays inside the client (`EngineModel::token` reads it for the host's secret store).
+ */
+public struct EngineLogin: Equatable, Hashable {
+    /**
+     * The account.
+     */
+    public var user: EngineUser
+    /**
+     * Server id (32 hex).
+     */
+    public var serverId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The account.
+         */user: EngineUser, 
+        /**
+         * Server id (32 hex).
+         */serverId: String) {
+        self.user = user
+        self.serverId = serverId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineLogin: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLogin: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLogin {
+        return
+            try EngineLogin(
+                user: FfiConverterTypeEngineUser.read(from: &buf), 
+                serverId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineLogin, into buf: inout [UInt8]) {
+        FfiConverterTypeEngineUser.write(value.user, into: &buf)
+        FfiConverterString.write(value.serverId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLogin_lift(_ buf: RustBuffer) throws -> EngineLogin {
+    return try FfiConverterTypeEngineLogin.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLogin_lower(_ value: EngineLogin) -> RustBuffer {
+    return FfiConverterTypeEngineLogin.lower(value)
+}
+
+
+/**
+ * `GET /me`.
+ */
+public struct EngineMe: Equatable, Hashable {
+    /**
+     * The account.
+     */
+    public var user: EngineUser
+    /**
+     * This device's id.
+     */
+    public var deviceId: String
+    /**
+     * This device's name in the Engine's list.
+     */
+    public var deviceName: String
+    /**
+     * Highest official rating the account may see.
+     */
+    public var parentalRating: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The account.
+         */user: EngineUser, 
+        /**
+         * This device's id.
+         */deviceId: String, 
+        /**
+         * This device's name in the Engine's list.
+         */deviceName: String, 
+        /**
+         * Highest official rating the account may see.
+         */parentalRating: String?) {
+        self.user = user
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.parentalRating = parentalRating
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineMe: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineMe: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineMe {
+        return
+            try EngineMe(
+                user: FfiConverterTypeEngineUser.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterString.read(from: &buf), 
+                parentalRating: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineMe, into buf: inout [UInt8]) {
+        FfiConverterTypeEngineUser.write(value.user, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.deviceName, into: &buf)
+        FfiConverterOptionString.write(value.parentalRating, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineMe_lift(_ buf: RustBuffer) throws -> EngineMe {
+    return try FfiConverterTypeEngineMe.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineMe_lower(_ value: EngineMe) -> RustBuffer {
+    return FfiConverterTypeEngineMe.lower(value)
+}
+
+
+/**
+ * One media file of an item.
+ */
+public struct EngineMediaFile: Equatable, Hashable {
+    /**
+     * Id (32 hex).
+     */
+    public var id: String
+    /**
+     * File name.
+     */
+    public var name: String
+    /**
+     * Bytes.
+     */
+    public var size: UInt64
+    /**
+     * Container.
+     */
+    public var container: String?
+    /**
+     * Duration in milliseconds.
+     */
+    public var durationMs: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Id (32 hex).
+         */id: String, 
+        /**
+         * File name.
+         */name: String, 
+        /**
+         * Bytes.
+         */size: UInt64, 
+        /**
+         * Container.
+         */container: String?, 
+        /**
+         * Duration in milliseconds.
+         */durationMs: Int64?) {
+        self.id = id
+        self.name = name
+        self.size = size
+        self.container = container
+        self.durationMs = durationMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineMediaFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineMediaFile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineMediaFile {
+        return
+            try EngineMediaFile(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                size: FfiConverterUInt64.read(from: &buf), 
+                container: FfiConverterOptionString.read(from: &buf), 
+                durationMs: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineMediaFile, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterUInt64.write(value.size, into: &buf)
+        FfiConverterOptionString.write(value.container, into: &buf)
+        FfiConverterOptionInt64.write(value.durationMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineMediaFile_lift(_ buf: RustBuffer) throws -> EngineMediaFile {
+    return try FfiConverterTypeEngineMediaFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineMediaFile_lower(_ value: EngineMediaFile) -> RustBuffer {
+    return FfiConverterTypeEngineMediaFile.lower(value)
+}
+
+
+/**
+ * A cast or crew entry of a title.
+ */
+public struct EnginePerson: Equatable, Hashable {
+    /**
+     * Person id (32 hex).
+     */
+    public var id: String
+    /**
+     * Name.
+     */
+    public var name: String
+    /**
+     * `actor`, `director`, `writer`, `producer`, `artist`.
+     */
+    public var kind: String
+    /**
+     * The role played.
+     */
+    public var role: String?
+    /**
+     * Set when a portrait exists (its cache tag).
+     */
+    public var imageTag: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Person id (32 hex).
+         */id: String, 
+        /**
+         * Name.
+         */name: String, 
+        /**
+         * `actor`, `director`, `writer`, `producer`, `artist`.
+         */kind: String, 
+        /**
+         * The role played.
+         */role: String?, 
+        /**
+         * Set when a portrait exists (its cache tag).
+         */imageTag: String?) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.role = role
+        self.imageTag = imageTag
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePerson: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePerson: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePerson {
+        return
+            try EnginePerson(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterString.read(from: &buf), 
+                role: FfiConverterOptionString.read(from: &buf), 
+                imageTag: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePerson, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.role, into: &buf)
+        FfiConverterOptionString.write(value.imageTag, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePerson_lift(_ buf: RustBuffer) throws -> EnginePerson {
+    return try FfiConverterTypeEnginePerson.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePerson_lower(_ value: EnginePerson) -> RustBuffer {
+    return FfiConverterTypeEnginePerson.lower(value)
+}
+
+
+/**
+ * `GET /persons/{id}`: a person and the visible titles they are credited on.
+ */
+public struct EnginePersonDetail: Equatable, Hashable {
+    /**
+     * Person id (32 hex).
+     */
+    public var id: String
+    /**
+     * Name.
+     */
+    public var name: String
+    /**
+     * Biography.
+     */
+    public var overview: String?
+    /**
+     * Birth date, Unix milliseconds.
+     */
+    public var birthDate: Int64?
+    /**
+     * Portrait cache tag.
+     */
+    public var imageTag: String?
+    /**
+     * The titles.
+     */
+    public var credits: [EngineItem]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Person id (32 hex).
+         */id: String, 
+        /**
+         * Name.
+         */name: String, 
+        /**
+         * Biography.
+         */overview: String?, 
+        /**
+         * Birth date, Unix milliseconds.
+         */birthDate: Int64?, 
+        /**
+         * Portrait cache tag.
+         */imageTag: String?, 
+        /**
+         * The titles.
+         */credits: [EngineItem]) {
+        self.id = id
+        self.name = name
+        self.overview = overview
+        self.birthDate = birthDate
+        self.imageTag = imageTag
+        self.credits = credits
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePersonDetail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePersonDetail: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePersonDetail {
+        return
+            try EnginePersonDetail(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                overview: FfiConverterOptionString.read(from: &buf), 
+                birthDate: FfiConverterOptionInt64.read(from: &buf), 
+                imageTag: FfiConverterOptionString.read(from: &buf), 
+                credits: FfiConverterSequenceTypeEngineItem.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePersonDetail, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.overview, into: &buf)
+        FfiConverterOptionInt64.write(value.birthDate, into: &buf)
+        FfiConverterOptionString.write(value.imageTag, into: &buf)
+        FfiConverterSequenceTypeEngineItem.write(value.credits, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePersonDetail_lift(_ buf: RustBuffer) throws -> EnginePersonDetail {
+    return try FfiConverterTypeEnginePersonDetail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePersonDetail_lower(_ value: EnginePersonDetail) -> RustBuffer {
+    return FfiConverterTypeEnginePersonDetail.lower(value)
+}
+
+
+/**
+ * A person found by `GET /search`.
+ */
+public struct EnginePersonHit: Equatable, Hashable {
+    /**
+     * Person id (32 hex).
+     */
+    public var id: String
+    /**
+     * Name.
+     */
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Person id (32 hex).
+         */id: String, 
+        /**
+         * Name.
+         */name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePersonHit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePersonHit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePersonHit {
+        return
+            try EnginePersonHit(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePersonHit, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePersonHit_lift(_ buf: RustBuffer) throws -> EnginePersonHit {
+    return try FfiConverterTypeEnginePersonHit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePersonHit_lower(_ value: EnginePersonHit) -> RustBuffer {
+    return FfiConverterTypeEnginePersonHit.lower(value)
+}
+
+
+/**
+ * `POST /playback/plan` answer: how to play a file, with segments, trickplay and chapters.
+ */
+public struct EnginePlan: Equatable, Hashable {
+    /**
+     * Play session id.
+     */
+    public var playSessionId: String
+    /**
+     * Capabilities id, to send next time instead of the capabilities.
+     */
+    public var capabilitiesId: String
+    /**
+     * How it is played.
+     */
+    public var method: EnginePlayMethod
+    /**
+     * Where to play from (relative to the Engine address or absolute).
+     */
+    public var url: String
+    /**
+     * Unix milliseconds the address expires.
+     */
+    public var expiresAt: Int64
+    /**
+     * Reasons for the method, as snake_case words.
+     */
+    public var reasons: [String]
+    /**
+     * Chosen audio index.
+     */
+    public var audioIndex: UInt32?
+    /**
+     * File id (32 hex).
+     */
+    public var fileId: String
+    /**
+     * Container.
+     */
+    public var container: String
+    /**
+     * Duration in milliseconds.
+     */
+    public var durationMs: Int64?
+    /**
+     * Start in milliseconds.
+     */
+    public var startMs: Int64
+    /**
+     * Streams.
+     */
+    public var streams: [EnginePlanStream]
+    /**
+     * A line for the user, if the Engine has one.
+     */
+    public var message: String?
+    /**
+     * An optimised version is used.
+     */
+    public var optimized: Bool
+    /**
+     * Versions.
+     */
+    public var versions: [EnginePlanVersion]
+    /**
+     * Quality ladder address.
+     */
+    public var ladderUrl: String?
+    /**
+     * Skippable segments.
+     */
+    public var segments: [EnginePlanSegment]
+    /**
+     * Trickplay.
+     */
+    public var trickplay: EnginePlanTrickplay?
+    /**
+     * Chapters.
+     */
+    public var chapters: [EnginePlanChapter]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Play session id.
+         */playSessionId: String, 
+        /**
+         * Capabilities id, to send next time instead of the capabilities.
+         */capabilitiesId: String, 
+        /**
+         * How it is played.
+         */method: EnginePlayMethod, 
+        /**
+         * Where to play from (relative to the Engine address or absolute).
+         */url: String, 
+        /**
+         * Unix milliseconds the address expires.
+         */expiresAt: Int64, 
+        /**
+         * Reasons for the method, as snake_case words.
+         */reasons: [String], 
+        /**
+         * Chosen audio index.
+         */audioIndex: UInt32?, 
+        /**
+         * File id (32 hex).
+         */fileId: String, 
+        /**
+         * Container.
+         */container: String, 
+        /**
+         * Duration in milliseconds.
+         */durationMs: Int64?, 
+        /**
+         * Start in milliseconds.
+         */startMs: Int64, 
+        /**
+         * Streams.
+         */streams: [EnginePlanStream], 
+        /**
+         * A line for the user, if the Engine has one.
+         */message: String?, 
+        /**
+         * An optimised version is used.
+         */optimized: Bool, 
+        /**
+         * Versions.
+         */versions: [EnginePlanVersion], 
+        /**
+         * Quality ladder address.
+         */ladderUrl: String?, 
+        /**
+         * Skippable segments.
+         */segments: [EnginePlanSegment], 
+        /**
+         * Trickplay.
+         */trickplay: EnginePlanTrickplay?, 
+        /**
+         * Chapters.
+         */chapters: [EnginePlanChapter]) {
+        self.playSessionId = playSessionId
+        self.capabilitiesId = capabilitiesId
+        self.method = method
+        self.url = url
+        self.expiresAt = expiresAt
+        self.reasons = reasons
+        self.audioIndex = audioIndex
+        self.fileId = fileId
+        self.container = container
+        self.durationMs = durationMs
+        self.startMs = startMs
+        self.streams = streams
+        self.message = message
+        self.optimized = optimized
+        self.versions = versions
+        self.ladderUrl = ladderUrl
+        self.segments = segments
+        self.trickplay = trickplay
+        self.chapters = chapters
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlan: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlan: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlan {
+        return
+            try EnginePlan(
+                playSessionId: FfiConverterString.read(from: &buf), 
+                capabilitiesId: FfiConverterString.read(from: &buf), 
+                method: FfiConverterTypeEnginePlayMethod.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                expiresAt: FfiConverterInt64.read(from: &buf), 
+                reasons: FfiConverterSequenceString.read(from: &buf), 
+                audioIndex: FfiConverterOptionUInt32.read(from: &buf), 
+                fileId: FfiConverterString.read(from: &buf), 
+                container: FfiConverterString.read(from: &buf), 
+                durationMs: FfiConverterOptionInt64.read(from: &buf), 
+                startMs: FfiConverterInt64.read(from: &buf), 
+                streams: FfiConverterSequenceTypeEnginePlanStream.read(from: &buf), 
+                message: FfiConverterOptionString.read(from: &buf), 
+                optimized: FfiConverterBool.read(from: &buf), 
+                versions: FfiConverterSequenceTypeEnginePlanVersion.read(from: &buf), 
+                ladderUrl: FfiConverterOptionString.read(from: &buf), 
+                segments: FfiConverterSequenceTypeEnginePlanSegment.read(from: &buf), 
+                trickplay: FfiConverterOptionTypeEnginePlanTrickplay.read(from: &buf), 
+                chapters: FfiConverterSequenceTypeEnginePlanChapter.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlan, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.playSessionId, into: &buf)
+        FfiConverterString.write(value.capabilitiesId, into: &buf)
+        FfiConverterTypeEnginePlayMethod.write(value.method, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterInt64.write(value.expiresAt, into: &buf)
+        FfiConverterSequenceString.write(value.reasons, into: &buf)
+        FfiConverterOptionUInt32.write(value.audioIndex, into: &buf)
+        FfiConverterString.write(value.fileId, into: &buf)
+        FfiConverterString.write(value.container, into: &buf)
+        FfiConverterOptionInt64.write(value.durationMs, into: &buf)
+        FfiConverterInt64.write(value.startMs, into: &buf)
+        FfiConverterSequenceTypeEnginePlanStream.write(value.streams, into: &buf)
+        FfiConverterOptionString.write(value.message, into: &buf)
+        FfiConverterBool.write(value.optimized, into: &buf)
+        FfiConverterSequenceTypeEnginePlanVersion.write(value.versions, into: &buf)
+        FfiConverterOptionString.write(value.ladderUrl, into: &buf)
+        FfiConverterSequenceTypeEnginePlanSegment.write(value.segments, into: &buf)
+        FfiConverterOptionTypeEnginePlanTrickplay.write(value.trickplay, into: &buf)
+        FfiConverterSequenceTypeEnginePlanChapter.write(value.chapters, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlan_lift(_ buf: RustBuffer) throws -> EnginePlan {
+    return try FfiConverterTypeEnginePlan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlan_lower(_ value: EnginePlan) -> RustBuffer {
+    return FfiConverterTypeEnginePlan.lower(value)
+}
+
+
+/**
+ * A chapter.
+ */
+public struct EnginePlanChapter: Equatable, Hashable {
+    /**
+     * Start in milliseconds.
+     */
+    public var startMs: Int64
+    /**
+     * Name.
+     */
+    public var name: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Start in milliseconds.
+         */startMs: Int64, 
+        /**
+         * Name.
+         */name: String?) {
+        self.startMs = startMs
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlanChapter: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlanChapter: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlanChapter {
+        return
+            try EnginePlanChapter(
+                startMs: FfiConverterInt64.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlanChapter, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.startMs, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanChapter_lift(_ buf: RustBuffer) throws -> EnginePlanChapter {
+    return try FfiConverterTypeEnginePlanChapter.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanChapter_lower(_ value: EnginePlanChapter) -> RustBuffer {
+    return FfiConverterTypeEnginePlanChapter.lower(value)
+}
+
+
+/**
+ * `POST /playback/plan` request.
+ */
+public struct EnginePlanRequest: Equatable, Hashable {
+    /**
+     * The title (32 hex).
+     */
+    public var itemId: String
+    /**
+     * A specific file (32 hex).
+     */
+    public var fileId: String?
+    /**
+     * Session of an earlier plan, kept for a re-plan.
+     */
+    public var playSessionId: String?
+    /**
+     * Id of capabilities the Engine already knows.
+     */
+    public var capabilitiesId: String?
+    /**
+     * The capabilities, sent the first time (or after `capabilities_unknown`).
+     */
+    public var capabilities: EngineCapabilities?
+    /**
+     * Start position in milliseconds.
+     */
+    public var startMs: Int64?
+    /**
+     * Chosen audio stream index.
+     */
+    public var audioIndex: UInt32?
+    /**
+     * Chosen subtitle stream index.
+     */
+    public var subtitleIndex: UInt32?
+    /**
+     * Bitrate cap in kbit/s.
+     */
+    public var maxBitrateKbps: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The title (32 hex).
+         */itemId: String, 
+        /**
+         * A specific file (32 hex).
+         */fileId: String? = nil, 
+        /**
+         * Session of an earlier plan, kept for a re-plan.
+         */playSessionId: String? = nil, 
+        /**
+         * Id of capabilities the Engine already knows.
+         */capabilitiesId: String? = nil, 
+        /**
+         * The capabilities, sent the first time (or after `capabilities_unknown`).
+         */capabilities: EngineCapabilities? = nil, 
+        /**
+         * Start position in milliseconds.
+         */startMs: Int64? = nil, 
+        /**
+         * Chosen audio stream index.
+         */audioIndex: UInt32? = nil, 
+        /**
+         * Chosen subtitle stream index.
+         */subtitleIndex: UInt32? = nil, 
+        /**
+         * Bitrate cap in kbit/s.
+         */maxBitrateKbps: UInt32? = nil) {
+        self.itemId = itemId
+        self.fileId = fileId
+        self.playSessionId = playSessionId
+        self.capabilitiesId = capabilitiesId
+        self.capabilities = capabilities
+        self.startMs = startMs
+        self.audioIndex = audioIndex
+        self.subtitleIndex = subtitleIndex
+        self.maxBitrateKbps = maxBitrateKbps
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlanRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlanRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlanRequest {
+        return
+            try EnginePlanRequest(
+                itemId: FfiConverterString.read(from: &buf), 
+                fileId: FfiConverterOptionString.read(from: &buf), 
+                playSessionId: FfiConverterOptionString.read(from: &buf), 
+                capabilitiesId: FfiConverterOptionString.read(from: &buf), 
+                capabilities: FfiConverterOptionTypeEngineCapabilities.read(from: &buf), 
+                startMs: FfiConverterOptionInt64.read(from: &buf), 
+                audioIndex: FfiConverterOptionUInt32.read(from: &buf), 
+                subtitleIndex: FfiConverterOptionUInt32.read(from: &buf), 
+                maxBitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlanRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.itemId, into: &buf)
+        FfiConverterOptionString.write(value.fileId, into: &buf)
+        FfiConverterOptionString.write(value.playSessionId, into: &buf)
+        FfiConverterOptionString.write(value.capabilitiesId, into: &buf)
+        FfiConverterOptionTypeEngineCapabilities.write(value.capabilities, into: &buf)
+        FfiConverterOptionInt64.write(value.startMs, into: &buf)
+        FfiConverterOptionUInt32.write(value.audioIndex, into: &buf)
+        FfiConverterOptionUInt32.write(value.subtitleIndex, into: &buf)
+        FfiConverterOptionUInt32.write(value.maxBitrateKbps, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanRequest_lift(_ buf: RustBuffer) throws -> EnginePlanRequest {
+    return try FfiConverterTypeEnginePlanRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanRequest_lower(_ value: EnginePlanRequest) -> RustBuffer {
+    return FfiConverterTypeEnginePlanRequest.lower(value)
+}
+
+
+/**
+ * A skippable segment.
+ */
+public struct EnginePlanSegment: Equatable, Hashable {
+    /**
+     * Kind.
+     */
+    public var kind: EngineSegmentKind
+    /**
+     * Start in milliseconds.
+     */
+    public var startMs: Int64
+    /**
+     * End in milliseconds.
+     */
+    public var endMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Kind.
+         */kind: EngineSegmentKind, 
+        /**
+         * Start in milliseconds.
+         */startMs: Int64, 
+        /**
+         * End in milliseconds.
+         */endMs: Int64) {
+        self.kind = kind
+        self.startMs = startMs
+        self.endMs = endMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlanSegment: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlanSegment: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlanSegment {
+        return
+            try EnginePlanSegment(
+                kind: FfiConverterTypeEngineSegmentKind.read(from: &buf), 
+                startMs: FfiConverterInt64.read(from: &buf), 
+                endMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlanSegment, into buf: inout [UInt8]) {
+        FfiConverterTypeEngineSegmentKind.write(value.kind, into: &buf)
+        FfiConverterInt64.write(value.startMs, into: &buf)
+        FfiConverterInt64.write(value.endMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanSegment_lift(_ buf: RustBuffer) throws -> EnginePlanSegment {
+    return try FfiConverterTypeEnginePlanSegment.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanSegment_lower(_ value: EnginePlanSegment) -> RustBuffer {
+    return FfiConverterTypeEnginePlanSegment.lower(value)
+}
+
+
+/**
+ * One stream of the planned file.
+ */
+public struct EnginePlanStream: Equatable, Hashable {
+    /**
+     * Index.
+     */
+    public var index: UInt32
+    /**
+     * `video`, `audio` or `subtitle`.
+     */
+    public var kind: String
+    /**
+     * Codec.
+     */
+    public var codec: String?
+    /**
+     * Language.
+     */
+    public var language: String?
+    /**
+     * Title.
+     */
+    public var title: String?
+    /**
+     * Default stream.
+     */
+    public var isDefault: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Index.
+         */index: UInt32, 
+        /**
+         * `video`, `audio` or `subtitle`.
+         */kind: String, 
+        /**
+         * Codec.
+         */codec: String?, 
+        /**
+         * Language.
+         */language: String?, 
+        /**
+         * Title.
+         */title: String?, 
+        /**
+         * Default stream.
+         */isDefault: Bool) {
+        self.index = index
+        self.kind = kind
+        self.codec = codec
+        self.language = language
+        self.title = title
+        self.isDefault = isDefault
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlanStream: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlanStream: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlanStream {
+        return
+            try EnginePlanStream(
+                index: FfiConverterUInt32.read(from: &buf), 
+                kind: FfiConverterString.read(from: &buf), 
+                codec: FfiConverterOptionString.read(from: &buf), 
+                language: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterOptionString.read(from: &buf), 
+                isDefault: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlanStream, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.index, into: &buf)
+        FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.codec, into: &buf)
+        FfiConverterOptionString.write(value.language, into: &buf)
+        FfiConverterOptionString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.isDefault, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanStream_lift(_ buf: RustBuffer) throws -> EnginePlanStream {
+    return try FfiConverterTypeEnginePlanStream.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanStream_lower(_ value: EnginePlanStream) -> RustBuffer {
+    return FfiConverterTypeEnginePlanStream.lower(value)
+}
+
+
+/**
+ * Trickplay thumbnails.
+ */
+public struct EnginePlanTrickplay: Equatable, Hashable {
+    /**
+     * Thumbnail width.
+     */
+    public var width: UInt32
+    /**
+     * Thumbnail height.
+     */
+    public var height: UInt32
+    /**
+     * Thumbnails per tile, horizontally.
+     */
+    public var tileWidth: UInt32
+    /**
+     * Thumbnails per tile, vertically.
+     */
+    public var tileHeight: UInt32
+    /**
+     * Number of thumbnails.
+     */
+    public var thumbnailCount: UInt32
+    /**
+     * Milliseconds between thumbnails.
+     */
+    public var intervalMs: UInt32
+    /**
+     * Address template of a tile.
+     */
+    public var urlTemplate: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Thumbnail width.
+         */width: UInt32, 
+        /**
+         * Thumbnail height.
+         */height: UInt32, 
+        /**
+         * Thumbnails per tile, horizontally.
+         */tileWidth: UInt32, 
+        /**
+         * Thumbnails per tile, vertically.
+         */tileHeight: UInt32, 
+        /**
+         * Number of thumbnails.
+         */thumbnailCount: UInt32, 
+        /**
+         * Milliseconds between thumbnails.
+         */intervalMs: UInt32, 
+        /**
+         * Address template of a tile.
+         */urlTemplate: String) {
+        self.width = width
+        self.height = height
+        self.tileWidth = tileWidth
+        self.tileHeight = tileHeight
+        self.thumbnailCount = thumbnailCount
+        self.intervalMs = intervalMs
+        self.urlTemplate = urlTemplate
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlanTrickplay: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlanTrickplay: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlanTrickplay {
+        return
+            try EnginePlanTrickplay(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf), 
+                tileWidth: FfiConverterUInt32.read(from: &buf), 
+                tileHeight: FfiConverterUInt32.read(from: &buf), 
+                thumbnailCount: FfiConverterUInt32.read(from: &buf), 
+                intervalMs: FfiConverterUInt32.read(from: &buf), 
+                urlTemplate: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlanTrickplay, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterUInt32.write(value.tileWidth, into: &buf)
+        FfiConverterUInt32.write(value.tileHeight, into: &buf)
+        FfiConverterUInt32.write(value.thumbnailCount, into: &buf)
+        FfiConverterUInt32.write(value.intervalMs, into: &buf)
+        FfiConverterString.write(value.urlTemplate, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanTrickplay_lift(_ buf: RustBuffer) throws -> EnginePlanTrickplay {
+    return try FfiConverterTypeEnginePlanTrickplay.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanTrickplay_lower(_ value: EnginePlanTrickplay) -> RustBuffer {
+    return FfiConverterTypeEnginePlanTrickplay.lower(value)
+}
+
+
+/**
+ * An optimised or alternative version.
+ */
+public struct EnginePlanVersion: Equatable, Hashable {
+    /**
+     * Id.
+     */
+    public var id: String
+    /**
+     * Kind.
+     */
+    public var kind: String
+    /**
+     * Height.
+     */
+    public var height: UInt32?
+    /**
+     * Bitrate in kbit/s.
+     */
+    public var bitrateKbps: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Id.
+         */id: String, 
+        /**
+         * Kind.
+         */kind: String, 
+        /**
+         * Height.
+         */height: UInt32?, 
+        /**
+         * Bitrate in kbit/s.
+         */bitrateKbps: UInt32?) {
+        self.id = id
+        self.kind = kind
+        self.height = height
+        self.bitrateKbps = bitrateKbps
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePlanVersion: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlanVersion: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlanVersion {
+        return
+            try EnginePlanVersion(
+                id: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterString.read(from: &buf), 
+                height: FfiConverterOptionUInt32.read(from: &buf), 
+                bitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePlanVersion, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterOptionUInt32.write(value.height, into: &buf)
+        FfiConverterOptionUInt32.write(value.bitrateKbps, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanVersion_lift(_ buf: RustBuffer) throws -> EnginePlanVersion {
+    return try FfiConverterTypeEnginePlanVersion.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlanVersion_lower(_ value: EnginePlanVersion) -> RustBuffer {
+    return FfiConverterTypeEnginePlanVersion.lower(value)
+}
+
+
+/**
+ * `POST /playback/prepare`: the warmed-up session the plan can reuse.
+ */
+public struct EnginePrepared: Equatable, Hashable {
+    /**
+     * Play session id.
+     */
+    public var playSessionId: String
+    /**
+     * The file chosen (32 hex).
+     */
+    public var fileId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Play session id.
+         */playSessionId: String, 
+        /**
+         * The file chosen (32 hex).
+         */fileId: String) {
+        self.playSessionId = playSessionId
+        self.fileId = fileId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePrepared: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePrepared: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePrepared {
+        return
+            try EnginePrepared(
+                playSessionId: FfiConverterString.read(from: &buf), 
+                fileId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePrepared, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.playSessionId, into: &buf)
+        FfiConverterString.write(value.fileId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePrepared_lift(_ buf: RustBuffer) throws -> EnginePrepared {
+    return try FfiConverterTypeEnginePrepared.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePrepared_lower(_ value: EnginePrepared) -> RustBuffer {
+    return FfiConverterTypeEnginePrepared.lower(value)
+}
+
+
+/**
+ * `POST /playback/{id}/progress`.
+ */
+public struct EngineProgress: Equatable, Hashable {
+    /**
+     * Position in milliseconds.
+     */
+    public var positionMs: Int64
+    /**
+     * Paused right now.
+     */
+    public var paused: Bool
+    /**
+     * Chosen audio stream index.
+     */
+    public var audioIndex: Int32?
+    /**
+     * Chosen subtitle stream index.
+     */
+    public var subtitleIndex: Int32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Position in milliseconds.
+         */positionMs: Int64, 
+        /**
+         * Paused right now.
+         */paused: Bool = false, 
+        /**
+         * Chosen audio stream index.
+         */audioIndex: Int32? = nil, 
+        /**
+         * Chosen subtitle stream index.
+         */subtitleIndex: Int32? = nil) {
+        self.positionMs = positionMs
+        self.paused = paused
+        self.audioIndex = audioIndex
+        self.subtitleIndex = subtitleIndex
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineProgress: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineProgress: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineProgress {
+        return
+            try EngineProgress(
+                positionMs: FfiConverterInt64.read(from: &buf), 
+                paused: FfiConverterBool.read(from: &buf), 
+                audioIndex: FfiConverterOptionInt32.read(from: &buf), 
+                subtitleIndex: FfiConverterOptionInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineProgress, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.positionMs, into: &buf)
+        FfiConverterBool.write(value.paused, into: &buf)
+        FfiConverterOptionInt32.write(value.audioIndex, into: &buf)
+        FfiConverterOptionInt32.write(value.subtitleIndex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineProgress_lift(_ buf: RustBuffer) throws -> EngineProgress {
+    return try FfiConverterTypeEngineProgress.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineProgress_lower(_ value: EngineProgress) -> RustBuffer {
+    return FfiConverterTypeEngineProgress.lower(value)
+}
+
+
+/**
+ * `GET /auth/quick-connect/{code}`: what the approving device shows before it decides.
+ */
+public struct EngineQuickConnectInfo: Equatable, Hashable {
+    /**
+     * The code.
+     */
+    public var code: String
+    /**
+     * Client name of the asking device.
+     */
+    public var client: String
+    /**
+     * Device name of the asking device.
+     */
+    public var deviceName: String
+    /**
+     * Client version of the asking device.
+     */
+    public var clientVersion: String
+    /**
+     * Already approved.
+     */
+    public var approved: Bool
+    /**
+     * When the code dies, Unix milliseconds.
+     */
+    public var expiresAt: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The code.
+         */code: String, 
+        /**
+         * Client name of the asking device.
+         */client: String, 
+        /**
+         * Device name of the asking device.
+         */deviceName: String, 
+        /**
+         * Client version of the asking device.
+         */clientVersion: String, 
+        /**
+         * Already approved.
+         */approved: Bool, 
+        /**
+         * When the code dies, Unix milliseconds.
+         */expiresAt: Int64) {
+        self.code = code
+        self.client = client
+        self.deviceName = deviceName
+        self.clientVersion = clientVersion
+        self.approved = approved
+        self.expiresAt = expiresAt
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineQuickConnectInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineQuickConnectInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineQuickConnectInfo {
+        return
+            try EngineQuickConnectInfo(
+                code: FfiConverterString.read(from: &buf), 
+                client: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterString.read(from: &buf), 
+                clientVersion: FfiConverterString.read(from: &buf), 
+                approved: FfiConverterBool.read(from: &buf), 
+                expiresAt: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineQuickConnectInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.client, into: &buf)
+        FfiConverterString.write(value.deviceName, into: &buf)
+        FfiConverterString.write(value.clientVersion, into: &buf)
+        FfiConverterBool.write(value.approved, into: &buf)
+        FfiConverterInt64.write(value.expiresAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineQuickConnectInfo_lift(_ buf: RustBuffer) throws -> EngineQuickConnectInfo {
+    return try FfiConverterTypeEngineQuickConnectInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineQuickConnectInfo_lower(_ value: EngineQuickConnectInfo) -> RustBuffer {
+    return FfiConverterTypeEngineQuickConnectInfo.lower(value)
+}
+
+
+/**
+ * `POST /auth/quick-connect`: `code` and `qr` go on screen; `secret` stays on this device for the poll.
+ */
+public struct EngineQuickConnectStart: Equatable, Hashable {
+    /**
+     * The code to show.
+     */
+    public var code: String
+    /**
+     * The secret of this request (never shown, never sent anywhere but the poll).
+     */
+    public var secret: String
+    /**
+     * When the code dies, Unix milliseconds.
+     */
+    public var expiresAt: Int64
+    /**
+     * `swiftly://quickconnect?...` for a scanner.
+     */
+    public var qr: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The code to show.
+         */code: String, 
+        /**
+         * The secret of this request (never shown, never sent anywhere but the poll).
+         */secret: String, 
+        /**
+         * When the code dies, Unix milliseconds.
+         */expiresAt: Int64, 
+        /**
+         * `swiftly://quickconnect?...` for a scanner.
+         */qr: String) {
+        self.code = code
+        self.secret = secret
+        self.expiresAt = expiresAt
+        self.qr = qr
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineQuickConnectStart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineQuickConnectStart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineQuickConnectStart {
+        return
+            try EngineQuickConnectStart(
+                code: FfiConverterString.read(from: &buf), 
+                secret: FfiConverterString.read(from: &buf), 
+                expiresAt: FfiConverterInt64.read(from: &buf), 
+                qr: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineQuickConnectStart, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.secret, into: &buf)
+        FfiConverterInt64.write(value.expiresAt, into: &buf)
+        FfiConverterString.write(value.qr, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineQuickConnectStart_lift(_ buf: RustBuffer) throws -> EngineQuickConnectStart {
+    return try FfiConverterTypeEngineQuickConnectStart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineQuickConnectStart_lower(_ value: EngineQuickConnectStart) -> RustBuffer {
+    return FfiConverterTypeEngineQuickConnectStart.lower(value)
+}
+
+
+/**
+ * `GET /search`: hits grouped by kind, best first.
+ */
+public struct EngineSearchResults: Equatable, Hashable {
+    /**
+     * Movies.
+     */
+    public var movies: [EngineItem]
+    /**
+     * Series.
+     */
+    public var series: [EngineItem]
+    /**
+     * Episodes.
+     */
+    public var episodes: [EngineItem]
+    /**
+     * Music.
+     */
+    public var music: [EngineItem]
+    /**
+     * People.
+     */
+    public var people: [EnginePersonHit]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Movies.
+         */movies: [EngineItem], 
+        /**
+         * Series.
+         */series: [EngineItem], 
+        /**
+         * Episodes.
+         */episodes: [EngineItem], 
+        /**
+         * Music.
+         */music: [EngineItem], 
+        /**
+         * People.
+         */people: [EnginePersonHit]) {
+        self.movies = movies
+        self.series = series
+        self.episodes = episodes
+        self.music = music
+        self.people = people
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineSearchResults: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineSearchResults: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineSearchResults {
+        return
+            try EngineSearchResults(
+                movies: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                series: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                episodes: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                music: FfiConverterSequenceTypeEngineItem.read(from: &buf), 
+                people: FfiConverterSequenceTypeEnginePersonHit.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineSearchResults, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeEngineItem.write(value.movies, into: &buf)
+        FfiConverterSequenceTypeEngineItem.write(value.series, into: &buf)
+        FfiConverterSequenceTypeEngineItem.write(value.episodes, into: &buf)
+        FfiConverterSequenceTypeEngineItem.write(value.music, into: &buf)
+        FfiConverterSequenceTypeEnginePersonHit.write(value.people, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSearchResults_lift(_ buf: RustBuffer) throws -> EngineSearchResults {
+    return try FfiConverterTypeEngineSearchResults.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSearchResults_lower(_ value: EngineSearchResults) -> RustBuffer {
+    return FfiConverterTypeEngineSearchResults.lower(value)
+}
+
+
+/**
+ * `GET /sync`.
+ */
+public struct EngineSyncPage: Equatable, Hashable {
+    /**
+     * Changes since the cursor.
+     */
+    public var changes: [EngineChange]
+    /**
+     * The cursor to store (opaque).
+     */
+    public var cursor: String
+    /**
+     * Ask again right away.
+     */
+    public var hasMore: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Changes since the cursor.
+         */changes: [EngineChange], 
+        /**
+         * The cursor to store (opaque).
+         */cursor: String, 
+        /**
+         * Ask again right away.
+         */hasMore: Bool) {
+        self.changes = changes
+        self.cursor = cursor
+        self.hasMore = hasMore
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineSyncPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineSyncPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineSyncPage {
+        return
+            try EngineSyncPage(
+                changes: FfiConverterSequenceTypeEngineChange.read(from: &buf), 
+                cursor: FfiConverterString.read(from: &buf), 
+                hasMore: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineSyncPage, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeEngineChange.write(value.changes, into: &buf)
+        FfiConverterString.write(value.cursor, into: &buf)
+        FfiConverterBool.write(value.hasMore, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSyncPage_lift(_ buf: RustBuffer) throws -> EngineSyncPage {
+    return try FfiConverterTypeEngineSyncPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSyncPage_lower(_ value: EngineSyncPage) -> RustBuffer {
+    return FfiConverterTypeEngineSyncPage.lower(value)
+}
+
+
+/**
+ * `GET /system`.
+ */
+public struct EngineSystemInfo: Equatable, Hashable {
+    /**
+     * Display name.
+     */
+    public var name: String
+    /**
+     * Server id (32 hex).
+     */
+    public var serverId: String
+    /**
+     * Version text, informational.
+     */
+    public var version: String
+    /**
+     * `"swiftly-engine"`.
+     */
+    public var product: String
+    /**
+     * Version of the v1 interface, informational.
+     */
+    public var apiVersion: String
+    /**
+     * What this Engine offers; read as a set.
+     */
+    public var features: [String]
+    /**
+     * Requests ("Anfragen") are on.
+     */
+    public var requestsEnabled: Bool
+    /**
+     * Health.
+     */
+    public var status: EngineHealth
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Display name.
+         */name: String, 
+        /**
+         * Server id (32 hex).
+         */serverId: String, 
+        /**
+         * Version text, informational.
+         */version: String, 
+        /**
+         * `"swiftly-engine"`.
+         */product: String, 
+        /**
+         * Version of the v1 interface, informational.
+         */apiVersion: String, 
+        /**
+         * What this Engine offers; read as a set.
+         */features: [String], 
+        /**
+         * Requests ("Anfragen") are on.
+         */requestsEnabled: Bool, 
+        /**
+         * Health.
+         */status: EngineHealth) {
+        self.name = name
+        self.serverId = serverId
+        self.version = version
+        self.product = product
+        self.apiVersion = apiVersion
+        self.features = features
+        self.requestsEnabled = requestsEnabled
+        self.status = status
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineSystemInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineSystemInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineSystemInfo {
+        return
+            try EngineSystemInfo(
+                name: FfiConverterString.read(from: &buf), 
+                serverId: FfiConverterString.read(from: &buf), 
+                version: FfiConverterString.read(from: &buf), 
+                product: FfiConverterString.read(from: &buf), 
+                apiVersion: FfiConverterString.read(from: &buf), 
+                features: FfiConverterSequenceString.read(from: &buf), 
+                requestsEnabled: FfiConverterBool.read(from: &buf), 
+                status: FfiConverterTypeEngineHealth.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineSystemInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.serverId, into: &buf)
+        FfiConverterString.write(value.version, into: &buf)
+        FfiConverterString.write(value.product, into: &buf)
+        FfiConverterString.write(value.apiVersion, into: &buf)
+        FfiConverterSequenceString.write(value.features, into: &buf)
+        FfiConverterBool.write(value.requestsEnabled, into: &buf)
+        FfiConverterTypeEngineHealth.write(value.status, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSystemInfo_lift(_ buf: RustBuffer) throws -> EngineSystemInfo {
+    return try FfiConverterTypeEngineSystemInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSystemInfo_lower(_ value: EngineSystemInfo) -> RustBuffer {
+    return FfiConverterTypeEngineSystemInfo.lower(value)
+}
+
+
+/**
+ * An account.
+ */
+public struct EngineUser: Equatable, Hashable {
+    /**
+     * User id (32 hex).
+     */
+    public var id: String
+    /**
+     * Name.
+     */
+    public var name: String
+    /**
+     * Administrator.
+     */
+    public var isAdmin: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * User id (32 hex).
+         */id: String, 
+        /**
+         * Name.
+         */name: String, 
+        /**
+         * Administrator.
+         */isAdmin: Bool) {
+        self.id = id
+        self.name = name
+        self.isAdmin = isAdmin
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineUser: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineUser: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineUser {
+        return
+            try EngineUser(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                isAdmin: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineUser, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.isAdmin, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUser_lift(_ buf: RustBuffer) throws -> EngineUser {
+    return try FfiConverterTypeEngineUser.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUser_lower(_ value: EngineUser) -> RustBuffer {
+    return FfiConverterTypeEngineUser.lower(value)
+}
+
+
+/**
+ * Play state of one item for the signed-in account.
+ */
+public struct EngineUserData: Equatable, Hashable {
+    /**
+     * Watched.
+     */
+    public var played: Bool
+    /**
+     * How often.
+     */
+    public var playCount: UInt32
+    /**
+     * Resume position in milliseconds.
+     */
+    public var positionMs: Int64
+    /**
+     * Favourite.
+     */
+    public var isFavorite: Bool
+    /**
+     * Unix milliseconds of the last play.
+     */
+    public var lastPlayedAt: Int64?
+    /**
+     * Containers only: children not played yet.
+     */
+    public var unplayedCount: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Watched.
+         */played: Bool, 
+        /**
+         * How often.
+         */playCount: UInt32, 
+        /**
+         * Resume position in milliseconds.
+         */positionMs: Int64, 
+        /**
+         * Favourite.
+         */isFavorite: Bool, 
+        /**
+         * Unix milliseconds of the last play.
+         */lastPlayedAt: Int64?, 
+        /**
+         * Containers only: children not played yet.
+         */unplayedCount: UInt32?) {
+        self.played = played
+        self.playCount = playCount
+        self.positionMs = positionMs
+        self.isFavorite = isFavorite
+        self.lastPlayedAt = lastPlayedAt
+        self.unplayedCount = unplayedCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineUserData: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineUserData: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineUserData {
+        return
+            try EngineUserData(
+                played: FfiConverterBool.read(from: &buf), 
+                playCount: FfiConverterUInt32.read(from: &buf), 
+                positionMs: FfiConverterInt64.read(from: &buf), 
+                isFavorite: FfiConverterBool.read(from: &buf), 
+                lastPlayedAt: FfiConverterOptionInt64.read(from: &buf), 
+                unplayedCount: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineUserData, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.played, into: &buf)
+        FfiConverterUInt32.write(value.playCount, into: &buf)
+        FfiConverterInt64.write(value.positionMs, into: &buf)
+        FfiConverterBool.write(value.isFavorite, into: &buf)
+        FfiConverterOptionInt64.write(value.lastPlayedAt, into: &buf)
+        FfiConverterOptionUInt32.write(value.unplayedCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUserData_lift(_ buf: RustBuffer) throws -> EngineUserData {
+    return try FfiConverterTypeEngineUserData.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUserData_lower(_ value: EngineUserData) -> RustBuffer {
+    return FfiConverterTypeEngineUserData.lower(value)
+}
+
+
+/**
+ * `PATCH /user-data/{id}`: only the set fields change. `played` on a series or season marks every episode.
+ */
+public struct EngineUserDataPatch: Equatable, Hashable {
+    /**
+     * Watched.
+     */
+    public var played: Bool?
+    /**
+     * Favourite.
+     */
+    public var isFavorite: Bool?
+    /**
+     * Resume position in milliseconds.
+     */
+    public var positionMs: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Watched.
+         */played: Bool? = nil, 
+        /**
+         * Favourite.
+         */isFavorite: Bool? = nil, 
+        /**
+         * Resume position in milliseconds.
+         */positionMs: Int64? = nil) {
+        self.played = played
+        self.isFavorite = isFavorite
+        self.positionMs = positionMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineUserDataPatch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineUserDataPatch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineUserDataPatch {
+        return
+            try EngineUserDataPatch(
+                played: FfiConverterOptionBool.read(from: &buf), 
+                isFavorite: FfiConverterOptionBool.read(from: &buf), 
+                positionMs: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineUserDataPatch, into buf: inout [UInt8]) {
+        FfiConverterOptionBool.write(value.played, into: &buf)
+        FfiConverterOptionBool.write(value.isFavorite, into: &buf)
+        FfiConverterOptionInt64.write(value.positionMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUserDataPatch_lift(_ buf: RustBuffer) throws -> EngineUserDataPatch {
+    return try FfiConverterTypeEngineUserDataPatch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUserDataPatch_lower(_ value: EngineUserDataPatch) -> RustBuffer {
+    return FfiConverterTypeEngineUserDataPatch.lower(value)
 }
 
 
@@ -31489,27 +40365,31 @@ public struct EpisodeRow: Equatable, Hashable {
     public var title: String
     public var code: String?
     public var overview: String?
+    public var rating: String?
     public var runtime: String?
     public var remaining: String?
     public var progress: Float?
     public var watched: Bool
     public var image: ImageRef?
     public var imageBlurHash: String?
+    public var missing: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, number: Int64?, title: String, code: String?, overview: String?, runtime: String?, remaining: String?, progress: Float?, watched: Bool, image: ImageRef?, imageBlurHash: String?) {
+    public init(id: String, number: Int64?, title: String, code: String?, overview: String?, rating: String?, runtime: String?, remaining: String?, progress: Float?, watched: Bool, image: ImageRef?, imageBlurHash: String?, missing: Bool) {
         self.id = id
         self.number = number
         self.title = title
         self.code = code
         self.overview = overview
+        self.rating = rating
         self.runtime = runtime
         self.remaining = remaining
         self.progress = progress
         self.watched = watched
         self.image = image
         self.imageBlurHash = imageBlurHash
+        self.missing = missing
     }
 
     
@@ -31533,12 +40413,14 @@ public struct FfiConverterTypeEpisodeRow: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 code: FfiConverterOptionString.read(from: &buf), 
                 overview: FfiConverterOptionString.read(from: &buf), 
+                rating: FfiConverterOptionString.read(from: &buf), 
                 runtime: FfiConverterOptionString.read(from: &buf), 
                 remaining: FfiConverterOptionString.read(from: &buf), 
                 progress: FfiConverterOptionFloat.read(from: &buf), 
                 watched: FfiConverterBool.read(from: &buf), 
                 image: FfiConverterOptionTypeImageRef.read(from: &buf), 
-                imageBlurHash: FfiConverterOptionString.read(from: &buf)
+                imageBlurHash: FfiConverterOptionString.read(from: &buf), 
+                missing: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -31548,12 +40430,14 @@ public struct FfiConverterTypeEpisodeRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.code, into: &buf)
         FfiConverterOptionString.write(value.overview, into: &buf)
+        FfiConverterOptionString.write(value.rating, into: &buf)
         FfiConverterOptionString.write(value.runtime, into: &buf)
         FfiConverterOptionString.write(value.remaining, into: &buf)
         FfiConverterOptionFloat.write(value.progress, into: &buf)
         FfiConverterBool.write(value.watched, into: &buf)
         FfiConverterOptionTypeImageRef.write(value.image, into: &buf)
         FfiConverterOptionString.write(value.imageBlurHash, into: &buf)
+        FfiConverterBool.write(value.missing, into: &buf)
     }
 }
 
@@ -33143,15 +42027,17 @@ public struct HomePrefs: Equatable, Hashable {
     public var startGenres: [String]
     public var nextUpSkipRewatched: Bool
     public var nextUpMaxDays: Int64?
+    public var oneRow: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(disconnected: Bool, genreChips: Bool, startGenres: [String], nextUpSkipRewatched: Bool = true, nextUpMaxDays: Int64? = nil) {
+    public init(disconnected: Bool, genreChips: Bool, startGenres: [String], nextUpSkipRewatched: Bool = true, nextUpMaxDays: Int64? = nil, oneRow: Bool = false) {
         self.disconnected = disconnected
         self.genreChips = genreChips
         self.startGenres = startGenres
         self.nextUpSkipRewatched = nextUpSkipRewatched
         self.nextUpMaxDays = nextUpMaxDays
+        self.oneRow = oneRow
     }
 
     
@@ -33174,7 +42060,8 @@ public struct FfiConverterTypeHomePrefs: FfiConverterRustBuffer {
                 genreChips: FfiConverterBool.read(from: &buf), 
                 startGenres: FfiConverterSequenceString.read(from: &buf), 
                 nextUpSkipRewatched: FfiConverterBool.read(from: &buf), 
-                nextUpMaxDays: FfiConverterOptionInt64.read(from: &buf)
+                nextUpMaxDays: FfiConverterOptionInt64.read(from: &buf), 
+                oneRow: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -33184,6 +42071,7 @@ public struct FfiConverterTypeHomePrefs: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.startGenres, into: &buf)
         FfiConverterBool.write(value.nextUpSkipRewatched, into: &buf)
         FfiConverterOptionInt64.write(value.nextUpMaxDays, into: &buf)
+        FfiConverterBool.write(value.oneRow, into: &buf)
     }
 }
 
@@ -34058,6 +42946,10 @@ public struct LegacyHomeOptions: Equatable, Hashable {
      * The libraries switched off (`bibliothekenAus`).
      */
     public var librariesOff: [String]
+    /**
+     * Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row.
+     */
+    public var oneRow: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -34079,7 +42971,10 @@ public struct LegacyHomeOptions: Equatable, Hashable {
          */nextUpMaxDays: Int64?, 
         /**
          * The libraries switched off (`bibliothekenAus`).
-         */librariesOff: [String]) {
+         */librariesOff: [String], 
+        /**
+         * Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row.
+         */oneRow: Bool) {
         self.disconnected = disconnected
         self.stored = stored
         self.hidden = hidden
@@ -34091,6 +42986,7 @@ public struct LegacyHomeOptions: Equatable, Hashable {
         self.nextUpSkipRewatched = nextUpSkipRewatched
         self.nextUpMaxDays = nextUpMaxDays
         self.librariesOff = librariesOff
+        self.oneRow = oneRow
     }
 
     
@@ -34119,7 +43015,8 @@ public struct FfiConverterTypeLegacyHomeOptions: FfiConverterRustBuffer {
                 libraries: FfiConverterString.read(from: &buf), 
                 nextUpSkipRewatched: FfiConverterBool.read(from: &buf), 
                 nextUpMaxDays: FfiConverterOptionInt64.read(from: &buf), 
-                librariesOff: FfiConverterSequenceString.read(from: &buf)
+                librariesOff: FfiConverterSequenceString.read(from: &buf), 
+                oneRow: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -34135,6 +43032,7 @@ public struct FfiConverterTypeLegacyHomeOptions: FfiConverterRustBuffer {
         FfiConverterBool.write(value.nextUpSkipRewatched, into: &buf)
         FfiConverterOptionInt64.write(value.nextUpMaxDays, into: &buf)
         FfiConverterSequenceString.write(value.librariesOff, into: &buf)
+        FfiConverterBool.write(value.oneRow, into: &buf)
     }
 }
 
@@ -34640,6 +43538,7 @@ public struct LibraryStatusPart: Equatable, Hashable {
     public var version: UInt64
     public var status: LibraryStatus
     public var sorting: Sorting
+    public var descending: Bool
     public var filter: LibraryFilter
     public var years: YearSpan?
     public var language: String?
@@ -34652,10 +43551,11 @@ public struct LibraryStatusPart: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(version: UInt64, status: LibraryStatus, sorting: Sorting, filter: LibraryFilter, years: YearSpan?, language: String?, sheetStamp: UInt64, moreAvailable: Bool, loadingMore: Bool, refreshing: Bool, loadMoreFailed: Bool, toggleError: String?) {
+    public init(version: UInt64, status: LibraryStatus, sorting: Sorting, descending: Bool, filter: LibraryFilter, years: YearSpan?, language: String?, sheetStamp: UInt64, moreAvailable: Bool, loadingMore: Bool, refreshing: Bool, loadMoreFailed: Bool, toggleError: String?) {
         self.version = version
         self.status = status
         self.sorting = sorting
+        self.descending = descending
         self.filter = filter
         self.years = years
         self.language = language
@@ -34686,6 +43586,7 @@ public struct FfiConverterTypeLibraryStatusPart: FfiConverterRustBuffer {
                 version: FfiConverterUInt64.read(from: &buf), 
                 status: FfiConverterTypeLibraryStatus.read(from: &buf), 
                 sorting: FfiConverterTypeSorting.read(from: &buf), 
+                descending: FfiConverterBool.read(from: &buf), 
                 filter: FfiConverterTypeLibraryFilter.read(from: &buf), 
                 years: FfiConverterOptionTypeYearSpan.read(from: &buf), 
                 language: FfiConverterOptionString.read(from: &buf), 
@@ -34702,6 +43603,7 @@ public struct FfiConverterTypeLibraryStatusPart: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.version, into: &buf)
         FfiConverterTypeLibraryStatus.write(value.status, into: &buf)
         FfiConverterTypeSorting.write(value.sorting, into: &buf)
+        FfiConverterBool.write(value.descending, into: &buf)
         FfiConverterTypeLibraryFilter.write(value.filter, into: &buf)
         FfiConverterOptionTypeYearSpan.write(value.years, into: &buf)
         FfiConverterOptionString.write(value.language, into: &buf)
@@ -34910,6 +43812,2766 @@ public func FfiConverterTypeListPart_lift(_ buf: RustBuffer) throws -> ListPart 
 #endif
 public func FfiConverterTypeListPart_lower(_ value: ListPart) -> RustBuffer {
     return FfiConverterTypeListPart.lower(value)
+}
+
+
+/**
+ * Whether Live TV works for this user and what the guide covers.
+ */
+public struct LiveAvailability: Equatable, Hashable {
+    public var enabled: Bool
+    /**
+     * Number of tuners, when the server says.
+     */
+    public var tunerCount: UInt32?
+    /**
+     * First instant the server has guide data for (UTC ms); 0 when unknown.
+     */
+    public var guideFirstMs: Int64
+    /**
+     * Last instant the server has guide data for (UTC ms); 0 when unknown.
+     */
+    public var guideLastMs: Int64
+    /**
+     * Why it could not be read.
+     */
+    public var failure: LiveFailure?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(enabled: Bool, 
+        /**
+         * Number of tuners, when the server says.
+         */tunerCount: UInt32?, 
+        /**
+         * First instant the server has guide data for (UTC ms); 0 when unknown.
+         */guideFirstMs: Int64, 
+        /**
+         * Last instant the server has guide data for (UTC ms); 0 when unknown.
+         */guideLastMs: Int64, 
+        /**
+         * Why it could not be read.
+         */failure: LiveFailure?) {
+        self.enabled = enabled
+        self.tunerCount = tunerCount
+        self.guideFirstMs = guideFirstMs
+        self.guideLastMs = guideLastMs
+        self.failure = failure
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveAvailability: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveAvailability: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveAvailability {
+        return
+            try LiveAvailability(
+                enabled: FfiConverterBool.read(from: &buf), 
+                tunerCount: FfiConverterOptionUInt32.read(from: &buf), 
+                guideFirstMs: FfiConverterInt64.read(from: &buf), 
+                guideLastMs: FfiConverterInt64.read(from: &buf), 
+                failure: FfiConverterOptionTypeLiveFailure.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveAvailability, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterOptionUInt32.write(value.tunerCount, into: &buf)
+        FfiConverterInt64.write(value.guideFirstMs, into: &buf)
+        FfiConverterInt64.write(value.guideLastMs, into: &buf)
+        FfiConverterOptionTypeLiveFailure.write(value.failure, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveAvailability_lift(_ buf: RustBuffer) throws -> LiveAvailability {
+    return try FfiConverterTypeLiveAvailability.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveAvailability_lower(_ value: LiveAvailability) -> RustBuffer {
+    return FfiConverterTypeLiveAvailability.lower(value)
+}
+
+
+/**
+ * A busy tuner the user may free.
+ */
+public struct LiveBusy: Equatable, Hashable {
+    /**
+     * The channel that could not be tuned.
+     */
+    public var channelId: String
+    /**
+     * Never empty; the shell lists them when there are several (`LiveTvVm::end_session`).
+     */
+    public var candidates: [LiveBusyCandidate]
+    /**
+     * Ending the chosen session is running.
+     */
+    public var ending: Bool
+    /**
+     * Why the last end did not work, already in the user's language.
+     */
+    public var failureText: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The channel that could not be tuned.
+         */channelId: String, 
+        /**
+         * Never empty; the shell lists them when there are several (`LiveTvVm::end_session`).
+         */candidates: [LiveBusyCandidate], 
+        /**
+         * Ending the chosen session is running.
+         */ending: Bool, 
+        /**
+         * Why the last end did not work, already in the user's language.
+         */failureText: String?) {
+        self.channelId = channelId
+        self.candidates = candidates
+        self.ending = ending
+        self.failureText = failureText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveBusy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveBusy: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveBusy {
+        return
+            try LiveBusy(
+                channelId: FfiConverterString.read(from: &buf), 
+                candidates: FfiConverterSequenceTypeLiveBusyCandidate.read(from: &buf), 
+                ending: FfiConverterBool.read(from: &buf), 
+                failureText: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveBusy, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.channelId, into: &buf)
+        FfiConverterSequenceTypeLiveBusyCandidate.write(value.candidates, into: &buf)
+        FfiConverterBool.write(value.ending, into: &buf)
+        FfiConverterOptionString.write(value.failureText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBusy_lift(_ buf: RustBuffer) throws -> LiveBusy {
+    return try FfiConverterTypeLiveBusy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBusy_lower(_ value: LiveBusy) -> RustBuffer {
+    return FfiConverterTypeLiveBusy.lower(value)
+}
+
+
+/**
+ * Another viewer's session that may hold the tuner.
+ */
+public struct LiveBusyCandidate: Equatable, Hashable {
+    public var sessionId: String
+    public var user: String?
+    public var device: String?
+    public var channel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionId: String, user: String?, device: String?, channel: String?) {
+        self.sessionId = sessionId
+        self.user = user
+        self.device = device
+        self.channel = channel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveBusyCandidate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveBusyCandidate: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveBusyCandidate {
+        return
+            try LiveBusyCandidate(
+                sessionId: FfiConverterString.read(from: &buf), 
+                user: FfiConverterOptionString.read(from: &buf), 
+                device: FfiConverterOptionString.read(from: &buf), 
+                channel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveBusyCandidate, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sessionId, into: &buf)
+        FfiConverterOptionString.write(value.user, into: &buf)
+        FfiConverterOptionString.write(value.device, into: &buf)
+        FfiConverterOptionString.write(value.channel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBusyCandidate_lift(_ buf: RustBuffer) throws -> LiveBusyCandidate {
+    return try FfiConverterTypeLiveBusyCandidate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBusyCandidate_lower(_ value: LiveBusyCandidate) -> RustBuffer {
+    return FfiConverterTypeLiveBusyCandidate.lower(value)
+}
+
+
+/**
+ * What a selected cell says. `time_text` is resolved in the user's language and zone.
+ */
+public struct LiveCellDetail: Equatable, Hashable {
+    public var channelId: String
+    public var title: String
+    public var episodeTitle: String?
+    public var timeText: String
+    /**
+     * "20:15–21:45".
+     */
+    public var timeRange: String
+    /**
+     * "noch 55 Min." in lower case for mid-line use; only while the program airs.
+     */
+    public var remainingInline: String?
+    public var genre: String?
+    /**
+     * The program's description, when the server sent one.
+     */
+    public var overview: String?
+    public var airing: Bool
+    /**
+     * "Sport \u{b7} 45 Min. \u{b7} in 1 Std. 5 Min." (genre, length, time until it starts, or time left).
+     */
+    public var metaText: String
+    /**
+     * The button that tunes the channel: "Das Erste einschalten".
+     */
+    public var tuneLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channelId: String, title: String, episodeTitle: String?, timeText: String, 
+        /**
+         * "20:15–21:45".
+         */timeRange: String, 
+        /**
+         * "noch 55 Min." in lower case for mid-line use; only while the program airs.
+         */remainingInline: String?, genre: String?, 
+        /**
+         * The program's description, when the server sent one.
+         */overview: String?, airing: Bool, 
+        /**
+         * "Sport \u{b7} 45 Min. \u{b7} in 1 Std. 5 Min." (genre, length, time until it starts, or time left).
+         */metaText: String, 
+        /**
+         * The button that tunes the channel: "Das Erste einschalten".
+         */tuneLabel: String) {
+        self.channelId = channelId
+        self.title = title
+        self.episodeTitle = episodeTitle
+        self.timeText = timeText
+        self.timeRange = timeRange
+        self.remainingInline = remainingInline
+        self.genre = genre
+        self.overview = overview
+        self.airing = airing
+        self.metaText = metaText
+        self.tuneLabel = tuneLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveCellDetail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveCellDetail: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveCellDetail {
+        return
+            try LiveCellDetail(
+                channelId: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                episodeTitle: FfiConverterOptionString.read(from: &buf), 
+                timeText: FfiConverterString.read(from: &buf), 
+                timeRange: FfiConverterString.read(from: &buf), 
+                remainingInline: FfiConverterOptionString.read(from: &buf), 
+                genre: FfiConverterOptionString.read(from: &buf), 
+                overview: FfiConverterOptionString.read(from: &buf), 
+                airing: FfiConverterBool.read(from: &buf), 
+                metaText: FfiConverterString.read(from: &buf), 
+                tuneLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveCellDetail, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.channelId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.episodeTitle, into: &buf)
+        FfiConverterString.write(value.timeText, into: &buf)
+        FfiConverterString.write(value.timeRange, into: &buf)
+        FfiConverterOptionString.write(value.remainingInline, into: &buf)
+        FfiConverterOptionString.write(value.genre, into: &buf)
+        FfiConverterOptionString.write(value.overview, into: &buf)
+        FfiConverterBool.write(value.airing, into: &buf)
+        FfiConverterString.write(value.metaText, into: &buf)
+        FfiConverterString.write(value.tuneLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveCellDetail_lift(_ buf: RustBuffer) throws -> LiveCellDetail {
+    return try FfiConverterTypeLiveCellDetail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveCellDetail_lower(_ value: LiveCellDetail) -> RustBuffer {
+    return FfiConverterTypeLiveCellDetail.lower(value)
+}
+
+
+public struct LiveChannelCard: Equatable, Hashable {
+    public var id: String
+    public var number: String
+    public var name: String
+    public var logo: LiveImage?
+    /**
+     * Initials for the fallback tile.
+     */
+    public var initials: String
+    /**
+     * Hue (0 to 359) for the fallback tile.
+     */
+    public var hue: UInt16
+    public var favourite: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, number: String, name: String, logo: LiveImage?, 
+        /**
+         * Initials for the fallback tile.
+         */initials: String, 
+        /**
+         * Hue (0 to 359) for the fallback tile.
+         */hue: UInt16, favourite: Bool) {
+        self.id = id
+        self.number = number
+        self.name = name
+        self.logo = logo
+        self.initials = initials
+        self.hue = hue
+        self.favourite = favourite
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveChannelCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveChannelCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveChannelCard {
+        return
+            try LiveChannelCard(
+                id: FfiConverterString.read(from: &buf), 
+                number: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                logo: FfiConverterOptionTypeLiveImage.read(from: &buf), 
+                initials: FfiConverterString.read(from: &buf), 
+                hue: FfiConverterUInt16.read(from: &buf), 
+                favourite: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveChannelCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.number, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionTypeLiveImage.write(value.logo, into: &buf)
+        FfiConverterString.write(value.initials, into: &buf)
+        FfiConverterUInt16.write(value.hue, into: &buf)
+        FfiConverterBool.write(value.favourite, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelCard_lift(_ buf: RustBuffer) throws -> LiveChannelCard {
+    return try FfiConverterTypeLiveChannelCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelCard_lower(_ value: LiveChannelCard) -> RustBuffer {
+    return FfiConverterTypeLiveChannelCard.lower(value)
+}
+
+
+public struct LiveChannelGroup: Equatable, Hashable {
+    public var id: String
+    /**
+     * Key of the catalogue; the core resolves it for the shell's language.
+     */
+    public var titleKey: String
+    /**
+     * The title in the user's language (the shell shows this one).
+     */
+    public var title: String
+    public var count: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * Key of the catalogue; the core resolves it for the shell's language.
+         */titleKey: String, 
+        /**
+         * The title in the user's language (the shell shows this one).
+         */title: String, count: UInt32) {
+        self.id = id
+        self.titleKey = titleKey
+        self.title = title
+        self.count = count
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveChannelGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveChannelGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveChannelGroup {
+        return
+            try LiveChannelGroup(
+                id: FfiConverterString.read(from: &buf), 
+                titleKey: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveChannelGroup, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.titleKey, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelGroup_lift(_ buf: RustBuffer) throws -> LiveChannelGroup {
+    return try FfiConverterTypeLiveChannelGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelGroup_lower(_ value: LiveChannelGroup) -> RustBuffer {
+    return FfiConverterTypeLiveChannelGroup.lower(value)
+}
+
+
+public struct LiveChannelRow: Equatable, Hashable {
+    public var channel: LiveChannelCard
+    public var now: LiveProgramCard?
+    public var next: LiveProgramCard?
+    public var progress: Float?
+    /**
+     * Accessibility label: number, name, what is on.
+     */
+    public var label: String
+    /**
+     * "Noch 12 Min." for the running program, resolved in the user's language; the shell never formats it.
+     */
+    public var remainingText: String?
+    /**
+     * "Danach 20:15 Titel" or "Danach keine Daten" while a program airs; `None` when nothing airs.
+     */
+    public var afterText: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channel: LiveChannelCard, now: LiveProgramCard?, next: LiveProgramCard?, progress: Float?, 
+        /**
+         * Accessibility label: number, name, what is on.
+         */label: String, 
+        /**
+         * "Noch 12 Min." for the running program, resolved in the user's language; the shell never formats it.
+         */remainingText: String?, 
+        /**
+         * "Danach 20:15 Titel" or "Danach keine Daten" while a program airs; `None` when nothing airs.
+         */afterText: String?) {
+        self.channel = channel
+        self.now = now
+        self.next = next
+        self.progress = progress
+        self.label = label
+        self.remainingText = remainingText
+        self.afterText = afterText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveChannelRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveChannelRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveChannelRow {
+        return
+            try LiveChannelRow(
+                channel: FfiConverterTypeLiveChannelCard.read(from: &buf), 
+                now: FfiConverterOptionTypeLiveProgramCard.read(from: &buf), 
+                next: FfiConverterOptionTypeLiveProgramCard.read(from: &buf), 
+                progress: FfiConverterOptionFloat.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                remainingText: FfiConverterOptionString.read(from: &buf), 
+                afterText: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveChannelRow, into buf: inout [UInt8]) {
+        FfiConverterTypeLiveChannelCard.write(value.channel, into: &buf)
+        FfiConverterOptionTypeLiveProgramCard.write(value.now, into: &buf)
+        FfiConverterOptionTypeLiveProgramCard.write(value.next, into: &buf)
+        FfiConverterOptionFloat.write(value.progress, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionString.write(value.remainingText, into: &buf)
+        FfiConverterOptionString.write(value.afterText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelRow_lift(_ buf: RustBuffer) throws -> LiveChannelRow {
+    return try FfiConverterTypeLiveChannelRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelRow_lower(_ value: LiveChannelRow) -> RustBuffer {
+    return FfiConverterTypeLiveChannelRow.lower(value)
+}
+
+
+public struct LiveDayChip: Equatable, Hashable {
+    /**
+     * Local midnight of the day (UTC ms); pass it to `LiveGuideIntent::Day`.
+     */
+    public var dayStartUtcMs: Int64
+    public var label: LiveDayLabel
+    /**
+     * The name for the day menu in the user's language: "Heute", "Morgen", then "Mi 2.12.".
+     */
+    public var title: String
+    public var isToday: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Local midnight of the day (UTC ms); pass it to `LiveGuideIntent::Day`.
+         */dayStartUtcMs: Int64, label: LiveDayLabel, 
+        /**
+         * The name for the day menu in the user's language: "Heute", "Morgen", then "Mi 2.12.".
+         */title: String, isToday: Bool) {
+        self.dayStartUtcMs = dayStartUtcMs
+        self.label = label
+        self.title = title
+        self.isToday = isToday
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveDayChip: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveDayChip: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveDayChip {
+        return
+            try LiveDayChip(
+                dayStartUtcMs: FfiConverterInt64.read(from: &buf), 
+                label: FfiConverterTypeLiveDayLabel.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                isToday: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveDayChip, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.dayStartUtcMs, into: &buf)
+        FfiConverterTypeLiveDayLabel.write(value.label, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.isToday, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveDayChip_lift(_ buf: RustBuffer) throws -> LiveDayChip {
+    return try FfiConverterTypeLiveDayChip.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveDayChip_lower(_ value: LiveDayChip) -> RustBuffer {
+    return FfiConverterTypeLiveDayChip.lower(value)
+}
+
+
+/**
+ * One channel of "Sender bearbeiten".
+ */
+public struct LiveEditEntry: Equatable, Hashable {
+    public var channel: LiveChannelCard
+    /**
+     * The channel is shown in the list (off = hidden).
+     */
+    public var shown: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channel: LiveChannelCard, 
+        /**
+         * The channel is shown in the list (off = hidden).
+         */shown: Bool) {
+        self.channel = channel
+        self.shown = shown
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveEditEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveEditEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveEditEntry {
+        return
+            try LiveEditEntry(
+                channel: FfiConverterTypeLiveChannelCard.read(from: &buf), 
+                shown: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveEditEntry, into buf: inout [UInt8]) {
+        FfiConverterTypeLiveChannelCard.write(value.channel, into: &buf)
+        FfiConverterBool.write(value.shown, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEditEntry_lift(_ buf: RustBuffer) throws -> LiveEditEntry {
+    return try FfiConverterTypeLiveEditEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEditEntry_lower(_ value: LiveEditEntry) -> RustBuffer {
+    return FfiConverterTypeLiveEditEntry.lower(value)
+}
+
+
+public struct LiveEntryPart: Equatable, Hashable {
+    public var digits: String
+    /**
+     * The channel these digits would tune.
+     */
+    public var candidate: LiveChannelCard?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(digits: String, 
+        /**
+         * The channel these digits would tune.
+         */candidate: LiveChannelCard?) {
+        self.digits = digits
+        self.candidate = candidate
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveEntryPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveEntryPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveEntryPart {
+        return
+            try LiveEntryPart(
+                digits: FfiConverterString.read(from: &buf), 
+                candidate: FfiConverterOptionTypeLiveChannelCard.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveEntryPart, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.digits, into: &buf)
+        FfiConverterOptionTypeLiveChannelCard.write(value.candidate, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEntryPart_lift(_ buf: RustBuffer) throws -> LiveEntryPart {
+    return try FfiConverterTypeLiveEntryPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEntryPart_lower(_ value: LiveEntryPart) -> RustBuffer {
+    return FfiConverterTypeLiveEntryPart.lower(value)
+}
+
+
+/**
+ * A cell of the grid: the row among the shown rows, the cell in that row.
+ */
+public struct LiveFocus: Equatable, Hashable {
+    public var row: UInt32
+    public var cell: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: UInt32, cell: UInt32) {
+        self.row = row
+        self.cell = cell
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveFocus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveFocus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveFocus {
+        return
+            try LiveFocus(
+                row: FfiConverterUInt32.read(from: &buf), 
+                cell: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveFocus, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterUInt32.write(value.cell, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveFocus_lift(_ buf: RustBuffer) throws -> LiveFocus {
+    return try FfiConverterTypeLiveFocus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveFocus_lower(_ value: LiveFocus) -> RustBuffer {
+    return FfiConverterTypeLiveFocus.lower(value)
+}
+
+
+public struct LiveGuideCell: Equatable, Hashable {
+    public var start: Int64
+    public var end: Int64
+    /**
+     * Minutes from the window origin; neighbouring cells share the boundary exactly.
+     */
+    public var startMin: UInt32
+    public var endMin: UInt32
+    public var kind: LiveCellKind
+    public var title: String
+    public var clippedStart: Bool
+    public var clippedEnd: Bool
+    public var airing: Bool
+    /**
+     * Accessibility label: title and local time range.
+     */
+    public var label: String
+    /**
+     * Local start time `HH:mm` in the host zone; shells draw it as it is.
+     */
+    public var startText: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: Int64, end: Int64, 
+        /**
+         * Minutes from the window origin; neighbouring cells share the boundary exactly.
+         */startMin: UInt32, endMin: UInt32, kind: LiveCellKind, title: String, clippedStart: Bool, clippedEnd: Bool, airing: Bool, 
+        /**
+         * Accessibility label: title and local time range.
+         */label: String, 
+        /**
+         * Local start time `HH:mm` in the host zone; shells draw it as it is.
+         */startText: String) {
+        self.start = start
+        self.end = end
+        self.startMin = startMin
+        self.endMin = endMin
+        self.kind = kind
+        self.title = title
+        self.clippedStart = clippedStart
+        self.clippedEnd = clippedEnd
+        self.airing = airing
+        self.label = label
+        self.startText = startText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGuideCell: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideCell: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideCell {
+        return
+            try LiveGuideCell(
+                start: FfiConverterInt64.read(from: &buf), 
+                end: FfiConverterInt64.read(from: &buf), 
+                startMin: FfiConverterUInt32.read(from: &buf), 
+                endMin: FfiConverterUInt32.read(from: &buf), 
+                kind: FfiConverterTypeLiveCellKind.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                clippedStart: FfiConverterBool.read(from: &buf), 
+                clippedEnd: FfiConverterBool.read(from: &buf), 
+                airing: FfiConverterBool.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                startText: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGuideCell, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.start, into: &buf)
+        FfiConverterInt64.write(value.end, into: &buf)
+        FfiConverterUInt32.write(value.startMin, into: &buf)
+        FfiConverterUInt32.write(value.endMin, into: &buf)
+        FfiConverterTypeLiveCellKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.clippedStart, into: &buf)
+        FfiConverterBool.write(value.clippedEnd, into: &buf)
+        FfiConverterBool.write(value.airing, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.startText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideCell_lift(_ buf: RustBuffer) throws -> LiveGuideCell {
+    return try FfiConverterTypeLiveGuideCell.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideCell_lower(_ value: LiveGuideCell) -> RustBuffer {
+    return FfiConverterTypeLiveGuideCell.lower(value)
+}
+
+
+public struct LiveGuideRow: Equatable, Hashable {
+    public var channelId: String
+    public var index: UInt32
+    public var cells: [LiveGuideCell]
+    /**
+     * False while the row is a skeleton.
+     */
+    public var loaded: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channelId: String, index: UInt32, cells: [LiveGuideCell], 
+        /**
+         * False while the row is a skeleton.
+         */loaded: Bool) {
+        self.channelId = channelId
+        self.index = index
+        self.cells = cells
+        self.loaded = loaded
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGuideRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideRow {
+        return
+            try LiveGuideRow(
+                channelId: FfiConverterString.read(from: &buf), 
+                index: FfiConverterUInt32.read(from: &buf), 
+                cells: FfiConverterSequenceTypeLiveGuideCell.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGuideRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.channelId, into: &buf)
+        FfiConverterUInt32.write(value.index, into: &buf)
+        FfiConverterSequenceTypeLiveGuideCell.write(value.cells, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideRow_lift(_ buf: RustBuffer) throws -> LiveGuideRow {
+    return try FfiConverterTypeLiveGuideRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideRow_lower(_ value: LiveGuideRow) -> RustBuffer {
+    return FfiConverterTypeLiveGuideRow.lower(value)
+}
+
+
+public struct LiveGuideStatePart: Equatable, Hashable {
+    public var version: UInt64
+    public var state: LiveGuideState
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(version: UInt64, state: LiveGuideState) {
+        self.version = version
+        self.state = state
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGuideStatePart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideStatePart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideStatePart {
+        return
+            try LiveGuideStatePart(
+                version: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterTypeLiveGuideState.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGuideStatePart, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.version, into: &buf)
+        FfiConverterTypeLiveGuideState.write(value.state, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideStatePart_lift(_ buf: RustBuffer) throws -> LiveGuideStatePart {
+    return try FfiConverterTypeLiveGuideStatePart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideStatePart_lower(_ value: LiveGuideStatePart) -> RustBuffer {
+    return FfiConverterTypeLiveGuideStatePart.lower(value)
+}
+
+
+/**
+ * The visible time range of the guide.
+ */
+public struct LiveGuideWindow: Equatable, Hashable {
+    public var origin: Int64
+    public var end: Int64
+    public var now: Int64
+    public var dayStartLocal: Int64
+    public var tzOffsetMin: Int32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(origin: Int64, end: Int64, now: Int64, dayStartLocal: Int64, tzOffsetMin: Int32) {
+        self.origin = origin
+        self.end = end
+        self.now = now
+        self.dayStartLocal = dayStartLocal
+        self.tzOffsetMin = tzOffsetMin
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGuideWindow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideWindow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideWindow {
+        return
+            try LiveGuideWindow(
+                origin: FfiConverterInt64.read(from: &buf), 
+                end: FfiConverterInt64.read(from: &buf), 
+                now: FfiConverterInt64.read(from: &buf), 
+                dayStartLocal: FfiConverterInt64.read(from: &buf), 
+                tzOffsetMin: FfiConverterInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGuideWindow, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.origin, into: &buf)
+        FfiConverterInt64.write(value.end, into: &buf)
+        FfiConverterInt64.write(value.now, into: &buf)
+        FfiConverterInt64.write(value.dayStartLocal, into: &buf)
+        FfiConverterInt32.write(value.tzOffsetMin, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideWindow_lift(_ buf: RustBuffer) throws -> LiveGuideWindow {
+    return try FfiConverterTypeLiveGuideWindow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideWindow_lower(_ value: LiveGuideWindow) -> RustBuffer {
+    return FfiConverterTypeLiveGuideWindow.lower(value)
+}
+
+
+public struct LiveGuideWindowPart: Equatable, Hashable {
+    public var version: UInt64
+    public var window: LiveGuideWindow
+    /**
+     * How many rows the guide has.
+     */
+    public var channels: UInt32
+    public var minCellMinutes: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(version: UInt64, window: LiveGuideWindow, 
+        /**
+         * How many rows the guide has.
+         */channels: UInt32, minCellMinutes: UInt32) {
+        self.version = version
+        self.window = window
+        self.channels = channels
+        self.minCellMinutes = minCellMinutes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGuideWindowPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideWindowPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideWindowPart {
+        return
+            try LiveGuideWindowPart(
+                version: FfiConverterUInt64.read(from: &buf), 
+                window: FfiConverterTypeLiveGuideWindow.read(from: &buf), 
+                channels: FfiConverterUInt32.read(from: &buf), 
+                minCellMinutes: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGuideWindowPart, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.version, into: &buf)
+        FfiConverterTypeLiveGuideWindow.write(value.window, into: &buf)
+        FfiConverterUInt32.write(value.channels, into: &buf)
+        FfiConverterUInt32.write(value.minCellMinutes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideWindowPart_lift(_ buf: RustBuffer) throws -> LiveGuideWindowPart {
+    return try FfiConverterTypeLiveGuideWindowPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideWindowPart_lower(_ value: LiveGuideWindowPart) -> RustBuffer {
+    return FfiConverterTypeLiveGuideWindowPart.lower(value)
+}
+
+
+/**
+ * The shelf "Läuft gerade" on Home. Empty `tiles`: draw nothing.
+ */
+public struct LiveHomeRail: Equatable, Hashable {
+    public var title: String
+    public var tiles: [LiveHomeTile]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, tiles: [LiveHomeTile]) {
+        self.title = title
+        self.tiles = tiles
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveHomeRail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveHomeRail: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveHomeRail {
+        return
+            try LiveHomeRail(
+                title: FfiConverterString.read(from: &buf), 
+                tiles: FfiConverterSequenceTypeLiveHomeTile.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveHomeRail, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeLiveHomeTile.write(value.tiles, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveHomeRail_lift(_ buf: RustBuffer) throws -> LiveHomeRail {
+    return try FfiConverterTypeLiveHomeRail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveHomeRail_lower(_ value: LiveHomeRail) -> RustBuffer {
+    return FfiConverterTypeLiveHomeRail.lower(value)
+}
+
+
+/**
+ * One tile of the shelf on Home.
+ */
+public struct LiveHomeTile: Equatable, Hashable {
+    public var channel: LiveChannelCard
+    /**
+     * "Weiter auf Das Erste" for the channel tuned last, else the programme's title.
+     */
+    public var title: String
+    /**
+     * The line under it: "Tagesschau \u{b7} Noch 12 Min." / "Das Erste \u{b7} Noch 12 Min.".
+     */
+    public var sub: String
+    public var progress: Float?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channel: LiveChannelCard, 
+        /**
+         * "Weiter auf Das Erste" for the channel tuned last, else the programme's title.
+         */title: String, 
+        /**
+         * The line under it: "Tagesschau \u{b7} Noch 12 Min." / "Das Erste \u{b7} Noch 12 Min.".
+         */sub: String, progress: Float?) {
+        self.channel = channel
+        self.title = title
+        self.sub = sub
+        self.progress = progress
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveHomeTile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveHomeTile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveHomeTile {
+        return
+            try LiveHomeTile(
+                channel: FfiConverterTypeLiveChannelCard.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                sub: FfiConverterString.read(from: &buf), 
+                progress: FfiConverterOptionFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveHomeTile, into buf: inout [UInt8]) {
+        FfiConverterTypeLiveChannelCard.write(value.channel, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.sub, into: &buf)
+        FfiConverterOptionFloat.write(value.progress, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveHomeTile_lift(_ buf: RustBuffer) throws -> LiveHomeTile {
+    return try FfiConverterTypeLiveHomeTile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveHomeTile_lower(_ value: LiveHomeTile) -> RustBuffer {
+    return FfiConverterTypeLiveHomeTile.lower(value)
+}
+
+
+/**
+ * A server image as one complete address: the server base is resolved and the access token is in the
+ * query, so the shell loads `url` as it is and never builds an address or touches a token. It contains the
+ * token: never log it.
+ */
+public struct LiveImage: Equatable, Hashable {
+    public var url: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(url: String) {
+        self.url = url
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveImage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveImage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveImage {
+        return
+            try LiveImage(
+                url: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveImage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveImage_lift(_ buf: RustBuffer) throws -> LiveImage {
+    return try FfiConverterTypeLiveImage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveImage_lower(_ value: LiveImage) -> RustBuffer {
+    return FfiConverterTypeLiveImage.lower(value)
+}
+
+
+/**
+ * What a channel without guide data says.
+ */
+public struct LiveNoData: Equatable, Hashable {
+    /**
+     * "Keine Programmdaten".
+     */
+    public var title: String
+    /**
+     * "Umschalten geht trotzdem".
+     */
+    public var hint: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * "Keine Programmdaten".
+         */title: String, 
+        /**
+         * "Umschalten geht trotzdem".
+         */hint: String) {
+        self.title = title
+        self.hint = hint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveNoData: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveNoData: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveNoData {
+        return
+            try LiveNoData(
+                title: FfiConverterString.read(from: &buf), 
+                hint: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveNoData, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.hint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveNoData_lift(_ buf: RustBuffer) throws -> LiveNoData {
+    return try FfiConverterTypeLiveNoData.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveNoData_lower(_ value: LiveNoData) -> RustBuffer {
+    return FfiConverterTypeLiveNoData.lower(value)
+}
+
+
+public struct LiveOnNowCard: Equatable, Hashable {
+    public var channel: LiveChannelCard
+    public var program: LiveProgramCard
+    public var progress: Float
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channel: LiveChannelCard, program: LiveProgramCard, progress: Float, label: String) {
+        self.channel = channel
+        self.program = program
+        self.progress = progress
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveOnNowCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveOnNowCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveOnNowCard {
+        return
+            try LiveOnNowCard(
+                channel: FfiConverterTypeLiveChannelCard.read(from: &buf), 
+                program: FfiConverterTypeLiveProgramCard.read(from: &buf), 
+                progress: FfiConverterFloat.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveOnNowCard, into buf: inout [UInt8]) {
+        FfiConverterTypeLiveChannelCard.write(value.channel, into: &buf)
+        FfiConverterTypeLiveProgramCard.write(value.program, into: &buf)
+        FfiConverterFloat.write(value.progress, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveOnNowCard_lift(_ buf: RustBuffer) throws -> LiveOnNowCard {
+    return try FfiConverterTypeLiveOnNowCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveOnNowCard_lower(_ value: LiveOnNowCard) -> RustBuffer {
+    return FfiConverterTypeLiveOnNowCard.lower(value)
+}
+
+
+public struct LivePageNotice: Equatable, Hashable {
+    public var kind: LivePageNoticeKind
+    public var title: String
+    public var text: String
+    public var action: LivePageNoticeAction
+    public var actionLabel: String
+    /**
+     * The button is a quiet one.
+     */
+    public var actionQuiet: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: LivePageNoticeKind, title: String, text: String, action: LivePageNoticeAction, actionLabel: String, 
+        /**
+         * The button is a quiet one.
+         */actionQuiet: Bool) {
+        self.kind = kind
+        self.title = title
+        self.text = text
+        self.action = action
+        self.actionLabel = actionLabel
+        self.actionQuiet = actionQuiet
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageNotice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageNotice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageNotice {
+        return
+            try LivePageNotice(
+                kind: FfiConverterTypeLivePageNoticeKind.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                action: FfiConverterTypeLivePageNoticeAction.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf), 
+                actionQuiet: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageNotice, into buf: inout [UInt8]) {
+        FfiConverterTypeLivePageNoticeKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterTypeLivePageNoticeAction.write(value.action, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterBool.write(value.actionQuiet, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageNotice_lift(_ buf: RustBuffer) throws -> LivePageNotice {
+    return try FfiConverterTypeLivePageNotice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageNotice_lower(_ value: LivePageNotice) -> RustBuffer {
+    return FfiConverterTypeLivePageNotice.lower(value)
+}
+
+
+public struct LivePageRailStop: Equatable, Hashable {
+    /**
+     * The instant (UTC ms); `None` is "Jetzt".
+     */
+    public var at: Int64?
+    public var title: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The instant (UTC ms); `None` is "Jetzt".
+         */at: Int64?, title: String) {
+        self.at = at
+        self.title = title
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageRailStop: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageRailStop: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageRailStop {
+        return
+            try LivePageRailStop(
+                at: FfiConverterOptionInt64.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageRailStop, into buf: inout [UInt8]) {
+        FfiConverterOptionInt64.write(value.at, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageRailStop_lift(_ buf: RustBuffer) throws -> LivePageRailStop {
+    return try FfiConverterTypeLivePageRailStop.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageRailStop_lower(_ value: LivePageRailStop) -> RustBuffer {
+    return FfiConverterTypeLivePageRailStop.lower(value)
+}
+
+
+public struct LivePageRows: Equatable, Hashable {
+    /**
+     * How many rows there are (always above 0): ask `LiveChannelsVm::rows(0, count)`.
+     */
+    public var count: UInt32
+    /**
+     * One untitled block, or "Favoriten" and "Alle Sender".
+     */
+    public var sections: [LivePageSection]
+    /**
+     * The quiet line under the chips, when there is something to say.
+     */
+    public var status: LivePageStatus?
+    /**
+     * "Jetzt" and the next full hours.
+     */
+    public var rail: [LivePageRailStop]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * How many rows there are (always above 0): ask `LiveChannelsVm::rows(0, count)`.
+         */count: UInt32, 
+        /**
+         * One untitled block, or "Favoriten" and "Alle Sender".
+         */sections: [LivePageSection], 
+        /**
+         * The quiet line under the chips, when there is something to say.
+         */status: LivePageStatus?, 
+        /**
+         * "Jetzt" and the next full hours.
+         */rail: [LivePageRailStop]) {
+        self.count = count
+        self.sections = sections
+        self.status = status
+        self.rail = rail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageRows: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageRows: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageRows {
+        return
+            try LivePageRows(
+                count: FfiConverterUInt32.read(from: &buf), 
+                sections: FfiConverterSequenceTypeLivePageSection.read(from: &buf), 
+                status: FfiConverterOptionTypeLivePageStatus.read(from: &buf), 
+                rail: FfiConverterSequenceTypeLivePageRailStop.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageRows, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.count, into: &buf)
+        FfiConverterSequenceTypeLivePageSection.write(value.sections, into: &buf)
+        FfiConverterOptionTypeLivePageStatus.write(value.status, into: &buf)
+        FfiConverterSequenceTypeLivePageRailStop.write(value.rail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageRows_lift(_ buf: RustBuffer) throws -> LivePageRows {
+    return try FfiConverterTypeLivePageRows.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageRows_lower(_ value: LivePageRows) -> RustBuffer {
+    return FfiConverterTypeLivePageRows.lower(value)
+}
+
+
+public struct LivePageSearch: Equatable, Hashable {
+    /**
+     * The channels that matched, best match first.
+     */
+    public var channelIds: [String]
+    /**
+     * "Sender".
+     */
+    public var channelsTitle: String
+    /**
+     * "Sendungen".
+     */
+    public var programmesTitle: String
+    public var hasProgrammes: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The channels that matched, best match first.
+         */channelIds: [String], 
+        /**
+         * "Sender".
+         */channelsTitle: String, 
+        /**
+         * "Sendungen".
+         */programmesTitle: String, hasProgrammes: Bool) {
+        self.channelIds = channelIds
+        self.channelsTitle = channelsTitle
+        self.programmesTitle = programmesTitle
+        self.hasProgrammes = hasProgrammes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageSearch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageSearch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageSearch {
+        return
+            try LivePageSearch(
+                channelIds: FfiConverterSequenceString.read(from: &buf), 
+                channelsTitle: FfiConverterString.read(from: &buf), 
+                programmesTitle: FfiConverterString.read(from: &buf), 
+                hasProgrammes: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageSearch, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.channelIds, into: &buf)
+        FfiConverterString.write(value.channelsTitle, into: &buf)
+        FfiConverterString.write(value.programmesTitle, into: &buf)
+        FfiConverterBool.write(value.hasProgrammes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageSearch_lift(_ buf: RustBuffer) throws -> LivePageSearch {
+    return try FfiConverterTypeLivePageSearch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageSearch_lower(_ value: LivePageSearch) -> RustBuffer {
+    return FfiConverterTypeLivePageSearch.lower(value)
+}
+
+
+public struct LivePageSection: Equatable, Hashable {
+    /**
+     * The block title; `None` for the single untitled block.
+     */
+    public var title: String?
+    public var channelIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The block title; `None` for the single untitled block.
+         */title: String?, channelIds: [String]) {
+        self.title = title
+        self.channelIds = channelIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageSection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageSection: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageSection {
+        return
+            try LivePageSection(
+                title: FfiConverterOptionString.read(from: &buf), 
+                channelIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageSection, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.title, into: &buf)
+        FfiConverterSequenceString.write(value.channelIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageSection_lift(_ buf: RustBuffer) throws -> LivePageSection {
+    return try FfiConverterTypeLivePageSection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageSection_lower(_ value: LivePageSection) -> RustBuffer {
+    return FfiConverterTypeLivePageSection.lower(value)
+}
+
+
+public struct LivePageStatus: Equatable, Hashable {
+    public var text: String
+    /**
+     * The label of the refresh button next to the text, when one belongs there.
+     */
+    public var refreshLabel: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, 
+        /**
+         * The label of the refresh button next to the text, when one belongs there.
+         */refreshLabel: String?) {
+        self.text = text
+        self.refreshLabel = refreshLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageStatus {
+        return
+            try LivePageStatus(
+                text: FfiConverterString.read(from: &buf), 
+                refreshLabel: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageStatus, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterOptionString.write(value.refreshLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageStatus_lift(_ buf: RustBuffer) throws -> LivePageStatus {
+    return try FfiConverterTypeLivePageStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageStatus_lower(_ value: LivePageStatus) -> RustBuffer {
+    return FfiConverterTypeLivePageStatus.lower(value)
+}
+
+
+public struct LivePageTrouble: Equatable, Hashable {
+    public var kind: LivePageTroubleKind
+    /**
+     * One sentence for the cause, in the user's language.
+     */
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: LivePageTroubleKind, 
+        /**
+         * One sentence for the cause, in the user's language.
+         */text: String) {
+        self.kind = kind
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LivePageTrouble: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageTrouble: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageTrouble {
+        return
+            try LivePageTrouble(
+                kind: FfiConverterTypeLivePageTroubleKind.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LivePageTrouble, into buf: inout [UInt8]) {
+        FfiConverterTypeLivePageTroubleKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageTrouble_lift(_ buf: RustBuffer) throws -> LivePageTrouble {
+    return try FfiConverterTypeLivePageTrouble.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageTrouble_lower(_ value: LivePageTrouble) -> RustBuffer {
+    return FfiConverterTypeLivePageTrouble.lower(value)
+}
+
+
+public struct LiveProgramCard: Equatable, Hashable {
+    public var title: String
+    public var start: Int64
+    public var end: Int64
+    /**
+     * The episode's own title, when the server has one.
+     */
+    public var episodeTitle: String?
+    /**
+     * "S1 · F2" in the user's language, when season and episode are known.
+     */
+    public var episodeLabel: String?
+    /**
+     * Catalogue keys of the flags that apply ("Neu", "Live", "Wiederholung", "HD").
+     */
+    public var flags: [String]
+    /**
+     * The content rating as the server prints it.
+     */
+    public var rating: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, start: Int64, end: Int64, 
+        /**
+         * The episode's own title, when the server has one.
+         */episodeTitle: String?, 
+        /**
+         * "S1 · F2" in the user's language, when season and episode are known.
+         */episodeLabel: String?, 
+        /**
+         * Catalogue keys of the flags that apply ("Neu", "Live", "Wiederholung", "HD").
+         */flags: [String], 
+        /**
+         * The content rating as the server prints it.
+         */rating: String?) {
+        self.title = title
+        self.start = start
+        self.end = end
+        self.episodeTitle = episodeTitle
+        self.episodeLabel = episodeLabel
+        self.flags = flags
+        self.rating = rating
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveProgramCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveProgramCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveProgramCard {
+        return
+            try LiveProgramCard(
+                title: FfiConverterString.read(from: &buf), 
+                start: FfiConverterInt64.read(from: &buf), 
+                end: FfiConverterInt64.read(from: &buf), 
+                episodeTitle: FfiConverterOptionString.read(from: &buf), 
+                episodeLabel: FfiConverterOptionString.read(from: &buf), 
+                flags: FfiConverterSequenceString.read(from: &buf), 
+                rating: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveProgramCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterInt64.write(value.start, into: &buf)
+        FfiConverterInt64.write(value.end, into: &buf)
+        FfiConverterOptionString.write(value.episodeTitle, into: &buf)
+        FfiConverterOptionString.write(value.episodeLabel, into: &buf)
+        FfiConverterSequenceString.write(value.flags, into: &buf)
+        FfiConverterOptionString.write(value.rating, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveProgramCard_lift(_ buf: RustBuffer) throws -> LiveProgramCard {
+    return try FfiConverterTypeLiveProgramCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveProgramCard_lower(_ value: LiveProgramCard) -> RustBuffer {
+    return FfiConverterTypeLiveProgramCard.lower(value)
+}
+
+
+/**
+ * A program that matched the search.
+ */
+public struct LiveProgramHit: Equatable, Hashable {
+    public var channelId: String
+    public var title: String
+    public var episodeTitle: String?
+    public var start: Int64
+    public var end: Int64
+    /**
+     * Local start time `HH:mm` in the host zone.
+     */
+    public var startText: String
+    /**
+     * The line under the hit, ready: "Das Erste \u{b7} l\u{e4}uft \u{b7} noch 12 Min." (airing) or
+     * "Das Erste \u{b7} 20:15\u{2013}21:45" (later).
+     */
+    public var metaText: String
+    /**
+     * The line under the hit where the start time has its own column (TV): "Das Erste \u{b7} l\u{e4}uft \u{b7} noch 12 Min."
+     * (airing) or "Das Erste \u{b7} heute" / "Das Erste \u{b7} morgen" (later).
+     */
+    public var dayMetaText: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(channelId: String, title: String, episodeTitle: String?, start: Int64, end: Int64, 
+        /**
+         * Local start time `HH:mm` in the host zone.
+         */startText: String, 
+        /**
+         * The line under the hit, ready: "Das Erste \u{b7} l\u{e4}uft \u{b7} noch 12 Min." (airing) or
+         * "Das Erste \u{b7} 20:15\u{2013}21:45" (later).
+         */metaText: String, 
+        /**
+         * The line under the hit where the start time has its own column (TV): "Das Erste \u{b7} l\u{e4}uft \u{b7} noch 12 Min."
+         * (airing) or "Das Erste \u{b7} heute" / "Das Erste \u{b7} morgen" (later).
+         */dayMetaText: String) {
+        self.channelId = channelId
+        self.title = title
+        self.episodeTitle = episodeTitle
+        self.start = start
+        self.end = end
+        self.startText = startText
+        self.metaText = metaText
+        self.dayMetaText = dayMetaText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveProgramHit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveProgramHit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveProgramHit {
+        return
+            try LiveProgramHit(
+                channelId: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                episodeTitle: FfiConverterOptionString.read(from: &buf), 
+                start: FfiConverterInt64.read(from: &buf), 
+                end: FfiConverterInt64.read(from: &buf), 
+                startText: FfiConverterString.read(from: &buf), 
+                metaText: FfiConverterString.read(from: &buf), 
+                dayMetaText: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveProgramHit, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.channelId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.episodeTitle, into: &buf)
+        FfiConverterInt64.write(value.start, into: &buf)
+        FfiConverterInt64.write(value.end, into: &buf)
+        FfiConverterString.write(value.startText, into: &buf)
+        FfiConverterString.write(value.metaText, into: &buf)
+        FfiConverterString.write(value.dayMetaText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveProgramHit_lift(_ buf: RustBuffer) throws -> LiveProgramHit {
+    return try FfiConverterTypeLiveProgramHit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveProgramHit_lower(_ value: LiveProgramHit) -> RustBuffer {
+    return FfiConverterTypeLiveProgramHit.lower(value)
+}
+
+
+/**
+ * The ready lines of a channel row of the guide at a chosen time (or now).
+ */
+public struct LiveRowTexts: Equatable, Hashable {
+    /**
+     * For a chosen time: "seit 20:15, bis 21:45" when the program started before it, else "20:15–21:45".
+     * `None` for the airing row and when nothing airs.
+     */
+    public var rangeText: String?
+    /**
+     * "Danach 21:45 Titel" or "Danach keine Daten" (airing row); for a chosen time only when a next program
+     * exists. `None` when nothing airs.
+     */
+    public var afterText: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * For a chosen time: "seit 20:15, bis 21:45" when the program started before it, else "20:15–21:45".
+         * `None` for the airing row and when nothing airs.
+         */rangeText: String?, 
+        /**
+         * "Danach 21:45 Titel" or "Danach keine Daten" (airing row); for a chosen time only when a next program
+         * exists. `None` when nothing airs.
+         */afterText: String?) {
+        self.rangeText = rangeText
+        self.afterText = afterText
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveRowTexts: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveRowTexts: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveRowTexts {
+        return
+            try LiveRowTexts(
+                rangeText: FfiConverterOptionString.read(from: &buf), 
+                afterText: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveRowTexts, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.rangeText, into: &buf)
+        FfiConverterOptionString.write(value.afterText, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveRowTexts_lift(_ buf: RustBuffer) throws -> LiveRowTexts {
+    return try FfiConverterTypeLiveRowTexts.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveRowTexts_lower(_ value: LiveRowTexts) -> RustBuffer {
+    return FfiConverterTypeLiveRowTexts.lower(value)
+}
+
+
+/**
+ * One tick of the time ruler.
+ */
+public struct LiveRulerTick: Equatable, Hashable {
+    public var at: Int64
+    /**
+     * Minutes from the window origin.
+     */
+    public var minute: UInt32
+    public var localHour: UInt8
+    public var localMinute: UInt8
+    /**
+     * Ready text in the host zone (`05:00`); shells draw it as it is.
+     */
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(at: Int64, 
+        /**
+         * Minutes from the window origin.
+         */minute: UInt32, localHour: UInt8, localMinute: UInt8, 
+        /**
+         * Ready text in the host zone (`05:00`); shells draw it as it is.
+         */label: String) {
+        self.at = at
+        self.minute = minute
+        self.localHour = localHour
+        self.localMinute = localMinute
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveRulerTick: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveRulerTick: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveRulerTick {
+        return
+            try LiveRulerTick(
+                at: FfiConverterInt64.read(from: &buf), 
+                minute: FfiConverterUInt32.read(from: &buf), 
+                localHour: FfiConverterUInt8.read(from: &buf), 
+                localMinute: FfiConverterUInt8.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveRulerTick, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.at, into: &buf)
+        FfiConverterUInt32.write(value.minute, into: &buf)
+        FfiConverterUInt8.write(value.localHour, into: &buf)
+        FfiConverterUInt8.write(value.localMinute, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveRulerTick_lift(_ buf: RustBuffer) throws -> LiveRulerTick {
+    return try FfiConverterTypeLiveRulerTick.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveRulerTick_lower(_ value: LiveRulerTick) -> RustBuffer {
+    return FfiConverterTypeLiveRulerTick.lower(value)
+}
+
+
+/**
+ * The search of the channel list.
+ */
+public struct LiveSearchHits: Equatable, Hashable {
+    /**
+     * Row indexes, best match first.
+     */
+    public var channels: [UInt32]
+    /**
+     * Programs on air now.
+     */
+    public var airing: [LiveProgramHit]
+    /**
+     * Programs that start later.
+     */
+    public var later: [LiveProgramHit]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Row indexes, best match first.
+         */channels: [UInt32], 
+        /**
+         * Programs on air now.
+         */airing: [LiveProgramHit], 
+        /**
+         * Programs that start later.
+         */later: [LiveProgramHit]) {
+        self.channels = channels
+        self.airing = airing
+        self.later = later
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveSearchHits: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveSearchHits: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveSearchHits {
+        return
+            try LiveSearchHits(
+                channels: FfiConverterSequenceUInt32.read(from: &buf), 
+                airing: FfiConverterSequenceTypeLiveProgramHit.read(from: &buf), 
+                later: FfiConverterSequenceTypeLiveProgramHit.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveSearchHits, into buf: inout [UInt8]) {
+        FfiConverterSequenceUInt32.write(value.channels, into: &buf)
+        FfiConverterSequenceTypeLiveProgramHit.write(value.airing, into: &buf)
+        FfiConverterSequenceTypeLiveProgramHit.write(value.later, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSearchHits_lift(_ buf: RustBuffer) throws -> LiveSearchHits {
+    return try FfiConverterTypeLiveSearchHits.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSearchHits_lower(_ value: LiveSearchHits) -> RustBuffer {
+    return FfiConverterTypeLiveSearchHits.lower(value)
+}
+
+
+public struct LiveSessionPart: Equatable, Hashable {
+    public var version: UInt64
+    public var phase: LivePhase
+    /**
+     * Notices since the start, oldest first.
+     */
+    public var notices: [LiveNotice]
+    /**
+     * The channel that played last.
+     */
+    public var tuned: String?
+    /**
+     * A channel is tuned but no picture is up yet: show the spinner (the phase is `Playing` from the open).
+     */
+    public var waitingForPicture: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(version: UInt64, phase: LivePhase, 
+        /**
+         * Notices since the start, oldest first.
+         */notices: [LiveNotice], 
+        /**
+         * The channel that played last.
+         */tuned: String?, 
+        /**
+         * A channel is tuned but no picture is up yet: show the spinner (the phase is `Playing` from the open).
+         */waitingForPicture: Bool) {
+        self.version = version
+        self.phase = phase
+        self.notices = notices
+        self.tuned = tuned
+        self.waitingForPicture = waitingForPicture
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveSessionPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveSessionPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveSessionPart {
+        return
+            try LiveSessionPart(
+                version: FfiConverterUInt64.read(from: &buf), 
+                phase: FfiConverterTypeLivePhase.read(from: &buf), 
+                notices: FfiConverterSequenceTypeLiveNotice.read(from: &buf), 
+                tuned: FfiConverterOptionString.read(from: &buf), 
+                waitingForPicture: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveSessionPart, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.version, into: &buf)
+        FfiConverterTypeLivePhase.write(value.phase, into: &buf)
+        FfiConverterSequenceTypeLiveNotice.write(value.notices, into: &buf)
+        FfiConverterOptionString.write(value.tuned, into: &buf)
+        FfiConverterBool.write(value.waitingForPicture, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSessionPart_lift(_ buf: RustBuffer) throws -> LiveSessionPart {
+    return try FfiConverterTypeLiveSessionPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSessionPart_lower(_ value: LiveSessionPart) -> RustBuffer {
+    return FfiConverterTypeLiveSessionPart.lower(value)
+}
+
+
+/**
+ * The tab bar.
+ */
+public struct LiveTabs: Equatable, Hashable {
+    public var tabs: [AppTab]
+    /**
+     * Where the download count shows.
+     */
+    public var layout: AppTabLayout
+    public var selected: AppTab
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tabs: [AppTab], 
+        /**
+         * Where the download count shows.
+         */layout: AppTabLayout, selected: AppTab) {
+        self.tabs = tabs
+        self.layout = layout
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveTabs: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTabs: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTabs {
+        return
+            try LiveTabs(
+                tabs: FfiConverterSequenceTypeAppTab.read(from: &buf), 
+                layout: FfiConverterTypeAppTabLayout.read(from: &buf), 
+                selected: FfiConverterTypeAppTab.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveTabs, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeAppTab.write(value.tabs, into: &buf)
+        FfiConverterTypeAppTabLayout.write(value.layout, into: &buf)
+        FfiConverterTypeAppTab.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTabs_lift(_ buf: RustBuffer) throws -> LiveTabs {
+    return try FfiConverterTypeLiveTabs.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTabs_lower(_ value: LiveTabs) -> RustBuffer {
+    return FfiConverterTypeLiveTabs.lower(value)
+}
+
+
+/**
+ * The words for a failed tune, in the user's language.
+ */
+public struct LiveTuneFailureText: Equatable, Hashable {
+    /**
+     * One short line.
+     */
+    public var text: String
+    /**
+     * A second line (who holds the tuner), when there is one.
+     */
+    public var detail: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * One short line.
+         */text: String, 
+        /**
+         * A second line (who holds the tuner), when there is one.
+         */detail: String?) {
+        self.text = text
+        self.detail = detail
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveTuneFailureText: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTuneFailureText: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTuneFailureText {
+        return
+            try LiveTuneFailureText(
+                text: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveTuneFailureText, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTuneFailureText_lift(_ buf: RustBuffer) throws -> LiveTuneFailureText {
+    return try FfiConverterTypeLiveTuneFailureText.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTuneFailureText_lower(_ value: LiveTuneFailureText) -> RustBuffer {
+    return FfiConverterTypeLiveTuneFailureText.lower(value)
+}
+
+
+/**
+ * What the facade itself shows (the parts have their own objects).
+ */
+public struct LiveTvPart: Equatable, Hashable {
+    public var version: UInt64
+    public var busy: LiveBusy?
+    public var tabs: LiveTabs
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(version: UInt64, busy: LiveBusy?, tabs: LiveTabs) {
+        self.version = version
+        self.busy = busy
+        self.tabs = tabs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveTvPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTvPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTvPart {
+        return
+            try LiveTvPart(
+                version: FfiConverterUInt64.read(from: &buf), 
+                busy: FfiConverterOptionTypeLiveBusy.read(from: &buf), 
+                tabs: FfiConverterTypeLiveTabs.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveTvPart, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.version, into: &buf)
+        FfiConverterOptionTypeLiveBusy.write(value.busy, into: &buf)
+        FfiConverterTypeLiveTabs.write(value.tabs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTvPart_lift(_ buf: RustBuffer) throws -> LiveTvPart {
+    return try FfiConverterTypeLiveTvPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTvPart_lower(_ value: LiveTvPart) -> RustBuffer {
+    return FfiConverterTypeLiveTvPart.lower(value)
 }
 
 
@@ -35363,6 +47025,557 @@ public func FfiConverterTypeLoadSheetState_lift(_ buf: RustBuffer) throws -> Loa
 #endif
 public func FfiConverterTypeLoadSheetState_lower(_ value: LoadSheetState) -> RustBuffer {
     return FfiConverterTypeLoadSheetState.lower(value)
+}
+
+
+/**
+ * What to write back on the connection, and whether the file went out with it.
+ */
+public struct LogLinkAnswer: Equatable, Hashable {
+    public var bytes: Data
+    public var served: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(bytes: Data, served: Bool) {
+        self.bytes = bytes
+        self.served = served
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LogLinkAnswer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLogLinkAnswer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LogLinkAnswer {
+        return
+            try LogLinkAnswer(
+                bytes: FfiConverterData.read(from: &buf), 
+                served: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LogLinkAnswer, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.bytes, into: &buf)
+        FfiConverterBool.write(value.served, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLogLinkAnswer_lift(_ buf: RustBuffer) throws -> LogLinkAnswer {
+    return try FfiConverterTypeLogLinkAnswer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLogLinkAnswer_lower(_ value: LogLinkAnswer) -> RustBuffer {
+    return FfiConverterTypeLogLinkAnswer.lower(value)
+}
+
+
+/**
+ * A server as a card.
+ * One header row of "Erweitert".
+ */
+public struct LoginFlowHeader: Equatable, Hashable {
+    public var name: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LoginFlowHeader: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowHeader: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowHeader {
+        return
+            try LoginFlowHeader(
+                name: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LoginFlowHeader, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowHeader_lift(_ buf: RustBuffer) throws -> LoginFlowHeader {
+    return try FfiConverterTypeLoginFlowHeader.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowHeader_lower(_ value: LoginFlowHeader) -> RustBuffer {
+    return FfiConverterTypeLoginFlowHeader.lower(value)
+}
+
+
+/**
+ * What the shell draws.
+ */
+public struct LoginFlowState: Equatable, Hashable {
+    public var step: LoginFlowStep
+    public var entry: LoginFlowEntry
+    /**
+     * The header text of the step.
+     */
+    public var title: String
+    /**
+     * The sentence under the title (what the page asks for or why it stopped), when the step has one.
+     */
+    public var line: String?
+    /**
+     * The small quiet text of the page (the wait state, the promise about the password), when it has one.
+     */
+    public var note: String?
+    /**
+     * The intro above the "Erweitert" header rows (only on the address page).
+     */
+    public var headersIntro: String?
+    /**
+     * The Plex account whose profiles or servers are shown.
+     */
+    public var account: String?
+    public var address: String
+    public var user: String
+    /**
+     * How many characters the password has (the text itself never leaves the core).
+     */
+    public var passwordLength: UInt32
+    /**
+     * The sentence under the password field.
+     */
+    public var error: String?
+    public var twoFactor: Bool
+    /**
+     * Grows with every wrong password, so the shell shakes again.
+     */
+    public var shake: UInt32
+    public var working: Bool
+    public var serverCard: ServerCardInfo?
+    public var found: [ServerCardInfo]
+    public var needsSignIn: [NeedsSignInInfo]
+    public var publicUsers: [WhoUserInfo]
+    public var preselectedUser: String?
+    public var userEditable: Bool
+    public var wrongKind: ServerKind?
+    public var insecureHost: String?
+    public var certificate: LoginFlowCertificate?
+    /**
+     * The host of the server whose certificate did not pass, while `certificate` is set.
+     */
+    public var certificateHost: String?
+    public var code: CodeWaitPart?
+    public var plexLink: LoginPlexLink?
+    public var profiles: [LoginPlexProfile]
+    public var servers: [LoginPlexServer]
+    public var pin: ProfilePinPart?
+    public var bannerOffline: Bool
+    public var canConnect: Bool
+    public var canSignIn: Bool
+    /**
+     * The kind chosen on the welcome page, or the one that is expected.
+     */
+    public var kind: ServerKind?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(step: LoginFlowStep, entry: LoginFlowEntry, 
+        /**
+         * The header text of the step.
+         */title: String, 
+        /**
+         * The sentence under the title (what the page asks for or why it stopped), when the step has one.
+         */line: String?, 
+        /**
+         * The small quiet text of the page (the wait state, the promise about the password), when it has one.
+         */note: String?, 
+        /**
+         * The intro above the "Erweitert" header rows (only on the address page).
+         */headersIntro: String?, 
+        /**
+         * The Plex account whose profiles or servers are shown.
+         */account: String?, address: String, user: String, 
+        /**
+         * How many characters the password has (the text itself never leaves the core).
+         */passwordLength: UInt32, 
+        /**
+         * The sentence under the password field.
+         */error: String?, twoFactor: Bool, 
+        /**
+         * Grows with every wrong password, so the shell shakes again.
+         */shake: UInt32, working: Bool, serverCard: ServerCardInfo?, found: [ServerCardInfo], needsSignIn: [NeedsSignInInfo], publicUsers: [WhoUserInfo], preselectedUser: String?, userEditable: Bool, wrongKind: ServerKind?, insecureHost: String?, certificate: LoginFlowCertificate?, 
+        /**
+         * The host of the server whose certificate did not pass, while `certificate` is set.
+         */certificateHost: String?, code: CodeWaitPart?, plexLink: LoginPlexLink?, profiles: [LoginPlexProfile], servers: [LoginPlexServer], pin: ProfilePinPart?, bannerOffline: Bool, canConnect: Bool, canSignIn: Bool, 
+        /**
+         * The kind chosen on the welcome page, or the one that is expected.
+         */kind: ServerKind?) {
+        self.step = step
+        self.entry = entry
+        self.title = title
+        self.line = line
+        self.note = note
+        self.headersIntro = headersIntro
+        self.account = account
+        self.address = address
+        self.user = user
+        self.passwordLength = passwordLength
+        self.error = error
+        self.twoFactor = twoFactor
+        self.shake = shake
+        self.working = working
+        self.serverCard = serverCard
+        self.found = found
+        self.needsSignIn = needsSignIn
+        self.publicUsers = publicUsers
+        self.preselectedUser = preselectedUser
+        self.userEditable = userEditable
+        self.wrongKind = wrongKind
+        self.insecureHost = insecureHost
+        self.certificate = certificate
+        self.certificateHost = certificateHost
+        self.code = code
+        self.plexLink = plexLink
+        self.profiles = profiles
+        self.servers = servers
+        self.pin = pin
+        self.bannerOffline = bannerOffline
+        self.canConnect = canConnect
+        self.canSignIn = canSignIn
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LoginFlowState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowState: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowState {
+        return
+            try LoginFlowState(
+                step: FfiConverterTypeLoginFlowStep.read(from: &buf), 
+                entry: FfiConverterTypeLoginFlowEntry.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                line: FfiConverterOptionString.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                headersIntro: FfiConverterOptionString.read(from: &buf), 
+                account: FfiConverterOptionString.read(from: &buf), 
+                address: FfiConverterString.read(from: &buf), 
+                user: FfiConverterString.read(from: &buf), 
+                passwordLength: FfiConverterUInt32.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                twoFactor: FfiConverterBool.read(from: &buf), 
+                shake: FfiConverterUInt32.read(from: &buf), 
+                working: FfiConverterBool.read(from: &buf), 
+                serverCard: FfiConverterOptionTypeServerCardInfo.read(from: &buf), 
+                found: FfiConverterSequenceTypeServerCardInfo.read(from: &buf), 
+                needsSignIn: FfiConverterSequenceTypeNeedsSignInInfo.read(from: &buf), 
+                publicUsers: FfiConverterSequenceTypeWhoUserInfo.read(from: &buf), 
+                preselectedUser: FfiConverterOptionString.read(from: &buf), 
+                userEditable: FfiConverterBool.read(from: &buf), 
+                wrongKind: FfiConverterOptionTypeServerKind.read(from: &buf), 
+                insecureHost: FfiConverterOptionString.read(from: &buf), 
+                certificate: FfiConverterOptionTypeLoginFlowCertificate.read(from: &buf), 
+                certificateHost: FfiConverterOptionString.read(from: &buf), 
+                code: FfiConverterOptionTypeCodeWaitPart.read(from: &buf), 
+                plexLink: FfiConverterOptionTypeLoginPlexLink.read(from: &buf), 
+                profiles: FfiConverterSequenceTypeLoginPlexProfile.read(from: &buf), 
+                servers: FfiConverterSequenceTypeLoginPlexServer.read(from: &buf), 
+                pin: FfiConverterOptionTypeProfilePinPart.read(from: &buf), 
+                bannerOffline: FfiConverterBool.read(from: &buf), 
+                canConnect: FfiConverterBool.read(from: &buf), 
+                canSignIn: FfiConverterBool.read(from: &buf), 
+                kind: FfiConverterOptionTypeServerKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LoginFlowState, into buf: inout [UInt8]) {
+        FfiConverterTypeLoginFlowStep.write(value.step, into: &buf)
+        FfiConverterTypeLoginFlowEntry.write(value.entry, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.line, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterOptionString.write(value.headersIntro, into: &buf)
+        FfiConverterOptionString.write(value.account, into: &buf)
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterString.write(value.user, into: &buf)
+        FfiConverterUInt32.write(value.passwordLength, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.twoFactor, into: &buf)
+        FfiConverterUInt32.write(value.shake, into: &buf)
+        FfiConverterBool.write(value.working, into: &buf)
+        FfiConverterOptionTypeServerCardInfo.write(value.serverCard, into: &buf)
+        FfiConverterSequenceTypeServerCardInfo.write(value.found, into: &buf)
+        FfiConverterSequenceTypeNeedsSignInInfo.write(value.needsSignIn, into: &buf)
+        FfiConverterSequenceTypeWhoUserInfo.write(value.publicUsers, into: &buf)
+        FfiConverterOptionString.write(value.preselectedUser, into: &buf)
+        FfiConverterBool.write(value.userEditable, into: &buf)
+        FfiConverterOptionTypeServerKind.write(value.wrongKind, into: &buf)
+        FfiConverterOptionString.write(value.insecureHost, into: &buf)
+        FfiConverterOptionTypeLoginFlowCertificate.write(value.certificate, into: &buf)
+        FfiConverterOptionString.write(value.certificateHost, into: &buf)
+        FfiConverterOptionTypeCodeWaitPart.write(value.code, into: &buf)
+        FfiConverterOptionTypeLoginPlexLink.write(value.plexLink, into: &buf)
+        FfiConverterSequenceTypeLoginPlexProfile.write(value.profiles, into: &buf)
+        FfiConverterSequenceTypeLoginPlexServer.write(value.servers, into: &buf)
+        FfiConverterOptionTypeProfilePinPart.write(value.pin, into: &buf)
+        FfiConverterBool.write(value.bannerOffline, into: &buf)
+        FfiConverterBool.write(value.canConnect, into: &buf)
+        FfiConverterBool.write(value.canSignIn, into: &buf)
+        FfiConverterOptionTypeServerKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowState_lift(_ buf: RustBuffer) throws -> LoginFlowState {
+    return try FfiConverterTypeLoginFlowState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowState_lower(_ value: LoginFlowState) -> RustBuffer {
+    return FfiConverterTypeLoginFlowState.lower(value)
+}
+
+
+/**
+ * What the Plex link page shows.
+ */
+public struct LoginPlexLink: Equatable, Hashable {
+    public var url: String
+    public var code: String?
+    public var secondsLeft: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(url: String, code: String?, secondsLeft: Int64?) {
+        self.url = url
+        self.code = code
+        self.secondsLeft = secondsLeft
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LoginPlexLink: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginPlexLink: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginPlexLink {
+        return
+            try LoginPlexLink(
+                url: FfiConverterString.read(from: &buf), 
+                code: FfiConverterOptionString.read(from: &buf), 
+                secondsLeft: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LoginPlexLink, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterOptionString.write(value.code, into: &buf)
+        FfiConverterOptionInt64.write(value.secondsLeft, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexLink_lift(_ buf: RustBuffer) throws -> LoginPlexLink {
+    return try FfiConverterTypeLoginPlexLink.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexLink_lower(_ value: LoginPlexLink) -> RustBuffer {
+    return FfiConverterTypeLoginPlexLink.lower(value)
+}
+
+
+/**
+ * A Plex Home profile.
+ */
+public struct LoginPlexProfile: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var image: String?
+    public var protected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, image: String?, protected: Bool) {
+        self.id = id
+        self.name = name
+        self.image = image
+        self.protected = protected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LoginPlexProfile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginPlexProfile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginPlexProfile {
+        return
+            try LoginPlexProfile(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                image: FfiConverterOptionString.read(from: &buf), 
+                protected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LoginPlexProfile, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterBool.write(value.protected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexProfile_lift(_ buf: RustBuffer) throws -> LoginPlexProfile {
+    return try FfiConverterTypeLoginPlexProfile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexProfile_lower(_ value: LoginPlexProfile) -> RustBuffer {
+    return FfiConverterTypeLoginPlexProfile.lower(value)
+}
+
+
+/**
+ * A Plex server row.
+ */
+public struct LoginPlexServer: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var sharedBy: String?
+    public var local: Bool
+    public var online: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, sharedBy: String?, local: Bool, online: Bool) {
+        self.id = id
+        self.name = name
+        self.sharedBy = sharedBy
+        self.local = local
+        self.online = online
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LoginPlexServer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginPlexServer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginPlexServer {
+        return
+            try LoginPlexServer(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                sharedBy: FfiConverterOptionString.read(from: &buf), 
+                local: FfiConverterBool.read(from: &buf), 
+                online: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LoginPlexServer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.sharedBy, into: &buf)
+        FfiConverterBool.write(value.local, into: &buf)
+        FfiConverterBool.write(value.online, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexServer_lift(_ buf: RustBuffer) throws -> LoginPlexServer {
+    return try FfiConverterTypeLoginPlexServer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexServer_lower(_ value: LoginPlexServer) -> RustBuffer {
+    return FfiConverterTypeLoginPlexServer.lower(value)
 }
 
 
@@ -36924,6 +49137,67 @@ public func FfiConverterTypeMorePart_lift(_ buf: RustBuffer) throws -> MorePart 
 #endif
 public func FfiConverterTypeMorePart_lower(_ value: MorePart) -> RustBuffer {
     return FfiConverterTypeMorePart.lower(value)
+}
+
+
+/**
+ * An account whose token is gone.
+ */
+public struct NeedsSignInInfo: Equatable, Hashable {
+    public var user: String
+    public var address: String
+    public var kind: ServerKind
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(user: String, address: String, kind: ServerKind) {
+        self.user = user
+        self.address = address
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NeedsSignInInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNeedsSignInInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NeedsSignInInfo {
+        return
+            try NeedsSignInInfo(
+                user: FfiConverterString.read(from: &buf), 
+                address: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeServerKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NeedsSignInInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.user, into: &buf)
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsSignInInfo_lift(_ buf: RustBuffer) throws -> NeedsSignInInfo {
+    return try FfiConverterTypeNeedsSignInInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNeedsSignInInfo_lower(_ value: NeedsSignInInfo) -> RustBuffer {
+    return FfiConverterTypeNeedsSignInInfo.lower(value)
 }
 
 
@@ -39260,6 +51534,66 @@ public func FfiConverterTypePlayerJump_lower(_ value: PlayerJump) -> RustBuffer 
 }
 
 
+public struct PlayerLive: Equatable, Hashable {
+    public var kind: PlayerLiveKind
+    /**
+     * Seconds of back buffer for stepping behind live; 0 = none.
+     */
+    public var dvrSeconds: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: PlayerLiveKind, 
+        /**
+         * Seconds of back buffer for stepping behind live; 0 = none.
+         */dvrSeconds: UInt32) {
+        self.kind = kind
+        self.dvrSeconds = dvrSeconds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlayerLive: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlayerLive: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlayerLive {
+        return
+            try PlayerLive(
+                kind: FfiConverterTypePlayerLiveKind.read(from: &buf), 
+                dvrSeconds: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlayerLive, into buf: inout [UInt8]) {
+        FfiConverterTypePlayerLiveKind.write(value.kind, into: &buf)
+        FfiConverterUInt32.write(value.dvrSeconds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerLive_lift(_ buf: RustBuffer) throws -> PlayerLive {
+    return try FfiConverterTypePlayerLive.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerLive_lower(_ value: PlayerLive) -> RustBuffer {
+    return FfiConverterTypePlayerLive.lower(value)
+}
+
+
 /**
  * Everything an engine needs to open a title.
  */
@@ -39279,6 +51613,10 @@ public struct PlayerLoad: Equatable, Hashable {
     public var softwareDecode: Bool
     public var bufferLevel: PlayerBuffer
     public var frameRateMatch: Bool
+    /**
+     * `Some` for a live channel: no start, no duration, the engine uses its live profile.
+     */
+    public var live: PlayerLive?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -39288,7 +51626,10 @@ public struct PlayerLoad: Equatable, Hashable {
          */start: Double?, audioServerIndex: Int64?, 
         /**
          * `-1` none.
-         */subtitleServerIndex: Int64, externalSubtitles: [PlayerExternalSubtitle], softwareDecode: Bool, bufferLevel: PlayerBuffer, frameRateMatch: Bool) {
+         */subtitleServerIndex: Int64, externalSubtitles: [PlayerExternalSubtitle], softwareDecode: Bool, bufferLevel: PlayerBuffer, frameRateMatch: Bool, 
+        /**
+         * `Some` for a live channel: no start, no duration, the engine uses its live profile.
+         */live: PlayerLive?) {
         self.url = url
         self.headers = headers
         self.start = start
@@ -39298,6 +51639,7 @@ public struct PlayerLoad: Equatable, Hashable {
         self.softwareDecode = softwareDecode
         self.bufferLevel = bufferLevel
         self.frameRateMatch = frameRateMatch
+        self.live = live
     }
 
     
@@ -39324,7 +51666,8 @@ public struct FfiConverterTypePlayerLoad: FfiConverterRustBuffer {
                 externalSubtitles: FfiConverterSequenceTypePlayerExternalSubtitle.read(from: &buf), 
                 softwareDecode: FfiConverterBool.read(from: &buf), 
                 bufferLevel: FfiConverterTypePlayerBuffer.read(from: &buf), 
-                frameRateMatch: FfiConverterBool.read(from: &buf)
+                frameRateMatch: FfiConverterBool.read(from: &buf), 
+                live: FfiConverterOptionTypePlayerLive.read(from: &buf)
         )
     }
 
@@ -39338,6 +51681,7 @@ public struct FfiConverterTypePlayerLoad: FfiConverterRustBuffer {
         FfiConverterBool.write(value.softwareDecode, into: &buf)
         FfiConverterTypePlayerBuffer.write(value.bufferLevel, into: &buf)
         FfiConverterBool.write(value.frameRateMatch, into: &buf)
+        FfiConverterOptionTypePlayerLive.write(value.live, into: &buf)
     }
 }
 
@@ -43303,6 +55647,97 @@ public func FfiConverterTypeProfileEntry_lower(_ value: ProfileEntry) -> RustBuf
 
 
 /**
+ * The profile PIN.
+ */
+public struct ProfilePinPart: Equatable, Hashable {
+    public var filled: UInt32
+    /**
+     * Grows with every wrong PIN, so the shell shakes again.
+     */
+    public var shake: UInt32
+    /**
+     * The server's lockout sentence.
+     */
+    public var locked: String?
+    public var wrong: Bool
+    public var checking: Bool
+    /**
+     * The line under the dots, ready to show: wrong-PIN sentence, "Wird geprüft…" or the device's idle hint; empty = none.
+     */
+    public var hint: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(filled: UInt32, 
+        /**
+         * Grows with every wrong PIN, so the shell shakes again.
+         */shake: UInt32, 
+        /**
+         * The server's lockout sentence.
+         */locked: String?, wrong: Bool, checking: Bool, 
+        /**
+         * The line under the dots, ready to show: wrong-PIN sentence, "Wird geprüft…" or the device's idle hint; empty = none.
+         */hint: String) {
+        self.filled = filled
+        self.shake = shake
+        self.locked = locked
+        self.wrong = wrong
+        self.checking = checking
+        self.hint = hint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProfilePinPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProfilePinPart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProfilePinPart {
+        return
+            try ProfilePinPart(
+                filled: FfiConverterUInt32.read(from: &buf), 
+                shake: FfiConverterUInt32.read(from: &buf), 
+                locked: FfiConverterOptionString.read(from: &buf), 
+                wrong: FfiConverterBool.read(from: &buf), 
+                checking: FfiConverterBool.read(from: &buf), 
+                hint: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProfilePinPart, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.filled, into: &buf)
+        FfiConverterUInt32.write(value.shake, into: &buf)
+        FfiConverterOptionString.write(value.locked, into: &buf)
+        FfiConverterBool.write(value.wrong, into: &buf)
+        FfiConverterBool.write(value.checking, into: &buf)
+        FfiConverterString.write(value.hint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProfilePinPart_lift(_ buf: RustBuffer) throws -> ProfilePinPart {
+    return try FfiConverterTypeProfilePinPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProfilePinPart_lower(_ value: ProfilePinPart) -> RustBuffer {
+    return FfiConverterTypeProfilePinPart.lower(value)
+}
+
+
+/**
  * How a device makes the per-server settings that belong to one profile (the chosen home libraries, the libraries
  * switched off) the signed-in profile's.
  */
@@ -44220,6 +56655,145 @@ public func FfiConverterTypeRevokedInfo_lift(_ buf: RustBuffer) throws -> Revoke
 #endif
 public func FfiConverterTypeRevokedInfo_lower(_ value: RevokedInfo) -> RustBuffer {
     return FfiConverterTypeRevokedInfo.lower(value)
+}
+
+
+/**
+ * The age rating as a badge text: a plain number reads as `from_age` (the shell words it
+ * "ab N"), other text stands as it is.
+ */
+public struct RuleAgeBadge: Equatable, Hashable {
+    /**
+     * The rating text or number.
+     */
+    public var text: String
+    /**
+     * A plain number: word it "ab N".
+     */
+    public var fromAge: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The rating text or number.
+         */text: String, 
+        /**
+         * A plain number: word it "ab N".
+         */fromAge: Bool) {
+        self.text = text
+        self.fromAge = fromAge
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RuleAgeBadge: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuleAgeBadge: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuleAgeBadge {
+        return
+            try RuleAgeBadge(
+                text: FfiConverterString.read(from: &buf), 
+                fromAge: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RuleAgeBadge, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterBool.write(value.fromAge, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleAgeBadge_lift(_ buf: RustBuffer) throws -> RuleAgeBadge {
+    return try FfiConverterTypeRuleAgeBadge.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleAgeBadge_lower(_ value: RuleAgeBadge) -> RustBuffer {
+    return FfiConverterTypeRuleAgeBadge.lower(value)
+}
+
+
+/**
+ * Whole hours and minutes left for "noch ...", or nothing without runtime or position.
+ */
+public struct RuleRemaining: Equatable, Hashable {
+    /**
+     * Whole hours.
+     */
+    public var hours: Int64
+    /**
+     * Minutes (1 to 59 when there are no hours).
+     */
+    public var minutes: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Whole hours.
+         */hours: Int64, 
+        /**
+         * Minutes (1 to 59 when there are no hours).
+         */minutes: Int64) {
+        self.hours = hours
+        self.minutes = minutes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RuleRemaining: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuleRemaining: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuleRemaining {
+        return
+            try RuleRemaining(
+                hours: FfiConverterInt64.read(from: &buf), 
+                minutes: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RuleRemaining, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.hours, into: &buf)
+        FfiConverterInt64.write(value.minutes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleRemaining_lift(_ buf: RustBuffer) throws -> RuleRemaining {
+    return try FfiConverterTypeRuleRemaining.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleRemaining_lower(_ value: RuleRemaining) -> RustBuffer {
+    return FfiConverterTypeRuleRemaining.lower(value)
 }
 
 
@@ -45740,6 +58314,60 @@ public func FfiConverterTypeSeerrEpisodeInfo_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeSeerrEpisodeInfo_lower(_ value: SeerrEpisodeInfo) -> RustBuffer {
     return FfiConverterTypeSeerrEpisodeInfo.lower(value)
+}
+
+
+public struct SeerrGenre: Equatable, Hashable {
+    public var name: String
+    public var picture: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, picture: String?) {
+        self.name = name
+        self.picture = picture
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SeerrGenre: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSeerrGenre: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SeerrGenre {
+        return
+            try SeerrGenre(
+                name: FfiConverterString.read(from: &buf), 
+                picture: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SeerrGenre, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.picture, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSeerrGenre_lift(_ buf: RustBuffer) throws -> SeerrGenre {
+    return try FfiConverterTypeSeerrGenre.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSeerrGenre_lower(_ value: SeerrGenre) -> RustBuffer {
+    return FfiConverterTypeSeerrGenre.lower(value)
 }
 
 
@@ -47746,10 +60374,11 @@ public struct SeerrSetupInfo: Equatable, Hashable {
     public var error: String?
     public var notSetUp: String?
     public var serverConfig: String?
+    public var quickConnectNote: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(version: UInt64, phase: SetupPhase, entry: SetupEntry, address: String?, canEditAddress: Bool, methods: [SetupMethodRow], busy: String?, error: String?, notSetUp: String?, serverConfig: String?) {
+    public init(version: UInt64, phase: SetupPhase, entry: SetupEntry, address: String?, canEditAddress: Bool, methods: [SetupMethodRow], busy: String?, error: String?, notSetUp: String?, serverConfig: String?, quickConnectNote: String?) {
         self.version = version
         self.phase = phase
         self.entry = entry
@@ -47760,6 +60389,7 @@ public struct SeerrSetupInfo: Equatable, Hashable {
         self.error = error
         self.notSetUp = notSetUp
         self.serverConfig = serverConfig
+        self.quickConnectNote = quickConnectNote
     }
 
     
@@ -47787,7 +60417,8 @@ public struct FfiConverterTypeSeerrSetupInfo: FfiConverterRustBuffer {
                 busy: FfiConverterOptionString.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
                 notSetUp: FfiConverterOptionString.read(from: &buf), 
-                serverConfig: FfiConverterOptionString.read(from: &buf)
+                serverConfig: FfiConverterOptionString.read(from: &buf), 
+                quickConnectNote: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -47802,6 +60433,7 @@ public struct FfiConverterTypeSeerrSetupInfo: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterOptionString.write(value.notSetUp, into: &buf)
         FfiConverterOptionString.write(value.serverConfig, into: &buf)
+        FfiConverterOptionString.write(value.quickConnectNote, into: &buf)
     }
 }
 
@@ -48335,6 +60967,7 @@ public struct SeriesButtonPart: Equatable, Hashable {
     public var progress: Float?
     public var watched: Bool
     public var favorite: Bool
+    public var watchlist: WatchlistState
     public var favoriteCaption: String
     public var toggleError: String?
     public var message: String?
@@ -48343,7 +60976,7 @@ public struct SeriesButtonPart: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(version: UInt64, id: String, title: String, secondaryLine: String, image: ImageRef?, logo: ImageRef?, imageBlurHash: String?, tileImages: [ImageRef], stateFailed: Bool, overview: String?, label: String, labelReady: Bool, enabled: Bool, nextEpisode: String?, remaining: String?, progress: Float?, watched: Bool, favorite: Bool, favoriteCaption: String, toggleError: String?, message: String?, proof: ProofPart, effectSeq: UInt64) {
+    public init(version: UInt64, id: String, title: String, secondaryLine: String, image: ImageRef?, logo: ImageRef?, imageBlurHash: String?, tileImages: [ImageRef], stateFailed: Bool, overview: String?, label: String, labelReady: Bool, enabled: Bool, nextEpisode: String?, remaining: String?, progress: Float?, watched: Bool, favorite: Bool, watchlist: WatchlistState, favoriteCaption: String, toggleError: String?, message: String?, proof: ProofPart, effectSeq: UInt64) {
         self.version = version
         self.id = id
         self.title = title
@@ -48362,6 +60995,7 @@ public struct SeriesButtonPart: Equatable, Hashable {
         self.progress = progress
         self.watched = watched
         self.favorite = favorite
+        self.watchlist = watchlist
         self.favoriteCaption = favoriteCaption
         self.toggleError = toggleError
         self.message = message
@@ -48403,6 +61037,7 @@ public struct FfiConverterTypeSeriesButtonPart: FfiConverterRustBuffer {
                 progress: FfiConverterOptionFloat.read(from: &buf), 
                 watched: FfiConverterBool.read(from: &buf), 
                 favorite: FfiConverterBool.read(from: &buf), 
+                watchlist: FfiConverterTypeWatchlistState.read(from: &buf), 
                 favoriteCaption: FfiConverterString.read(from: &buf), 
                 toggleError: FfiConverterOptionString.read(from: &buf), 
                 message: FfiConverterOptionString.read(from: &buf), 
@@ -48430,6 +61065,7 @@ public struct FfiConverterTypeSeriesButtonPart: FfiConverterRustBuffer {
         FfiConverterOptionFloat.write(value.progress, into: &buf)
         FfiConverterBool.write(value.watched, into: &buf)
         FfiConverterBool.write(value.favorite, into: &buf)
+        FfiConverterTypeWatchlistState.write(value.watchlist, into: &buf)
         FfiConverterString.write(value.favoriteCaption, into: &buf)
         FfiConverterOptionString.write(value.toggleError, into: &buf)
         FfiConverterOptionString.write(value.message, into: &buf)
@@ -48909,6 +61545,96 @@ public func FfiConverterTypeServerBadge_lower(_ value: ServerBadge) -> RustBuffe
 }
 
 
+public struct ServerCardInfo: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var address: String
+    public var kind: ServerKind
+    public var version: String?
+    /**
+     * Reached over the local network (`http://` on a private address) rather than the internet.
+     */
+    public var reachedLocal: Bool
+    public var https: Bool
+    /**
+     * The address is plain http on a public host that the user allowed: the card carries the badge.
+     */
+    public var insecureBadge: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, address: String, kind: ServerKind, version: String?, 
+        /**
+         * Reached over the local network (`http://` on a private address) rather than the internet.
+         */reachedLocal: Bool, https: Bool, 
+        /**
+         * The address is plain http on a public host that the user allowed: the card carries the badge.
+         */insecureBadge: Bool) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.kind = kind
+        self.version = version
+        self.reachedLocal = reachedLocal
+        self.https = https
+        self.insecureBadge = insecureBadge
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ServerCardInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeServerCardInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ServerCardInfo {
+        return
+            try ServerCardInfo(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                address: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeServerKind.read(from: &buf), 
+                version: FfiConverterOptionString.read(from: &buf), 
+                reachedLocal: FfiConverterBool.read(from: &buf), 
+                https: FfiConverterBool.read(from: &buf), 
+                insecureBadge: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ServerCardInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.address, into: &buf)
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.version, into: &buf)
+        FfiConverterBool.write(value.reachedLocal, into: &buf)
+        FfiConverterBool.write(value.https, into: &buf)
+        FfiConverterBool.write(value.insecureBadge, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerCardInfo_lift(_ buf: RustBuffer) throws -> ServerCardInfo {
+    return try FfiConverterTypeServerCardInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerCardInfo_lower(_ value: ServerCardInfo) -> RustBuffer {
+    return FfiConverterTypeServerCardInfo.lower(value)
+}
+
+
 /**
  * What the server said about itself (the address check).
  */
@@ -48925,6 +61651,18 @@ public struct ServerCheck: Equatable, Hashable {
      * Server id.
      */
     public var id: String?
+    /**
+     * What the address is: Swiftly when `/swiftly/v1/system` named an Engine, else the kind asked for.
+     */
+    public var kind: ServerKind
+    /**
+     * The Engine's admin switch "Anfragen" (true for every other server and when the Engine says nothing).
+     */
+    public var requestsEnabled: Bool
+    /**
+     * The Engine's `features[]` (empty for every other server).
+     */
+    public var features: [String]
     /**
      * The server offers Quick Connect.
      */
@@ -48947,6 +61685,15 @@ public struct ServerCheck: Equatable, Hashable {
          * Server id.
          */id: String?, 
         /**
+         * What the address is: Swiftly when `/swiftly/v1/system` named an Engine, else the kind asked for.
+         */kind: ServerKind, 
+        /**
+         * The Engine's admin switch "Anfragen" (true for every other server and when the Engine says nothing).
+         */requestsEnabled: Bool, 
+        /**
+         * The Engine's `features[]` (empty for every other server).
+         */features: [String], 
+        /**
          * The server offers Quick Connect.
          */quickConnect: Bool, 
         /**
@@ -48955,6 +61702,9 @@ public struct ServerCheck: Equatable, Hashable {
         self.name = name
         self.version = version
         self.id = id
+        self.kind = kind
+        self.requestsEnabled = requestsEnabled
+        self.features = features
         self.quickConnect = quickConnect
         self.publicUsers = publicUsers
     }
@@ -48978,6 +61728,9 @@ public struct FfiConverterTypeServerCheck: FfiConverterRustBuffer {
                 name: FfiConverterOptionString.read(from: &buf), 
                 version: FfiConverterOptionString.read(from: &buf), 
                 id: FfiConverterOptionString.read(from: &buf), 
+                kind: FfiConverterTypeServerKind.read(from: &buf), 
+                requestsEnabled: FfiConverterBool.read(from: &buf), 
+                features: FfiConverterSequenceString.read(from: &buf), 
                 quickConnect: FfiConverterBool.read(from: &buf), 
                 publicUsers: FfiConverterSequenceTypePublicUserInfo.read(from: &buf)
         )
@@ -48987,6 +61740,9 @@ public struct FfiConverterTypeServerCheck: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.version, into: &buf)
         FfiConverterOptionString.write(value.id, into: &buf)
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.requestsEnabled, into: &buf)
+        FfiConverterSequenceString.write(value.features, into: &buf)
         FfiConverterBool.write(value.quickConnect, into: &buf)
         FfiConverterSequenceTypePublicUserInfo.write(value.publicUsers, into: &buf)
     }
@@ -49125,6 +61881,78 @@ public func FfiConverterTypeServerDiskRow_lift(_ buf: RustBuffer) throws -> Serv
 #endif
 public func FfiConverterTypeServerDiskRow_lower(_ value: ServerDiskRow) -> RustBuffer {
     return FfiConverterTypeServerDiskRow.lower(value)
+}
+
+
+/**
+ * What the core knows about the server of an account beyond its kind. Today only the Swiftly Engine
+ * fills it; every other server reads as the default (requests on, no features).
+ */
+public struct ServerFacts: Equatable, Hashable {
+    /**
+     * The Engine's admin switch "Anfragen". When false the shells hide the Requests tab, row and search results.
+     * True when the server says nothing and for every non-Engine server.
+     */
+    public var requestsEnabled: Bool
+    /**
+     * The Engine's `features[]` from its last answer.
+     */
+    public var features: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The Engine's admin switch "Anfragen". When false the shells hide the Requests tab, row and search results.
+         * True when the server says nothing and for every non-Engine server.
+         */requestsEnabled: Bool = true, 
+        /**
+         * The Engine's `features[]` from its last answer.
+         */features: [String]) {
+        self.requestsEnabled = requestsEnabled
+        self.features = features
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ServerFacts: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeServerFacts: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ServerFacts {
+        return
+            try ServerFacts(
+                requestsEnabled: FfiConverterBool.read(from: &buf), 
+                features: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ServerFacts, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.requestsEnabled, into: &buf)
+        FfiConverterSequenceString.write(value.features, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerFacts_lift(_ buf: RustBuffer) throws -> ServerFacts {
+    return try FfiConverterTypeServerFacts.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServerFacts_lower(_ value: ServerFacts) -> RustBuffer {
+    return FfiConverterTypeServerFacts.lower(value)
 }
 
 
@@ -49686,6 +62514,406 @@ public func FfiConverterTypeServerTaskRow_lower(_ value: ServerTaskRow) -> RustB
 
 
 /**
+ * The account card of the profile page.
+ */
+public struct SettingsAccountCard: Equatable, Hashable {
+    public var name: String
+    public var server: String
+    public var kind: ServerKind
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, server: String, kind: ServerKind) {
+        self.name = name
+        self.server = server
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsAccountCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsAccountCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsAccountCard {
+        return
+            try SettingsAccountCard(
+                name: FfiConverterString.read(from: &buf), 
+                server: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeServerKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsAccountCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.server, into: &buf)
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAccountCard_lift(_ buf: RustBuffer) throws -> SettingsAccountCard {
+    return try FfiConverterTypeSettingsAccountCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAccountCard_lower(_ value: SettingsAccountCard) -> RustBuffer {
+    return FfiConverterTypeSettingsAccountCard.lower(value)
+}
+
+
+/**
+ * Rows that can be added to Home.
+ */
+public struct SettingsAddable: Equatable, Hashable {
+    public var loaded: Bool
+    public var offline: Bool
+    public var libraries: [SettingsIdName]
+    public var genres: [String]
+    public var collections: [SettingsIdName]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(loaded: Bool, offline: Bool, libraries: [SettingsIdName], genres: [String], collections: [SettingsIdName]) {
+        self.loaded = loaded
+        self.offline = offline
+        self.libraries = libraries
+        self.genres = genres
+        self.collections = collections
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsAddable: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsAddable: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsAddable {
+        return
+            try SettingsAddable(
+                loaded: FfiConverterBool.read(from: &buf), 
+                offline: FfiConverterBool.read(from: &buf), 
+                libraries: FfiConverterSequenceTypeSettingsIdName.read(from: &buf), 
+                genres: FfiConverterSequenceString.read(from: &buf), 
+                collections: FfiConverterSequenceTypeSettingsIdName.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsAddable, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterBool.write(value.offline, into: &buf)
+        FfiConverterSequenceTypeSettingsIdName.write(value.libraries, into: &buf)
+        FfiConverterSequenceString.write(value.genres, into: &buf)
+        FfiConverterSequenceTypeSettingsIdName.write(value.collections, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAddable_lift(_ buf: RustBuffer) throws -> SettingsAddable {
+    return try FfiConverterTypeSettingsAddable.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAddable_lower(_ value: SettingsAddable) -> RustBuffer {
+    return FfiConverterTypeSettingsAddable.lower(value)
+}
+
+
+/**
+ * What the app knows; the core turns it into a [`SettingsTreeInput`] (`settings_tree_input`), so no shell decides
+ * whether the administration entry exists, what its number is, or how the sync line reads.
+ */
+public struct SettingsAppFacts: Equatable, Hashable {
+    public var kind: ServerKind
+    public var liveTv: Bool
+    public var look: LookCardPart
+    public var accountName: String
+    /**
+     * `Policy.IsAdministrator` of the signed-in Jellyfin account.
+     */
+    public var isAdministrator: Bool
+    /**
+     * The Seerr hub's info (`SeerrHub::info`); `None` without a Seerr connection.
+     */
+    public var hub: SeerrHubInfo?
+    /**
+     * Downloads running now (0 shows no number).
+     */
+    public var downloadsRunning: UInt32
+    public var version: String
+    public var supporter: Bool
+    public var cloudAvailable: Bool
+    /**
+     * The sync state of the active account (`SettingsSyncModel`).
+     */
+    public var sync: SyncStateInfo
+    /**
+     * Now, seconds since 1970.
+     */
+    public var now: Double
+    public var addable: SettingsAddable
+    /**
+     * The Seerr setup screen's info, when known.
+     */
+    public var seerr: SeerrSetupInfo?
+    public var diskTotalBytes: Int64
+    public var newLayout: Bool
+    public var severalServers: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: ServerKind, liveTv: Bool, look: LookCardPart, accountName: String, 
+        /**
+         * `Policy.IsAdministrator` of the signed-in Jellyfin account.
+         */isAdministrator: Bool, 
+        /**
+         * The Seerr hub's info (`SeerrHub::info`); `None` without a Seerr connection.
+         */hub: SeerrHubInfo?, 
+        /**
+         * Downloads running now (0 shows no number).
+         */downloadsRunning: UInt32, version: String, supporter: Bool, cloudAvailable: Bool, 
+        /**
+         * The sync state of the active account (`SettingsSyncModel`).
+         */sync: SyncStateInfo, 
+        /**
+         * Now, seconds since 1970.
+         */now: Double, addable: SettingsAddable, 
+        /**
+         * The Seerr setup screen's info, when known.
+         */seerr: SeerrSetupInfo?, diskTotalBytes: Int64, newLayout: Bool = false, severalServers: Bool) {
+        self.kind = kind
+        self.liveTv = liveTv
+        self.look = look
+        self.accountName = accountName
+        self.isAdministrator = isAdministrator
+        self.hub = hub
+        self.downloadsRunning = downloadsRunning
+        self.version = version
+        self.supporter = supporter
+        self.cloudAvailable = cloudAvailable
+        self.sync = sync
+        self.now = now
+        self.addable = addable
+        self.seerr = seerr
+        self.diskTotalBytes = diskTotalBytes
+        self.newLayout = newLayout
+        self.severalServers = severalServers
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsAppFacts: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsAppFacts: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsAppFacts {
+        return
+            try SettingsAppFacts(
+                kind: FfiConverterTypeServerKind.read(from: &buf), 
+                liveTv: FfiConverterBool.read(from: &buf), 
+                look: FfiConverterTypeLookCardPart.read(from: &buf), 
+                accountName: FfiConverterString.read(from: &buf), 
+                isAdministrator: FfiConverterBool.read(from: &buf), 
+                hub: FfiConverterOptionTypeSeerrHubInfo.read(from: &buf), 
+                downloadsRunning: FfiConverterUInt32.read(from: &buf), 
+                version: FfiConverterString.read(from: &buf), 
+                supporter: FfiConverterBool.read(from: &buf), 
+                cloudAvailable: FfiConverterBool.read(from: &buf), 
+                sync: FfiConverterTypeSyncStateInfo.read(from: &buf), 
+                now: FfiConverterDouble.read(from: &buf), 
+                addable: FfiConverterTypeSettingsAddable.read(from: &buf), 
+                seerr: FfiConverterOptionTypeSeerrSetupInfo.read(from: &buf), 
+                diskTotalBytes: FfiConverterInt64.read(from: &buf), 
+                newLayout: FfiConverterBool.read(from: &buf), 
+                severalServers: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsAppFacts, into buf: inout [UInt8]) {
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.liveTv, into: &buf)
+        FfiConverterTypeLookCardPart.write(value.look, into: &buf)
+        FfiConverterString.write(value.accountName, into: &buf)
+        FfiConverterBool.write(value.isAdministrator, into: &buf)
+        FfiConverterOptionTypeSeerrHubInfo.write(value.hub, into: &buf)
+        FfiConverterUInt32.write(value.downloadsRunning, into: &buf)
+        FfiConverterString.write(value.version, into: &buf)
+        FfiConverterBool.write(value.supporter, into: &buf)
+        FfiConverterBool.write(value.cloudAvailable, into: &buf)
+        FfiConverterTypeSyncStateInfo.write(value.sync, into: &buf)
+        FfiConverterDouble.write(value.now, into: &buf)
+        FfiConverterTypeSettingsAddable.write(value.addable, into: &buf)
+        FfiConverterOptionTypeSeerrSetupInfo.write(value.seerr, into: &buf)
+        FfiConverterInt64.write(value.diskTotalBytes, into: &buf)
+        FfiConverterBool.write(value.newLayout, into: &buf)
+        FfiConverterBool.write(value.severalServers, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAppFacts_lift(_ buf: RustBuffer) throws -> SettingsAppFacts {
+    return try FfiConverterTypeSettingsAppFacts.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAppFacts_lower(_ value: SettingsAppFacts) -> RustBuffer {
+    return FfiConverterTypeSettingsAppFacts.lower(value)
+}
+
+
+/**
+ * The facts the core cannot know, for [`Core::settings_tree_input_now`]: the sync state and the time come from the
+ * core itself.
+ */
+public struct SettingsAppFactsNow: Equatable, Hashable {
+    public var kind: ServerKind
+    public var liveTv: Bool
+    public var look: LookCardPart
+    public var accountName: String
+    public var isAdministrator: Bool
+    public var hub: SeerrHubInfo?
+    public var downloadsRunning: UInt32
+    public var version: String
+    public var supporter: Bool
+    public var cloudAvailable: Bool
+    /**
+     * The lists of the "Reihe hinzufügen" page (`settings_addable`); empty while it is not open.
+     */
+    public var addable: SettingsAddable
+    public var seerr: SeerrSetupInfo?
+    public var diskTotalBytes: Int64
+    public var newLayout: Bool
+    public var severalServers: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: ServerKind, liveTv: Bool, look: LookCardPart, accountName: String, isAdministrator: Bool, hub: SeerrHubInfo?, downloadsRunning: UInt32, version: String, supporter: Bool, cloudAvailable: Bool, 
+        /**
+         * The lists of the "Reihe hinzufügen" page (`settings_addable`); empty while it is not open.
+         */addable: SettingsAddable, seerr: SeerrSetupInfo?, diskTotalBytes: Int64, newLayout: Bool = false, severalServers: Bool) {
+        self.kind = kind
+        self.liveTv = liveTv
+        self.look = look
+        self.accountName = accountName
+        self.isAdministrator = isAdministrator
+        self.hub = hub
+        self.downloadsRunning = downloadsRunning
+        self.version = version
+        self.supporter = supporter
+        self.cloudAvailable = cloudAvailable
+        self.addable = addable
+        self.seerr = seerr
+        self.diskTotalBytes = diskTotalBytes
+        self.newLayout = newLayout
+        self.severalServers = severalServers
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsAppFactsNow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsAppFactsNow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsAppFactsNow {
+        return
+            try SettingsAppFactsNow(
+                kind: FfiConverterTypeServerKind.read(from: &buf), 
+                liveTv: FfiConverterBool.read(from: &buf), 
+                look: FfiConverterTypeLookCardPart.read(from: &buf), 
+                accountName: FfiConverterString.read(from: &buf), 
+                isAdministrator: FfiConverterBool.read(from: &buf), 
+                hub: FfiConverterOptionTypeSeerrHubInfo.read(from: &buf), 
+                downloadsRunning: FfiConverterUInt32.read(from: &buf), 
+                version: FfiConverterString.read(from: &buf), 
+                supporter: FfiConverterBool.read(from: &buf), 
+                cloudAvailable: FfiConverterBool.read(from: &buf), 
+                addable: FfiConverterTypeSettingsAddable.read(from: &buf), 
+                seerr: FfiConverterOptionTypeSeerrSetupInfo.read(from: &buf), 
+                diskTotalBytes: FfiConverterInt64.read(from: &buf), 
+                newLayout: FfiConverterBool.read(from: &buf), 
+                severalServers: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsAppFactsNow, into buf: inout [UInt8]) {
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.liveTv, into: &buf)
+        FfiConverterTypeLookCardPart.write(value.look, into: &buf)
+        FfiConverterString.write(value.accountName, into: &buf)
+        FfiConverterBool.write(value.isAdministrator, into: &buf)
+        FfiConverterOptionTypeSeerrHubInfo.write(value.hub, into: &buf)
+        FfiConverterUInt32.write(value.downloadsRunning, into: &buf)
+        FfiConverterString.write(value.version, into: &buf)
+        FfiConverterBool.write(value.supporter, into: &buf)
+        FfiConverterBool.write(value.cloudAvailable, into: &buf)
+        FfiConverterTypeSettingsAddable.write(value.addable, into: &buf)
+        FfiConverterOptionTypeSeerrSetupInfo.write(value.seerr, into: &buf)
+        FfiConverterInt64.write(value.diskTotalBytes, into: &buf)
+        FfiConverterBool.write(value.newLayout, into: &buf)
+        FfiConverterBool.write(value.severalServers, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAppFactsNow_lift(_ buf: RustBuffer) throws -> SettingsAppFactsNow {
+    return try FfiConverterTypeSettingsAppFactsNow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsAppFactsNow_lower(_ value: SettingsAppFactsNow) -> RustBuffer {
+    return FfiConverterTypeSettingsAppFactsNow.lower(value)
+}
+
+
+/**
  * What the host knows that the store does not; send a new one whenever it changes.
  */
 public struct SettingsFacts: Equatable, Hashable {
@@ -49694,6 +62922,11 @@ public struct SettingsFacts: Equatable, Hashable {
     public var settingsSync: Bool
     public var downloads: Bool
     public var server: String
+    /**
+     * Name and version of the connected server, when known.
+     */
+    public var serverName: String?
+    public var serverVersion: String?
     public var canConvert: Bool
     public var watchersPlugin: Bool
     public var landscapeLockPossible: Bool
@@ -49710,7 +62943,10 @@ public struct SettingsFacts: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(platform: SettingsPlatform, seerr: Bool, settingsSync: Bool, downloads: Bool, server: String, canConvert: Bool, watchersPlugin: Bool, landscapeLockPossible: Bool, seerrConnected: Bool, ownHeaders: UInt32, subtitleLookSummary: String, storedDownloads: UInt32, storedBytes: Int64, accountNextAuto: Bool?, 
+    public init(platform: SettingsPlatform, seerr: Bool, settingsSync: Bool, downloads: Bool, server: String, 
+        /**
+         * Name and version of the connected server, when known.
+         */serverName: String?, serverVersion: String?, canConvert: Bool, watchersPlugin: Bool, landscapeLockPossible: Bool, seerrConnected: Bool, ownHeaders: UInt32, subtitleLookSummary: String, storedDownloads: UInt32, storedBytes: Int64, accountNextAuto: Bool?, 
         /**
          * The account's libraries (id, name, collection type), for the libraries page.
          */libraries: [SettingsLibrary]) {
@@ -49719,6 +62955,8 @@ public struct SettingsFacts: Equatable, Hashable {
         self.settingsSync = settingsSync
         self.downloads = downloads
         self.server = server
+        self.serverName = serverName
+        self.serverVersion = serverVersion
         self.canConvert = canConvert
         self.watchersPlugin = watchersPlugin
         self.landscapeLockPossible = landscapeLockPossible
@@ -49752,6 +62990,8 @@ public struct FfiConverterTypeSettingsFacts: FfiConverterRustBuffer {
                 settingsSync: FfiConverterBool.read(from: &buf), 
                 downloads: FfiConverterBool.read(from: &buf), 
                 server: FfiConverterString.read(from: &buf), 
+                serverName: FfiConverterOptionString.read(from: &buf), 
+                serverVersion: FfiConverterOptionString.read(from: &buf), 
                 canConvert: FfiConverterBool.read(from: &buf), 
                 watchersPlugin: FfiConverterBool.read(from: &buf), 
                 landscapeLockPossible: FfiConverterBool.read(from: &buf), 
@@ -49771,6 +63011,8 @@ public struct FfiConverterTypeSettingsFacts: FfiConverterRustBuffer {
         FfiConverterBool.write(value.settingsSync, into: &buf)
         FfiConverterBool.write(value.downloads, into: &buf)
         FfiConverterString.write(value.server, into: &buf)
+        FfiConverterOptionString.write(value.serverName, into: &buf)
+        FfiConverterOptionString.write(value.serverVersion, into: &buf)
         FfiConverterBool.write(value.canConvert, into: &buf)
         FfiConverterBool.write(value.watchersPlugin, into: &buf)
         FfiConverterBool.write(value.landscapeLockPossible, into: &buf)
@@ -49797,6 +63039,63 @@ public func FfiConverterTypeSettingsFacts_lift(_ buf: RustBuffer) throws -> Sett
 #endif
 public func FfiConverterTypeSettingsFacts_lower(_ value: SettingsFacts) -> RustBuffer {
     return FfiConverterTypeSettingsFacts.lower(value)
+}
+
+
+/**
+ * An id and a name.
+ */
+public struct SettingsIdName: Equatable, Hashable {
+    public var id: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsIdName: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsIdName: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsIdName {
+        return
+            try SettingsIdName(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsIdName, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsIdName_lift(_ buf: RustBuffer) throws -> SettingsIdName {
+    return try FfiConverterTypeSettingsIdName.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsIdName_lower(_ value: SettingsIdName) -> RustBuffer {
+    return FfiConverterTypeSettingsIdName.lower(value)
 }
 
 
@@ -50040,6 +63339,150 @@ public func FfiConverterTypeSettingsOption_lower(_ value: SettingsOption) -> Rus
 }
 
 
+/**
+ * One page.
+ */
+public struct SettingsPage: Equatable, Hashable {
+    public var id: PageId
+    public var titleKey: String
+    public var title: String
+    /**
+     * The active server's name when two or more servers are signed in.
+     */
+    public var subtitle: String?
+    public var sections: [SettingsTreeSection]
+    public var load: SettingsPageLoad
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: PageId, titleKey: String, title: String, 
+        /**
+         * The active server's name when two or more servers are signed in.
+         */subtitle: String?, sections: [SettingsTreeSection], load: SettingsPageLoad) {
+        self.id = id
+        self.titleKey = titleKey
+        self.title = title
+        self.subtitle = subtitle
+        self.sections = sections
+        self.load = load
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsPage {
+        return
+            try SettingsPage(
+                id: FfiConverterTypePageId.read(from: &buf), 
+                titleKey: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                subtitle: FfiConverterOptionString.read(from: &buf), 
+                sections: FfiConverterSequenceTypeSettingsTreeSection.read(from: &buf), 
+                load: FfiConverterTypeSettingsPageLoad.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsPage, into buf: inout [UInt8]) {
+        FfiConverterTypePageId.write(value.id, into: &buf)
+        FfiConverterString.write(value.titleKey, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.subtitle, into: &buf)
+        FfiConverterSequenceTypeSettingsTreeSection.write(value.sections, into: &buf)
+        FfiConverterTypeSettingsPageLoad.write(value.load, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsPage_lift(_ buf: RustBuffer) throws -> SettingsPage {
+    return try FfiConverterTypeSettingsPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsPage_lower(_ value: SettingsPage) -> RustBuffer {
+    return FfiConverterTypeSettingsPage.lower(value)
+}
+
+
+/**
+ * One entry of the Home row list.
+ */
+public struct SettingsReorderItem: Equatable, Hashable {
+    public var id: String
+    public var title: String
+    public var on: Bool
+    public var removable: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, title: String, on: Bool, removable: Bool) {
+        self.id = id
+        self.title = title
+        self.on = on
+        self.removable = removable
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsReorderItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsReorderItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsReorderItem {
+        return
+            try SettingsReorderItem(
+                id: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                on: FfiConverterBool.read(from: &buf), 
+                removable: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsReorderItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.on, into: &buf)
+        FfiConverterBool.write(value.removable, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsReorderItem_lift(_ buf: RustBuffer) throws -> SettingsReorderItem {
+    return try FfiConverterTypeSettingsReorderItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsReorderItem_lower(_ value: SettingsReorderItem) -> RustBuffer {
+    return FfiConverterTypeSettingsReorderItem.lower(value)
+}
+
+
 public struct SettingsRow: Equatable, Hashable {
     public var key: String
     public var titleKey: String
@@ -50219,6 +63662,71 @@ public func FfiConverterTypeSettingsSections_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeSettingsSections_lower(_ value: SettingsSections) -> RustBuffer {
     return FfiConverterTypeSettingsSections.lower(value)
+}
+
+
+/**
+ * The device families a row exists on.
+ */
+public struct SettingsShowsOn: Equatable, Hashable {
+    public var phone: Bool
+    public var tablet: Bool
+    public var desktop: Bool
+    public var tv: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(phone: Bool, tablet: Bool, desktop: Bool, tv: Bool) {
+        self.phone = phone
+        self.tablet = tablet
+        self.desktop = desktop
+        self.tv = tv
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsShowsOn: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsShowsOn: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsShowsOn {
+        return
+            try SettingsShowsOn(
+                phone: FfiConverterBool.read(from: &buf), 
+                tablet: FfiConverterBool.read(from: &buf), 
+                desktop: FfiConverterBool.read(from: &buf), 
+                tv: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsShowsOn, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.phone, into: &buf)
+        FfiConverterBool.write(value.tablet, into: &buf)
+        FfiConverterBool.write(value.desktop, into: &buf)
+        FfiConverterBool.write(value.tv, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsShowsOn_lift(_ buf: RustBuffer) throws -> SettingsShowsOn {
+    return try FfiConverterTypeSettingsShowsOn.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsShowsOn_lower(_ value: SettingsShowsOn) -> RustBuffer {
+    return FfiConverterTypeSettingsShowsOn.lower(value)
 }
 
 
@@ -50444,19 +63952,304 @@ public func FfiConverterTypeSettingsSyncSettle_lower(_ value: SettingsSyncSettle
 }
 
 
+/**
+ * What the tree needs besides the stored values and the host facts (`SettingsFacts`).
+ */
+public struct SettingsTreeInput: Equatable, Hashable {
+    public var kind: ServerKind
+    public var liveTv: Bool
+    public var look: LookCardPart
+    public var accountName: String
+    public var showAdmin: Bool
+    public var adminBadge: Int64?
+    /**
+     * The entry is "Meine Anfragen" (no administration rights), not "Verwaltung".
+     */
+    public var managementMine: Bool
+    public var downloadsRunning: Int64?
+    public var version: String
+    public var supporter: Bool
+    public var cloudAvailable: Bool
+    public var sync: SettingsSyncLine
+    public var addable: SettingsAddable
+    public var seerr: SeerrSetupInfo?
+    public var diskTotalBytes: Int64
+    public var newLayout: Bool
+    public var severalServers: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: ServerKind, liveTv: Bool, look: LookCardPart, accountName: String, showAdmin: Bool, adminBadge: Int64?, 
+        /**
+         * The entry is "Meine Anfragen" (no administration rights), not "Verwaltung".
+         */managementMine: Bool, downloadsRunning: Int64?, version: String, supporter: Bool, cloudAvailable: Bool, sync: SettingsSyncLine, addable: SettingsAddable, seerr: SeerrSetupInfo?, diskTotalBytes: Int64, newLayout: Bool = false, severalServers: Bool) {
+        self.kind = kind
+        self.liveTv = liveTv
+        self.look = look
+        self.accountName = accountName
+        self.showAdmin = showAdmin
+        self.adminBadge = adminBadge
+        self.managementMine = managementMine
+        self.downloadsRunning = downloadsRunning
+        self.version = version
+        self.supporter = supporter
+        self.cloudAvailable = cloudAvailable
+        self.sync = sync
+        self.addable = addable
+        self.seerr = seerr
+        self.diskTotalBytes = diskTotalBytes
+        self.newLayout = newLayout
+        self.severalServers = severalServers
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsTreeInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsTreeInput: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsTreeInput {
+        return
+            try SettingsTreeInput(
+                kind: FfiConverterTypeServerKind.read(from: &buf), 
+                liveTv: FfiConverterBool.read(from: &buf), 
+                look: FfiConverterTypeLookCardPart.read(from: &buf), 
+                accountName: FfiConverterString.read(from: &buf), 
+                showAdmin: FfiConverterBool.read(from: &buf), 
+                adminBadge: FfiConverterOptionInt64.read(from: &buf), 
+                managementMine: FfiConverterBool.read(from: &buf), 
+                downloadsRunning: FfiConverterOptionInt64.read(from: &buf), 
+                version: FfiConverterString.read(from: &buf), 
+                supporter: FfiConverterBool.read(from: &buf), 
+                cloudAvailable: FfiConverterBool.read(from: &buf), 
+                sync: FfiConverterTypeSettingsSyncLine.read(from: &buf), 
+                addable: FfiConverterTypeSettingsAddable.read(from: &buf), 
+                seerr: FfiConverterOptionTypeSeerrSetupInfo.read(from: &buf), 
+                diskTotalBytes: FfiConverterInt64.read(from: &buf), 
+                newLayout: FfiConverterBool.read(from: &buf), 
+                severalServers: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsTreeInput, into buf: inout [UInt8]) {
+        FfiConverterTypeServerKind.write(value.kind, into: &buf)
+        FfiConverterBool.write(value.liveTv, into: &buf)
+        FfiConverterTypeLookCardPart.write(value.look, into: &buf)
+        FfiConverterString.write(value.accountName, into: &buf)
+        FfiConverterBool.write(value.showAdmin, into: &buf)
+        FfiConverterOptionInt64.write(value.adminBadge, into: &buf)
+        FfiConverterBool.write(value.managementMine, into: &buf)
+        FfiConverterOptionInt64.write(value.downloadsRunning, into: &buf)
+        FfiConverterString.write(value.version, into: &buf)
+        FfiConverterBool.write(value.supporter, into: &buf)
+        FfiConverterBool.write(value.cloudAvailable, into: &buf)
+        FfiConverterTypeSettingsSyncLine.write(value.sync, into: &buf)
+        FfiConverterTypeSettingsAddable.write(value.addable, into: &buf)
+        FfiConverterOptionTypeSeerrSetupInfo.write(value.seerr, into: &buf)
+        FfiConverterInt64.write(value.diskTotalBytes, into: &buf)
+        FfiConverterBool.write(value.newLayout, into: &buf)
+        FfiConverterBool.write(value.severalServers, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsTreeInput_lift(_ buf: RustBuffer) throws -> SettingsTreeInput {
+    return try FfiConverterTypeSettingsTreeInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsTreeInput_lower(_ value: SettingsTreeInput) -> RustBuffer {
+    return FfiConverterTypeSettingsTreeInput.lower(value)
+}
+
+
+/**
+ * One row.
+ */
+public struct SettingsTreeRow: Equatable, Hashable {
+    public var key: String
+    public var titleKey: String
+    public var title: String
+    public var under: String?
+    /**
+     * Symbolic icon name; the shell maps it to its icon set.
+     */
+    public var icon: String?
+    public var control: SettingsRowControl
+    public var enabled: Bool
+    public var showsOn: SettingsShowsOn
+    public var destructive: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, titleKey: String, title: String, under: String?, 
+        /**
+         * Symbolic icon name; the shell maps it to its icon set.
+         */icon: String?, control: SettingsRowControl, enabled: Bool, showsOn: SettingsShowsOn, destructive: Bool) {
+        self.key = key
+        self.titleKey = titleKey
+        self.title = title
+        self.under = under
+        self.icon = icon
+        self.control = control
+        self.enabled = enabled
+        self.showsOn = showsOn
+        self.destructive = destructive
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsTreeRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsTreeRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsTreeRow {
+        return
+            try SettingsTreeRow(
+                key: FfiConverterString.read(from: &buf), 
+                titleKey: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                under: FfiConverterOptionString.read(from: &buf), 
+                icon: FfiConverterOptionString.read(from: &buf), 
+                control: FfiConverterTypeSettingsRowControl.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                showsOn: FfiConverterTypeSettingsShowsOn.read(from: &buf), 
+                destructive: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsTreeRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.titleKey, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.under, into: &buf)
+        FfiConverterOptionString.write(value.icon, into: &buf)
+        FfiConverterTypeSettingsRowControl.write(value.control, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterTypeSettingsShowsOn.write(value.showsOn, into: &buf)
+        FfiConverterBool.write(value.destructive, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsTreeRow_lift(_ buf: RustBuffer) throws -> SettingsTreeRow {
+    return try FfiConverterTypeSettingsTreeRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsTreeRow_lower(_ value: SettingsTreeRow) -> RustBuffer {
+    return FfiConverterTypeSettingsTreeRow.lower(value)
+}
+
+
+/**
+ * A group of rows.
+ */
+public struct SettingsTreeSection: Equatable, Hashable {
+    public var titleKey: String
+    public var title: String
+    public var rows: [SettingsTreeRow]
+    public var footer: String?
+    public var badge: Int64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(titleKey: String, title: String, rows: [SettingsTreeRow], footer: String?, badge: Int64?) {
+        self.titleKey = titleKey
+        self.title = title
+        self.rows = rows
+        self.footer = footer
+        self.badge = badge
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsTreeSection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsTreeSection: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsTreeSection {
+        return
+            try SettingsTreeSection(
+                titleKey: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeSettingsTreeRow.read(from: &buf), 
+                footer: FfiConverterOptionString.read(from: &buf), 
+                badge: FfiConverterOptionInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsTreeSection, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.titleKey, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeSettingsTreeRow.write(value.rows, into: &buf)
+        FfiConverterOptionString.write(value.footer, into: &buf)
+        FfiConverterOptionInt64.write(value.badge, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsTreeSection_lift(_ buf: RustBuffer) throws -> SettingsTreeSection {
+    return try FfiConverterTypeSettingsTreeSection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsTreeSection_lower(_ value: SettingsTreeSection) -> RustBuffer {
+    return FfiConverterTypeSettingsTreeSection.lower(value)
+}
+
+
 public struct SetupMethodRow: Equatable, Hashable {
     public var method: SignInMethod
     public var title: String
     public var userLabel: String?
     public var needsPassword: Bool
+    public var passwordRequired: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(method: SignInMethod, title: String, userLabel: String?, needsPassword: Bool) {
+    public init(method: SignInMethod, title: String, userLabel: String?, needsPassword: Bool, passwordRequired: Bool) {
         self.method = method
         self.title = title
         self.userLabel = userLabel
         self.needsPassword = needsPassword
+        self.passwordRequired = passwordRequired
     }
 
     
@@ -50478,7 +64271,8 @@ public struct FfiConverterTypeSetupMethodRow: FfiConverterRustBuffer {
                 method: FfiConverterTypeSignInMethod.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 userLabel: FfiConverterOptionString.read(from: &buf), 
-                needsPassword: FfiConverterBool.read(from: &buf)
+                needsPassword: FfiConverterBool.read(from: &buf), 
+                passwordRequired: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -50487,6 +64281,7 @@ public struct FfiConverterTypeSetupMethodRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.userLabel, into: &buf)
         FfiConverterBool.write(value.needsPassword, into: &buf)
+        FfiConverterBool.write(value.passwordRequired, into: &buf)
     }
 }
 
@@ -51252,6 +65047,10 @@ public struct SubtitleLookInfo: Equatable, Hashable {
      */
     public var background: Bool
     /**
+     * How dark the box is.
+     */
+    public var boxOpacity: SubtitleBoxOpacity
+    /**
      * Text colour.
      */
     public var colour: SubtitleColour
@@ -51283,6 +65082,9 @@ public struct SubtitleLookInfo: Equatable, Hashable {
          * Box behind the text.
          */background: Bool, 
         /**
+         * How dark the box is.
+         */boxOpacity: SubtitleBoxOpacity, 
+        /**
          * Text colour.
          */colour: SubtitleColour, 
         /**
@@ -51301,6 +65103,7 @@ public struct SubtitleLookInfo: Equatable, Hashable {
          * Size step.
          */size: SubtitleSize) {
         self.background = background
+        self.boxOpacity = boxOpacity
         self.colour = colour
         self.keepFileStyle = keepFileStyle
         self.outline = outline
@@ -51326,6 +65129,7 @@ public struct FfiConverterTypeSubtitleLookInfo: FfiConverterRustBuffer {
         return
             try SubtitleLookInfo(
                 background: FfiConverterBool.read(from: &buf), 
+                boxOpacity: FfiConverterTypeSubtitleBoxOpacity.read(from: &buf), 
                 colour: FfiConverterTypeSubtitleColour.read(from: &buf), 
                 keepFileStyle: FfiConverterBool.read(from: &buf), 
                 outline: FfiConverterTypeSubtitleOutline.read(from: &buf), 
@@ -51337,6 +65141,7 @@ public struct FfiConverterTypeSubtitleLookInfo: FfiConverterRustBuffer {
 
     public static func write(_ value: SubtitleLookInfo, into buf: inout [UInt8]) {
         FfiConverterBool.write(value.background, into: &buf)
+        FfiConverterTypeSubtitleBoxOpacity.write(value.boxOpacity, into: &buf)
         FfiConverterTypeSubtitleColour.write(value.colour, into: &buf)
         FfiConverterBool.write(value.keepFileStyle, into: &buf)
         FfiConverterTypeSubtitleOutline.write(value.outline, into: &buf)
@@ -51584,13 +65389,9 @@ public struct SupportDecision: Equatable, Hashable {
      */
     public var showsHeart: Bool
     /**
-     * The card at the end of the home page.
+     * The rare, closable notice at the top of the home page.
      */
     public var showsCard: Bool
-    /**
-     * The one-time thank-you sheet.
-     */
-    public var showsSheet: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -51599,14 +65400,10 @@ public struct SupportDecision: Equatable, Hashable {
          * The "Support Swiftly" entry in Settings and About.
          */showsHeart: Bool, 
         /**
-         * The card at the end of the home page.
-         */showsCard: Bool, 
-        /**
-         * The one-time thank-you sheet.
-         */showsSheet: Bool) {
+         * The rare, closable notice at the top of the home page.
+         */showsCard: Bool) {
         self.showsHeart = showsHeart
         self.showsCard = showsCard
-        self.showsSheet = showsSheet
     }
 
     
@@ -51626,15 +65423,13 @@ public struct FfiConverterTypeSupportDecision: FfiConverterRustBuffer {
         return
             try SupportDecision(
                 showsHeart: FfiConverterBool.read(from: &buf), 
-                showsCard: FfiConverterBool.read(from: &buf), 
-                showsSheet: FfiConverterBool.read(from: &buf)
+                showsCard: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: SupportDecision, into buf: inout [UInt8]) {
         FfiConverterBool.write(value.showsHeart, into: &buf)
         FfiConverterBool.write(value.showsCard, into: &buf)
-        FfiConverterBool.write(value.showsSheet, into: &buf)
     }
 }
 
@@ -51745,6 +65540,10 @@ public struct SyncEntry: Equatable, Hashable {
      * The local key carries a server suffix (`startBibliotheken|<server>`).
      */
     public var perServer: Bool
+    /**
+     * How the value is encoded; hosts read and validate by it instead of keeping their own lists.
+     */
+    public var kind: SyncKind
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -51754,9 +65553,13 @@ public struct SyncEntry: Equatable, Hashable {
          */name: String, 
         /**
          * The local key carries a server suffix (`startBibliotheken|<server>`).
-         */perServer: Bool) {
+         */perServer: Bool, 
+        /**
+         * How the value is encoded; hosts read and validate by it instead of keeping their own lists.
+         */kind: SyncKind) {
         self.name = name
         self.perServer = perServer
+        self.kind = kind
     }
 
     
@@ -51776,13 +65579,15 @@ public struct FfiConverterTypeSyncEntry: FfiConverterRustBuffer {
         return
             try SyncEntry(
                 name: FfiConverterString.read(from: &buf), 
-                perServer: FfiConverterBool.read(from: &buf)
+                perServer: FfiConverterBool.read(from: &buf), 
+                kind: FfiConverterTypeSyncKind.read(from: &buf)
         )
     }
 
     public static func write(_ value: SyncEntry, into buf: inout [UInt8]) {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.perServer, into: &buf)
+        FfiConverterTypeSyncKind.write(value.kind, into: &buf)
     }
 }
 
@@ -52443,6 +66248,69 @@ public func FfiConverterTypeSyncPlayPlayer_lift(_ buf: RustBuffer) throws -> Syn
 #endif
 public func FfiConverterTypeSyncPlayPlayer_lower(_ value: SyncPlayPlayer) -> RustBuffer {
     return FfiConverterTypeSyncPlayPlayer.lower(value)
+}
+
+
+/**
+ * The new sync state and the one thing the shell does besides drawing it.
+ */
+public struct SyncReduced: Equatable, Hashable {
+    public var state: SyncStateInfo
+    /**
+     * Show "Einstellungen von deinem Server geholt".
+     */
+    public var toast: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(state: SyncStateInfo, 
+        /**
+         * Show "Einstellungen von deinem Server geholt".
+         */toast: Bool) {
+        self.state = state
+        self.toast = toast
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SyncReduced: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncReduced: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncReduced {
+        return
+            try SyncReduced(
+                state: FfiConverterTypeSyncStateInfo.read(from: &buf), 
+                toast: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SyncReduced, into buf: inout [UInt8]) {
+        FfiConverterTypeSyncStateInfo.write(value.state, into: &buf)
+        FfiConverterBool.write(value.toast, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncReduced_lift(_ buf: RustBuffer) throws -> SyncReduced {
+    return try FfiConverterTypeSyncReduced.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncReduced_lower(_ value: SyncReduced) -> RustBuffer {
+    return FfiConverterTypeSyncReduced.lower(value)
 }
 
 
@@ -53614,6 +67482,71 @@ public func FfiConverterTypeWhatsNewSheet_lower(_ value: WhatsNewSheet) -> RustB
 }
 
 
+/**
+ * A user of the "who" row.
+ */
+public struct WhoUserInfo: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var image: String?
+    public var passwordless: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, image: String?, passwordless: Bool) {
+        self.id = id
+        self.name = name
+        self.image = image
+        self.passwordless = passwordless
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WhoUserInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWhoUserInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WhoUserInfo {
+        return
+            try WhoUserInfo(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                image: FfiConverterOptionString.read(from: &buf), 
+                passwordless: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WhoUserInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterBool.write(value.passwordless, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWhoUserInfo_lift(_ buf: RustBuffer) throws -> WhoUserInfo {
+    return try FfiConverterTypeWhoUserInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWhoUserInfo_lower(_ value: WhoUserInfo) -> RustBuffer {
+    return FfiConverterTypeWhoUserInfo.lower(value)
+}
+
+
 public struct YearSpan: Equatable, Hashable {
     public var from: Int32
     public var to: Int32
@@ -54276,6 +68209,336 @@ public func FfiConverterTypeAirPlayStartDecision_lower(_ value: AirPlayStartDeci
 
 
 
+public enum AppTab: Equatable, Hashable {
+    
+    case start
+    case movies
+    case series
+    case watchlist
+    case downloads
+    case liveTv
+    case search
+    case profile
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AppTab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppTab: FfiConverterRustBuffer {
+    typealias SwiftType = AppTab
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppTab {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .start
+        
+        case 2: return .movies
+        
+        case 3: return .series
+        
+        case 4: return .watchlist
+        
+        case 5: return .downloads
+        
+        case 6: return .liveTv
+        
+        case 7: return .search
+        
+        case 8: return .profile
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppTab, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .start:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .movies:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .series:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .watchlist:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .downloads:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .liveTv:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .search:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .profile:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTab_lift(_ buf: RustBuffer) throws -> AppTab {
+    return try FfiConverterTypeAppTab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTab_lower(_ value: AppTab) -> RustBuffer {
+    return FfiConverterTypeAppTab.lower(value)
+}
+
+
+
+/**
+ * Which tab set is in use and where the download count shows.
+ */
+
+public enum AppTabLayout: Equatable, Hashable {
+    
+    /**
+     * The Downloads tab carries the count.
+     */
+    case standard(downloadsBadge: UInt32?
+    )
+    /**
+     * Live TV in the Downloads slot, the count on the profile picture.
+     */
+    case withLiveTv(profileBadge: UInt32?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AppTabLayout: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppTabLayout: FfiConverterRustBuffer {
+    typealias SwiftType = AppTabLayout
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppTabLayout {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .standard(downloadsBadge: try FfiConverterOptionUInt32.read(from: &buf)
+        )
+        
+        case 2: return .withLiveTv(profileBadge: try FfiConverterOptionUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppTabLayout, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .standard(downloadsBadge):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionUInt32.write(downloadsBadge, into: &buf)
+            
+        
+        case let .withLiveTv(profileBadge):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionUInt32.write(profileBadge, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabLayout_lift(_ buf: RustBuffer) throws -> AppTabLayout {
+    return try FfiConverterTypeAppTabLayout.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabLayout_lower(_ value: AppTabLayout) -> RustBuffer {
+    return FfiConverterTypeAppTabLayout.lower(value)
+}
+
+
+
+
+public enum AppTabsIntent: Equatable, Hashable {
+    
+    case liveAvailability(on: Bool
+    )
+    /**
+     * The setting `liveAktiv`.
+     */
+    case liveEnabled(on: Bool
+    )
+    case wide(on: Bool
+    )
+    case watchlist(on: Bool
+    )
+    case downloadsOn(on: Bool
+    )
+    /**
+     * The hidden tabs, replaced as a whole.
+     */
+    case hidden(tabs: [AppTab]
+    )
+    /**
+     * Titles queued or loading (`StoragePart::active` of the downloads view model).
+     */
+    case activeDownloads(count: UInt32
+    )
+    case select(tab: AppTab
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AppTabsIntent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppTabsIntent: FfiConverterRustBuffer {
+    typealias SwiftType = AppTabsIntent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppTabsIntent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .liveAvailability(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .liveEnabled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .wide(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 4: return .watchlist(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 5: return .downloadsOn(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 6: return .hidden(tabs: try FfiConverterSequenceTypeAppTab.read(from: &buf)
+        )
+        
+        case 7: return .activeDownloads(count: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 8: return .select(tab: try FfiConverterTypeAppTab.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppTabsIntent, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .liveAvailability(on):
+            writeInt(&buf, Int32(1))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .liveEnabled(on):
+            writeInt(&buf, Int32(2))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .wide(on):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .watchlist(on):
+            writeInt(&buf, Int32(4))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .downloadsOn(on):
+            writeInt(&buf, Int32(5))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .hidden(tabs):
+            writeInt(&buf, Int32(6))
+            FfiConverterSequenceTypeAppTab.write(tabs, into: &buf)
+            
+        
+        case let .activeDownloads(count):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(count, into: &buf)
+            
+        
+        case let .select(tab):
+            writeInt(&buf, Int32(8))
+            FfiConverterTypeAppTab.write(tab, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabsIntent_lift(_ buf: RustBuffer) throws -> AppTabsIntent {
+    return try FfiConverterTypeAppTabsIntent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppTabsIntent_lower(_ value: AppTabsIntent) -> RustBuffer {
+    return FfiConverterTypeAppTabsIntent.lower(value)
+}
+
+
+
+
 public enum Badge: Equatable, Hashable {
     
     case watched
@@ -54479,6 +68742,292 @@ public func FfiConverterTypeBadgeKind_lift(_ buf: RustBuffer) throws -> BadgeKin
 #endif
 public func FfiConverterTypeBadgeKind_lower(_ value: BadgeKind) -> RustBuffer {
     return FfiConverterTypeBadgeKind.lower(value)
+}
+
+
+
+/**
+ * What the cloud of a device can do right now.
+ */
+
+public enum CloudAvailabilityInfo: Equatable, Hashable {
+    
+    /**
+     * Usable.
+     */
+    case on
+    /**
+     * The user switched it off in the system settings.
+     */
+    case off
+    /**
+     * This device has none.
+     */
+    case noCloud
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CloudAvailabilityInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudAvailabilityInfo: FfiConverterRustBuffer {
+    typealias SwiftType = CloudAvailabilityInfo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudAvailabilityInfo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .on
+        
+        case 2: return .off
+        
+        case 3: return .noCloud
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CloudAvailabilityInfo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .on:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .off:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .noCloud:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAvailabilityInfo_lift(_ buf: RustBuffer) throws -> CloudAvailabilityInfo {
+    return try FfiConverterTypeCloudAvailabilityInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudAvailabilityInfo_lower(_ value: CloudAvailabilityInfo) -> RustBuffer {
+    return FfiConverterTypeCloudAvailabilityInfo.lower(value)
+}
+
+
+
+/**
+ * What a cloud run did.
+ */
+
+public enum CloudRanInfo: Equatable, Hashable {
+    
+    case off
+    case unavailable(cloud: CloudAvailabilityInfo
+    )
+    case unreachable
+    case applied
+    case pushed
+    case nothing
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CloudRanInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCloudRanInfo: FfiConverterRustBuffer {
+    typealias SwiftType = CloudRanInfo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CloudRanInfo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .unavailable(cloud: try FfiConverterTypeCloudAvailabilityInfo.read(from: &buf)
+        )
+        
+        case 3: return .unreachable
+        
+        case 4: return .applied
+        
+        case 5: return .pushed
+        
+        case 6: return .nothing
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CloudRanInfo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .unavailable(cloud):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeCloudAvailabilityInfo.write(cloud, into: &buf)
+            
+        
+        case .unreachable:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .applied:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .pushed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .nothing:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudRanInfo_lift(_ buf: RustBuffer) throws -> CloudRanInfo {
+    return try FfiConverterTypeCloudRanInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCloudRanInfo_lower(_ value: CloudRanInfo) -> RustBuffer {
+    return FfiConverterTypeCloudRanInfo.lower(value)
+}
+
+
+
+
+public enum ConfirmKind: Equatable, Hashable {
+    
+    case disableDownloads
+    case resetHome
+    case resetSubtitleLook
+    case resetAll
+    case disconnectSeerr
+    case signOut
+    case removeAccount
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ConfirmKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeConfirmKind: FfiConverterRustBuffer {
+    typealias SwiftType = ConfirmKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ConfirmKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .disableDownloads
+        
+        case 2: return .resetHome
+        
+        case 3: return .resetSubtitleLook
+        
+        case 4: return .resetAll
+        
+        case 5: return .disconnectSeerr
+        
+        case 6: return .signOut
+        
+        case 7: return .removeAccount
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ConfirmKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .disableDownloads:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .resetHome:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .resetSubtitleLook:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .resetAll:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .disconnectSeerr:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .signOut:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .removeAccount:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeConfirmKind_lift(_ buf: RustBuffer) throws -> ConfirmKind {
+    return try FfiConverterTypeConfirmKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeConfirmKind_lower(_ value: ConfirmKind) -> RustBuffer {
+    return FfiConverterTypeConfirmKind.lower(value)
 }
 
 
@@ -56604,6 +71153,454 @@ public func FfiConverterTypeDownloadsIntent_lower(_ value: DownloadsIntent) -> R
 
 
 /**
+ * One call of the v1 API; the unit of the v1-or-Jellyfin decision.
+ */
+
+public enum EngineCall: Equatable, Hashable {
+    
+    /**
+     * `GET /system`.
+     */
+    case system
+    /**
+     * `POST /auth/login`.
+     */
+    case login
+    /**
+     * `GET /me`.
+     */
+    case me
+    /**
+     * `GET /libraries`.
+     */
+    case libraries
+    /**
+     * `GET /home`.
+     */
+    case home
+    /**
+     * `GET /items`.
+     */
+    case items
+    /**
+     * `GET /items/{id}`.
+     */
+    case item
+    /**
+     * `GET /items/latest` (the new-additions rail per library).
+     */
+    case latest
+    /**
+     * `GET /user-data/{id}`.
+     */
+    case userDataGet
+    /**
+     * `PATCH /user-data/{id}`.
+     */
+    case userDataPatch
+    /**
+     * `POST /playback/plan`.
+     */
+    case playbackPlan
+    /**
+     * `GET /sync`.
+     */
+    case sync
+    /**
+     * `GET /items/{id}/people`.
+     */
+    case people
+    /**
+     * `GET /persons/{id}`.
+     */
+    case person
+    /**
+     * `GET /items/{id}/extras`.
+     */
+    case extras
+    /**
+     * `GET /search`.
+     */
+    case search
+    /**
+     * `POST /playback/capabilities`.
+     */
+    case playbackCapabilities
+    /**
+     * `POST /playback/prepare`.
+     */
+    case playbackPrepare
+    /**
+     * `POST /playback/{id}/progress`.
+     */
+    case playbackProgress
+    /**
+     * `POST /playback/{id}/stop`.
+     */
+    case playbackStop
+    /**
+     * `GET /playback/bandwidth` and `/playback/bandwidth/last`.
+     */
+    case bandwidth
+    /**
+     * `POST /auth/quick-connect`, `.../poll`, `GET .../{code}`.
+     */
+    case quickConnect
+    /**
+     * `POST /auth/quick-connect/{code}/approve`.
+     */
+    case quickConnectApprove
+    /**
+     * `POST /auth/quick-connect/{code}/deny`.
+     */
+    case quickConnectDeny
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineCall: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineCall: FfiConverterRustBuffer {
+    typealias SwiftType = EngineCall
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineCall {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .system
+        
+        case 2: return .login
+        
+        case 3: return .me
+        
+        case 4: return .libraries
+        
+        case 5: return .home
+        
+        case 6: return .items
+        
+        case 7: return .item
+        
+        case 8: return .latest
+        
+        case 9: return .userDataGet
+        
+        case 10: return .userDataPatch
+        
+        case 11: return .playbackPlan
+        
+        case 12: return .sync
+        
+        case 13: return .people
+        
+        case 14: return .person
+        
+        case 15: return .extras
+        
+        case 16: return .search
+        
+        case 17: return .playbackCapabilities
+        
+        case 18: return .playbackPrepare
+        
+        case 19: return .playbackProgress
+        
+        case 20: return .playbackStop
+        
+        case 21: return .bandwidth
+        
+        case 22: return .quickConnect
+        
+        case 23: return .quickConnectApprove
+        
+        case 24: return .quickConnectDeny
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineCall, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .system:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .login:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .me:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .libraries:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .home:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .items:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .item:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .latest:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .userDataGet:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .userDataPatch:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .playbackPlan:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .sync:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .people:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .person:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .extras:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .search:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .playbackCapabilities:
+            writeInt(&buf, Int32(17))
+        
+        
+        case .playbackPrepare:
+            writeInt(&buf, Int32(18))
+        
+        
+        case .playbackProgress:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .playbackStop:
+            writeInt(&buf, Int32(20))
+        
+        
+        case .bandwidth:
+            writeInt(&buf, Int32(21))
+        
+        
+        case .quickConnect:
+            writeInt(&buf, Int32(22))
+        
+        
+        case .quickConnectApprove:
+            writeInt(&buf, Int32(23))
+        
+        
+        case .quickConnectDeny:
+            writeInt(&buf, Int32(24))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineCall_lift(_ buf: RustBuffer) throws -> EngineCall {
+    return try FfiConverterTypeEngineCall.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineCall_lower(_ value: EngineCall) -> RustBuffer {
+    return FfiConverterTypeEngineCall.lower(value)
+}
+
+
+
+/**
+ * One change of `GET /sync`.
+ */
+
+public enum EngineChange: Equatable, Hashable {
+    
+    /**
+     * An item was added or changed.
+     */
+    case item(
+        /**
+         * The item.
+         */item: EngineItem
+    )
+    /**
+     * An item is gone.
+     */
+    case itemRemoved(
+        /**
+         * Item id.
+         */id: String, 
+        /**
+         * Library id.
+         */libraryId: String
+    )
+    /**
+     * Play state changed.
+     */
+    case userData(
+        /**
+         * Item id.
+         */itemId: String, 
+        /**
+         * New state.
+         */data: EngineUserData
+    )
+    /**
+     * A library was added or changed.
+     */
+    case library(
+        /**
+         * The library.
+         */library: EngineLibrary
+    )
+    /**
+     * A library is gone.
+     */
+    case libraryRemoved(
+        /**
+         * Library id.
+         */id: String
+    )
+    /**
+     * A change kind this client does not know: skip it.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineChange: FfiConverterRustBuffer {
+    typealias SwiftType = EngineChange
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineChange {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .item(item: try FfiConverterTypeEngineItem.read(from: &buf)
+        )
+        
+        case 2: return .itemRemoved(id: try FfiConverterString.read(from: &buf), libraryId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .userData(itemId: try FfiConverterString.read(from: &buf), data: try FfiConverterTypeEngineUserData.read(from: &buf)
+        )
+        
+        case 4: return .library(library: try FfiConverterTypeEngineLibrary.read(from: &buf)
+        )
+        
+        case 5: return .libraryRemoved(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineChange, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .item(item):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeEngineItem.write(item, into: &buf)
+            
+        
+        case let .itemRemoved(id,libraryId):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterString.write(libraryId, into: &buf)
+            
+        
+        case let .userData(itemId,data):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(itemId, into: &buf)
+            FfiConverterTypeEngineUserData.write(data, into: &buf)
+            
+        
+        case let .library(library):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeEngineLibrary.write(library, into: &buf)
+            
+        
+        case let .libraryRemoved(id):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case .unknown:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineChange_lift(_ buf: RustBuffer) throws -> EngineChange {
+    return try FfiConverterTypeEngineChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineChange_lower(_ value: EngineChange) -> RustBuffer {
+    return FfiConverterTypeEngineChange.lower(value)
+}
+
+
+
+/**
  * Driver -> core.
  */
 
@@ -56691,6 +71688,1238 @@ public func FfiConverterTypeEngineEvent_lift(_ buf: RustBuffer) throws -> Engine
 #endif
 public func FfiConverterTypeEngineEvent_lower(_ value: EngineEvent) -> RustBuffer {
     return FfiConverterTypeEngineEvent.lower(value)
+}
+
+
+
+/**
+ * What an extra is.
+ */
+
+public enum EngineExtraKind: Equatable, Hashable {
+    
+    /**
+     * Trailer.
+     */
+    case trailer
+    /**
+     * Behind the scenes.
+     */
+    case behindTheScenes
+    /**
+     * Deleted scene.
+     */
+    case deletedScene
+    /**
+     * Featurette.
+     */
+    case featurette
+    /**
+     * Interview.
+     */
+    case interview
+    /**
+     * Scene.
+     */
+    case scene
+    /**
+     * Short.
+     */
+    case short
+    /**
+     * Clip.
+     */
+    case clip
+    /**
+     * Other.
+     */
+    case other
+    /**
+     * A value this client does not know.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineExtraKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineExtraKind: FfiConverterRustBuffer {
+    typealias SwiftType = EngineExtraKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineExtraKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .trailer
+        
+        case 2: return .behindTheScenes
+        
+        case 3: return .deletedScene
+        
+        case 4: return .featurette
+        
+        case 5: return .interview
+        
+        case 6: return .scene
+        
+        case 7: return .short
+        
+        case 8: return .clip
+        
+        case 9: return .other
+        
+        case 10: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineExtraKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .trailer:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .behindTheScenes:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .deletedScene:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .featurette:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .interview:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .scene:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .short:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .clip:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(10))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineExtraKind_lift(_ buf: RustBuffer) throws -> EngineExtraKind {
+    return try FfiConverterTypeEngineExtraKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineExtraKind_lower(_ value: EngineExtraKind) -> RustBuffer {
+    return FfiConverterTypeEngineExtraKind.lower(value)
+}
+
+
+
+/**
+ * What kind of failure an Engine call had (see [`EngineFailureInfo`]).
+ */
+
+public enum EngineFailureKind: Equatable, Hashable {
+    
+    /**
+     * A call that needs a sign-in was made without a token.
+     */
+    case notSignedIn
+    /**
+     * The server address or an id is not valid.
+     */
+    case invalidRequest
+    /**
+     * The request did not get through (network, certificate, timeout).
+     */
+    case transport
+    /**
+     * The request was cancelled.
+     */
+    case cancelled
+    /**
+     * The Engine answered with a v1 error body.
+     */
+    case api
+    /**
+     * A non-2xx answer that is no v1 error body (a gateway, a proxy).
+     */
+    case status
+    /**
+     * A 2xx answer that does not decode.
+     */
+    case decode
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineFailureKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineFailureKind: FfiConverterRustBuffer {
+    typealias SwiftType = EngineFailureKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineFailureKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .notSignedIn
+        
+        case 2: return .invalidRequest
+        
+        case 3: return .transport
+        
+        case 4: return .cancelled
+        
+        case 5: return .api
+        
+        case 6: return .status
+        
+        case 7: return .decode
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineFailureKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .notSignedIn:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .invalidRequest:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .transport:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .api:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .status:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .decode:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineFailureKind_lift(_ buf: RustBuffer) throws -> EngineFailureKind {
+    return try FfiConverterTypeEngineFailureKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineFailureKind_lower(_ value: EngineFailureKind) -> RustBuffer {
+    return FfiConverterTypeEngineFailureKind.lower(value)
+}
+
+
+
+/**
+ * Server health.
+ */
+
+public enum EngineHealth: Equatable, Hashable {
+    
+    /**
+     * All fine.
+     */
+    case ok
+    /**
+     * Works with problems.
+     */
+    case degraded
+    /**
+     * Broken.
+     */
+    case broken
+    /**
+     * A value this client does not know.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineHealth: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineHealth: FfiConverterRustBuffer {
+    typealias SwiftType = EngineHealth
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineHealth {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ok
+        
+        case 2: return .degraded
+        
+        case 3: return .broken
+        
+        case 4: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineHealth, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ok:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .degraded:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .broken:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineHealth_lift(_ buf: RustBuffer) throws -> EngineHealth {
+    return try FfiConverterTypeEngineHealth.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineHealth_lower(_ value: EngineHealth) -> RustBuffer {
+    return FfiConverterTypeEngineHealth.lower(value)
+}
+
+
+
+/**
+ * Item kind.
+ */
+
+public enum EngineItemKind: Equatable, Hashable {
+    
+    /**
+     * A movie.
+     */
+    case movie
+    /**
+     * A video.
+     */
+    case video
+    /**
+     * A series.
+     */
+    case series
+    /**
+     * A season.
+     */
+    case season
+    /**
+     * An episode.
+     */
+    case episode
+    /**
+     * A collection.
+     */
+    case collection
+    /**
+     * An artist.
+     */
+    case artist
+    /**
+     * An album.
+     */
+    case album
+    /**
+     * A track.
+     */
+    case track
+    /**
+     * A value this client does not know.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineItemKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineItemKind: FfiConverterRustBuffer {
+    typealias SwiftType = EngineItemKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineItemKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .movie
+        
+        case 2: return .video
+        
+        case 3: return .series
+        
+        case 4: return .season
+        
+        case 5: return .episode
+        
+        case 6: return .collection
+        
+        case 7: return .artist
+        
+        case 8: return .album
+        
+        case 9: return .track
+        
+        case 10: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineItemKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .movie:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .video:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .series:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .season:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .episode:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .collection:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .artist:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .album:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .track:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(10))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItemKind_lift(_ buf: RustBuffer) throws -> EngineItemKind {
+    return try FfiConverterTypeEngineItemKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineItemKind_lower(_ value: EngineItemKind) -> RustBuffer {
+    return FfiConverterTypeEngineItemKind.lower(value)
+}
+
+
+
+/**
+ * What the host does now.
+ */
+
+public enum EngineLadderAction: Equatable, Hashable {
+    
+    /**
+     * Nothing.
+     */
+    case none
+    /**
+     * Run the bandwidth test and send the result as `Bandwidth`.
+     */
+    case measureBandwidth
+    /**
+     * Start playing this version (`None`: plain play, the plan decides).
+     */
+    case play(versionId: String?
+    )
+    /**
+     * Switch the running player, then send `SwitchCompleted` or `SwitchFailed`.
+     */
+    case switchTo(versionId: String, direction: EngineSwitchDirection, reason: EngineSwitchReason
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineLadderAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLadderAction: FfiConverterRustBuffer {
+    typealias SwiftType = EngineLadderAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLadderAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .none
+        
+        case 2: return .measureBandwidth
+        
+        case 3: return .play(versionId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 4: return .switchTo(versionId: try FfiConverterString.read(from: &buf), direction: try FfiConverterTypeEngineSwitchDirection.read(from: &buf), reason: try FfiConverterTypeEngineSwitchReason.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineLadderAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .none:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .measureBandwidth:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .play(versionId):
+            writeInt(&buf, Int32(3))
+            FfiConverterOptionString.write(versionId, into: &buf)
+            
+        
+        case let .switchTo(versionId,direction,reason):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(versionId, into: &buf)
+            FfiConverterTypeEngineSwitchDirection.write(direction, into: &buf)
+            FfiConverterTypeEngineSwitchReason.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderAction_lift(_ buf: RustBuffer) throws -> EngineLadderAction {
+    return try FfiConverterTypeEngineLadderAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderAction_lower(_ value: EngineLadderAction) -> RustBuffer {
+    return FfiConverterTypeEngineLadderAction.lower(value)
+}
+
+
+
+/**
+ * What happened; every input carries the host's monotonic time in milliseconds.
+ */
+
+public enum EngineLadderInput: Equatable, Hashable {
+    
+    /**
+     * A measured line speed in kbit/s (test download or the speed of the segments).
+     */
+    case bandwidth(nowMs: UInt64, kbps: UInt32
+    )
+    /**
+     * Milliseconds of video buffered ahead.
+     */
+    case buffer(nowMs: UInt64, bufferMs: UInt32
+    )
+    /**
+     * The player ran dry.
+     */
+    case stall(nowMs: UInt64
+    )
+    /**
+     * Time passes; send at least once a second.
+     */
+    case tick(nowMs: UInt64
+    )
+    /**
+     * The host finished the switch it was told to make.
+     */
+    case switchCompleted(nowMs: UInt64
+    )
+    /**
+     * The host could not make the switch; the old version still plays.
+     */
+    case switchFailed(nowMs: UInt64
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineLadderInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLadderInput: FfiConverterRustBuffer {
+    typealias SwiftType = EngineLadderInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLadderInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .bandwidth(nowMs: try FfiConverterUInt64.read(from: &buf), kbps: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .buffer(nowMs: try FfiConverterUInt64.read(from: &buf), bufferMs: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 3: return .stall(nowMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 4: return .tick(nowMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 5: return .switchCompleted(nowMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 6: return .switchFailed(nowMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineLadderInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .bandwidth(nowMs,kbps):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt64.write(nowMs, into: &buf)
+            FfiConverterUInt32.write(kbps, into: &buf)
+            
+        
+        case let .buffer(nowMs,bufferMs):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(nowMs, into: &buf)
+            FfiConverterUInt32.write(bufferMs, into: &buf)
+            
+        
+        case let .stall(nowMs):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt64.write(nowMs, into: &buf)
+            
+        
+        case let .tick(nowMs):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt64.write(nowMs, into: &buf)
+            
+        
+        case let .switchCompleted(nowMs):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt64.write(nowMs, into: &buf)
+            
+        
+        case let .switchFailed(nowMs):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt64.write(nowMs, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderInput_lift(_ buf: RustBuffer) throws -> EngineLadderInput {
+    return try FfiConverterTypeEngineLadderInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderInput_lower(_ value: EngineLadderInput) -> RustBuffer {
+    return FfiConverterTypeEngineLadderInput.lower(value)
+}
+
+
+
+/**
+ * The state of the ladder; keep it and hand it back with the next input.
+ */
+
+public enum EngineLadderState: Equatable, Hashable {
+    
+    /**
+     * Zero versions (`version_id` empty: plain play) or one: nothing to choose.
+     */
+    case fixed(versionId: String?
+    )
+    /**
+     * Waiting for the first bandwidth sample.
+     */
+    case measuring(startedMs: UInt64
+    )
+    /**
+     * One version plays.
+     */
+    case playing(versionId: String, estimateKbps: UInt32?, bufferMs: UInt32?, slowSinceMs: UInt64?, headroomSinceMs: UInt64?, lastSwitchMs: UInt64?, blockUpUntilMs: UInt64
+    )
+    /**
+     * The host is moving the player to another version.
+     */
+    case switching(fromId: String, toId: String, direction: EngineSwitchDirection, startedMs: UInt64, estimateKbps: UInt32?, bufferMs: UInt32?, blockUpUntilMs: UInt64
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineLadderState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLadderState: FfiConverterRustBuffer {
+    typealias SwiftType = EngineLadderState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLadderState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .fixed(versionId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 2: return .measuring(startedMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 3: return .playing(versionId: try FfiConverterString.read(from: &buf), estimateKbps: try FfiConverterOptionUInt32.read(from: &buf), bufferMs: try FfiConverterOptionUInt32.read(from: &buf), slowSinceMs: try FfiConverterOptionUInt64.read(from: &buf), headroomSinceMs: try FfiConverterOptionUInt64.read(from: &buf), lastSwitchMs: try FfiConverterOptionUInt64.read(from: &buf), blockUpUntilMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        case 4: return .switching(fromId: try FfiConverterString.read(from: &buf), toId: try FfiConverterString.read(from: &buf), direction: try FfiConverterTypeEngineSwitchDirection.read(from: &buf), startedMs: try FfiConverterUInt64.read(from: &buf), estimateKbps: try FfiConverterOptionUInt32.read(from: &buf), bufferMs: try FfiConverterOptionUInt32.read(from: &buf), blockUpUntilMs: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineLadderState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .fixed(versionId):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionString.write(versionId, into: &buf)
+            
+        
+        case let .measuring(startedMs):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(startedMs, into: &buf)
+            
+        
+        case let .playing(versionId,estimateKbps,bufferMs,slowSinceMs,headroomSinceMs,lastSwitchMs,blockUpUntilMs):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(versionId, into: &buf)
+            FfiConverterOptionUInt32.write(estimateKbps, into: &buf)
+            FfiConverterOptionUInt32.write(bufferMs, into: &buf)
+            FfiConverterOptionUInt64.write(slowSinceMs, into: &buf)
+            FfiConverterOptionUInt64.write(headroomSinceMs, into: &buf)
+            FfiConverterOptionUInt64.write(lastSwitchMs, into: &buf)
+            FfiConverterUInt64.write(blockUpUntilMs, into: &buf)
+            
+        
+        case let .switching(fromId,toId,direction,startedMs,estimateKbps,bufferMs,blockUpUntilMs):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(fromId, into: &buf)
+            FfiConverterString.write(toId, into: &buf)
+            FfiConverterTypeEngineSwitchDirection.write(direction, into: &buf)
+            FfiConverterUInt64.write(startedMs, into: &buf)
+            FfiConverterOptionUInt32.write(estimateKbps, into: &buf)
+            FfiConverterOptionUInt32.write(bufferMs, into: &buf)
+            FfiConverterUInt64.write(blockUpUntilMs, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderState_lift(_ buf: RustBuffer) throws -> EngineLadderState {
+    return try FfiConverterTypeEngineLadderState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLadderState_lower(_ value: EngineLadderState) -> RustBuffer {
+    return FfiConverterTypeEngineLadderState.lower(value)
+}
+
+
+
+/**
+ * What a library holds.
+ */
+
+public enum EngineLibraryKind: Equatable, Hashable {
+    
+    /**
+     * Movies.
+     */
+    case movies
+    /**
+     * Series.
+     */
+    case shows
+    /**
+     * Music.
+     */
+    case music
+    /**
+     * Other videos.
+     */
+    case videos
+    /**
+     * Mixed.
+     */
+    case mixed
+    /**
+     * A value this client does not know.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineLibraryKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineLibraryKind: FfiConverterRustBuffer {
+    typealias SwiftType = EngineLibraryKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineLibraryKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .movies
+        
+        case 2: return .shows
+        
+        case 3: return .music
+        
+        case 4: return .videos
+        
+        case 5: return .mixed
+        
+        case 6: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineLibraryKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .movies:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .shows:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .music:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .videos:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .mixed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLibraryKind_lift(_ buf: RustBuffer) throws -> EngineLibraryKind {
+    return try FfiConverterTypeEngineLibraryKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineLibraryKind_lower(_ value: EngineLibraryKind) -> RustBuffer {
+    return FfiConverterTypeEngineLibraryKind.lower(value)
+}
+
+
+
+/**
+ * How a file is played.
+ */
+
+public enum EnginePlayMethod: Equatable, Hashable {
+    
+    /**
+     * The file as it is.
+     */
+    case directPlay
+    /**
+     * Container changed.
+     */
+    case directStream
+    /**
+     * Audio changed.
+     */
+    case remuxAudio
+    /**
+     * Transcoded.
+     */
+    case transcode
+    /**
+     * The player has to handle it itself.
+     */
+    case needsPlayer
+    /**
+     * A value this client does not know.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EnginePlayMethod: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePlayMethod: FfiConverterRustBuffer {
+    typealias SwiftType = EnginePlayMethod
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePlayMethod {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .directPlay
+        
+        case 2: return .directStream
+        
+        case 3: return .remuxAudio
+        
+        case 4: return .transcode
+        
+        case 5: return .needsPlayer
+        
+        case 6: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EnginePlayMethod, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .directPlay:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .directStream:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .remuxAudio:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .transcode:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .needsPlayer:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlayMethod_lift(_ buf: RustBuffer) throws -> EnginePlayMethod {
+    return try FfiConverterTypeEnginePlayMethod.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePlayMethod_lower(_ value: EnginePlayMethod) -> RustBuffer {
+    return FfiConverterTypeEnginePlayMethod.lower(value)
+}
+
+
+
+/**
+ * What a skippable segment is.
+ */
+
+public enum EngineSegmentKind: Equatable, Hashable {
+    
+    /**
+     * Intro.
+     */
+    case intro
+    /**
+     * Recap.
+     */
+    case recap
+    /**
+     * Outro.
+     */
+    case outro
+    /**
+     * Preview.
+     */
+    case preview
+    /**
+     * Commercial.
+     */
+    case commercial
+    /**
+     * A value this client does not know.
+     */
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineSegmentKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineSegmentKind: FfiConverterRustBuffer {
+    typealias SwiftType = EngineSegmentKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineSegmentKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .intro
+        
+        case 2: return .recap
+        
+        case 3: return .outro
+        
+        case 4: return .preview
+        
+        case 5: return .commercial
+        
+        case 6: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineSegmentKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .intro:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .recap:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .outro:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .preview:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .commercial:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSegmentKind_lift(_ buf: RustBuffer) throws -> EngineSegmentKind {
+    return try FfiConverterTypeEngineSegmentKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSegmentKind_lower(_ value: EngineSegmentKind) -> RustBuffer {
+    return FfiConverterTypeEngineSegmentKind.lower(value)
 }
 
 
@@ -56795,6 +73024,176 @@ public func FfiConverterTypeEngineState_lift(_ buf: RustBuffer) throws -> Engine
 #endif
 public func FfiConverterTypeEngineState_lower(_ value: EngineState) -> RustBuffer {
     return FfiConverterTypeEngineState.lower(value)
+}
+
+
+
+/**
+ * Direction of a switch.
+ */
+
+public enum EngineSwitchDirection: Equatable, Hashable {
+    
+    /**
+     * To a lighter version.
+     */
+    case down
+    /**
+     * To a better version.
+     */
+    case up
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineSwitchDirection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineSwitchDirection: FfiConverterRustBuffer {
+    typealias SwiftType = EngineSwitchDirection
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineSwitchDirection {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .down
+        
+        case 2: return .up
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineSwitchDirection, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .down:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .up:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSwitchDirection_lift(_ buf: RustBuffer) throws -> EngineSwitchDirection {
+    return try FfiConverterTypeEngineSwitchDirection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSwitchDirection_lower(_ value: EngineSwitchDirection) -> RustBuffer {
+    return FfiConverterTypeEngineSwitchDirection.lower(value)
+}
+
+
+
+/**
+ * Why a switch was ordered.
+ */
+
+public enum EngineSwitchReason: Equatable, Hashable {
+    
+    /**
+     * The line cannot carry the playing version.
+     */
+    case slow
+    /**
+     * The line cannot carry it and the buffer runs low.
+     */
+    case bufferLow
+    /**
+     * The player stalled or the buffer is critical.
+     */
+    case stalled
+    /**
+     * Stable headroom for a better version.
+     */
+    case headroom
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineSwitchReason: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineSwitchReason: FfiConverterRustBuffer {
+    typealias SwiftType = EngineSwitchReason
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineSwitchReason {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .slow
+        
+        case 2: return .bufferLow
+        
+        case 3: return .stalled
+        
+        case 4: return .headroom
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineSwitchReason, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .slow:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .bufferLow:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .stalled:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .headroom:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSwitchReason_lift(_ buf: RustBuffer) throws -> EngineSwitchReason {
+    return try FfiConverterTypeEngineSwitchReason.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineSwitchReason_lower(_ value: EngineSwitchReason) -> RustBuffer {
+    return FfiConverterTypeEngineSwitchReason.lower(value)
 }
 
 
@@ -59122,6 +75521,8 @@ public enum LibraryIntent: Equatable, Hashable {
     case load
     case setSorting(sorting: Sorting
     )
+    case setDescending(descending: Bool
+    )
     case setFilter(filter: LibraryFilter
     )
     case setYears(years: YearSpan?
@@ -59166,32 +75567,35 @@ public struct FfiConverterTypeLibraryIntent: FfiConverterRustBuffer {
         case 2: return .setSorting(sorting: try FfiConverterTypeSorting.read(from: &buf)
         )
         
-        case 3: return .setFilter(filter: try FfiConverterTypeLibraryFilter.read(from: &buf)
+        case 3: return .setDescending(descending: try FfiConverterBool.read(from: &buf)
         )
         
-        case 4: return .setYears(years: try FfiConverterOptionTypeYearSpan.read(from: &buf)
+        case 4: return .setFilter(filter: try FfiConverterTypeLibraryFilter.read(from: &buf)
         )
         
-        case 5: return .setLanguage(language: try FfiConverterOptionString.read(from: &buf)
+        case 5: return .setYears(years: try FfiConverterOptionTypeYearSpan.read(from: &buf)
         )
         
-        case 6: return .loadFilterOptions
-        
-        case 7: return .loadMore
-        
-        case 8: return .window(first: try FfiConverterUInt32.read(from: &buf), count: try FfiConverterUInt32.read(from: &buf)
+        case 6: return .setLanguage(language: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 9: return .visible(id: try FfiConverterString.read(from: &buf), columns: try FfiConverterUInt32.read(from: &buf)
+        case 7: return .loadFilterOptions
+        
+        case 8: return .loadMore
+        
+        case 9: return .window(first: try FfiConverterUInt32.read(from: &buf), count: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 10: return .setWatched(id: try FfiConverterString.read(from: &buf), on: try FfiConverterBool.read(from: &buf)
+        case 10: return .visible(id: try FfiConverterString.read(from: &buf), columns: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 11: return .setWatchlist(id: try FfiConverterString.read(from: &buf), on: try FfiConverterBool.read(from: &buf)
+        case 11: return .setWatched(id: try FfiConverterString.read(from: &buf), on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 12: return .accountSwitched(account: try FfiConverterOptionTypeAccountRef.read(from: &buf)
+        case 12: return .setWatchlist(id: try FfiConverterString.read(from: &buf), on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 13: return .accountSwitched(account: try FfiConverterOptionTypeAccountRef.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -59211,55 +75615,60 @@ public struct FfiConverterTypeLibraryIntent: FfiConverterRustBuffer {
             FfiConverterTypeSorting.write(sorting, into: &buf)
             
         
-        case let .setFilter(filter):
+        case let .setDescending(descending):
             writeInt(&buf, Int32(3))
+            FfiConverterBool.write(descending, into: &buf)
+            
+        
+        case let .setFilter(filter):
+            writeInt(&buf, Int32(4))
             FfiConverterTypeLibraryFilter.write(filter, into: &buf)
             
         
         case let .setYears(years):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(5))
             FfiConverterOptionTypeYearSpan.write(years, into: &buf)
             
         
         case let .setLanguage(language):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterOptionString.write(language, into: &buf)
             
         
         case .loadFilterOptions:
-            writeInt(&buf, Int32(6))
-        
-        
-        case .loadMore:
             writeInt(&buf, Int32(7))
         
         
-        case let .window(first,count):
+        case .loadMore:
             writeInt(&buf, Int32(8))
+        
+        
+        case let .window(first,count):
+            writeInt(&buf, Int32(9))
             FfiConverterUInt32.write(first, into: &buf)
             FfiConverterUInt32.write(count, into: &buf)
             
         
         case let .visible(id,columns):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterString.write(id, into: &buf)
             FfiConverterUInt32.write(columns, into: &buf)
             
         
         case let .setWatched(id,on):
-            writeInt(&buf, Int32(10))
-            FfiConverterString.write(id, into: &buf)
-            FfiConverterBool.write(on, into: &buf)
-            
-        
-        case let .setWatchlist(id,on):
             writeInt(&buf, Int32(11))
             FfiConverterString.write(id, into: &buf)
             FfiConverterBool.write(on, into: &buf)
             
         
-        case let .accountSwitched(account):
+        case let .setWatchlist(id,on):
             writeInt(&buf, Int32(12))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .accountSwitched(account):
+            writeInt(&buf, Int32(13))
             FfiConverterOptionTypeAccountRef.write(account, into: &buf)
             
         }
@@ -59392,6 +75801,14 @@ public enum LifecycleDecision: Equatable, Hashable {
          * Seconds to go back before playing (0 for none).
          */jumpBack: Double
     )
+    /**
+     * Live channel away longer than the limit: stop it and free the tuner.
+     */
+    case stop
+    /**
+     * Live channel back in time: jump to the live edge and play.
+     */
+    case jumpToLive
 
 
 
@@ -59420,6 +75837,10 @@ public struct FfiConverterTypeLifecycleDecision: FfiConverterRustBuffer {
         case 3: return .play(jumpBack: try FfiConverterDouble.read(from: &buf)
         )
         
+        case 4: return .stop
+        
+        case 5: return .jumpToLive
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -59440,6 +75861,14 @@ public struct FfiConverterTypeLifecycleDecision: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
             FfiConverterDouble.write(jumpBack, into: &buf)
             
+        
+        case .stop:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .jumpToLive:
+            writeInt(&buf, Int32(5))
+        
         }
     }
 }
@@ -59551,6 +75980,2566 @@ public func FfiConverterTypeListLoad_lift(_ buf: RustBuffer) throws -> ListLoad 
 #endif
 public func FfiConverterTypeListLoad_lower(_ value: ListLoad) -> RustBuffer {
     return FfiConverterTypeListLoad.lower(value)
+}
+
+
+
+/**
+ * What OK or a tap on a cell did.
+ */
+
+public enum LiveActivation: Equatable, Hashable {
+    
+    /**
+     * The program airs now: the channel is tuned (the core already told the session).
+     */
+    case tune(channelId: String
+    )
+    /**
+     * A program that has not started or has ended: show its detail.
+     */
+    case detail(detail: LiveCellDetail
+    )
+    case nothing
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveActivation: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveActivation: FfiConverterRustBuffer {
+    typealias SwiftType = LiveActivation
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveActivation {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .tune(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .detail(detail: try FfiConverterTypeLiveCellDetail.read(from: &buf)
+        )
+        
+        case 3: return .nothing
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveActivation, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .tune(channelId):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .detail(detail):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeLiveCellDetail.write(detail, into: &buf)
+            
+        
+        case .nothing:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveActivation_lift(_ buf: RustBuffer) throws -> LiveActivation {
+    return try FfiConverterTypeLiveActivation.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveActivation_lower(_ value: LiveActivation) -> RustBuffer {
+    return FfiConverterTypeLiveActivation.lower(value)
+}
+
+
+
+/**
+ * What a guide cell holds.
+ */
+
+public enum LiveCellKind: Equatable, Hashable {
+    
+    case program(id: String
+    )
+    case gap
+    /**
+     * Programs too short to draw one by one.
+     */
+    case block(ids: [String]
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveCellKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveCellKind: FfiConverterRustBuffer {
+    typealias SwiftType = LiveCellKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveCellKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .program(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .gap
+        
+        case 3: return .block(ids: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveCellKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .program(id):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case .gap:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .block(ids):
+            writeInt(&buf, Int32(3))
+            FfiConverterSequenceString.write(ids, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveCellKind_lift(_ buf: RustBuffer) throws -> LiveCellKind {
+    return try FfiConverterTypeLiveCellKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveCellKind_lower(_ value: LiveCellKind) -> RustBuffer {
+    return FfiConverterTypeLiveCellKind.lower(value)
+}
+
+
+
+/**
+ * What the shell must do after an intent. Fetches are not here: the core runs them.
+ */
+
+public enum LiveChannelsEffect: Equatable, Hashable {
+    
+    /**
+     * Tune this channel (number entry).
+     */
+    case tune(channelId: String
+    )
+    /**
+     * Write the setting `liveFavoritenLokal` (oldest first).
+     */
+    case saveLocalFavourites(channelIds: [String]
+    )
+    /**
+     * Write the setting `liveVersteckt`.
+     */
+    case saveHidden(channelIds: [String]
+    )
+    /**
+     * A refused favourite change was rolled back; tell the user.
+     */
+    case favouriteRolledBack(channelId: String
+    )
+    /**
+     * Write the setting `liveSortierung`.
+     */
+    case saveSort(key: String
+    )
+    /**
+     * The typed number matches no visible channel.
+     */
+    case noSuchChannel(number: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveChannelsEffect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveChannelsEffect: FfiConverterRustBuffer {
+    typealias SwiftType = LiveChannelsEffect
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveChannelsEffect {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .tune(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .saveLocalFavourites(channelIds: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        case 3: return .saveHidden(channelIds: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        case 4: return .favouriteRolledBack(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .saveSort(key: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .noSuchChannel(number: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveChannelsEffect, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .tune(channelId):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .saveLocalFavourites(channelIds):
+            writeInt(&buf, Int32(2))
+            FfiConverterSequenceString.write(channelIds, into: &buf)
+            
+        
+        case let .saveHidden(channelIds):
+            writeInt(&buf, Int32(3))
+            FfiConverterSequenceString.write(channelIds, into: &buf)
+            
+        
+        case let .favouriteRolledBack(channelId):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .saveSort(key):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(key, into: &buf)
+            
+        
+        case let .noSuchChannel(number):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(number, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelsEffect_lift(_ buf: RustBuffer) throws -> LiveChannelsEffect {
+    return try FfiConverterTypeLiveChannelsEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelsEffect_lower(_ value: LiveChannelsEffect) -> RustBuffer {
+    return FfiConverterTypeLiveChannelsEffect.lower(value)
+}
+
+
+
+
+public enum LiveChannelsIntent: Equatable, Hashable {
+    
+    case `open`
+    case visible(on: Bool
+    )
+    case refresh
+    /**
+     * A group id (`all`, `favourites`, `movies`, `sports`, `news`, `kids`, `tag:<name>`).
+     */
+    case group(id: String
+    )
+    case toggleFavourite(channelId: String
+    )
+    case hide(channelId: String, hidden: Bool
+    )
+    /**
+     * A digit key (0 to 9) and the time it was pressed at (UTC ms).
+     */
+    case digit(digit: UInt8, atMs: Int64
+    )
+    /**
+     * The separator key (".").
+     */
+    case separator(atMs: Int64
+    )
+    case clearDigits
+    /**
+     * Tune the channel before the current one.
+     */
+    case previousChannel
+    /**
+     * The search text; empty means no search.
+     */
+    case search(text: String
+    )
+    case favouritesFirst(on: Bool
+    )
+    /**
+     * The list order: the key of the setting `liveSortierung` ("nummer", "name", "zuletzt").
+     */
+    case sort(key: String
+    )
+    /**
+     * The rows on screen.
+     */
+    case window(first: UInt32, count: UInt32
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveChannelsIntent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveChannelsIntent: FfiConverterRustBuffer {
+    typealias SwiftType = LiveChannelsIntent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveChannelsIntent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`open`
+        
+        case 2: return .visible(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .refresh
+        
+        case 4: return .group(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .toggleFavourite(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .hide(channelId: try FfiConverterString.read(from: &buf), hidden: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 7: return .digit(digit: try FfiConverterUInt8.read(from: &buf), atMs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 8: return .separator(atMs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 9: return .clearDigits
+        
+        case 10: return .previousChannel
+        
+        case 11: return .search(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .favouritesFirst(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 13: return .sort(key: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 14: return .window(first: try FfiConverterUInt32.read(from: &buf), count: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveChannelsIntent, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .`open`:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .visible(on):
+            writeInt(&buf, Int32(2))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case .refresh:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .group(id):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .toggleFavourite(channelId):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .hide(channelId,hidden):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(channelId, into: &buf)
+            FfiConverterBool.write(hidden, into: &buf)
+            
+        
+        case let .digit(digit,atMs):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt8.write(digit, into: &buf)
+            FfiConverterInt64.write(atMs, into: &buf)
+            
+        
+        case let .separator(atMs):
+            writeInt(&buf, Int32(8))
+            FfiConverterInt64.write(atMs, into: &buf)
+            
+        
+        case .clearDigits:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .previousChannel:
+            writeInt(&buf, Int32(10))
+        
+        
+        case let .search(text):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .favouritesFirst(on):
+            writeInt(&buf, Int32(12))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .sort(key):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(key, into: &buf)
+            
+        
+        case let .window(first,count):
+            writeInt(&buf, Int32(14))
+            FfiConverterUInt32.write(first, into: &buf)
+            FfiConverterUInt32.write(count, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelsIntent_lift(_ buf: RustBuffer) throws -> LiveChannelsIntent {
+    return try FfiConverterTypeLiveChannelsIntent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveChannelsIntent_lower(_ value: LiveChannelsIntent) -> RustBuffer {
+    return FfiConverterTypeLiveChannelsIntent.lower(value)
+}
+
+
+
+/**
+ * How a chip of the day picker is named (the shell translates until the core resolves the text).
+ */
+
+public enum LiveDayLabel: Equatable, Hashable {
+    
+    case today
+    case tomorrow
+    /**
+     * 0 = Monday ... 6 = Sunday.
+     */
+    case weekday(index: UInt8
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveDayLabel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveDayLabel: FfiConverterRustBuffer {
+    typealias SwiftType = LiveDayLabel
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveDayLabel {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .today
+        
+        case 2: return .tomorrow
+        
+        case 3: return .weekday(index: try FfiConverterUInt8.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveDayLabel, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .today:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .tomorrow:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .weekday(index):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt8.write(index, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveDayLabel_lift(_ buf: RustBuffer) throws -> LiveDayLabel {
+    return try FfiConverterTypeLiveDayLabel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveDayLabel_lower(_ value: LiveDayLabel) -> RustBuffer {
+    return FfiConverterTypeLiveDayLabel.lower(value)
+}
+
+
+
+/**
+ * A direction on the grid.
+ */
+
+public enum LiveDir: Equatable, Hashable {
+    
+    case up
+    case down
+    case left
+    case right
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveDir: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveDir: FfiConverterRustBuffer {
+    typealias SwiftType = LiveDir
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveDir {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .up
+        
+        case 2: return .down
+        
+        case 3: return .left
+        
+        case 4: return .right
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveDir, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .up:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .down:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .left:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .right:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveDir_lift(_ buf: RustBuffer) throws -> LiveDir {
+    return try FfiConverterTypeLiveDir.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveDir_lower(_ value: LiveDir) -> RustBuffer {
+    return FfiConverterTypeLiveDir.lower(value)
+}
+
+
+
+/**
+ * Why the guide or the channel list could not load.
+ */
+
+public enum LiveFailure: Equatable, Hashable {
+    
+    case offline
+    case server
+    case unreadable
+    case noLiveTv
+    /**
+     * 401: the token is gone; the shell takes its signed-out path.
+     */
+    case sessionExpired
+    /**
+     * Emby: the guide needs a Premiere licence.
+     */
+    case needsPremiere
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveFailure: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveFailure: FfiConverterRustBuffer {
+    typealias SwiftType = LiveFailure
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveFailure {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .offline
+        
+        case 2: return .server
+        
+        case 3: return .unreadable
+        
+        case 4: return .noLiveTv
+        
+        case 5: return .sessionExpired
+        
+        case 6: return .needsPremiere
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveFailure, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .offline:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .server:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unreadable:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noLiveTv:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .sessionExpired:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .needsPremiere:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveFailure_lift(_ buf: RustBuffer) throws -> LiveFailure {
+    return try FfiConverterTypeLiveFailure.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveFailure_lower(_ value: LiveFailure) -> RustBuffer {
+    return FfiConverterTypeLiveFailure.lower(value)
+}
+
+
+
+/**
+ * What the grid area shows.
+ */
+
+public enum LiveGuideBody: Equatable, Hashable {
+    
+    case grid
+    /**
+     * The chosen group has no visible channel; `text` is resolved (the group's title is in it).
+     */
+    case emptyGroup(group: String, text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveGuideBody: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideBody: FfiConverterRustBuffer {
+    typealias SwiftType = LiveGuideBody
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideBody {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .grid
+        
+        case 2: return .emptyGroup(group: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveGuideBody, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .grid:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .emptyGroup(group,text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(group, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideBody_lift(_ buf: RustBuffer) throws -> LiveGuideBody {
+    return try FfiConverterTypeLiveGuideBody.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideBody_lower(_ value: LiveGuideBody) -> RustBuffer {
+    return FfiConverterTypeLiveGuideBody.lower(value)
+}
+
+
+
+
+public enum LiveGuideIntent: Equatable, Hashable {
+    
+    case `open`
+    case visible(on: Bool
+    )
+    case refresh
+    case scrollTo(firstRow: UInt32, count: UInt32
+    )
+    case day(dayStartUtcMs: Int64
+    )
+    case jumpToNow
+    case setMinCellMinutes(minutes: UInt32
+    )
+    /**
+     * The row the focus rests on now.
+     */
+    case focused(row: UInt32
+    )
+    /**
+     * The channel that is playing (the reopened guide starts on its row).
+     */
+    case playing(channelId: String?
+    )
+    /**
+     * Show this group of the channel list (the chip).
+     */
+    case group(id: String
+    )
+    case favouritesFirst(on: Bool
+    )
+    /**
+     * The channel list's search text.
+     */
+    case search(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveGuideIntent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideIntent: FfiConverterRustBuffer {
+    typealias SwiftType = LiveGuideIntent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideIntent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`open`
+        
+        case 2: return .visible(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .refresh
+        
+        case 4: return .scrollTo(firstRow: try FfiConverterUInt32.read(from: &buf), count: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 5: return .day(dayStartUtcMs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 6: return .jumpToNow
+        
+        case 7: return .setMinCellMinutes(minutes: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 8: return .focused(row: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 9: return .playing(channelId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 10: return .group(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .favouritesFirst(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 12: return .search(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveGuideIntent, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .`open`:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .visible(on):
+            writeInt(&buf, Int32(2))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case .refresh:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .scrollTo(firstRow,count):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt32.write(firstRow, into: &buf)
+            FfiConverterUInt32.write(count, into: &buf)
+            
+        
+        case let .day(dayStartUtcMs):
+            writeInt(&buf, Int32(5))
+            FfiConverterInt64.write(dayStartUtcMs, into: &buf)
+            
+        
+        case .jumpToNow:
+            writeInt(&buf, Int32(6))
+        
+        
+        case let .setMinCellMinutes(minutes):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(minutes, into: &buf)
+            
+        
+        case let .focused(row):
+            writeInt(&buf, Int32(8))
+            FfiConverterUInt32.write(row, into: &buf)
+            
+        
+        case let .playing(channelId):
+            writeInt(&buf, Int32(9))
+            FfiConverterOptionString.write(channelId, into: &buf)
+            
+        
+        case let .group(id):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .favouritesFirst(on):
+            writeInt(&buf, Int32(11))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .search(text):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideIntent_lift(_ buf: RustBuffer) throws -> LiveGuideIntent {
+    return try FfiConverterTypeLiveGuideIntent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideIntent_lower(_ value: LiveGuideIntent) -> RustBuffer {
+    return FfiConverterTypeLiveGuideIntent.lower(value)
+}
+
+
+
+/**
+ * What the guide shows (one answer for the whole screen).
+ */
+
+public enum LiveGuideState: Equatable, Hashable {
+    
+    case idle
+    case loading
+    case cached(refreshing: Bool, fetched: Int64
+    )
+    case live(fetched: Int64
+    )
+    case stale(fetched: Int64, failure: LiveFailure
+    )
+    /**
+     * The first load failed: nothing was ever fetched, so there is no time to show ("updated 56 years ago").
+     */
+    case neverUpdated(failure: LiveFailure
+    )
+    case offline(hasCache: Bool, fetched: Int64
+    )
+    case empty
+    case noLiveTv(failure: LiveFailure
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveGuideState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuideState: FfiConverterRustBuffer {
+    typealias SwiftType = LiveGuideState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuideState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .idle
+        
+        case 2: return .loading
+        
+        case 3: return .cached(refreshing: try FfiConverterBool.read(from: &buf), fetched: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 4: return .live(fetched: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 5: return .stale(fetched: try FfiConverterInt64.read(from: &buf), failure: try FfiConverterTypeLiveFailure.read(from: &buf)
+        )
+        
+        case 6: return .neverUpdated(failure: try FfiConverterTypeLiveFailure.read(from: &buf)
+        )
+        
+        case 7: return .offline(hasCache: try FfiConverterBool.read(from: &buf), fetched: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 8: return .empty
+        
+        case 9: return .noLiveTv(failure: try FfiConverterTypeLiveFailure.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveGuideState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .cached(refreshing,fetched):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(refreshing, into: &buf)
+            FfiConverterInt64.write(fetched, into: &buf)
+            
+        
+        case let .live(fetched):
+            writeInt(&buf, Int32(4))
+            FfiConverterInt64.write(fetched, into: &buf)
+            
+        
+        case let .stale(fetched,failure):
+            writeInt(&buf, Int32(5))
+            FfiConverterInt64.write(fetched, into: &buf)
+            FfiConverterTypeLiveFailure.write(failure, into: &buf)
+            
+        
+        case let .neverUpdated(failure):
+            writeInt(&buf, Int32(6))
+            FfiConverterTypeLiveFailure.write(failure, into: &buf)
+            
+        
+        case let .offline(hasCache,fetched):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(hasCache, into: &buf)
+            FfiConverterInt64.write(fetched, into: &buf)
+            
+        
+        case .empty:
+            writeInt(&buf, Int32(8))
+        
+        
+        case let .noLiveTv(failure):
+            writeInt(&buf, Int32(9))
+            FfiConverterTypeLiveFailure.write(failure, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideState_lift(_ buf: RustBuffer) throws -> LiveGuideState {
+    return try FfiConverterTypeLiveGuideState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuideState_lower(_ value: LiveGuideState) -> RustBuffer {
+    return FfiConverterTypeLiveGuideState.lower(value)
+}
+
+
+
+/**
+ * Where the hand-over of the channel on air stands ("Übergeben an …").
+ */
+
+public enum LiveHandoffPart: Equatable, Hashable {
+    
+    /**
+     * The channel on air cannot be handed over (Plex, nothing tuned): the shell hides the action.
+     */
+    case unavailable
+    /**
+     * Can be handed over; nothing running.
+     */
+    case idle
+    /**
+     * This device (takeover session id) is taking the channel over.
+     */
+    case handing(deviceId: String
+    )
+    /**
+     * The device was told to play the channel.
+     */
+    case sent(name: String
+    )
+    /**
+     * The device could not be told; `reason` is a sentence for the user.
+     */
+    case failed(reason: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveHandoffPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveHandoffPart: FfiConverterRustBuffer {
+    typealias SwiftType = LiveHandoffPart
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveHandoffPart {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unavailable
+        
+        case 2: return .idle
+        
+        case 3: return .handing(deviceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .sent(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .failed(reason: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveHandoffPart, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unavailable:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .handing(deviceId):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(deviceId, into: &buf)
+            
+        
+        case let .sent(name):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .failed(reason):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveHandoffPart_lift(_ buf: RustBuffer) throws -> LiveHandoffPart {
+    return try FfiConverterTypeLiveHandoffPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveHandoffPart_lower(_ value: LiveHandoffPart) -> RustBuffer {
+    return FfiConverterTypeLiveHandoffPart.lower(value)
+}
+
+
+
+/**
+ * What the list shows (one answer a shell draws).
+ */
+
+public enum LiveListView: Equatable, Hashable {
+    
+    case idle
+    case loading
+    case rows
+    case emptyGroup
+    case noChannels
+    /**
+     * Channels exist but every one is hidden: offer `hidden_channels()`.
+     */
+    case allHidden
+    /**
+     * The last refresh failed; the cached rows stay.
+     */
+    case stale(failure: LiveFailure
+    )
+    /**
+     * There is no network; the cached rows stay. `since` is when the list noticed (UTC ms).
+     */
+    case offline(since: Int64
+    )
+    /**
+     * The first load after `Offline` worked: show "Wieder online." for a moment, then the rows.
+     */
+    case backOnline
+    /**
+     * The load failed and there is nothing cached.
+     */
+    case failed(failure: LiveFailure
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveListView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveListView: FfiConverterRustBuffer {
+    typealias SwiftType = LiveListView
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveListView {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .idle
+        
+        case 2: return .loading
+        
+        case 3: return .rows
+        
+        case 4: return .emptyGroup
+        
+        case 5: return .noChannels
+        
+        case 6: return .allHidden
+        
+        case 7: return .stale(failure: try FfiConverterTypeLiveFailure.read(from: &buf)
+        )
+        
+        case 8: return .offline(since: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 9: return .backOnline
+        
+        case 10: return .failed(failure: try FfiConverterTypeLiveFailure.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveListView, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rows:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .emptyGroup:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .noChannels:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .allHidden:
+            writeInt(&buf, Int32(6))
+        
+        
+        case let .stale(failure):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeLiveFailure.write(failure, into: &buf)
+            
+        
+        case let .offline(since):
+            writeInt(&buf, Int32(8))
+            FfiConverterInt64.write(since, into: &buf)
+            
+        
+        case .backOnline:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .failed(failure):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeLiveFailure.write(failure, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveListView_lift(_ buf: RustBuffer) throws -> LiveListView {
+    return try FfiConverterTypeLiveListView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveListView_lower(_ value: LiveListView) -> RustBuffer {
+    return FfiConverterTypeLiveListView.lower(value)
+}
+
+
+
+/**
+ * Where a step on the grid lands.
+ */
+
+public enum LiveNeighbour: Equatable, Hashable {
+    
+    case cell(focus: LiveFocus
+    )
+    /**
+     * The step crossed the window edge and the guide switched day: focus `cell_at(row, at)` once the rows are there.
+     */
+    case paged(row: UInt32, at: Int64
+    )
+    /**
+     * Nothing there.
+     */
+    case edge
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveNeighbour: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveNeighbour: FfiConverterRustBuffer {
+    typealias SwiftType = LiveNeighbour
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveNeighbour {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .cell(focus: try FfiConverterTypeLiveFocus.read(from: &buf)
+        )
+        
+        case 2: return .paged(row: try FfiConverterUInt32.read(from: &buf), at: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 3: return .edge
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveNeighbour, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .cell(focus):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeLiveFocus.write(focus, into: &buf)
+            
+        
+        case let .paged(row,at):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt32.write(row, into: &buf)
+            FfiConverterInt64.write(at, into: &buf)
+            
+        
+        case .edge:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveNeighbour_lift(_ buf: RustBuffer) throws -> LiveNeighbour {
+    return try FfiConverterTypeLiveNeighbour.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveNeighbour_lower(_ value: LiveNeighbour) -> RustBuffer {
+    return FfiConverterTypeLiveNeighbour.lower(value)
+}
+
+
+
+/**
+ * A thing the session wants the shell to show once.
+ */
+
+public enum LiveNotice: Equatable, Hashable {
+    
+    /**
+     * Show logo and title of this channel at once (from the list).
+     */
+    case showInfoBar(channelId: String
+    )
+    case tuneFailed(channelId: String, failure: LiveTuneFailure
+    )
+    case retuning(channelId: String, attempt: UInt8
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveNotice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveNotice: FfiConverterRustBuffer {
+    typealias SwiftType = LiveNotice
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveNotice {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .showInfoBar(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .tuneFailed(channelId: try FfiConverterString.read(from: &buf), failure: try FfiConverterTypeLiveTuneFailure.read(from: &buf)
+        )
+        
+        case 3: return .retuning(channelId: try FfiConverterString.read(from: &buf), attempt: try FfiConverterUInt8.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveNotice, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .showInfoBar(channelId):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .tuneFailed(channelId,failure):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(channelId, into: &buf)
+            FfiConverterTypeLiveTuneFailure.write(failure, into: &buf)
+            
+        
+        case let .retuning(channelId,attempt):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(channelId, into: &buf)
+            FfiConverterUInt8.write(attempt, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveNotice_lift(_ buf: RustBuffer) throws -> LiveNotice {
+    return try FfiConverterTypeLiveNotice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveNotice_lower(_ value: LiveNotice) -> RustBuffer {
+    return FfiConverterTypeLiveNotice.lower(value)
+}
+
+
+
+
+public enum LivePageNoticeAction: Equatable, Hashable {
+    
+    /**
+     * Switch to the group "all" (`group("all")`).
+     */
+    case showAllChannels
+    /**
+     * Open "Sender bearbeiten".
+     */
+    case editChannels
+    /**
+     * Fetch the list again.
+     */
+    case refresh
+    /**
+     * Empty the search field.
+     */
+    case clearSearch
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LivePageNoticeAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageNoticeAction: FfiConverterRustBuffer {
+    typealias SwiftType = LivePageNoticeAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageNoticeAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .showAllChannels
+        
+        case 2: return .editChannels
+        
+        case 3: return .refresh
+        
+        case 4: return .clearSearch
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LivePageNoticeAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .showAllChannels:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .editChannels:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .refresh:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .clearSearch:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageNoticeAction_lift(_ buf: RustBuffer) throws -> LivePageNoticeAction {
+    return try FfiConverterTypeLivePageNoticeAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageNoticeAction_lower(_ value: LivePageNoticeAction) -> RustBuffer {
+    return FfiConverterTypeLivePageNoticeAction.lower(value)
+}
+
+
+
+
+public enum LivePageNoticeKind: Equatable, Hashable {
+    
+    case group
+    case noChannels
+    case allHidden
+    case noSearchHits
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LivePageNoticeKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageNoticeKind: FfiConverterRustBuffer {
+    typealias SwiftType = LivePageNoticeKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageNoticeKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .group
+        
+        case 2: return .noChannels
+        
+        case 3: return .allHidden
+        
+        case 4: return .noSearchHits
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LivePageNoticeKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .group:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .noChannels:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .allHidden:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noSearchHits:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageNoticeKind_lift(_ buf: RustBuffer) throws -> LivePageNoticeKind {
+    return try FfiConverterTypeLivePageNoticeKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageNoticeKind_lower(_ value: LivePageNoticeKind) -> RustBuffer {
+    return FfiConverterTypeLivePageNoticeKind.lower(value)
+}
+
+
+
+/**
+ * What the Live TV page shows: one answer for the portrait list and the landscape guide.
+ */
+
+public enum LivePageState: Equatable, Hashable {
+    
+    /**
+     * Nothing to show yet: draw the loading shapes. Never a page with zero rows.
+     */
+    case loading
+    /**
+     * The channel rows in blocks, with the quiet line under the chips and the time row.
+     */
+    case rows(page: LivePageRows
+    )
+    /**
+     * The search has hits (`LiveChannelsVm::search` has the programmes).
+     */
+    case search(page: LivePageSearch
+    )
+    /**
+     * The group or the server has no channel to show.
+     */
+    case empty(notice: LivePageNotice
+    )
+    /**
+     * Channels exist but every one is hidden.
+     */
+    case allHidden(notice: LivePageNotice
+    )
+    /**
+     * The search found nothing.
+     */
+    case noSearchHits(notice: LivePageNotice
+    )
+    /**
+     * No network and nothing cached.
+     */
+    case offline(trouble: LivePageTrouble
+    )
+    /**
+     * The load failed and nothing is cached.
+     */
+    case error(trouble: LivePageTrouble
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LivePageState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageState: FfiConverterRustBuffer {
+    typealias SwiftType = LivePageState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .loading
+        
+        case 2: return .rows(page: try FfiConverterTypeLivePageRows.read(from: &buf)
+        )
+        
+        case 3: return .search(page: try FfiConverterTypeLivePageSearch.read(from: &buf)
+        )
+        
+        case 4: return .empty(notice: try FfiConverterTypeLivePageNotice.read(from: &buf)
+        )
+        
+        case 5: return .allHidden(notice: try FfiConverterTypeLivePageNotice.read(from: &buf)
+        )
+        
+        case 6: return .noSearchHits(notice: try FfiConverterTypeLivePageNotice.read(from: &buf)
+        )
+        
+        case 7: return .offline(trouble: try FfiConverterTypeLivePageTrouble.read(from: &buf)
+        )
+        
+        case 8: return .error(trouble: try FfiConverterTypeLivePageTrouble.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LivePageState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .rows(page):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeLivePageRows.write(page, into: &buf)
+            
+        
+        case let .search(page):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeLivePageSearch.write(page, into: &buf)
+            
+        
+        case let .empty(notice):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeLivePageNotice.write(notice, into: &buf)
+            
+        
+        case let .allHidden(notice):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeLivePageNotice.write(notice, into: &buf)
+            
+        
+        case let .noSearchHits(notice):
+            writeInt(&buf, Int32(6))
+            FfiConverterTypeLivePageNotice.write(notice, into: &buf)
+            
+        
+        case let .offline(trouble):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeLivePageTrouble.write(trouble, into: &buf)
+            
+        
+        case let .error(trouble):
+            writeInt(&buf, Int32(8))
+            FfiConverterTypeLivePageTrouble.write(trouble, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageState_lift(_ buf: RustBuffer) throws -> LivePageState {
+    return try FfiConverterTypeLivePageState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageState_lower(_ value: LivePageState) -> RustBuffer {
+    return FfiConverterTypeLivePageState.lower(value)
+}
+
+
+
+
+public enum LivePageTroubleKind: Equatable, Hashable {
+    
+    case unreachable
+    case unreadable
+    case server
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LivePageTroubleKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePageTroubleKind: FfiConverterRustBuffer {
+    typealias SwiftType = LivePageTroubleKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePageTroubleKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unreachable
+        
+        case 2: return .unreadable
+        
+        case 3: return .server
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LivePageTroubleKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unreachable:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unreadable:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .server:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageTroubleKind_lift(_ buf: RustBuffer) throws -> LivePageTroubleKind {
+    return try FfiConverterTypeLivePageTroubleKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePageTroubleKind_lower(_ value: LivePageTroubleKind) -> RustBuffer {
+    return FfiConverterTypeLivePageTroubleKind.lower(value)
+}
+
+
+
+/**
+ * What the live session is doing.
+ */
+
+public enum LivePhase: Equatable, Hashable {
+    
+    case idle
+    /**
+     * The user is zapping; the previous channel keeps playing until the pause ends.
+     */
+    case selecting(channelId: String
+    )
+    case opening(channelId: String
+    )
+    case playing(channelId: String, seek: LiveSeek
+    )
+    case retuning(channelId: String, attempt: UInt8
+    )
+    case failed(channelId: String, failure: LiveTuneFailure
+    )
+    case closing
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LivePhase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLivePhase: FfiConverterRustBuffer {
+    typealias SwiftType = LivePhase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LivePhase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .idle
+        
+        case 2: return .selecting(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .opening(channelId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .playing(channelId: try FfiConverterString.read(from: &buf), seek: try FfiConverterTypeLiveSeek.read(from: &buf)
+        )
+        
+        case 5: return .retuning(channelId: try FfiConverterString.read(from: &buf), attempt: try FfiConverterUInt8.read(from: &buf)
+        )
+        
+        case 6: return .failed(channelId: try FfiConverterString.read(from: &buf), failure: try FfiConverterTypeLiveTuneFailure.read(from: &buf)
+        )
+        
+        case 7: return .closing
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LivePhase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .selecting(channelId):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .opening(channelId):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(channelId, into: &buf)
+            
+        
+        case let .playing(channelId,seek):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(channelId, into: &buf)
+            FfiConverterTypeLiveSeek.write(seek, into: &buf)
+            
+        
+        case let .retuning(channelId,attempt):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(channelId, into: &buf)
+            FfiConverterUInt8.write(attempt, into: &buf)
+            
+        
+        case let .failed(channelId,failure):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(channelId, into: &buf)
+            FfiConverterTypeLiveTuneFailure.write(failure, into: &buf)
+            
+        
+        case .closing:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePhase_lift(_ buf: RustBuffer) throws -> LivePhase {
+    return try FfiConverterTypeLivePhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLivePhase_lower(_ value: LivePhase) -> RustBuffer {
+    return FfiConverterTypeLivePhase.lower(value)
+}
+
+
+
+/**
+ * How far back the playing stream can be stepped.
+ */
+
+public enum LiveSeek: Equatable, Hashable {
+    
+    case none
+    case sinceTuneIn
+    case window(seconds: UInt32
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveSeek: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveSeek: FfiConverterRustBuffer {
+    typealias SwiftType = LiveSeek
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveSeek {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .none
+        
+        case 2: return .sinceTuneIn
+        
+        case 3: return .window(seconds: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveSeek, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .none:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .sinceTuneIn:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .window(seconds):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt32.write(seconds, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSeek_lift(_ buf: RustBuffer) throws -> LiveSeek {
+    return try FfiConverterTypeLiveSeek.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSeek_lower(_ value: LiveSeek) -> RustBuffer {
+    return FfiConverterTypeLiveSeek.lower(value)
+}
+
+
+
+/**
+ * Which server family the account is on (decides the texts of the favourites).
+ */
+
+public enum LiveServerFamily: Equatable, Hashable {
+    
+    case jellyfin
+    case emby
+    case plex
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveServerFamily: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveServerFamily: FfiConverterRustBuffer {
+    typealias SwiftType = LiveServerFamily
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveServerFamily {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .jellyfin
+        
+        case 2: return .emby
+        
+        case 3: return .plex
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveServerFamily, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .jellyfin:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .emby:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .plex:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveServerFamily_lift(_ buf: RustBuffer) throws -> LiveServerFamily {
+    return try FfiConverterTypeLiveServerFamily.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveServerFamily_lower(_ value: LiveServerFamily) -> RustBuffer {
+    return FfiConverterTypeLiveServerFamily.lower(value)
+}
+
+
+
+/**
+ * What the shell sends the session (a tune goes through the channel list, the guide or `LiveTvVm::select`).
+ */
+
+public enum LiveSessionIntent: Equatable, Hashable {
+    
+    /**
+     * Try the failed channel again.
+     */
+    case retry
+    /**
+     * Leave: stop the engine and close the stream.
+     */
+    case stop
+    /**
+     * The screen is (not) visible; never closes anything.
+     */
+    case visible(on: Bool
+    )
+    /**
+     * The app is (not) in the background; never closes anything.
+     */
+    case background(on: Bool
+    )
+    /**
+     * The first frame is up.
+     */
+    case firstFrame
+    /**
+     * Channel up: the previous channel of the list, the last one after the first.
+     */
+    case zapUp
+    /**
+     * Channel down: the next channel of the list, the first one after the last.
+     */
+    case zapDown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveSessionIntent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveSessionIntent: FfiConverterRustBuffer {
+    typealias SwiftType = LiveSessionIntent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveSessionIntent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .retry
+        
+        case 2: return .stop
+        
+        case 3: return .visible(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 4: return .background(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 5: return .firstFrame
+        
+        case 6: return .zapUp
+        
+        case 7: return .zapDown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveSessionIntent, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .retry:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .stop:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .visible(on):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .background(on):
+            writeInt(&buf, Int32(4))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case .firstFrame:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .zapUp:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .zapDown:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSessionIntent_lift(_ buf: RustBuffer) throws -> LiveSessionIntent {
+    return try FfiConverterTypeLiveSessionIntent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSessionIntent_lower(_ value: LiveSessionIntent) -> RustBuffer {
+    return FfiConverterTypeLiveSessionIntent.lower(value)
+}
+
+
+
+/**
+ * Why a tune did not work.
+ */
+
+public enum LiveTuneFailure: Equatable, Hashable {
+    
+    /**
+     * `can_end`: the user may end the holder's stream (see `LiveTvVm::state().busy`).
+     */
+    case tunerBusy(holder: String?, canEnd: Bool
+    )
+    case sourceDown
+    case notFound
+    /**
+     * 403: this account may not watch this channel.
+     */
+    case denied
+    /**
+     * 401: the token is gone.
+     */
+    case sessionExpired
+    case timeout
+    case server(status: UInt16
+    )
+    case offline
+    case stale
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveTuneFailure: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTuneFailure: FfiConverterRustBuffer {
+    typealias SwiftType = LiveTuneFailure
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTuneFailure {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .tunerBusy(holder: try FfiConverterOptionString.read(from: &buf), canEnd: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .sourceDown
+        
+        case 3: return .notFound
+        
+        case 4: return .denied
+        
+        case 5: return .sessionExpired
+        
+        case 6: return .timeout
+        
+        case 7: return .server(status: try FfiConverterUInt16.read(from: &buf)
+        )
+        
+        case 8: return .offline
+        
+        case 9: return .stale
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveTuneFailure, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .tunerBusy(holder,canEnd):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionString.write(holder, into: &buf)
+            FfiConverterBool.write(canEnd, into: &buf)
+            
+        
+        case .sourceDown:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .notFound:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .denied:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .sessionExpired:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .timeout:
+            writeInt(&buf, Int32(6))
+        
+        
+        case let .server(status):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt16.write(status, into: &buf)
+            
+        
+        case .offline:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .stale:
+            writeInt(&buf, Int32(9))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTuneFailure_lift(_ buf: RustBuffer) throws -> LiveTuneFailure {
+    return try FfiConverterTypeLiveTuneFailure.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTuneFailure_lower(_ value: LiveTuneFailure) -> RustBuffer {
+    return FfiConverterTypeLiveTuneFailure.lower(value)
 }
 
 
@@ -60166,6 +79155,1647 @@ public func FfiConverterTypeLoadState_lower(_ value: LoadState) -> RustBuffer {
 
 
 /**
+ * Why a certificate did not pass.
+ */
+
+public enum LoginFlowCertificate: Equatable, Hashable {
+    
+    case notTrusted
+    case expired
+    case appliesNotYet
+    case otherAddress
+    case otherwise
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowCertificate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowCertificate: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowCertificate
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowCertificate {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .notTrusted
+        
+        case 2: return .expired
+        
+        case 3: return .appliesNotYet
+        
+        case 4: return .otherAddress
+        
+        case 5: return .otherwise
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowCertificate, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .notTrusted:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .expired:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .appliesNotYet:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .otherAddress:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .otherwise:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowCertificate_lift(_ buf: RustBuffer) throws -> LoginFlowCertificate {
+    return try FfiConverterTypeLoginFlowCertificate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowCertificate_lower(_ value: LoginFlowCertificate) -> RustBuffer {
+    return FfiConverterTypeLoginFlowCertificate.lower(value)
+}
+
+
+
+/**
+ * What the host runs; answer with the matching intent.
+ */
+
+public enum LoginFlowEffect: Equatable, Hashable {
+    
+    case checkAddress(mark: UInt64, url: String, kind: ServerKind, 
+        /**
+         * The headers typed under "Erweitert" (blank names left out), for this server only.
+         */headers: [LoginFlowHeader]
+    )
+    case storeInsecure(host: String
+    )
+    /**
+     * Name and password (Jellyfin and Emby; `kind` says which).
+     */
+    case authenticate(url: String, user: String, password: String, kind: ServerKind
+    )
+    case startQuickConnect
+    case signInWithQuickConnect(code: String, confidential: String
+    )
+    case pollQuickConnect(ticket: UInt32, code: String, confidential: String
+    )
+    case stopQuickConnect
+    case startPlexPin
+    case searchPlexServers
+    case checkPlexPin
+    case checkPlexPinDigits(digits: String
+    )
+    case connectPlexServer(index: UInt32
+    )
+    /**
+     * Signed in: adopt the session. The values are the ones the shell sent with the sign-in intent (the real token
+     * and user id of the stored account); `account_key` names the stored account to make active.
+     */
+    case done(accessToken: String, userId: String, userName: String, serverUrl: String, kind: ServerKind, accountKey: String?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowEffect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowEffect: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowEffect
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowEffect {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .checkAddress(mark: try FfiConverterUInt64.read(from: &buf), url: try FfiConverterString.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf), headers: try FfiConverterSequenceTypeLoginFlowHeader.read(from: &buf)
+        )
+        
+        case 2: return .storeInsecure(host: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .authenticate(url: try FfiConverterString.read(from: &buf), user: try FfiConverterString.read(from: &buf), password: try FfiConverterString.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf)
+        )
+        
+        case 4: return .startQuickConnect
+        
+        case 5: return .signInWithQuickConnect(code: try FfiConverterString.read(from: &buf), confidential: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .pollQuickConnect(ticket: try FfiConverterUInt32.read(from: &buf), code: try FfiConverterString.read(from: &buf), confidential: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .stopQuickConnect
+        
+        case 8: return .startPlexPin
+        
+        case 9: return .searchPlexServers
+        
+        case 10: return .checkPlexPin
+        
+        case 11: return .checkPlexPinDigits(digits: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .connectPlexServer(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 13: return .done(accessToken: try FfiConverterString.read(from: &buf), userId: try FfiConverterString.read(from: &buf), userName: try FfiConverterString.read(from: &buf), serverUrl: try FfiConverterString.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf), accountKey: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowEffect, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .checkAddress(mark,url,kind,headers):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt64.write(mark, into: &buf)
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            FfiConverterSequenceTypeLoginFlowHeader.write(headers, into: &buf)
+            
+        
+        case let .storeInsecure(host):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(host, into: &buf)
+            
+        
+        case let .authenticate(url,user,password,kind):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterString.write(user, into: &buf)
+            FfiConverterString.write(password, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            
+        
+        case .startQuickConnect:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .signInWithQuickConnect(code,confidential):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(code, into: &buf)
+            FfiConverterString.write(confidential, into: &buf)
+            
+        
+        case let .pollQuickConnect(ticket,code,confidential):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt32.write(ticket, into: &buf)
+            FfiConverterString.write(code, into: &buf)
+            FfiConverterString.write(confidential, into: &buf)
+            
+        
+        case .stopQuickConnect:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .startPlexPin:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .searchPlexServers:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .checkPlexPin:
+            writeInt(&buf, Int32(10))
+        
+        
+        case let .checkPlexPinDigits(digits):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(digits, into: &buf)
+            
+        
+        case let .connectPlexServer(index):
+            writeInt(&buf, Int32(12))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .done(accessToken,userId,userName,serverUrl,kind,accountKey):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(accessToken, into: &buf)
+            FfiConverterString.write(userId, into: &buf)
+            FfiConverterString.write(userName, into: &buf)
+            FfiConverterString.write(serverUrl, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            FfiConverterOptionString.write(accountKey, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowEffect_lift(_ buf: RustBuffer) throws -> LoginFlowEffect {
+    return try FfiConverterTypeLoginFlowEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowEffect_lower(_ value: LoginFlowEffect) -> RustBuffer {
+    return FfiConverterTypeLoginFlowEffect.lower(value)
+}
+
+
+
+/**
+ * How the flow was opened.
+ */
+
+public enum LoginFlowEntry: Equatable, Hashable {
+    
+    case firstRun
+    case addServer
+    case addAccount(server: String
+    )
+    case signInAgain(user: String, address: String, kind: ServerKind
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowEntry: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowEntry
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowEntry {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .firstRun
+        
+        case 2: return .addServer
+        
+        case 3: return .addAccount(server: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .signInAgain(user: try FfiConverterString.read(from: &buf), address: try FfiConverterString.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowEntry, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .firstRun:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .addServer:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .addAccount(server):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(server, into: &buf)
+            
+        
+        case let .signInAgain(user,address,kind):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(user, into: &buf)
+            FfiConverterString.write(address, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowEntry_lift(_ buf: RustBuffer) throws -> LoginFlowEntry {
+    return try FfiConverterTypeLoginFlowEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowEntry_lower(_ value: LoginFlowEntry) -> RustBuffer {
+    return FfiConverterTypeLoginFlowEntry.lower(value)
+}
+
+
+
+/**
+ * Why a call of an effect failed.
+ */
+
+public enum LoginFlowError: Equatable, Hashable {
+    
+    case invalidServerUrl
+    case notAuthenticated
+    case twoFactor
+    case http(status: UInt16
+    )
+    case network(code: Int32
+    )
+    case certificate(cause: LoginFlowCertificate
+    )
+    case quickConnectExpired
+    case cancelled
+    case other(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowError: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .invalidServerUrl
+        
+        case 2: return .notAuthenticated
+        
+        case 3: return .twoFactor
+        
+        case 4: return .http(status: try FfiConverterUInt16.read(from: &buf)
+        )
+        
+        case 5: return .network(code: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 6: return .certificate(cause: try FfiConverterTypeLoginFlowCertificate.read(from: &buf)
+        )
+        
+        case 7: return .quickConnectExpired
+        
+        case 8: return .cancelled
+        
+        case 9: return .other(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowError, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .invalidServerUrl:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notAuthenticated:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .twoFactor:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .http(status):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt16.write(status, into: &buf)
+            
+        
+        case let .network(code):
+            writeInt(&buf, Int32(5))
+            FfiConverterInt32.write(code, into: &buf)
+            
+        
+        case let .certificate(cause):
+            writeInt(&buf, Int32(6))
+            FfiConverterTypeLoginFlowCertificate.write(cause, into: &buf)
+            
+        
+        case .quickConnectExpired:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .cancelled:
+            writeInt(&buf, Int32(8))
+        
+        
+        case let .other(text):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowError_lift(_ buf: RustBuffer) throws -> LoginFlowError {
+    return try FfiConverterTypeLoginFlowError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowError_lower(_ value: LoginFlowError) -> RustBuffer {
+    return FfiConverterTypeLoginFlowError.lower(value)
+}
+
+
+
+/**
+ * What the user did, and what the effects came back with.
+ */
+
+public enum LoginFlowIntent: Equatable, Hashable {
+    
+    case pickKind(kind: ServerKind
+    )
+    case pickFound(card: ServerCardInfo
+    )
+    case pickNeedsSignIn(user: String, address: String, kind: ServerKind
+    )
+    case discovered(servers: [ServerCardInfo]
+    )
+    case editAddress(text: String
+    )
+    /**
+     * "Header hinzufügen" under "Erweitert".
+     */
+    case addHeader
+    /**
+     * A header row changed.
+     */
+    case editHeader(index: UInt32, name: String, value: String
+    )
+    /**
+     * "Header entfernen".
+     */
+    case removeHeader(index: UInt32
+    )
+    case connect
+    case checkedOk(mark: UInt64, kind: ServerKind, name: String, version: String?
+    )
+    case checkedFailed(mark: UInt64, error: LoginFlowError
+    )
+    case foundShown
+    case cancel
+    case switchKind
+    case answer(allow: Bool
+    )
+    case retry
+    case otherAddress
+    case usersLoaded(users: [WhoUserInfo]
+    )
+    case quickOffered(offered: Bool
+    )
+    case pickUser(id: String
+    )
+    case otherUser
+    case editUser(text: String
+    )
+    case editPassword(text: String
+    )
+    case signIn
+    /**
+     * Password or Quick Connect sign-in worked. Send the REAL session: token and user id of the stored account
+     * (`SignedIn.account` of the accounts model) and its `account_key`; they come back in `Done`.
+     */
+    case signedInOk(accessToken: String, userId: String, userName: String, serverUrl: String, kind: ServerKind, 
+        /**
+         * The key of the account the accounts model stored (`AccountInfo.key`), if it did.
+         */accountKey: String?
+    )
+    case signedInFailed(error: LoginFlowError
+    )
+    case useQuickConnect
+    case codeStartedOk(code: String, confidential: String
+    )
+    case codeStartedFailed(error: LoginFlowError
+    )
+    /**
+     * The host's steady clock (seconds), about once a second: drives the ring, the next poll and the expiry.
+     */
+    case codeTick(now: Double
+    )
+    case codePolled(ticket: UInt32, answer: LoginFlowPoll
+    )
+    /**
+     * The user taps the found server card to go on at once (the same as the end of the 600 ms: `FoundShown`).
+     */
+    case foundContinue
+    /**
+     * The answer of `StartPlexPin`, `SearchPlexServers` and `CheckPlexPin`: what the Plex run found.
+     */
+    case plexAnswered(answer: LoginPlexAnswer
+    )
+    /**
+     * The answer of `CheckPlexPinDigits`.
+     */
+    case plexPinAnswered(answer: LoginPinAnswer
+    )
+    /**
+     * The answer of `ConnectPlexServer`: the server answered and the account is stored. Ends in `Done`.
+     */
+    case plexConnected(accessToken: String, userId: String, userName: String, serverUrl: String, accountKey: String?
+    )
+    case plexPinDigit(digit: String
+    )
+    case plexPinDelete
+    case plexPinSettled
+    case plexPickProfile(id: String
+    )
+    case plexTapServer(index: UInt32
+    )
+    case plexServerProbed(index: UInt32, reachable: Bool
+    )
+    case plexOtherAccount
+    case plexSearchAgain
+    case `continue`
+    case shown
+    /**
+     * The host read the stored account back and found nothing.
+     */
+    case adoptFailed
+    case offline(offline: Bool
+    )
+    case back
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowIntent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowIntent: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowIntent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowIntent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pickKind(kind: try FfiConverterTypeServerKind.read(from: &buf)
+        )
+        
+        case 2: return .pickFound(card: try FfiConverterTypeServerCardInfo.read(from: &buf)
+        )
+        
+        case 3: return .pickNeedsSignIn(user: try FfiConverterString.read(from: &buf), address: try FfiConverterString.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf)
+        )
+        
+        case 4: return .discovered(servers: try FfiConverterSequenceTypeServerCardInfo.read(from: &buf)
+        )
+        
+        case 5: return .editAddress(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .addHeader
+        
+        case 7: return .editHeader(index: try FfiConverterUInt32.read(from: &buf), name: try FfiConverterString.read(from: &buf), value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 8: return .removeHeader(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 9: return .connect
+        
+        case 10: return .checkedOk(mark: try FfiConverterUInt64.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf), name: try FfiConverterString.read(from: &buf), version: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 11: return .checkedFailed(mark: try FfiConverterUInt64.read(from: &buf), error: try FfiConverterTypeLoginFlowError.read(from: &buf)
+        )
+        
+        case 12: return .foundShown
+        
+        case 13: return .cancel
+        
+        case 14: return .switchKind
+        
+        case 15: return .answer(allow: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 16: return .retry
+        
+        case 17: return .otherAddress
+        
+        case 18: return .usersLoaded(users: try FfiConverterSequenceTypeWhoUserInfo.read(from: &buf)
+        )
+        
+        case 19: return .quickOffered(offered: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 20: return .pickUser(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 21: return .otherUser
+        
+        case 22: return .editUser(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 23: return .editPassword(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 24: return .signIn
+        
+        case 25: return .signedInOk(accessToken: try FfiConverterString.read(from: &buf), userId: try FfiConverterString.read(from: &buf), userName: try FfiConverterString.read(from: &buf), serverUrl: try FfiConverterString.read(from: &buf), kind: try FfiConverterTypeServerKind.read(from: &buf), accountKey: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 26: return .signedInFailed(error: try FfiConverterTypeLoginFlowError.read(from: &buf)
+        )
+        
+        case 27: return .useQuickConnect
+        
+        case 28: return .codeStartedOk(code: try FfiConverterString.read(from: &buf), confidential: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 29: return .codeStartedFailed(error: try FfiConverterTypeLoginFlowError.read(from: &buf)
+        )
+        
+        case 30: return .codeTick(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 31: return .codePolled(ticket: try FfiConverterUInt32.read(from: &buf), answer: try FfiConverterTypeLoginFlowPoll.read(from: &buf)
+        )
+        
+        case 32: return .foundContinue
+        
+        case 33: return .plexAnswered(answer: try FfiConverterTypeLoginPlexAnswer.read(from: &buf)
+        )
+        
+        case 34: return .plexPinAnswered(answer: try FfiConverterTypeLoginPinAnswer.read(from: &buf)
+        )
+        
+        case 35: return .plexConnected(accessToken: try FfiConverterString.read(from: &buf), userId: try FfiConverterString.read(from: &buf), userName: try FfiConverterString.read(from: &buf), serverUrl: try FfiConverterString.read(from: &buf), accountKey: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 36: return .plexPinDigit(digit: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 37: return .plexPinDelete
+        
+        case 38: return .plexPinSettled
+        
+        case 39: return .plexPickProfile(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 40: return .plexTapServer(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 41: return .plexServerProbed(index: try FfiConverterUInt32.read(from: &buf), reachable: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 42: return .plexOtherAccount
+        
+        case 43: return .plexSearchAgain
+        
+        case 44: return .`continue`
+        
+        case 45: return .shown
+        
+        case 46: return .adoptFailed
+        
+        case 47: return .offline(offline: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 48: return .back
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowIntent, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .pickKind(kind):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            
+        
+        case let .pickFound(card):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeServerCardInfo.write(card, into: &buf)
+            
+        
+        case let .pickNeedsSignIn(user,address,kind):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(user, into: &buf)
+            FfiConverterString.write(address, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            
+        
+        case let .discovered(servers):
+            writeInt(&buf, Int32(4))
+            FfiConverterSequenceTypeServerCardInfo.write(servers, into: &buf)
+            
+        
+        case let .editAddress(text):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .addHeader:
+            writeInt(&buf, Int32(6))
+        
+        
+        case let .editHeader(index,name,value):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(index, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .removeHeader(index):
+            writeInt(&buf, Int32(8))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case .connect:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .checkedOk(mark,kind,name,version):
+            writeInt(&buf, Int32(10))
+            FfiConverterUInt64.write(mark, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterOptionString.write(version, into: &buf)
+            
+        
+        case let .checkedFailed(mark,error):
+            writeInt(&buf, Int32(11))
+            FfiConverterUInt64.write(mark, into: &buf)
+            FfiConverterTypeLoginFlowError.write(error, into: &buf)
+            
+        
+        case .foundShown:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .cancel:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .switchKind:
+            writeInt(&buf, Int32(14))
+        
+        
+        case let .answer(allow):
+            writeInt(&buf, Int32(15))
+            FfiConverterBool.write(allow, into: &buf)
+            
+        
+        case .retry:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .otherAddress:
+            writeInt(&buf, Int32(17))
+        
+        
+        case let .usersLoaded(users):
+            writeInt(&buf, Int32(18))
+            FfiConverterSequenceTypeWhoUserInfo.write(users, into: &buf)
+            
+        
+        case let .quickOffered(offered):
+            writeInt(&buf, Int32(19))
+            FfiConverterBool.write(offered, into: &buf)
+            
+        
+        case let .pickUser(id):
+            writeInt(&buf, Int32(20))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case .otherUser:
+            writeInt(&buf, Int32(21))
+        
+        
+        case let .editUser(text):
+            writeInt(&buf, Int32(22))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .editPassword(text):
+            writeInt(&buf, Int32(23))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .signIn:
+            writeInt(&buf, Int32(24))
+        
+        
+        case let .signedInOk(accessToken,userId,userName,serverUrl,kind,accountKey):
+            writeInt(&buf, Int32(25))
+            FfiConverterString.write(accessToken, into: &buf)
+            FfiConverterString.write(userId, into: &buf)
+            FfiConverterString.write(userName, into: &buf)
+            FfiConverterString.write(serverUrl, into: &buf)
+            FfiConverterTypeServerKind.write(kind, into: &buf)
+            FfiConverterOptionString.write(accountKey, into: &buf)
+            
+        
+        case let .signedInFailed(error):
+            writeInt(&buf, Int32(26))
+            FfiConverterTypeLoginFlowError.write(error, into: &buf)
+            
+        
+        case .useQuickConnect:
+            writeInt(&buf, Int32(27))
+        
+        
+        case let .codeStartedOk(code,confidential):
+            writeInt(&buf, Int32(28))
+            FfiConverterString.write(code, into: &buf)
+            FfiConverterString.write(confidential, into: &buf)
+            
+        
+        case let .codeStartedFailed(error):
+            writeInt(&buf, Int32(29))
+            FfiConverterTypeLoginFlowError.write(error, into: &buf)
+            
+        
+        case let .codeTick(now):
+            writeInt(&buf, Int32(30))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .codePolled(ticket,answer):
+            writeInt(&buf, Int32(31))
+            FfiConverterUInt32.write(ticket, into: &buf)
+            FfiConverterTypeLoginFlowPoll.write(answer, into: &buf)
+            
+        
+        case .foundContinue:
+            writeInt(&buf, Int32(32))
+        
+        
+        case let .plexAnswered(answer):
+            writeInt(&buf, Int32(33))
+            FfiConverterTypeLoginPlexAnswer.write(answer, into: &buf)
+            
+        
+        case let .plexPinAnswered(answer):
+            writeInt(&buf, Int32(34))
+            FfiConverterTypeLoginPinAnswer.write(answer, into: &buf)
+            
+        
+        case let .plexConnected(accessToken,userId,userName,serverUrl,accountKey):
+            writeInt(&buf, Int32(35))
+            FfiConverterString.write(accessToken, into: &buf)
+            FfiConverterString.write(userId, into: &buf)
+            FfiConverterString.write(userName, into: &buf)
+            FfiConverterString.write(serverUrl, into: &buf)
+            FfiConverterOptionString.write(accountKey, into: &buf)
+            
+        
+        case let .plexPinDigit(digit):
+            writeInt(&buf, Int32(36))
+            FfiConverterString.write(digit, into: &buf)
+            
+        
+        case .plexPinDelete:
+            writeInt(&buf, Int32(37))
+        
+        
+        case .plexPinSettled:
+            writeInt(&buf, Int32(38))
+        
+        
+        case let .plexPickProfile(id):
+            writeInt(&buf, Int32(39))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .plexTapServer(index):
+            writeInt(&buf, Int32(40))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .plexServerProbed(index,reachable):
+            writeInt(&buf, Int32(41))
+            FfiConverterUInt32.write(index, into: &buf)
+            FfiConverterBool.write(reachable, into: &buf)
+            
+        
+        case .plexOtherAccount:
+            writeInt(&buf, Int32(42))
+        
+        
+        case .plexSearchAgain:
+            writeInt(&buf, Int32(43))
+        
+        
+        case .`continue`:
+            writeInt(&buf, Int32(44))
+        
+        
+        case .shown:
+            writeInt(&buf, Int32(45))
+        
+        
+        case .adoptFailed:
+            writeInt(&buf, Int32(46))
+        
+        
+        case let .offline(offline):
+            writeInt(&buf, Int32(47))
+            FfiConverterBool.write(offline, into: &buf)
+            
+        
+        case .back:
+            writeInt(&buf, Int32(48))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowIntent_lift(_ buf: RustBuffer) throws -> LoginFlowIntent {
+    return try FfiConverterTypeLoginFlowIntent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowIntent_lower(_ value: LoginFlowIntent) -> RustBuffer {
+    return FfiConverterTypeLoginFlowIntent.lower(value)
+}
+
+
+
+/**
+ * What the server said to one poll of the code.
+ */
+
+public enum LoginFlowPoll: Equatable, Hashable {
+    
+    case pending
+    case approved
+    case gone
+    case net
+    case rateLimited(retryAfter: Double
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowPoll: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowPoll: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowPoll
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowPoll {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pending
+        
+        case 2: return .approved
+        
+        case 3: return .gone
+        
+        case 4: return .net
+        
+        case 5: return .rateLimited(retryAfter: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowPoll, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .pending:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .approved:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .gone:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .net:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .rateLimited(retryAfter):
+            writeInt(&buf, Int32(5))
+            FfiConverterDouble.write(retryAfter, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowPoll_lift(_ buf: RustBuffer) throws -> LoginFlowPoll {
+    return try FfiConverterTypeLoginFlowPoll.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowPoll_lower(_ value: LoginFlowPoll) -> RustBuffer {
+    return FfiConverterTypeLoginFlowPoll.lower(value)
+}
+
+
+
+/**
+ * Where the sign-in stands.
+ */
+
+public enum LoginFlowStep: Equatable, Hashable {
+    
+    case welcome
+    case address
+    case checking
+    case found
+    case wrongKind
+    case insecure
+    case certificate
+    case unreachable
+    case who
+    case password
+    case code
+    case plexOpening
+    case plexLink
+    case plexLoading
+    case plexProfiles
+    case plexPin
+    case plexServers
+    case plexFailed
+    case welcomeIn
+    case done
+    case signInAgain
+    case saveFailed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginFlowStep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginFlowStep: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowStep
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginFlowStep {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .welcome
+        
+        case 2: return .address
+        
+        case 3: return .checking
+        
+        case 4: return .found
+        
+        case 5: return .wrongKind
+        
+        case 6: return .insecure
+        
+        case 7: return .certificate
+        
+        case 8: return .unreachable
+        
+        case 9: return .who
+        
+        case 10: return .password
+        
+        case 11: return .code
+        
+        case 12: return .plexOpening
+        
+        case 13: return .plexLink
+        
+        case 14: return .plexLoading
+        
+        case 15: return .plexProfiles
+        
+        case 16: return .plexPin
+        
+        case 17: return .plexServers
+        
+        case 18: return .plexFailed
+        
+        case 19: return .welcomeIn
+        
+        case 20: return .done
+        
+        case 21: return .signInAgain
+        
+        case 22: return .saveFailed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginFlowStep, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .welcome:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .address:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .checking:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .found:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .wrongKind:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .insecure:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .certificate:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .unreachable:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .who:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .password:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .code:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .plexOpening:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .plexLink:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .plexLoading:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .plexProfiles:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .plexPin:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .plexServers:
+            writeInt(&buf, Int32(17))
+        
+        
+        case .plexFailed:
+            writeInt(&buf, Int32(18))
+        
+        
+        case .welcomeIn:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(20))
+        
+        
+        case .signInAgain:
+            writeInt(&buf, Int32(21))
+        
+        
+        case .saveFailed:
+            writeInt(&buf, Int32(22))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowStep_lift(_ buf: RustBuffer) throws -> LoginFlowStep {
+    return try FfiConverterTypeLoginFlowStep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginFlowStep_lower(_ value: LoginFlowStep) -> RustBuffer {
+    return FfiConverterTypeLoginFlowStep.lower(value)
+}
+
+
+
+/**
+ * What plex.tv said to a profile PIN.
+ */
+
+public enum LoginPinAnswer: Equatable, Hashable {
+    
+    case ok
+    case wrong
+    /**
+     * Too many tries, with the server's sentence.
+     */
+    case locked(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginPinAnswer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginPinAnswer: FfiConverterRustBuffer {
+    typealias SwiftType = LoginPinAnswer
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginPinAnswer {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ok
+        
+        case 2: return .wrong
+        
+        case 3: return .locked(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginPinAnswer, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ok:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .wrong:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .locked(text):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPinAnswer_lift(_ buf: RustBuffer) throws -> LoginPinAnswer {
+    return try FfiConverterTypeLoginPinAnswer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPinAnswer_lower(_ value: LoginPinAnswer) -> RustBuffer {
+    return FfiConverterTypeLoginPinAnswer.lower(value)
+}
+
+
+
+/**
+ * How the device types the profile PIN (decides the idle hint).
+ */
+
+public enum LoginPinInput: Equatable, Hashable {
+    
+    /**
+     * Touch or keyboard device: no idle hint.
+     */
+    case plain
+    /**
+     * Apple TV remote.
+     */
+    case appleTvRemote
+    /**
+     * Android TV remote or keyboard.
+     */
+    case androidTvRemote
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginPinInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginPinInput: FfiConverterRustBuffer {
+    typealias SwiftType = LoginPinInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginPinInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .plain
+        
+        case 2: return .appleTvRemote
+        
+        case 3: return .androidTvRemote
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginPinInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .plain:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .appleTvRemote:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .androidTvRemote:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPinInput_lift(_ buf: RustBuffer) throws -> LoginPinInput {
+    return try FfiConverterTypeLoginPinInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPinInput_lower(_ value: LoginPinInput) -> RustBuffer {
+    return FfiConverterTypeLoginPinInput.lower(value)
+}
+
+
+
+/**
+ * What the Plex run found (the answer of the Plex effects). An empty server list is the "no server" page.
+ */
+
+public enum LoginPlexAnswer: Equatable, Hashable {
+    
+    /**
+     * The browser page or code; later beats carry only `seconds_left`.
+     */
+    case waiting(url: String?, code: String?, secondsLeft: Int64
+    )
+    case profiles(account: String?, profiles: [LoginPlexProfile]
+    )
+    case servers(account: String?, servers: [LoginPlexServer]
+    )
+    /**
+     * plex.tv did not answer.
+     */
+    case unreachable
+    /**
+     * The code ran out.
+     */
+    case expired
+    case failed(text: String
+    )
+    /**
+     * A Plex call failed: the core picks the sentence from the kind (no connection, 401, 5xx ...).
+     */
+    case error(error: LoginFlowError
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LoginPlexAnswer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoginPlexAnswer: FfiConverterRustBuffer {
+    typealias SwiftType = LoginPlexAnswer
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoginPlexAnswer {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .waiting(url: try FfiConverterOptionString.read(from: &buf), code: try FfiConverterOptionString.read(from: &buf), secondsLeft: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 2: return .profiles(account: try FfiConverterOptionString.read(from: &buf), profiles: try FfiConverterSequenceTypeLoginPlexProfile.read(from: &buf)
+        )
+        
+        case 3: return .servers(account: try FfiConverterOptionString.read(from: &buf), servers: try FfiConverterSequenceTypeLoginPlexServer.read(from: &buf)
+        )
+        
+        case 4: return .unreachable
+        
+        case 5: return .expired
+        
+        case 6: return .failed(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .error(error: try FfiConverterTypeLoginFlowError.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LoginPlexAnswer, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .waiting(url,code,secondsLeft):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionString.write(url, into: &buf)
+            FfiConverterOptionString.write(code, into: &buf)
+            FfiConverterInt64.write(secondsLeft, into: &buf)
+            
+        
+        case let .profiles(account,profiles):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionString.write(account, into: &buf)
+            FfiConverterSequenceTypeLoginPlexProfile.write(profiles, into: &buf)
+            
+        
+        case let .servers(account,servers):
+            writeInt(&buf, Int32(3))
+            FfiConverterOptionString.write(account, into: &buf)
+            FfiConverterSequenceTypeLoginPlexServer.write(servers, into: &buf)
+            
+        
+        case .unreachable:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .expired:
+            writeInt(&buf, Int32(5))
+        
+        
+        case let .failed(text):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .error(error):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeLoginFlowError.write(error, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexAnswer_lift(_ buf: RustBuffer) throws -> LoginPlexAnswer {
+    return try FfiConverterTypeLoginPlexAnswer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoginPlexAnswer_lower(_ value: LoginPlexAnswer) -> RustBuffer {
+    return FfiConverterTypeLoginPlexAnswer.lower(value)
+}
+
+
+
+/**
  * Where the sign-in stands.
  */
 
@@ -60257,6 +80887,82 @@ public func FfiConverterTypeLoginScreenKind_lift(_ buf: RustBuffer) throws -> Lo
 #endif
 public func FfiConverterTypeLoginScreenKind_lower(_ value: LoginScreenKind) -> RustBuffer {
     return FfiConverterTypeLoginScreenKind.lower(value)
+}
+
+
+
+
+public enum LookCardPart: Equatable, Hashable {
+    
+    case noLook
+    case look(name: String
+    )
+    case supporter
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LookCardPart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLookCardPart: FfiConverterRustBuffer {
+    typealias SwiftType = LookCardPart
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LookCardPart {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .noLook
+        
+        case 2: return .look(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .supporter
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LookCardPart, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .noLook:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .look(name):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case .supporter:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLookCardPart_lift(_ buf: RustBuffer) throws -> LookCardPart {
+    return try FfiConverterTypeLookCardPart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLookCardPart_lower(_ value: LookCardPart) -> RustBuffer {
+    return FfiConverterTypeLookCardPart.lower(value)
 }
 
 
@@ -60634,6 +81340,10 @@ public enum NetMethod: Equatable, Hashable {
      * DELETE
      */
     case delete
+    /**
+     * PATCH
+     */
+    case patch
 
 
 
@@ -60663,6 +81373,8 @@ public struct FfiConverterTypeNetMethod: FfiConverterRustBuffer {
         
         case 4: return .delete
         
+        case 5: return .patch
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -60685,6 +81397,10 @@ public struct FfiConverterTypeNetMethod: FfiConverterRustBuffer {
         
         case .delete:
             writeInt(&buf, Int32(4))
+        
+        
+        case .patch:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -60919,6 +81635,163 @@ public func FfiConverterTypeNextCardState_lift(_ buf: RustBuffer) throws -> Next
 #endif
 public func FfiConverterTypeNextCardState_lower(_ value: NextCardState) -> RustBuffer {
     return FfiConverterTypeNextCardState.lower(value)
+}
+
+
+
+
+public enum PageId: Equatable, Hashable {
+    
+    case profile
+    case home
+    case homeAddRow
+    case homeLibraries
+    case playback
+    case subtitleLook
+    case tiles
+    case downloads
+    case downloadsList
+    case serverSync
+    case advanced
+    case headers
+    case seerr
+    case looks
+    case management
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PageId: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePageId: FfiConverterRustBuffer {
+    typealias SwiftType = PageId
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PageId {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .profile
+        
+        case 2: return .home
+        
+        case 3: return .homeAddRow
+        
+        case 4: return .homeLibraries
+        
+        case 5: return .playback
+        
+        case 6: return .subtitleLook
+        
+        case 7: return .tiles
+        
+        case 8: return .downloads
+        
+        case 9: return .downloadsList
+        
+        case 10: return .serverSync
+        
+        case 11: return .advanced
+        
+        case 12: return .headers
+        
+        case 13: return .seerr
+        
+        case 14: return .looks
+        
+        case 15: return .management
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PageId, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .profile:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .home:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .homeAddRow:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .homeLibraries:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .playback:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .subtitleLook:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .tiles:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .downloads:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .downloadsList:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .serverSync:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .advanced:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .headers:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .seerr:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .looks:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .management:
+            writeInt(&buf, Int32(15))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageId_lift(_ buf: RustBuffer) throws -> PageId {
+    return try FfiConverterTypePageId.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageId_lower(_ value: PageId) -> RustBuffer {
+    return FfiConverterTypePageId.lower(value)
 }
 
 
@@ -62344,6 +83217,10 @@ public enum PlayerIntent: Equatable, Hashable {
     case togglePlay
     case seekTo(seconds: Double
     )
+    /**
+     * Jump to the live edge of a channel.
+     */
+    case liveEdge
     case forward
     case back
     case scrubStart
@@ -62396,6 +83273,11 @@ public enum PlayerIntent: Equatable, Hashable {
     case volume(percent: Int32
     )
     case fill(on: Bool
+    )
+    /**
+     * The picture format: original, zoom or fill.
+     */
+    case picture(mode: PlayerPictureMode
     )
     case sleep(minutes: UInt32?
     )
@@ -62453,89 +83335,94 @@ public struct FfiConverterTypePlayerIntent: FfiConverterRustBuffer {
         case 2: return .seekTo(seconds: try FfiConverterDouble.read(from: &buf)
         )
         
-        case 3: return .forward
+        case 3: return .liveEdge
         
-        case 4: return .back
+        case 4: return .forward
         
-        case 5: return .scrubStart
+        case 5: return .back
         
-        case 6: return .scrubMove(seconds: try FfiConverterDouble.read(from: &buf)
+        case 6: return .scrubStart
+        
+        case 7: return .scrubMove(seconds: try FfiConverterDouble.read(from: &buf)
         )
         
-        case 7: return .scrubEnd(seconds: try FfiConverterDouble.read(from: &buf)
+        case 8: return .scrubEnd(seconds: try FfiConverterDouble.read(from: &buf)
         )
         
-        case 8: return .toggleControls
+        case 9: return .toggleControls
         
-        case 9: return .wakeControls
+        case 10: return .wakeControls
         
-        case 10: return .panel(panel: try FfiConverterOptionTypePlayerPanel.read(from: &buf)
+        case 11: return .panel(panel: try FfiConverterOptionTypePlayerPanel.read(from: &buf)
         )
         
-        case 11: return .jumpToChapter(index: try FfiConverterUInt32.read(from: &buf)
+        case 12: return .jumpToChapter(index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 12: return .selectAudio(index: try FfiConverterInt64.read(from: &buf)
+        case 13: return .selectAudio(index: try FfiConverterInt64.read(from: &buf)
         )
         
-        case 13: return .selectSubtitle(index: try FfiConverterInt64.read(from: &buf)
+        case 14: return .selectSubtitle(index: try FfiConverterInt64.read(from: &buf)
         )
         
-        case 14: return .subtitleDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
+        case 15: return .subtitleDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
         )
         
-        case 15: return .subtitleOffsetStep(stepMs: try FfiConverterInt32.read(from: &buf)
+        case 16: return .subtitleOffsetStep(stepMs: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 16: return .subtitleOffsetReset
+        case 17: return .subtitleOffsetReset
         
-        case 17: return .audioDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
+        case 18: return .audioDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
         )
         
-        case 18: return .carriedSubtitleDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
+        case 19: return .carriedSubtitleDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
         )
         
-        case 19: return .carriedAudioDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
+        case 20: return .carriedAudioDelay(milliseconds: try FfiConverterInt64.read(from: &buf)
         )
         
-        case 20: return .tempo(tempo: try FfiConverterFloat.read(from: &buf)
+        case 21: return .tempo(tempo: try FfiConverterFloat.read(from: &buf)
         )
         
-        case 21: return .volume(percent: try FfiConverterInt32.read(from: &buf)
+        case 22: return .volume(percent: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 22: return .fill(on: try FfiConverterBool.read(from: &buf)
+        case 23: return .fill(on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 23: return .sleep(minutes: try FfiConverterOptionUInt32.read(from: &buf)
+        case 24: return .picture(mode: try FfiConverterTypePlayerPictureMode.read(from: &buf)
         )
         
-        case 24: return .sleepEndOfEpisode
-        
-        case 25: return .pressOffering
-        
-        case 26: return .dismiss
-        
-        case 27: return .nextEpisode
-        
-        case 28: return .pip(command: try FfiConverterTypePlayerPip.read(from: &buf)
+        case 25: return .sleep(minutes: try FfiConverterOptionUInt32.read(from: &buf)
         )
         
-        case 29: return .close
+        case 26: return .sleepEndOfEpisode
         
-        case 30: return .quality(limit: try FfiConverterOptionInt64.read(from: &buf)
+        case 27: return .pressOffering
+        
+        case 28: return .dismiss
+        
+        case 29: return .nextEpisode
+        
+        case 30: return .pip(command: try FfiConverterTypePlayerPip.read(from: &buf)
         )
         
-        case 31: return .retry
+        case 31: return .close
         
-        case 32: return .enginePlay
-        
-        case 33: return .enginePause
-        
-        case 34: return .restoring(on: try FfiConverterBool.read(from: &buf)
+        case 32: return .quality(limit: try FfiConverterOptionInt64.read(from: &buf)
         )
         
-        case 35: return .engineSeek(seconds: try FfiConverterDouble.read(from: &buf)
+        case 33: return .retry
+        
+        case 34: return .enginePlay
+        
+        case 35: return .enginePause
+        
+        case 36: return .restoring(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 37: return .engineSeek(seconds: try FfiConverterDouble.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -62555,154 +83442,163 @@ public struct FfiConverterTypePlayerIntent: FfiConverterRustBuffer {
             FfiConverterDouble.write(seconds, into: &buf)
             
         
-        case .forward:
+        case .liveEdge:
             writeInt(&buf, Int32(3))
         
         
-        case .back:
+        case .forward:
             writeInt(&buf, Int32(4))
         
         
-        case .scrubStart:
+        case .back:
             writeInt(&buf, Int32(5))
         
         
-        case let .scrubMove(seconds):
+        case .scrubStart:
             writeInt(&buf, Int32(6))
-            FfiConverterDouble.write(seconds, into: &buf)
-            
         
-        case let .scrubEnd(seconds):
+        
+        case let .scrubMove(seconds):
             writeInt(&buf, Int32(7))
             FfiConverterDouble.write(seconds, into: &buf)
             
         
-        case .toggleControls:
+        case let .scrubEnd(seconds):
             writeInt(&buf, Int32(8))
+            FfiConverterDouble.write(seconds, into: &buf)
+            
         
-        
-        case .wakeControls:
+        case .toggleControls:
             writeInt(&buf, Int32(9))
         
         
-        case let .panel(panel):
+        case .wakeControls:
             writeInt(&buf, Int32(10))
+        
+        
+        case let .panel(panel):
+            writeInt(&buf, Int32(11))
             FfiConverterOptionTypePlayerPanel.write(panel, into: &buf)
             
         
         case let .jumpToChapter(index):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .selectAudio(index):
-            writeInt(&buf, Int32(12))
-            FfiConverterInt64.write(index, into: &buf)
-            
-        
-        case let .selectSubtitle(index):
             writeInt(&buf, Int32(13))
             FfiConverterInt64.write(index, into: &buf)
             
         
-        case let .subtitleDelay(milliseconds):
+        case let .selectSubtitle(index):
             writeInt(&buf, Int32(14))
+            FfiConverterInt64.write(index, into: &buf)
+            
+        
+        case let .subtitleDelay(milliseconds):
+            writeInt(&buf, Int32(15))
             FfiConverterInt64.write(milliseconds, into: &buf)
             
         
         case let .subtitleOffsetStep(stepMs):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterInt32.write(stepMs, into: &buf)
             
         
         case .subtitleOffsetReset:
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(17))
         
         
         case let .audioDelay(milliseconds):
-            writeInt(&buf, Int32(17))
-            FfiConverterInt64.write(milliseconds, into: &buf)
-            
-        
-        case let .carriedSubtitleDelay(milliseconds):
             writeInt(&buf, Int32(18))
             FfiConverterInt64.write(milliseconds, into: &buf)
             
         
-        case let .carriedAudioDelay(milliseconds):
+        case let .carriedSubtitleDelay(milliseconds):
             writeInt(&buf, Int32(19))
             FfiConverterInt64.write(milliseconds, into: &buf)
             
         
-        case let .tempo(tempo):
+        case let .carriedAudioDelay(milliseconds):
             writeInt(&buf, Int32(20))
+            FfiConverterInt64.write(milliseconds, into: &buf)
+            
+        
+        case let .tempo(tempo):
+            writeInt(&buf, Int32(21))
             FfiConverterFloat.write(tempo, into: &buf)
             
         
         case let .volume(percent):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(22))
             FfiConverterInt32.write(percent, into: &buf)
             
         
         case let .fill(on):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterBool.write(on, into: &buf)
             
         
+        case let .picture(mode):
+            writeInt(&buf, Int32(24))
+            FfiConverterTypePlayerPictureMode.write(mode, into: &buf)
+            
+        
         case let .sleep(minutes):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(25))
             FfiConverterOptionUInt32.write(minutes, into: &buf)
             
         
         case .sleepEndOfEpisode:
-            writeInt(&buf, Int32(24))
-        
-        
-        case .pressOffering:
-            writeInt(&buf, Int32(25))
-        
-        
-        case .dismiss:
             writeInt(&buf, Int32(26))
         
         
-        case .nextEpisode:
+        case .pressOffering:
             writeInt(&buf, Int32(27))
         
         
-        case let .pip(command):
+        case .dismiss:
             writeInt(&buf, Int32(28))
+        
+        
+        case .nextEpisode:
+            writeInt(&buf, Int32(29))
+        
+        
+        case let .pip(command):
+            writeInt(&buf, Int32(30))
             FfiConverterTypePlayerPip.write(command, into: &buf)
             
         
         case .close:
-            writeInt(&buf, Int32(29))
+            writeInt(&buf, Int32(31))
         
         
         case let .quality(limit):
-            writeInt(&buf, Int32(30))
+            writeInt(&buf, Int32(32))
             FfiConverterOptionInt64.write(limit, into: &buf)
             
         
         case .retry:
-            writeInt(&buf, Int32(31))
-        
-        
-        case .enginePlay:
-            writeInt(&buf, Int32(32))
-        
-        
-        case .enginePause:
             writeInt(&buf, Int32(33))
         
         
-        case let .restoring(on):
+        case .enginePlay:
             writeInt(&buf, Int32(34))
+        
+        
+        case .enginePause:
+            writeInt(&buf, Int32(35))
+        
+        
+        case let .restoring(on):
+            writeInt(&buf, Int32(36))
             FfiConverterBool.write(on, into: &buf)
             
         
         case let .engineSeek(seconds):
-            writeInt(&buf, Int32(35))
+            writeInt(&buf, Int32(37))
             FfiConverterDouble.write(seconds, into: &buf)
             
         }
@@ -62722,6 +83618,72 @@ public func FfiConverterTypePlayerIntent_lift(_ buf: RustBuffer) throws -> Playe
 #endif
 public func FfiConverterTypePlayerIntent_lower(_ value: PlayerIntent) -> RustBuffer {
     return FfiConverterTypePlayerIntent.lower(value)
+}
+
+
+
+
+public enum PlayerLiveKind: Equatable, Hashable {
+    
+    case hls
+    case ts
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PlayerLiveKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlayerLiveKind: FfiConverterRustBuffer {
+    typealias SwiftType = PlayerLiveKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlayerLiveKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .hls
+        
+        case 2: return .ts
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PlayerLiveKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .hls:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .ts:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerLiveKind_lift(_ buf: RustBuffer) throws -> PlayerLiveKind {
+    return try FfiConverterTypePlayerLiveKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerLiveKind_lower(_ value: PlayerLiveKind) -> RustBuffer {
+    return FfiConverterTypePlayerLiveKind.lower(value)
 }
 
 
@@ -63837,6 +84799,11 @@ public enum PlayerPhase: Equatable, Hashable {
     case loading
     case playing
     case paused
+    /**
+     * A stall after the first picture: the loader, after 8 s with the connection hint.
+     */
+    case waiting(stall: PlayerStall
+    )
     case ended
     case failed
 
@@ -63866,9 +84833,12 @@ public struct FfiConverterTypePlayerPhase: FfiConverterRustBuffer {
         
         case 3: return .paused
         
-        case 4: return .ended
+        case 4: return .waiting(stall: try FfiConverterTypePlayerStall.read(from: &buf)
+        )
         
-        case 5: return .failed
+        case 5: return .ended
+        
+        case 6: return .failed
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -63890,12 +84860,17 @@ public struct FfiConverterTypePlayerPhase: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .ended:
+        case let .waiting(stall):
             writeInt(&buf, Int32(4))
+            FfiConverterTypePlayerStall.write(stall, into: &buf)
+            
+        
+        case .ended:
+            writeInt(&buf, Int32(5))
         
         
         case .failed:
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -63914,6 +84889,82 @@ public func FfiConverterTypePlayerPhase_lift(_ buf: RustBuffer) throws -> Player
 #endif
 public func FfiConverterTypePlayerPhase_lower(_ value: PlayerPhase) -> RustBuffer {
     return FfiConverterTypePlayerPhase.lower(value)
+}
+
+
+
+/**
+ * The picture format as the hosts have it.
+ */
+
+public enum PlayerPictureMode: Equatable, Hashable {
+    
+    case original
+    case zoom
+    case fill
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PlayerPictureMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlayerPictureMode: FfiConverterRustBuffer {
+    typealias SwiftType = PlayerPictureMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlayerPictureMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .original
+        
+        case 2: return .zoom
+        
+        case 3: return .fill
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PlayerPictureMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .original:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .zoom:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .fill:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerPictureMode_lift(_ buf: RustBuffer) throws -> PlayerPictureMode {
+    return try FfiConverterTypePlayerPictureMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerPictureMode_lower(_ value: PlayerPictureMode) -> RustBuffer {
+    return FfiConverterTypePlayerPictureMode.lower(value)
 }
 
 
@@ -64362,6 +85413,75 @@ public func FfiConverterTypePlayerStageState_lift(_ buf: RustBuffer) throws -> P
 #endif
 public func FfiConverterTypePlayerStageState_lower(_ value: PlayerStageState) -> RustBuffer {
     return FfiConverterTypePlayerStageState.lower(value)
+}
+
+
+
+/**
+ * What a stall after the first picture shows.
+ */
+
+public enum PlayerStall: Equatable, Hashable {
+    
+    case loader
+    case hint
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PlayerStall: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlayerStall: FfiConverterRustBuffer {
+    typealias SwiftType = PlayerStall
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlayerStall {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .loader
+        
+        case 2: return .hint
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PlayerStall, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .loader:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .hint:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerStall_lift(_ buf: RustBuffer) throws -> PlayerStall {
+    return try FfiConverterTypePlayerStall.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlayerStall_lower(_ value: PlayerStall) -> RustBuffer {
+    return FfiConverterTypePlayerStall.lower(value)
 }
 
 
@@ -65942,6 +87062,7 @@ public enum RailKind: Equatable, Hashable {
     case nextEpisode
     case newMovies
     case newSeries
+    case newAnime
     case newArrivals
     case genre
 
@@ -65973,9 +87094,11 @@ public struct FfiConverterTypeRailKind: FfiConverterRustBuffer {
         
         case 4: return .newSeries
         
-        case 5: return .newArrivals
+        case 5: return .newAnime
         
-        case 6: return .genre
+        case 6: return .newArrivals
+        
+        case 7: return .genre
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -66001,12 +87124,16 @@ public struct FfiConverterTypeRailKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
         
         
-        case .newArrivals:
+        case .newAnime:
             writeInt(&buf, Int32(5))
         
         
-        case .genre:
+        case .newArrivals:
             writeInt(&buf, Int32(6))
+        
+        
+        case .genre:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -66025,6 +87152,79 @@ public func FfiConverterTypeRailKind_lift(_ buf: RustBuffer) throws -> RailKind 
 #endif
 public func FfiConverterTypeRailKind_lower(_ value: RailKind) -> RustBuffer {
     return FfiConverterTypeRailKind.lower(value)
+}
+
+
+
+
+public enum RememberGenre: Equatable, Hashable {
+    
+    case all
+    case movies
+    case seriesList
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RememberGenre: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRememberGenre: FfiConverterRustBuffer {
+    typealias SwiftType = RememberGenre
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RememberGenre {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .all
+        
+        case 2: return .movies
+        
+        case 3: return .seriesList
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RememberGenre, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .all:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .movies:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .seriesList:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRememberGenre_lift(_ buf: RustBuffer) throws -> RememberGenre {
+    return try FfiConverterTypeRememberGenre.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRememberGenre_lower(_ value: RememberGenre) -> RustBuffer {
+    return FfiConverterTypeRememberGenre.lower(value)
 }
 
 
@@ -66696,6 +87896,262 @@ public func FfiConverterTypeRowWork_lift(_ buf: RustBuffer) throws -> RowWork {
 #endif
 public func FfiConverterTypeRowWork_lower(_ value: RowWork) -> RustBuffer {
     return FfiConverterTypeRowWork.lower(value)
+}
+
+
+
+/**
+ * The home row a tile sits in.
+ */
+
+public enum RuleHomeRail: Equatable, Hashable {
+    
+    /**
+     * "Weiterschauen".
+     */
+    case continueWatching
+    /**
+     * "Nächste Folge".
+     */
+    case nextUp
+    /**
+     * Any other row.
+     */
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RuleHomeRail: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuleHomeRail: FfiConverterRustBuffer {
+    typealias SwiftType = RuleHomeRail
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuleHomeRail {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .continueWatching
+        
+        case 2: return .nextUp
+        
+        case 3: return .other
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RuleHomeRail, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .continueWatching:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .nextUp:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleHomeRail_lift(_ buf: RustBuffer) throws -> RuleHomeRail {
+    return try FfiConverterTypeRuleHomeRail.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleHomeRail_lower(_ value: RuleHomeRail) -> RustBuffer {
+    return FfiConverterTypeRuleHomeRail.lower(value)
+}
+
+
+
+/**
+ * The kind of network the device is on. Apple: `NWPath.usesInterfaceType(.cellular)`; Android: no
+ * `NET_CAPABILITY_NOT_METERED` or `TRANSPORT_CELLULAR`. Desktop and TV always say `Wifi`.
+ */
+
+public enum RuleNetworkKind: Equatable, Hashable {
+    
+    /**
+     * Wi-Fi, Ethernet or any unmetered link.
+     */
+    case wifi
+    /**
+     * Mobile data.
+     */
+    case mobile
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RuleNetworkKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuleNetworkKind: FfiConverterRustBuffer {
+    typealias SwiftType = RuleNetworkKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuleNetworkKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .wifi
+        
+        case 2: return .mobile
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RuleNetworkKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .wifi:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mobile:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleNetworkKind_lift(_ buf: RustBuffer) throws -> RuleNetworkKind {
+    return try FfiConverterTypeRuleNetworkKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleNetworkKind_lower(_ value: RuleNetworkKind) -> RustBuffer {
+    return FfiConverterTypeRuleNetworkKind.lower(value)
+}
+
+
+
+/**
+ * What a tap on a home tile does.
+ */
+
+public enum RuleTileTarget: Equatable, Hashable {
+    
+    /**
+     * Start playback.
+     */
+    case play
+    /**
+     * Open the title's page.
+     */
+    case openTitle
+    /**
+     * Open the page of the title's series (an episode never has a page of its own).
+     */
+    case openSeries
+    /**
+     * Open the collection page (a BoxSet lists its movies).
+     */
+    case openCollection
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RuleTileTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRuleTileTarget: FfiConverterRustBuffer {
+    typealias SwiftType = RuleTileTarget
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RuleTileTarget {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .play
+        
+        case 2: return .openTitle
+        
+        case 3: return .openSeries
+        
+        case 4: return .openCollection
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RuleTileTarget, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .play:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .openTitle:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .openSeries:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .openCollection:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleTileTarget_lift(_ buf: RustBuffer) throws -> RuleTileTarget {
+    return try FfiConverterTypeRuleTileTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRuleTileTarget_lower(_ value: RuleTileTarget) -> RustBuffer {
+    return FfiConverterTypeRuleTileTarget.lower(value)
 }
 
 
@@ -68770,6 +90226,7 @@ public enum ServerKind: Equatable, Hashable {
     case jellyfin
     case emby
     case plex
+    case swiftly
 
 
 
@@ -68797,6 +90254,8 @@ public struct FfiConverterTypeServerKind: FfiConverterRustBuffer {
         
         case 3: return .plex
         
+        case 4: return .swiftly
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -68815,6 +90274,10 @@ public struct FfiConverterTypeServerKind: FfiConverterRustBuffer {
         
         case .plex:
             writeInt(&buf, Int32(3))
+        
+        
+        case .swiftly:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -69478,6 +90941,22 @@ public enum SettingsEffectOut: Equatable, Hashable {
     case downloadsSwitched(on: Bool
     )
     case deleteDownloads
+    /**
+     * Sign the active account out (server logout, clear locally). Settings stay.
+     */
+    case signOut
+    /**
+     * Remove the account the confirmed row belongs to. Settings stay.
+     */
+    case removeAccount
+    /**
+     * Disconnect Seerr (logout, drop the session). The tree already shows it as not connected.
+     */
+    case disconnectSeerr
+    /**
+     * Ask the server and answer with `SettingsIntent::ServerChecked`.
+     */
+    case checkServer
 
 
 
@@ -69507,6 +90986,14 @@ public struct FfiConverterTypeSettingsEffectOut: FfiConverterRustBuffer {
         
         case 3: return .deleteDownloads
         
+        case 4: return .signOut
+        
+        case 5: return .removeAccount
+        
+        case 6: return .disconnectSeerr
+        
+        case 7: return .checkServer
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -69529,6 +91016,22 @@ public struct FfiConverterTypeSettingsEffectOut: FfiConverterRustBuffer {
         case .deleteDownloads:
             writeInt(&buf, Int32(3))
         
+        
+        case .signOut:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .removeAccount:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .disconnectSeerr:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .checkServer:
+            writeInt(&buf, Int32(7))
+        
         }
     }
 }
@@ -69546,6 +91049,158 @@ public func FfiConverterTypeSettingsEffectOut_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeSettingsEffectOut_lower(_ value: SettingsEffectOut) -> RustBuffer {
     return FfiConverterTypeSettingsEffectOut.lower(value)
+}
+
+
+
+/**
+ * An edit of the Home rows (`SettingsIntent::Home`); ids are the row ids of the `Reorder` control
+ * (`StartRail` raw values or `library:<id>`).
+ */
+
+public enum SettingsHomeEdit: Equatable, Hashable {
+    
+    /**
+     * Move a row up (-1) or down (+1) among the shown ones.
+     */
+    case shift(id: String, delta: Int32
+    )
+    /**
+     * Drop a row onto another (the dragged one takes its place).
+     */
+    case drop(source: String, onto: String
+    )
+    /**
+     * Add a library or collection as a row.
+     */
+    case addLibrary(id: String, name: String, collection: Bool
+    )
+    /**
+     * Remove a chosen library or collection by its server id.
+     */
+    case removeLibrary(id: String
+    )
+    /**
+     * Add a genre row.
+     */
+    case addGenre(name: String
+    )
+    /**
+     * Remove a genre row.
+     */
+    case removeGenre(name: String
+    )
+    /**
+     * Drop a genre onto another.
+     */
+    case dropGenre(source: String, onto: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SettingsHomeEdit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsHomeEdit: FfiConverterRustBuffer {
+    typealias SwiftType = SettingsHomeEdit
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsHomeEdit {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .shift(id: try FfiConverterString.read(from: &buf), delta: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 2: return .drop(source: try FfiConverterString.read(from: &buf), onto: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .addLibrary(id: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf), collection: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 4: return .removeLibrary(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .addGenre(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .removeGenre(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .dropGenre(source: try FfiConverterString.read(from: &buf), onto: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SettingsHomeEdit, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .shift(id,delta):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterInt32.write(delta, into: &buf)
+            
+        
+        case let .drop(source,onto):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(source, into: &buf)
+            FfiConverterString.write(onto, into: &buf)
+            
+        
+        case let .addLibrary(id,name,collection):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterBool.write(collection, into: &buf)
+            
+        
+        case let .removeLibrary(id):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .addGenre(name):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .removeGenre(name):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .dropGenre(source,onto):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(source, into: &buf)
+            FfiConverterString.write(onto, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsHomeEdit_lift(_ buf: RustBuffer) throws -> SettingsHomeEdit {
+    return try FfiConverterTypeSettingsHomeEdit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsHomeEdit_lower(_ value: SettingsHomeEdit) -> RustBuffer {
+    return FfiConverterTypeSettingsHomeEdit.lower(value)
 }
 
 
@@ -69569,6 +91224,33 @@ public enum SettingsIntent: Equatable, Hashable {
      * "Alle aus" / "Alle ein" of a group (`movies`, `tvshows`, `mixed`).
      */
     case setLibraryGroup(kind: String, on: Bool
+    )
+    /**
+     * A row of the tree that runs something (`Action` rows).
+     */
+    case action(key: String
+    )
+    /**
+     * The answer to a question of the tree.
+     */
+    case confirm(kind: ConfirmKind, yes: Bool
+    )
+    case resetHome
+    case checkServer
+    /**
+     * The answer to the `CheckServer` effect.
+     */
+    case serverChecked(reachable: Bool, name: String?, version: String?
+    )
+    /**
+     * Move a Home row up (-1) or down (+1).
+     */
+    case moveRow(key: String, delta: Int32
+    )
+    /**
+     * Edit the Home rows or genres: add, remove, move, drop.
+     */
+    case home(edit: SettingsHomeEdit
     )
 
 
@@ -69611,6 +91293,25 @@ public struct FfiConverterTypeSettingsIntent: FfiConverterRustBuffer {
         )
         
         case 8: return .setLibraryGroup(kind: try FfiConverterString.read(from: &buf), on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 9: return .action(key: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 10: return .confirm(kind: try FfiConverterTypeConfirmKind.read(from: &buf), yes: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 11: return .resetHome
+        
+        case 12: return .checkServer
+        
+        case 13: return .serverChecked(reachable: try FfiConverterBool.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf), version: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 14: return .moveRow(key: try FfiConverterString.read(from: &buf), delta: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 15: return .home(edit: try FfiConverterTypeSettingsHomeEdit.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -69662,6 +91363,43 @@ public struct FfiConverterTypeSettingsIntent: FfiConverterRustBuffer {
             FfiConverterString.write(kind, into: &buf)
             FfiConverterBool.write(on, into: &buf)
             
+        
+        case let .action(key):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(key, into: &buf)
+            
+        
+        case let .confirm(kind,yes):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeConfirmKind.write(kind, into: &buf)
+            FfiConverterBool.write(yes, into: &buf)
+            
+        
+        case .resetHome:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .checkServer:
+            writeInt(&buf, Int32(12))
+        
+        
+        case let .serverChecked(reachable,name,version):
+            writeInt(&buf, Int32(13))
+            FfiConverterBool.write(reachable, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+            FfiConverterOptionString.write(version, into: &buf)
+            
+        
+        case let .moveRow(key,delta):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterInt32.write(delta, into: &buf)
+            
+        
+        case let .home(edit):
+            writeInt(&buf, Int32(15))
+            FfiConverterTypeSettingsHomeEdit.write(edit, into: &buf)
+            
         }
     }
 }
@@ -69679,6 +91417,92 @@ public func FfiConverterTypeSettingsIntent_lift(_ buf: RustBuffer) throws -> Set
 #endif
 public func FfiConverterTypeSettingsIntent_lower(_ value: SettingsIntent) -> RustBuffer {
     return FfiConverterTypeSettingsIntent.lower(value)
+}
+
+
+
+/**
+ * What a page shows while its server lists come in.
+ */
+
+public enum SettingsPageLoad: Equatable, Hashable {
+    
+    case ready
+    case loading
+    case offline
+    case empty(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SettingsPageLoad: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsPageLoad: FfiConverterRustBuffer {
+    typealias SwiftType = SettingsPageLoad
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsPageLoad {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ready
+        
+        case 2: return .loading
+        
+        case 3: return .offline
+        
+        case 4: return .empty(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SettingsPageLoad, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .offline:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .empty(text):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsPageLoad_lift(_ buf: RustBuffer) throws -> SettingsPageLoad {
+    return try FfiConverterTypeSettingsPageLoad.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsPageLoad_lower(_ value: SettingsPageLoad) -> RustBuffer {
+    return FfiConverterTypeSettingsPageLoad.lower(value)
 }
 
 
@@ -69759,6 +91583,180 @@ public func FfiConverterTypeSettingsPlatform_lift(_ buf: RustBuffer) throws -> S
 #endif
 public func FfiConverterTypeSettingsPlatform_lower(_ value: SettingsPlatform) -> RustBuffer {
     return FfiConverterTypeSettingsPlatform.lower(value)
+}
+
+
+
+/**
+ * What a row does.
+ */
+
+public enum SettingsRowControl: Equatable, Hashable {
+    
+    case `switch`(on: Bool
+    )
+    case choice(selected: String, shown: String, options: [SettingsOption]
+    )
+    case info(value: String
+    )
+    case link(page: PageId, value: String?, badge: Int64?
+    )
+    case action(confirm: ConfirmKind?, value: String?
+    )
+    case meter(usedBytes: Int64, totalBytes: Int64, text: String
+    )
+    case status(state: StatusDot, text: String
+    )
+    case reorder(items: [SettingsReorderItem]
+    )
+    case accountCard(card: SettingsAccountCard
+    )
+    case lookCard(card: LookCardPart
+    )
+    case version(text: String, supporter: Bool
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SettingsRowControl: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsRowControl: FfiConverterRustBuffer {
+    typealias SwiftType = SettingsRowControl
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsRowControl {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`switch`(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .choice(selected: try FfiConverterString.read(from: &buf), shown: try FfiConverterString.read(from: &buf), options: try FfiConverterSequenceTypeSettingsOption.read(from: &buf)
+        )
+        
+        case 3: return .info(value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .link(page: try FfiConverterTypePageId.read(from: &buf), value: try FfiConverterOptionString.read(from: &buf), badge: try FfiConverterOptionInt64.read(from: &buf)
+        )
+        
+        case 5: return .action(confirm: try FfiConverterOptionTypeConfirmKind.read(from: &buf), value: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 6: return .meter(usedBytes: try FfiConverterInt64.read(from: &buf), totalBytes: try FfiConverterInt64.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .status(state: try FfiConverterTypeStatusDot.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 8: return .reorder(items: try FfiConverterSequenceTypeSettingsReorderItem.read(from: &buf)
+        )
+        
+        case 9: return .accountCard(card: try FfiConverterTypeSettingsAccountCard.read(from: &buf)
+        )
+        
+        case 10: return .lookCard(card: try FfiConverterTypeLookCardPart.read(from: &buf)
+        )
+        
+        case 11: return .version(text: try FfiConverterString.read(from: &buf), supporter: try FfiConverterBool.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SettingsRowControl, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .`switch`(on):
+            writeInt(&buf, Int32(1))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .choice(selected,shown,options):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(selected, into: &buf)
+            FfiConverterString.write(shown, into: &buf)
+            FfiConverterSequenceTypeSettingsOption.write(options, into: &buf)
+            
+        
+        case let .info(value):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .link(page,value,badge):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypePageId.write(page, into: &buf)
+            FfiConverterOptionString.write(value, into: &buf)
+            FfiConverterOptionInt64.write(badge, into: &buf)
+            
+        
+        case let .action(confirm,value):
+            writeInt(&buf, Int32(5))
+            FfiConverterOptionTypeConfirmKind.write(confirm, into: &buf)
+            FfiConverterOptionString.write(value, into: &buf)
+            
+        
+        case let .meter(usedBytes,totalBytes,text):
+            writeInt(&buf, Int32(6))
+            FfiConverterInt64.write(usedBytes, into: &buf)
+            FfiConverterInt64.write(totalBytes, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .status(state,text):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeStatusDot.write(state, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .reorder(items):
+            writeInt(&buf, Int32(8))
+            FfiConverterSequenceTypeSettingsReorderItem.write(items, into: &buf)
+            
+        
+        case let .accountCard(card):
+            writeInt(&buf, Int32(9))
+            FfiConverterTypeSettingsAccountCard.write(card, into: &buf)
+            
+        
+        case let .lookCard(card):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeLookCardPart.write(card, into: &buf)
+            
+        
+        case let .version(text,supporter):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(text, into: &buf)
+            FfiConverterBool.write(supporter, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsRowControl_lift(_ buf: RustBuffer) throws -> SettingsRowControl {
+    return try FfiConverterTypeSettingsRowControl.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsRowControl_lower(_ value: SettingsRowControl) -> RustBuffer {
+    return FfiConverterTypeSettingsRowControl.lower(value)
 }
 
 
@@ -69883,6 +91881,116 @@ public func FfiConverterTypeSettingsSyncEventKind_lower(_ value: SettingsSyncEve
 
 
 /**
+ * How the sync line reads.
+ */
+
+public enum SettingsSyncLine: Equatable, Hashable {
+    
+    case off
+    case running
+    /**
+     * Idle; the age text ("vor 2 Min.").
+     */
+    case idle(age: String?
+    )
+    case failed
+    case noServerSupport
+    case readOnly
+    case cloudOff
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SettingsSyncLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsSyncLine: FfiConverterRustBuffer {
+    typealias SwiftType = SettingsSyncLine
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsSyncLine {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .running
+        
+        case 3: return .idle(age: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 4: return .failed
+        
+        case 5: return .noServerSupport
+        
+        case 6: return .readOnly
+        
+        case 7: return .cloudOff
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SettingsSyncLine, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .running:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .idle(age):
+            writeInt(&buf, Int32(3))
+            FfiConverterOptionString.write(age, into: &buf)
+            
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .noServerSupport:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .readOnly:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .cloudOff:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsSyncLine_lift(_ buf: RustBuffer) throws -> SettingsSyncLine {
+    return try FfiConverterTypeSettingsSyncLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsSyncLine_lower(_ value: SettingsSyncLine) -> RustBuffer {
+    return FfiConverterTypeSettingsSyncLine.lower(value)
+}
+
+
+
+/**
  * What one run did.
  */
 
@@ -69916,6 +92024,14 @@ public enum SettingsSyncOutcome: Equatable, Hashable {
      * The server did not answer; try again later.
      */
     case unreachable
+    /**
+     * The server refused the write: the account may not save settings.
+     */
+    case readOnly
+    /**
+     * The server cannot hold display preferences at all.
+     */
+    case noCapability
 
 
 
@@ -69947,6 +92063,10 @@ public struct FfiConverterTypeSettingsSyncOutcome: FfiConverterRustBuffer {
         
         case 4: return .unreachable
         
+        case 5: return .readOnly
+        
+        case 6: return .noCapability
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -69972,6 +92092,14 @@ public struct FfiConverterTypeSettingsSyncOutcome: FfiConverterRustBuffer {
         
         case .unreachable:
             writeInt(&buf, Int32(4))
+        
+        
+        case .readOnly:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .noCapability:
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -70759,6 +92887,86 @@ public func FfiConverterTypeStatus_lower(_ value: Status) -> RustBuffer {
 
 
 
+public enum StatusDot: Equatable, Hashable {
+    
+    case good
+    case busy
+    case bad
+    case quiet
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StatusDot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatusDot: FfiConverterRustBuffer {
+    typealias SwiftType = StatusDot
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatusDot {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .good
+        
+        case 2: return .busy
+        
+        case 3: return .bad
+        
+        case 4: return .quiet
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StatusDot, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .good:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .busy:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .bad:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .quiet:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatusDot_lift(_ buf: RustBuffer) throws -> StatusDot {
+    return try FfiConverterTypeStatusDot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatusDot_lower(_ value: StatusDot) -> RustBuffer {
+    return FfiConverterTypeStatusDot.lower(value)
+}
+
+
+
+
 public enum StepState: Equatable, Hashable {
     
     case pending
@@ -70834,6 +93042,91 @@ public func FfiConverterTypeStepState_lift(_ buf: RustBuffer) throws -> StepStat
 #endif
 public func FfiConverterTypeStepState_lower(_ value: StepState) -> RustBuffer {
     return FfiConverterTypeStepState.lower(value)
+}
+
+
+
+/**
+ * How dark the box behind the text is.
+ */
+
+public enum SubtitleBoxOpacity: Equatable, Hashable {
+    
+    /**
+     * Light.
+     */
+    case light
+    /**
+     * Medium.
+     */
+    case medium
+    /**
+     * Strong.
+     */
+    case strong
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SubtitleBoxOpacity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSubtitleBoxOpacity: FfiConverterRustBuffer {
+    typealias SwiftType = SubtitleBoxOpacity
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SubtitleBoxOpacity {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .light
+        
+        case 2: return .medium
+        
+        case 3: return .strong
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SubtitleBoxOpacity, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .light:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .medium:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .strong:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSubtitleBoxOpacity_lift(_ buf: RustBuffer) throws -> SubtitleBoxOpacity {
+    return try FfiConverterTypeSubtitleBoxOpacity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSubtitleBoxOpacity_lower(_ value: SubtitleBoxOpacity) -> RustBuffer {
+    return FfiConverterTypeSubtitleBoxOpacity.lower(value)
 }
 
 
@@ -71567,6 +93860,369 @@ public func FfiConverterTypeSupportPlatformKind_lower(_ value: SupportPlatformKi
 
 
 /**
+ * What happens to the sync.
+ */
+
+public enum SyncEventInfo: Equatable, Hashable {
+    
+    case switchOn(now: Double
+    )
+    case switchOff
+    case tick(now: Double
+    )
+    case localChange(now: Double
+    )
+    case foreground(now: Double
+    )
+    case retry(now: Double
+    )
+    case pulled(now: Double, firstOnDevice: Bool
+    )
+    case pushed(now: Double
+    )
+    case agreed(now: Double
+    )
+    case failed(now: Double, fail: SyncFailInfo
+    )
+    case capability(available: Bool, storedOn: Bool, last: Double?
+    )
+    case cloud(nowState: CloudAvailabilityInfo, storedOn: Bool, last: Double?
+    )
+    case accountSwitched(storedOn: Bool, last: Double?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncEventInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncEventInfo: FfiConverterRustBuffer {
+    typealias SwiftType = SyncEventInfo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncEventInfo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .switchOn(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 2: return .switchOff
+        
+        case 3: return .tick(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 4: return .localChange(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 5: return .foreground(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 6: return .retry(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 7: return .pulled(now: try FfiConverterDouble.read(from: &buf), firstOnDevice: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 8: return .pushed(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 9: return .agreed(now: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 10: return .failed(now: try FfiConverterDouble.read(from: &buf), fail: try FfiConverterTypeSyncFailInfo.read(from: &buf)
+        )
+        
+        case 11: return .capability(available: try FfiConverterBool.read(from: &buf), storedOn: try FfiConverterBool.read(from: &buf), last: try FfiConverterOptionDouble.read(from: &buf)
+        )
+        
+        case 12: return .cloud(nowState: try FfiConverterTypeCloudAvailabilityInfo.read(from: &buf), storedOn: try FfiConverterBool.read(from: &buf), last: try FfiConverterOptionDouble.read(from: &buf)
+        )
+        
+        case 13: return .accountSwitched(storedOn: try FfiConverterBool.read(from: &buf), last: try FfiConverterOptionDouble.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncEventInfo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .switchOn(now):
+            writeInt(&buf, Int32(1))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case .switchOff:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .tick(now):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .localChange(now):
+            writeInt(&buf, Int32(4))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .foreground(now):
+            writeInt(&buf, Int32(5))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .retry(now):
+            writeInt(&buf, Int32(6))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .pulled(now,firstOnDevice):
+            writeInt(&buf, Int32(7))
+            FfiConverterDouble.write(now, into: &buf)
+            FfiConverterBool.write(firstOnDevice, into: &buf)
+            
+        
+        case let .pushed(now):
+            writeInt(&buf, Int32(8))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .agreed(now):
+            writeInt(&buf, Int32(9))
+            FfiConverterDouble.write(now, into: &buf)
+            
+        
+        case let .failed(now,fail):
+            writeInt(&buf, Int32(10))
+            FfiConverterDouble.write(now, into: &buf)
+            FfiConverterTypeSyncFailInfo.write(fail, into: &buf)
+            
+        
+        case let .capability(available,storedOn,last):
+            writeInt(&buf, Int32(11))
+            FfiConverterBool.write(available, into: &buf)
+            FfiConverterBool.write(storedOn, into: &buf)
+            FfiConverterOptionDouble.write(last, into: &buf)
+            
+        
+        case let .cloud(nowState,storedOn,last):
+            writeInt(&buf, Int32(12))
+            FfiConverterTypeCloudAvailabilityInfo.write(nowState, into: &buf)
+            FfiConverterBool.write(storedOn, into: &buf)
+            FfiConverterOptionDouble.write(last, into: &buf)
+            
+        
+        case let .accountSwitched(storedOn,last):
+            writeInt(&buf, Int32(13))
+            FfiConverterBool.write(storedOn, into: &buf)
+            FfiConverterOptionDouble.write(last, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncEventInfo_lift(_ buf: RustBuffer) throws -> SyncEventInfo {
+    return try FfiConverterTypeSyncEventInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncEventInfo_lower(_ value: SyncEventInfo) -> RustBuffer {
+    return FfiConverterTypeSyncEventInfo.lower(value)
+}
+
+
+
+/**
+ * What went wrong in a run.
+ */
+
+public enum SyncFailInfo: Equatable, Hashable {
+    
+    case net
+    case readOnly
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncFailInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncFailInfo: FfiConverterRustBuffer {
+    typealias SwiftType = SyncFailInfo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncFailInfo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .net
+        
+        case 2: return .readOnly
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncFailInfo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .net:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .readOnly:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncFailInfo_lift(_ buf: RustBuffer) throws -> SyncFailInfo {
+    return try FfiConverterTypeSyncFailInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncFailInfo_lower(_ value: SyncFailInfo) -> RustBuffer {
+    return FfiConverterTypeSyncFailInfo.lower(value)
+}
+
+
+
+/**
+ * How a synced value is encoded as text.
+ */
+
+public enum SyncKind: Equatable, Hashable {
+    
+    /**
+     * `true` / `false`.
+     */
+    case bool
+    /**
+     * Whole number 0...3600.
+     */
+    case int
+    /**
+     * Text.
+     */
+    case text
+    /**
+     * A JSON array of strings.
+     */
+    case list
+    /**
+     * A JSON document kept as text.
+     */
+    case json
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncKind: FfiConverterRustBuffer {
+    typealias SwiftType = SyncKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .bool
+        
+        case 2: return .int
+        
+        case 3: return .text
+        
+        case 4: return .list
+        
+        case 5: return .json
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .bool:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .int:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .text:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .list:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .json:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncKind_lift(_ buf: RustBuffer) throws -> SyncKind {
+    return try FfiConverterTypeSyncKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncKind_lower(_ value: SyncKind) -> RustBuffer {
+    return FfiConverterTypeSyncKind.lower(value)
+}
+
+
+
+/**
  * A step for the player.
  */
 
@@ -71653,6 +94309,193 @@ public func FfiConverterTypeSyncPlayStep_lift(_ buf: RustBuffer) throws -> SyncP
 #endif
 public func FfiConverterTypeSyncPlayStep_lower(_ value: SyncPlayStep) -> RustBuffer {
     return FfiConverterTypeSyncPlayStep.lower(value)
+}
+
+
+
+/**
+ * Where the sync of the active account is (seconds are since 1970).
+ */
+
+public enum SyncStateInfo: Equatable, Hashable {
+    
+    case off
+    case running(since: Double, failures: UInt32
+    )
+    case idle(last: Double?
+    )
+    case failed(failures: UInt32, retryAt: Double
+    )
+    case unavailable(why: SyncWhyInfo
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncStateInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncStateInfo: FfiConverterRustBuffer {
+    typealias SwiftType = SyncStateInfo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncStateInfo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .running(since: try FfiConverterDouble.read(from: &buf), failures: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 3: return .idle(last: try FfiConverterOptionDouble.read(from: &buf)
+        )
+        
+        case 4: return .failed(failures: try FfiConverterUInt32.read(from: &buf), retryAt: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 5: return .unavailable(why: try FfiConverterTypeSyncWhyInfo.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncStateInfo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .running(since,failures):
+            writeInt(&buf, Int32(2))
+            FfiConverterDouble.write(since, into: &buf)
+            FfiConverterUInt32.write(failures, into: &buf)
+            
+        
+        case let .idle(last):
+            writeInt(&buf, Int32(3))
+            FfiConverterOptionDouble.write(last, into: &buf)
+            
+        
+        case let .failed(failures,retryAt):
+            writeInt(&buf, Int32(4))
+            FfiConverterUInt32.write(failures, into: &buf)
+            FfiConverterDouble.write(retryAt, into: &buf)
+            
+        
+        case let .unavailable(why):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeSyncWhyInfo.write(why, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncStateInfo_lift(_ buf: RustBuffer) throws -> SyncStateInfo {
+    return try FfiConverterTypeSyncStateInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncStateInfo_lower(_ value: SyncStateInfo) -> RustBuffer {
+    return FfiConverterTypeSyncStateInfo.lower(value)
+}
+
+
+
+/**
+ * Why the sync cannot run at all.
+ */
+
+public enum SyncWhyInfo: Equatable, Hashable {
+    
+    case readOnlyUser
+    case noCapability
+    case cloudOff
+    case noCloud
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SyncWhyInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSyncWhyInfo: FfiConverterRustBuffer {
+    typealias SwiftType = SyncWhyInfo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SyncWhyInfo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .readOnlyUser
+        
+        case 2: return .noCapability
+        
+        case 3: return .cloudOff
+        
+        case 4: return .noCloud
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SyncWhyInfo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .readOnlyUser:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .noCapability:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .cloudOff:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .noCloud:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncWhyInfo_lift(_ buf: RustBuffer) throws -> SyncWhyInfo {
+    return try FfiConverterTypeSyncWhyInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSyncWhyInfo_lower(_ value: SyncWhyInfo) -> RustBuffer {
+    return FfiConverterTypeSyncWhyInfo.lower(value)
 }
 
 
@@ -72071,6 +94914,79 @@ public func FfiConverterTypeUpdateError_lift(_ buf: RustBuffer) throws -> Update
 public func FfiConverterTypeUpdateError_lower(_ value: UpdateError) -> RustBuffer {
     return FfiConverterTypeUpdateError.lower(value)
 }
+
+
+
+public enum WatchlistState: Equatable, Hashable {
+    
+    case loading
+    case on
+    case off
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WatchlistState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWatchlistState: FfiConverterRustBuffer {
+    typealias SwiftType = WatchlistState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WatchlistState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .loading
+        
+        case 2: return .on
+        
+        case 3: return .off
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WatchlistState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .loading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .on:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .off:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWatchlistState_lift(_ buf: RustBuffer) throws -> WatchlistState {
+    return try FfiConverterTypeWatchlistState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWatchlistState_lower(_ value: WatchlistState) -> RustBuffer {
+    return FfiConverterTypeWatchlistState.lower(value)
+}
+
 
 
 /**
@@ -72592,6 +95508,30 @@ fileprivate struct FfiConverterOptionTypeStreamForwarder: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTimeZoneSource: FfiConverterRustBuffer {
+    typealias SwiftType = TimeZoneSource?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTimeZoneSource.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTimeZoneSource.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAccountRef: FfiConverterRustBuffer {
     typealias SwiftType = AccountRef?
 
@@ -72712,6 +95652,54 @@ fileprivate struct FfiConverterOptionTypeBufferWindow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCloudBlobInfo: FfiConverterRustBuffer {
+    typealias SwiftType = CloudBlobInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCloudBlobInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCloudBlobInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCodeWaitPart: FfiConverterRustBuffer {
+    typealias SwiftType = CodeWaitPart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCodeWaitPart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCodeWaitPart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeDiscordDisplayInfo: FfiConverterRustBuffer {
     typealias SwiftType = DiscordDisplayInfo?
 
@@ -72800,6 +95788,150 @@ fileprivate struct FfiConverterOptionTypeDownloadSuccessor: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeDownloadSuccessor.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEngineCapabilities: FfiConverterRustBuffer {
+    typealias SwiftType = EngineCapabilities?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineCapabilities.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineCapabilities.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEngineFailureInfo: FfiConverterRustBuffer {
+    typealias SwiftType = EngineFailureInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineFailureInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineFailureInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEngineImage: FfiConverterRustBuffer {
+    typealias SwiftType = EngineImage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineImage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineImage.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEngineLogin: FfiConverterRustBuffer {
+    typealias SwiftType = EngineLogin?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineLogin.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineLogin.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEnginePlanTrickplay: FfiConverterRustBuffer {
+    typealias SwiftType = EnginePlanTrickplay?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEnginePlanTrickplay.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEnginePlanTrickplay.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEngineUserData: FfiConverterRustBuffer {
+    typealias SwiftType = EngineUserData?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineUserData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineUserData.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -73024,6 +96156,222 @@ fileprivate struct FfiConverterOptionTypeInsecurePromptInfo: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLiveBusy: FfiConverterRustBuffer {
+    typealias SwiftType = LiveBusy?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveBusy.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveBusy.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveCellDetail: FfiConverterRustBuffer {
+    typealias SwiftType = LiveCellDetail?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveCellDetail.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveCellDetail.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveChannelCard: FfiConverterRustBuffer {
+    typealias SwiftType = LiveChannelCard?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveChannelCard.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveChannelCard.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveDayChip: FfiConverterRustBuffer {
+    typealias SwiftType = LiveDayChip?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveDayChip.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveDayChip.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveImage: FfiConverterRustBuffer {
+    typealias SwiftType = LiveImage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveImage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveImage.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLivePageStatus: FfiConverterRustBuffer {
+    typealias SwiftType = LivePageStatus?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLivePageStatus.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLivePageStatus.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveProgramCard: FfiConverterRustBuffer {
+    typealias SwiftType = LiveProgramCard?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveProgramCard.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveProgramCard.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveRowTexts: FfiConverterRustBuffer {
+    typealias SwiftType = LiveRowTexts?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveRowTexts.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveRowTexts.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLoginPlexLink: FfiConverterRustBuffer {
+    typealias SwiftType = LoginPlexLink?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLoginPlexLink.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLoginPlexLink.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLogoMeasurement: FfiConverterRustBuffer {
     typealias SwiftType = LogoMeasurement?
 
@@ -73184,6 +96532,30 @@ fileprivate struct FfiConverterOptionTypePlayerJump: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypePlayerJump.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePlayerLive: FfiConverterRustBuffer {
+    typealias SwiftType = PlayerLive?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePlayerLive.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePlayerLive.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -73480,6 +96852,30 @@ fileprivate struct FfiConverterOptionTypeProfileEntry: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeProfilePinPart: FfiConverterRustBuffer {
+    typealias SwiftType = ProfilePinPart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeProfilePinPart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeProfilePinPart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeRevokedInfo: FfiConverterRustBuffer {
     typealias SwiftType = RevokedInfo?
 
@@ -73496,6 +96892,54 @@ fileprivate struct FfiConverterOptionTypeRevokedInfo: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeRevokedInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRuleAgeBadge: FfiConverterRustBuffer {
+    typealias SwiftType = RuleAgeBadge?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRuleAgeBadge.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRuleAgeBadge.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRuleRemaining: FfiConverterRustBuffer {
+    typealias SwiftType = RuleRemaining?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRuleRemaining.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRuleRemaining.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -73744,6 +97188,30 @@ fileprivate struct FfiConverterOptionTypeSeerrHomeInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSeerrHubInfo: FfiConverterRustBuffer {
+    typealias SwiftType = SeerrHubInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSeerrHubInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSeerrHubInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSeerrIssueDetail: FfiConverterRustBuffer {
     typealias SwiftType = SeerrIssueDetail?
 
@@ -73864,6 +97332,30 @@ fileprivate struct FfiConverterOptionTypeSeerrRequestsInfo: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSeerrSetupInfo: FfiConverterRustBuffer {
+    typealias SwiftType = SeerrSetupInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSeerrSetupInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSeerrSetupInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSeerrToggleRow: FfiConverterRustBuffer {
     typealias SwiftType = SeerrToggleRow?
 
@@ -73880,6 +97372,30 @@ fileprivate struct FfiConverterOptionTypeSeerrToggleRow: FfiConverterRustBuffer 
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSeerrToggleRow.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeServerCardInfo: FfiConverterRustBuffer {
+    typealias SwiftType = ServerCardInfo?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeServerCardInfo.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeServerCardInfo.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -73976,6 +97492,30 @@ fileprivate struct FfiConverterOptionTypeServerReminderInfo: FfiConverterRustBuf
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeServerReminderInfo.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSettingsPage: FfiConverterRustBuffer {
+    typealias SwiftType = SettingsPage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSettingsPage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSettingsPage.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -74248,6 +97788,30 @@ fileprivate struct FfiConverterOptionTypeAdminTab: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeConfirmKind: FfiConverterRustBuffer {
+    typealias SwiftType = ConfirmKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeConfirmKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeConfirmKind.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeDiscoveryPhaseState: FfiConverterRustBuffer {
     typealias SwiftType = DiscoveryPhaseState?
 
@@ -74344,6 +97908,30 @@ fileprivate struct FfiConverterOptionTypeGiftStageInfo: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLiveFailure: FfiConverterRustBuffer {
+    typealias SwiftType = LiveFailure?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveFailure.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveFailure.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLoadFailure: FfiConverterRustBuffer {
     typealias SwiftType = LoadFailure?
 
@@ -74360,6 +97948,54 @@ fileprivate struct FfiConverterOptionTypeLoadFailure: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeLoadFailure.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLoginFlowCertificate: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowCertificate?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLoginFlowCertificate.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLoginFlowCertificate.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLoginFlowError: FfiConverterRustBuffer {
+    typealias SwiftType = LoginFlowError?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLoginFlowError.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLoginFlowError.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -74536,6 +98172,30 @@ fileprivate struct FfiConverterOptionTypeSeerrState: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeServerKind: FfiConverterRustBuffer {
+    typealias SwiftType = ServerKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeServerKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeServerKind.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeServerProbeState: FfiConverterRustBuffer {
     typealias SwiftType = ServerProbeState?
 
@@ -74672,6 +98332,30 @@ fileprivate struct FfiConverterOptionSequenceDouble: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterSequenceDouble.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceString.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -75179,6 +98863,281 @@ fileprivate struct FfiConverterSequenceTypeDownloadWatchState: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeEngineExtra: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineExtra]
+
+    public static func write(_ value: [EngineExtra], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineExtra.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineExtra] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineExtra]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineExtra.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEngineItem: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineItem]
+
+    public static func write(_ value: [EngineItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEngineLatestRow: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineLatestRow]
+
+    public static func write(_ value: [EngineLatestRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineLatestRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineLatestRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineLatestRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineLatestRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEngineLibrary: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineLibrary]
+
+    public static func write(_ value: [EngineLibrary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineLibrary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineLibrary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineLibrary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineLibrary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEngineMediaFile: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineMediaFile]
+
+    public static func write(_ value: [EngineMediaFile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineMediaFile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineMediaFile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineMediaFile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineMediaFile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEnginePerson: FfiConverterRustBuffer {
+    typealias SwiftType = [EnginePerson]
+
+    public static func write(_ value: [EnginePerson], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEnginePerson.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EnginePerson] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EnginePerson]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEnginePerson.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEnginePersonHit: FfiConverterRustBuffer {
+    typealias SwiftType = [EnginePersonHit]
+
+    public static func write(_ value: [EnginePersonHit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEnginePersonHit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EnginePersonHit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EnginePersonHit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEnginePersonHit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEnginePlanChapter: FfiConverterRustBuffer {
+    typealias SwiftType = [EnginePlanChapter]
+
+    public static func write(_ value: [EnginePlanChapter], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEnginePlanChapter.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EnginePlanChapter] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EnginePlanChapter]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEnginePlanChapter.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEnginePlanSegment: FfiConverterRustBuffer {
+    typealias SwiftType = [EnginePlanSegment]
+
+    public static func write(_ value: [EnginePlanSegment], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEnginePlanSegment.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EnginePlanSegment] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EnginePlanSegment]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEnginePlanSegment.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEnginePlanStream: FfiConverterRustBuffer {
+    typealias SwiftType = [EnginePlanStream]
+
+    public static func write(_ value: [EnginePlanStream], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEnginePlanStream.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EnginePlanStream] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EnginePlanStream]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEnginePlanStream.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEnginePlanVersion: FfiConverterRustBuffer {
+    typealias SwiftType = [EnginePlanVersion]
+
+    public static func write(_ value: [EnginePlanVersion], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEnginePlanVersion.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EnginePlanVersion] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EnginePlanVersion]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEnginePlanVersion.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeEpisodeOrderEntry: FfiConverterRustBuffer {
     typealias SwiftType = [EpisodeOrderEntry]
 
@@ -75579,6 +99538,356 @@ fileprivate struct FfiConverterSequenceTypeLicenseEntry: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLiveBusyCandidate: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveBusyCandidate]
+
+    public static func write(_ value: [LiveBusyCandidate], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveBusyCandidate.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveBusyCandidate] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveBusyCandidate]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveBusyCandidate.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveChannelCard: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveChannelCard]
+
+    public static func write(_ value: [LiveChannelCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveChannelCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveChannelCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveChannelCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveChannelCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveChannelGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveChannelGroup]
+
+    public static func write(_ value: [LiveChannelGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveChannelGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveChannelGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveChannelGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveChannelGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveChannelRow: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveChannelRow]
+
+    public static func write(_ value: [LiveChannelRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveChannelRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveChannelRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveChannelRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveChannelRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveDayChip: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveDayChip]
+
+    public static func write(_ value: [LiveDayChip], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveDayChip.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveDayChip] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveDayChip]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveDayChip.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveEditEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveEditEntry]
+
+    public static func write(_ value: [LiveEditEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveEditEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveEditEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveEditEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveEditEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveGuideCell: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveGuideCell]
+
+    public static func write(_ value: [LiveGuideCell], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveGuideCell.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveGuideCell] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveGuideCell]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveGuideCell.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveGuideRow: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveGuideRow]
+
+    public static func write(_ value: [LiveGuideRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveGuideRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveGuideRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveGuideRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveGuideRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveHomeTile: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveHomeTile]
+
+    public static func write(_ value: [LiveHomeTile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveHomeTile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveHomeTile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveHomeTile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveHomeTile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveOnNowCard: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveOnNowCard]
+
+    public static func write(_ value: [LiveOnNowCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveOnNowCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveOnNowCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveOnNowCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveOnNowCard.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLivePageRailStop: FfiConverterRustBuffer {
+    typealias SwiftType = [LivePageRailStop]
+
+    public static func write(_ value: [LivePageRailStop], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLivePageRailStop.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LivePageRailStop] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LivePageRailStop]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLivePageRailStop.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLivePageSection: FfiConverterRustBuffer {
+    typealias SwiftType = [LivePageSection]
+
+    public static func write(_ value: [LivePageSection], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLivePageSection.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LivePageSection] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LivePageSection]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLivePageSection.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveProgramHit: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveProgramHit]
+
+    public static func write(_ value: [LiveProgramHit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveProgramHit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveProgramHit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveProgramHit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveProgramHit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveRulerTick: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveRulerTick]
+
+    public static func write(_ value: [LiveRulerTick], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveRulerTick.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveRulerTick] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveRulerTick]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveRulerTick.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLoadAudioOption: FfiConverterRustBuffer {
     typealias SwiftType = [LoadAudioOption]
 
@@ -75679,6 +99988,81 @@ fileprivate struct FfiConverterSequenceTypeLoadSeasonRow: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLoginFlowHeader: FfiConverterRustBuffer {
+    typealias SwiftType = [LoginFlowHeader]
+
+    public static func write(_ value: [LoginFlowHeader], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLoginFlowHeader.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LoginFlowHeader] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LoginFlowHeader]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLoginFlowHeader.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLoginPlexProfile: FfiConverterRustBuffer {
+    typealias SwiftType = [LoginPlexProfile]
+
+    public static func write(_ value: [LoginPlexProfile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLoginPlexProfile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LoginPlexProfile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LoginPlexProfile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLoginPlexProfile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLoginPlexServer: FfiConverterRustBuffer {
+    typealias SwiftType = [LoginPlexServer]
+
+    public static func write(_ value: [LoginPlexServer], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLoginPlexServer.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LoginPlexServer] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LoginPlexServer]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLoginPlexServer.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLookInfo: FfiConverterRustBuffer {
     typealias SwiftType = [LookInfo]
 
@@ -75746,6 +100130,31 @@ fileprivate struct FfiConverterSequenceTypeMoodPoint: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeMoodPoint.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeNeedsSignInInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [NeedsSignInInfo]
+
+    public static func write(_ value: [NeedsSignInInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeNeedsSignInInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [NeedsSignInInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [NeedsSignInInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeNeedsSignInInfo.read(from: &buf))
         }
         return seq
     }
@@ -76804,6 +101213,31 @@ fileprivate struct FfiConverterSequenceTypeSeerrEpisodeInfo: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSeerrGenre: FfiConverterRustBuffer {
+    typealias SwiftType = [SeerrGenre]
+
+    public static func write(_ value: [SeerrGenre], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSeerrGenre.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SeerrGenre] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SeerrGenre]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSeerrGenre.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSeerrHit: FfiConverterRustBuffer {
     typealias SwiftType = [SeerrHit]
 
@@ -77279,6 +101713,31 @@ fileprivate struct FfiConverterSequenceTypeServerBadge: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeServerCardInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [ServerCardInfo]
+
+    public static func write(_ value: [ServerCardInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeServerCardInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ServerCardInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ServerCardInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeServerCardInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeServerDiskRow: FfiConverterRustBuffer {
     typealias SwiftType = [ServerDiskRow]
 
@@ -77404,6 +101863,31 @@ fileprivate struct FfiConverterSequenceTypeServerTaskRow: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSettingsIdName: FfiConverterRustBuffer {
+    typealias SwiftType = [SettingsIdName]
+
+    public static func write(_ value: [SettingsIdName], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSettingsIdName.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SettingsIdName] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SettingsIdName]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSettingsIdName.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSettingsLibrary: FfiConverterRustBuffer {
     typealias SwiftType = [SettingsLibrary]
 
@@ -77504,6 +101988,31 @@ fileprivate struct FfiConverterSequenceTypeSettingsOption: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSettingsReorderItem: FfiConverterRustBuffer {
+    typealias SwiftType = [SettingsReorderItem]
+
+    public static func write(_ value: [SettingsReorderItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSettingsReorderItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SettingsReorderItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SettingsReorderItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSettingsReorderItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSettingsRow: FfiConverterRustBuffer {
     typealias SwiftType = [SettingsRow]
 
@@ -77546,6 +102055,56 @@ fileprivate struct FfiConverterSequenceTypeSettingsSection: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSettingsSection.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSettingsTreeRow: FfiConverterRustBuffer {
+    typealias SwiftType = [SettingsTreeRow]
+
+    public static func write(_ value: [SettingsTreeRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSettingsTreeRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SettingsTreeRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SettingsTreeRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSettingsTreeRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSettingsTreeSection: FfiConverterRustBuffer {
+    typealias SwiftType = [SettingsTreeSection]
+
+    public static func write(_ value: [SettingsTreeSection], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSettingsTreeSection.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SettingsTreeSection] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SettingsTreeSection]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSettingsTreeSection.read(from: &buf))
         }
         return seq
     }
@@ -77979,6 +102538,56 @@ fileprivate struct FfiConverterSequenceTypeWhatsNewLine: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWhoUserInfo: FfiConverterRustBuffer {
+    typealias SwiftType = [WhoUserInfo]
+
+    public static func write(_ value: [WhoUserInfo], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWhoUserInfo.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WhoUserInfo] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WhoUserInfo]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWhoUserInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeAppTab: FfiConverterRustBuffer {
+    typealias SwiftType = [AppTab]
+
+    public static func write(_ value: [AppTab], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAppTab.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AppTab] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AppTab]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAppTab.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBadge: FfiConverterRustBuffer {
     typealias SwiftType = [Badge]
 
@@ -78029,6 +102638,56 @@ fileprivate struct FfiConverterSequenceTypeDetailEffect: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeEngineCall: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineCall]
+
+    public static func write(_ value: [EngineCall], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineCall.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineCall] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineCall]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineCall.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEngineChange: FfiConverterRustBuffer {
+    typealias SwiftType = [EngineChange]
+
+    public static func write(_ value: [EngineChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEngineChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EngineChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EngineChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEngineChange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeHandoffEffect: FfiConverterRustBuffer {
     typealias SwiftType = [HandoffEffect]
 
@@ -78071,6 +102730,81 @@ fileprivate struct FfiConverterSequenceTypeLibraryFilter: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeLibraryFilter.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveChannelsEffect: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveChannelsEffect]
+
+    public static func write(_ value: [LiveChannelsEffect], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveChannelsEffect.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveChannelsEffect] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveChannelsEffect]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveChannelsEffect.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLiveNotice: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveNotice]
+
+    public static func write(_ value: [LiveNotice], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveNotice.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveNotice] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveNotice]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveNotice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLoginFlowEffect: FfiConverterRustBuffer {
+    typealias SwiftType = [LoginFlowEffect]
+
+    public static func write(_ value: [LoginFlowEffect], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLoginFlowEffect.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LoginFlowEffect] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LoginFlowEffect]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLoginFlowEffect.read(from: &buf))
         }
         return seq
     }
@@ -78326,6 +103060,32 @@ fileprivate struct FfiConverterDictionaryStringString: FfiConverterRustBuffer {
         return dict
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterDictionaryStringTypeEngineImage: FfiConverterRustBuffer {
+    public static func write(_ value: [String: EngineImage], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for (key, value) in value {
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterTypeEngineImage.write(value, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String: EngineImage] {
+        let len: Int32 = try readInt(&buf)
+        var dict = [String: EngineImage]()
+        dict.reserveCapacity(Int(len))
+        for _ in 0..<len {
+            let key = try FfiConverterString.read(from: &buf)
+            let value = try FfiConverterTypeEngineImage.read(from: &buf)
+            dict[key] = value
+        }
+        return dict
+    }
+}
 private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
 private let UNIFFI_RUST_FUTURE_POLL_WAKE: Int8 = 1
 
@@ -78527,6 +103287,20 @@ public func lifecycleWallNow() -> Double  {
 })
 }
 /**
+ * **Call once at start, before the first text**, with the language the app's own interface runs in (Apple:
+ * `Bundle.main.preferredLocalizations.first`, Android: `Texts.language`). Every core text that is not handed a locale
+ * (Seerr errors, sign-in, rule descriptions, library names) follows it; unset, the core spoke German (its key language)
+ * in every app but the desktop, which already did this (A21). Returns the language the core now uses.
+ */
+public func setAppLanguage(tag: String?) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_set_app_language(
+        FfiConverterOptionString.lower(tag),uniffiCallStatus
+    )
+})
+}
+/**
  * The blurred stand-in of a picture from its BlurHash (`HeroPart.image_blur_hash`, `EpisodeRow.image_blur_hash`),
  * `width` x `height` pixels (32 x 18 is plenty for a 16:9 picture).
  */
@@ -78620,6 +103394,31 @@ public func partSeriesSeasons() -> UInt32  {
     return try!  FfiConverterUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_func_part_series_seasons(uniffiCallStatus
+    )
+})
+}
+/**
+ * The crash report text from its parts (`swiftly_support::crash_report::compose`): redacted and cut.
+ */
+public func crashReportCompose(versionLine: String, system: String, unixSeconds: Double, thread: String, stack: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_crash_report_compose(
+        FfiConverterString.lower(versionLine),
+        FfiConverterString.lower(system),
+        FfiConverterDouble.lower(unixSeconds),
+        FfiConverterString.lower(thread),
+        FfiConverterString.lower(stack),uniffiCallStatus
+    )
+})
+}
+/**
+ * `Swiftly-Absturz.txt`: the file the host keeps the pending report in.
+ */
+public func crashReportFileName() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_crash_report_file_name(uniffiCallStatus
     )
 })
 }
@@ -78828,6 +103627,19 @@ public func logShareSystemMacos(major: Int64, minor: Int64, patch: Int64) -> Str
 })
 }
 /**
+ * tvOS system line: `tvOS 18.1.0 · Apple TV`.
+ */
+public func logShareSystemTvos(major: Int64, minor: Int64, patch: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_log_share_system_tvos(
+        FfiConverterInt64.lower(major),
+        FfiConverterInt64.lower(minor),
+        FfiConverterInt64.lower(patch),uniffiCallStatus
+    )
+})
+}
+/**
  * The "Share log" file text from its parts: version line, system line, `Stand <stamp>`, an empty
  * line, then the excerpt or the "no lines in the last hour" note.
  */
@@ -78993,6 +103805,92 @@ public func partDownloadsStorage() -> UInt32  {
     return try!  FfiConverterUInt32.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_func_part_downloads_storage(uniffiCallStatus
+    )
+})
+}
+/**
+ * Every call, for tables in the hosts.
+ */
+public func engineAllCalls() -> [EngineCall]  {
+    return try!  FfiConverterSequenceTypeEngineCall.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_all_calls(uniffiCallStatus
+    )
+})
+}
+/**
+ * Reads the structured failure out of the `message` of a `CoreError.Failed` thrown by an Engine call; `None` for
+ * any other message.
+ */
+public func engineFailureInfo(message: String) -> EngineFailureInfo?  {
+    return try!  FfiConverterOptionTypeEngineFailureInfo.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_failure_info(
+        FfiConverterString.lower(message),uniffiCallStatus
+    )
+})
+}
+/**
+ * The `features[]` word a call needs; `None` = part of the v1 base every Engine has.
+ */
+public func engineRequiredFeature(call: EngineCall) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_required_feature(
+        FfiConverterTypeEngineCall_lower(call),uniffiCallStatus
+    )
+})
+}
+/**
+ * The one decision: use v1 for `call`, or keep the Jellyfin path? `product` and `features` are the answer of
+ * `GET /swiftly/v1/system` (or `None` / empty when the server is no Engine). Never by version number.
+ */
+public func engineUsesV1(product: String?, features: [String], call: EngineCall) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_uses_v1(
+        FfiConverterOptionString.lower(product),
+        FfiConverterSequenceString.lower(features),
+        FfiConverterTypeEngineCall_lower(call),uniffiCallStatus
+    )
+})
+}
+/**
+ * The shipped numbers of the rule.
+ */
+public func engineLadderDefaultConfig() -> EngineLadderConfig  {
+    return try!  FfiConverterTypeEngineLadderConfig_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_ladder_default_config(uniffiCallStatus
+    )
+})
+}
+/**
+ * Starts a play from the plan's `versions[]`. With `seed_kbps` (the speed of the last bandwidth
+ * test) the version is chosen at once, else the action is `MeasureBandwidth`.
+ */
+public func engineLadderStart(versions: [EnginePlanVersion], config: EngineLadderConfig, nowMs: UInt64, seedKbps: UInt32?) -> EngineLadderStep  {
+    return try!  FfiConverterTypeEngineLadderStep_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_ladder_start(
+        FfiConverterSequenceTypeEnginePlanVersion.lower(versions),
+        FfiConverterTypeEngineLadderConfig_lower(config),
+        FfiConverterUInt64.lower(nowMs),
+        FfiConverterOptionUInt32.lower(seedKbps),uniffiCallStatus
+    )
+})
+}
+/**
+ * The one transition: the state and an input in, the new state and the host's next action out.
+ */
+public func engineLadderStep(versions: [EnginePlanVersion], config: EngineLadderConfig, state: EngineLadderState, input: EngineLadderInput) -> EngineLadderStep  {
+    return try!  FfiConverterTypeEngineLadderStep_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_engine_ladder_step(
+        FfiConverterSequenceTypeEnginePlanVersion.lower(versions),
+        FfiConverterTypeEngineLadderConfig_lower(config),
+        FfiConverterTypeEngineLadderState_lower(state),
+        FfiConverterTypeEngineLadderInput_lower(input),uniffiCallStatus
     )
 })
 }
@@ -79165,6 +104063,18 @@ public func giftClaimMs() -> Double  {
 })
 }
 /**
+ * Where "Läuft gerade" (Live TV) goes among the rows a host draws (`rows`, in display order): the index right behind
+ * "Weiterschauen" and "Nächste Folge", so what the person was watching stays the first thing on the page.
+ */
+public func homeLivePlace(rows: [String]) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_home_live_place(
+        FfiConverterSequenceString.lower(rows),uniffiCallStatus
+    )
+})
+}
+/**
  * The effective combined row order for the settings list: `stored` healed against the fixed rows that exist and
  * the chosen libraries and, with `seerr` (Seerr connected), the sections of `seerr:arrival` and `seerr:requests` that `form` shows (handheld both, desktop only "Meine Anfragen", TV none). Save the result (after a move) under the per-server setting `startReihenfolge`.
  */
@@ -79204,6 +104114,23 @@ public func homeRowOrderMoved(list: [String], from: UInt32, to: UInt32) -> [Stri
         FfiConverterSequenceString.lower(list),
         FfiConverterUInt32.lower(from),
         FfiConverterUInt32.lower(to),uniffiCallStatus
+    )
+})
+}
+/**
+ * [`home_row_order`] with the rows of the switchable features: with `live` (Live TV is on) the row `live:now`
+ * ("Läuft gerade") is part of the list, behind Continue watching and Next episode until the user places it.
+ */
+public func homeRowOrderWithLive(stored: [String], disconnected: Bool, libraries: [HomeLibraryChoice], seerr: Bool, form: HomeForm, live: Bool) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_home_row_order_with_live(
+        FfiConverterSequenceString.lower(stored),
+        FfiConverterBool.lower(disconnected),
+        FfiConverterSequenceTypeHomeLibraryChoice.lower(libraries),
+        FfiConverterBool.lower(seerr),
+        FfiConverterTypeHomeForm_lower(form),
+        FfiConverterBool.lower(live),uniffiCallStatus
     )
 })
 }
@@ -80684,11 +105611,12 @@ public func legacySearchKeyHardware(text: String, term: String) -> String  {
 /**
  * `Kern.searchKeyRows`: the TV keyboard as rows of keys.
  */
-public func legacySearchKeyRows(speech: Bool) -> String  {
+public func legacySearchKeyRows(speech: Bool, language: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_func_legacy_search_key_rows(
-        FfiConverterBool.lower(speech),uniffiCallStatus
+        FfiConverterBool.lower(speech),
+        FfiConverterString.lower(language),uniffiCallStatus
     )
 })
 }
@@ -80882,7 +105810,7 @@ public func titleMarkSize(pagesRatio: Double, density: Double, row: Double, maxW
 })
 }
 /**
- * `Kern.supportDecide`: `{"showsHeart","showsCard","showsSheet","watchedHours","isSupporter"}`.
+ * `Kern.supportDecide`: `{"showsHeart","showsCard","watchedHours","isSupporter"}`.
  */
 public func legacySupportDecide(status: String, usage: String, history: String, isPlaying: Bool, secondsSinceLaunch: Double, tv: Bool, nowMs: Int64, utcOffset: Int64) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
@@ -80900,7 +105828,7 @@ public func legacySupportDecide(status: String, usage: String, history: String, 
 })
 }
 /**
- * `Kern.supportHistoryAfter`: `snooze`, `dismiss`, `sheetShown`; anything else returns the stored record's form.
+ * `Kern.supportHistoryAfter`: `shown` (the notice appeared); anything else returns the stored record's form.
  */
 public func legacySupportHistoryAfter(history: String, answer: String, nowMs: Int64) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
@@ -81003,6 +105931,141 @@ public func partGrid() -> UInt32  {
 })
 }
 /**
+ * Bit of `Change.parts` of the channel list: the number being typed.
+ */
+public func liveChannelsPartEntry() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_channels_part_entry(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the channel list: the groups.
+ */
+public func liveChannelsPartGroups() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_channels_part_groups(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the channel list: the rows, search hits and the on-now shelf.
+ */
+public func liveChannelsPartRows() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_channels_part_rows(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the channel list: the view state and the hidden channels.
+ */
+public func liveChannelsPartState() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_channels_part_state(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the guide: the day picker.
+ */
+public func liveGuidePartDays() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_guide_part_days(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the guide: the rows.
+ */
+public func liveGuidePartRows() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_guide_part_rows(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the guide: the load state.
+ */
+public func liveGuidePartState() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_guide_part_state(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of the guide: the window (origin, end, now, channel count).
+ */
+public func liveGuidePartWindow() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_guide_part_window(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of [`LiveTvVm`]: a busy tuner appeared, changed or went.
+ */
+public func liveTvPartBusy() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_tv_part_busy(uniffiCallStatus
+    )
+})
+}
+/**
+ * Bit of `Change.parts` of [`LiveTvVm`]: the tab layout.
+ */
+public func liveTvPartTabs() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_tv_part_tabs(uniffiCallStatus
+    )
+})
+}
+/**
+ * "Aktualisiert vor 2 Min." for a guide fetched at `fetched_ms` (unix ms), seen at `now_ms`, resolved in `locale`'s language;
+ * the shell never formats it.
+ */
+public func liveUpdatedText(locale: String, nowMs: Int64, fetchedMs: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_updated_text(
+        FfiConverterString.lower(locale),
+        FfiConverterInt64.lower(nowMs),
+        FfiConverterInt64.lower(fetchedMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The line under the title of a programme sheet: the time ("20:15\u{2013}21:45"), then the core's meta text.
+ */
+public func liveDetailMeta(detail: LiveCellDetail) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_detail_meta(
+        FfiConverterTypeLiveCellDetail_lower(detail),uniffiCallStatus
+    )
+})
+}
+/**
+ * The rows a shell tells the core are on screen when it opens the page or switches the group.
+ */
+public func liveWindowRows() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_live_window_rows(uniffiCallStatus
+    )
+})
+}
+/**
  * **The sound the download sheet of ONE title (a film) starts on**: the track the start rule would play, the audio language of
  * the settings first, then the language of the device (`Locale.preferredLanguages.first`, empty when unknown); all tracks when
  * neither names one the file holds. The season sheet reads the same rule through `LoadSelectionModel`, so both sheets agree.
@@ -81074,6 +106137,18 @@ public func discoverTiming() -> DiscoverTiming  {
     return try!  FfiConverterTypeDiscoverTiming_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_swiftly_uniffi_fn_func_discover_timing(uniffiCallStatus
+    )
+})
+}
+/**
+ * "Läuft ab in 4:59" under a Quick Connect code, in the given app language.
+ */
+public func quickConnectExpiresIn(secondsLeft: Int64, locale: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_quick_connect_expires_in(
+        FfiConverterInt64.lower(secondsLeft),
+        FfiConverterString.lower(locale),uniffiCallStatus
     )
 })
 }
@@ -81211,6 +106286,17 @@ public func lookSeasonActive(lookId: String, now: Double, utcOffset: Int64) -> B
         FfiConverterString.lower(lookId),
         FfiConverterDouble.lower(now),
         FfiConverterInt64.lower(utcOffset),uniffiCallStatus
+    )
+})
+}
+/**
+ * The moving extra of a seasonal look on Start: `bats` (Halloween), `snow` (Winter), `None` for every other look.
+ */
+public func lookSeasonEffect(lookId: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_look_season_effect(
+        FfiConverterString.lower(lookId),uniffiCallStatus
     )
 })
 }
@@ -81536,7 +106622,17 @@ public func playerVeilUp(pictureShown: Bool, failed: Bool) -> Bool  {
 }
 /**
  * Every menu for a host-run player: `state` is what the player shows now, `inputs` what only the host knows.
+ * The word on the player's list button and its sheet's head ("Sender", "Folgen" or "Kapitel"), by what plays.
  */
+public func playerListLabel(live: Bool, episode: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_player_list_label(
+        FfiConverterBool.lower(live),
+        FfiConverterBool.lower(episode),uniffiCallStatus
+    )
+})
+}
 public func playerMenusFor(state: PlayerMenusState, inputs: PlayerMenusInputs) -> PlayerMenus  {
     return try!  FfiConverterTypePlayerMenus_lift(try! rustCall() {
         uniffiCallStatus in
@@ -81601,6 +106697,20 @@ public func automaticSubtitlesDefault() -> Bool  {
 })
 }
 /**
+ * A clock time ("22:41" or "10:41 PM") for epoch seconds in a zone `utc_offset` seconds from UTC, in the
+ * hour style of the app's language: the one rule every platform writes "ends at" and programme times by.
+ */
+public func clockTextInLanguage(epoch: Double, utcOffset: Int64, language: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_clock_text_in_language(
+        FfiConverterDouble.lower(epoch),
+        FfiConverterInt64.lower(utcOffset),
+        FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
  * The audio or subtitle delay (milliseconds) that applies when the player moves to another title:
  * the same title and the same series keep it, anything else starts at zero (`Delay.forNewTitle`).
  */
@@ -81651,6 +106761,21 @@ public func matchingNextVersion(previousJson: String, nextJson: String) -> Strin
 })
 }
 /**
+ * The bitrate limit a playback request reports on `network` (see `swiftly_rules::playback_levels::max_bitrate`):
+ * `mobile_megabit` of -1 means "as on Wi-Fi".
+ */
+public func maxBitrate(network: RuleNetworkKind, alwaysDirectPlay: Bool, wifiMegabit: Int64, mobileMegabit: Int64) -> Int64  {
+    return try!  FfiConverterInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_max_bitrate(
+        FfiConverterTypeRuleNetworkKind_lower(network),
+        FfiConverterBool.lower(alwaysDirectPlay),
+        FfiConverterInt64.lower(wifiMegabit),
+        FfiConverterInt64.lower(mobileMegabit),uniffiCallStatus
+    )
+})
+}
+/**
  * The one-time migration of the subtitle language to the "automatic" switch (`utAuto`): a
  * language chosen before the switch existed never took effect, so the switch goes on once.
  * Call at every start; it does its work once. Returns the resulting `utAuto`.
@@ -81673,6 +106798,97 @@ public func ratingText(value: Double, language: String) -> String  {
     uniffi_swiftly_uniffi_fn_func_rating_text(
         FfiConverterDouble.lower(value),
         FfiConverterString.lower(language),uniffiCallStatus
+    )
+})
+}
+/**
+ * See [`RuleAgeBadge`].
+ */
+public func ruleAgeBadge(raw: String?) -> RuleAgeBadge?  {
+    return try!  FfiConverterOptionTypeRuleAgeBadge.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_age_badge(
+        FfiConverterOptionString.lower(raw),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether a stored position counts as begun ("Fortsetzen" instead of "Abspielen").
+ */
+public func ruleBegun(positionTicks: Int64?) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_begun(
+        FfiConverterOptionInt64.lower(positionTicks),uniffiCallStatus
+    )
+})
+}
+/**
+ * The steps of the landscape picture chain as their log names, first to last.
+ */
+public func ruleLandscapeSteps(plex: Bool, hasSeries: Bool) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_landscape_steps(
+        FfiConverterBool.lower(plex),
+        FfiConverterBool.lower(hasSeries),uniffiCallStatus
+    )
+})
+}
+/**
+ * The poster address of one title, by the core's rule (`ImageSelection::portrait`): the tagged poster, the series
+ * poster for an episode, the named fallback pictures, then the untagged poster for media types. The host calls this where
+ * its own tag lookup found nothing, so a title without a picture tag shows the same poster as on the other platforms.
+ * `item_json` is the item in the server's own wire format. `None` for a bad item, a bad base address or no picture.
+ */
+public func rulePosterAddress(itemJson: String, base: String, token: String, kind: ServerKind, maxHeight: Int64) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_poster_address(
+        FfiConverterString.lower(itemJson),
+        FfiConverterString.lower(base),
+        FfiConverterString.lower(token),
+        FfiConverterTypeServerKind_lower(kind),
+        FfiConverterInt64.lower(maxHeight),uniffiCallStatus
+    )
+})
+}
+/**
+ * See [`RuleRemaining`].
+ */
+public func ruleRemaining(totalSeconds: Double?, sinceSeconds: Double?) -> RuleRemaining?  {
+    return try!  FfiConverterOptionTypeRuleRemaining.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_remaining(
+        FfiConverterOptionDouble.lower(totalSeconds),
+        FfiConverterOptionDouble.lower(sinceSeconds),uniffiCallStatus
+    )
+})
+}
+/**
+ * Year, runtime and up to two genres in one line; `runtime_text` is already worded.
+ */
+public func ruleSecondaryLine(year: Int64?, runtimeText: String?, genres: [String]) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_secondary_line(
+        FfiConverterOptionInt64.lower(year),
+        FfiConverterOptionString.lower(runtimeText),
+        FfiConverterSequenceString.lower(genres),uniffiCallStatus
+    )
+})
+}
+/**
+ * The target of a tap on a home tile (`swiftly_rules::tile_target`).
+ */
+public func ruleTileTarget(rail: RuleHomeRail, itemType: String?, hasSeries: Bool, collectionType: String?) -> RuleTileTarget  {
+    return try!  FfiConverterTypeRuleTileTarget_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_tile_target(
+        FfiConverterTypeRuleHomeRail_lower(rail),
+        FfiConverterOptionString.lower(itemType),
+        FfiConverterBool.lower(hasSeries),
+        FfiConverterOptionString.lower(collectionType),uniffiCallStatus
     )
 })
 }
@@ -81904,6 +107120,19 @@ public func settingsSyncEntries() -> [SyncEntry]  {
 })
 }
 /**
+ * The one place the sync state changes. Returns the new state and whether the shell shows the toast
+ * "Einstellungen von deinem Server geholt".
+ */
+public func settingsSyncEvent(state: SyncStateInfo, event: SyncEventInfo) -> SyncReduced  {
+    return try!  FfiConverterTypeSyncReduced_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_settings_sync_event(
+        FfiConverterTypeSyncStateInfo_lower(state),
+        FfiConverterTypeSyncEventInfo_lower(event),uniffiCallStatus
+    )
+})
+}
+/**
  * The core's rule for the profile slots of a server (`suffix` is the per-server key suffix, `|<server>`): the shells
  * carry out the moves on their store before they read or write those keys. The owner is stored under
  * `profileSlotsOwner<suffix>`.
@@ -81930,6 +107159,36 @@ public func settingsSyncSettle(kind: SettleKind, changed: Double, started: Doubl
         FfiConverterDouble.lower(changed),
         FfiConverterOptionDouble.lower(started),
         FfiConverterOptionDouble.lower(current),uniffiCallStatus
+    )
+})
+}
+/**
+ * The lists of the "Reihe hinzufügen" page from what the server and Home hold: `chosen` are the selectable
+ * libraries and collections (id + name), `library_ids` the ids of the real libraries among them (the rest are
+ * collections), `genres` the server's genres (`None` offline), `home_genres` the genres Home already shows.
+ * Shells pass the raw lists and draw the result.
+ */
+public func settingsAddable(chosen: [SettingsIdName], libraryIds: [String], genres: [String]?, homeGenres: [String]) -> SettingsAddable  {
+    return try!  FfiConverterTypeSettingsAddable_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_settings_addable(
+        FfiConverterSequenceTypeSettingsIdName.lower(chosen),
+        FfiConverterSequenceString.lower(libraryIds),
+        FfiConverterOptionSequenceString.lower(genres),
+        FfiConverterSequenceString.lower(homeGenres),uniffiCallStatus
+    )
+})
+}
+/**
+ * The tree input for the app's facts: the administration entry and its number, the downloads number and the sync
+ * line come from the core. Pass the result to `SettingsVm::page`.
+ */
+public func settingsTreeInput(facts: SettingsAppFacts, locale: String) -> SettingsTreeInput  {
+    return try!  FfiConverterTypeSettingsTreeInput_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_settings_tree_input(
+        FfiConverterTypeSettingsAppFacts_lower(facts),
+        FfiConverterString.lower(locale),uniffiCallStatus
     )
 })
 }
@@ -82296,6 +107555,21 @@ public func moodMesh(tones: [Double], height: Double, colorHeight: Double, since
 })
 }
 /**
+ * The mesh of the title page with its classic colour (version 1.1.1): same shape and fade as [`mood_mesh`].
+ */
+public func moodMeshClassic(tones: [Double], height: Double, colorHeight: Double, since: Double, runOut: Double) -> MoodMesh  {
+    return try!  FfiConverterTypeMoodMesh_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_mood_mesh_classic(
+        FfiConverterSequenceDouble.lower(tones),
+        FfiConverterDouble.lower(height),
+        FfiConverterDouble.lower(colorHeight),
+        FfiConverterDouble.lower(since),
+        FfiConverterDouble.lower(runOut),uniffiCallStatus
+    )
+})
+}
+/**
  * The noise tile laid over the mesh (96 x 96 pixels, RGBA).
  */
 public func moodNoiseTile() -> Data  {
@@ -82381,6 +107655,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_lifecycle_wall_now() != 37075) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_set_app_language() != 39649) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_blur_pixels() != 7273) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -82406,6 +107683,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_part_series_seasons() != 26661) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_crash_report_compose() != 32673) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_crash_report_file_name() != 9909) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_discord_activity_json() != 12960) {
@@ -82462,6 +107745,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_log_share_system_macos() != 52721) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_log_share_system_tvos() != 33774) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_log_share_text() != 52951) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -82507,6 +107793,27 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_part_downloads_storage() != 54722) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_all_calls() != 53741) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_failure_info() != 26997) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_required_feature() != 9957) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_uses_v1() != 52305) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_ladder_default_config() != 52412) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_ladder_start() != 50884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_engine_ladder_step() != 25974) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_audio_output_should_rebuild() != 21508) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -82546,6 +107853,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_gift_claim_ms() != 63020) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_home_live_place() != 30107) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_home_row_order() != 37479) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -82553,6 +107863,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_home_row_order_moved() != 939) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_home_row_order_with_live() != 56738) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_part_notice() != 35060) {
@@ -82921,7 +108234,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_legacy_search_key_hardware() != 17365) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_func_legacy_search_key_rows() != 39226) {
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_search_key_rows() != 2226) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_search_key_space() != 32468) {
@@ -82969,10 +108282,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_title_mark_size() != 38876) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_func_legacy_support_decide() != 56936) {
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_support_decide() != 11078) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_func_legacy_support_history_after() != 46011) {
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_support_history_after() != 24) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_support_record_launch() != 49147) {
@@ -82999,6 +108312,45 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_part_grid() != 31854) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_live_channels_part_entry() != 7604) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_channels_part_groups() != 8811) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_channels_part_rows() != 38083) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_channels_part_state() != 21367) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_guide_part_days() != 30895) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_guide_part_rows() != 31356) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_guide_part_state() != 8142) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_guide_part_window() != 54049) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_tv_part_busy() != 55506) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_tv_part_tabs() != 56918) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_updated_text() != 19609) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_detail_meta() != 24550) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_live_window_rows() != 34771) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_download_audio_start() != 40617) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83015,6 +108367,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_discover_timing() != 19283) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_quick_connect_expires_in() != 17515) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_look_bat_block() != 22244) {
@@ -83048,6 +108403,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_look_season_active() != 32693) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_look_season_effect() != 54750) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_look_selection_read() != 59025) {
@@ -83134,7 +108492,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_player_veil_up() != 55240) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_func_player_menus_for() != 24841) {
+    if (uniffi_swiftly_uniffi_checksum_func_player_list_label() != 38481) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_player_menus_for() != 12342) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_apply_stored_settings() != 20594) {
@@ -83149,6 +108510,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_automatic_subtitles_default() != 60141) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_clock_text_in_language() != 53150) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_delay_for_new_title() != 45049) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83158,10 +108522,34 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_matching_next_version() != 58091) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_max_bitrate() != 8630) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_migrate_subtitle_auto() != 19290) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_rating_text() != 55607) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_age_badge() != 7106) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_begun() != 20576) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_landscape_steps() != 57362) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_poster_address() != 19515) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_remaining() != 5919) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_secondary_line() != 25681) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_tile_target() != 48900) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_subtitle_chain_ends() != 45794) {
@@ -83224,10 +108612,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_settings_sync_entries() != 39471) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_settings_sync_event() != 47211) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_settings_sync_profile_slots() != 56015) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_settings_sync_settle() != 15119) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_settings_addable() != 27991) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_settings_tree_input() != 37363) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_discovery_reduce() != 28987) {
@@ -83317,6 +108714,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_mood_mesh() != 7416) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_mood_mesh_classic() != 46851) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_mood_noise_tile() != 4996) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83395,6 +108795,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_switch_to() != 11683) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_take_failed_error() != 60905) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_take_failed_status() != 36692) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_accountsmodel_unreadable_notice() != 13047) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83462,6 +108868,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_downloads_vm() != 57879) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_engine_model() != 16172) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_handoff_flow() != 61093) {
@@ -83536,6 +108945,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_core_lists_stale_version() != 31974) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_core_live_tv() != 38670) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_core_login_model() != 38334) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83593,6 +109005,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_core_plex_play_check() != 38874) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_core_probe_server() != 34811) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_remember_library_sorting() != 62077) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_core_remote_channel() != 12784) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83623,6 +109041,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_core_server_admin_vm() != 37006) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_core_server_facts() != 44735) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_core_server_logs_vm() != 40393) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83633,6 +109054,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_set_tile_image_sizes() != 15032) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_set_time_zone() != 51984) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_settings_sync_model() != 10088) {
@@ -83665,6 +109089,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_core_warm_series() != 35058) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_core_settings_tree_input_now() != 61688) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_sync_event() != 38053) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_sync_state() != 59069) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_core_check_for_update() != 45532) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83681,6 +109114,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_platform_cache_dir() != 54700) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_timezonesource_offset_minutes() != 47312) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_detailvm_actions() != 17153) {
@@ -83785,10 +109221,31 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_seriesvm_waiters() != 46600) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_crashnoticemodel_answered() != 22543) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_crashnoticemodel_report() != 41374) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_discordpresencemodel_report() != 16819) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_discordpresencemodel_tidy_away() != 28788) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loglinkmodel_alive() != 50677) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loglinkmodel_answer() != 4256) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loglinkmodel_max_request() != 16277) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loglinkmodel_token() != 196) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loglinkmodel_url() != 52081) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_logringmodel_append() != 27472) {
@@ -83878,6 +109335,90 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_downloadsvm_waiters() != 33650) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_bandwidth_last() != 54119) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_bandwidth_test() != 47723) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_extras() != 39763) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_home() != 47816) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_item() != 12325) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_items() != 18621) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_libraries() != 59923) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_login() != 18474) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_me() != 64100) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_patch_user_data() != 56809) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_people() != 45533) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_person() != 21791) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_playback_capabilities() != 291) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_playback_plan() != 10234) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_playback_prepare() != 13011) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_playback_progress() != 36451) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_playback_stop() != 25948) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_quick_connect_approve() != 11201) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_quick_connect_deny() != 32223) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_quick_connect_info() != 52409) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_quick_connect_poll() != 8789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_quick_connect_start() != 58038) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_search() != 46514) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_set_token() != 57101) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_sync() != 1232) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_system() != 37359) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_token() != 5788) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_enginemodel_user_data() != 12250) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_forwardbacklog_on_data() != 10382) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83959,6 +109500,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_homevm_hero_image() != 935) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_homevm_launch_pictures() != 10025) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_homevm_load() != 11835) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -83969,6 +109513,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_homevm_send() != 31610) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_homevm_set_downloaded() != 7304) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_homevm_set_libraries_off() != 12354) {
@@ -84101,6 +109648,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacydetail_playback_selection() != 11370) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacydetail_player_episodes() != 36508) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacydetail_remember() != 51931) {
@@ -84262,7 +109812,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_legacylogin_sign_off() != 35889) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_take_failed_error() != 30697) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacylogin_take_failed_status() != 5845) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_audio_from_hand() != 4696) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_audio_player_track() != 60934) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_audio_reload_order() != 16772) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_audio_server_list() != 47370) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_background_report() != 15119) {
@@ -84371,6 +109936,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_run_state_reported() != 32449) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_set_audio_decoders() != 3045) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_set_audio_start() != 13104) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplayback_set_downloads() != 19706) {
@@ -84496,6 +110067,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_legacyplexdetail_playback_selection() != 19518) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_legacyplexdetail_player_episodes() != 9771) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_legacyplexdetail_remember() != 56654) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -84565,7 +110139,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_libraryvm_pill_text() != 1791) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_libraryvm_remembered_kind() != 22253) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_libraryvm_send() != 48919) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_libraryvm_set_remember_kind() != 54351) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_libraryvm_status() != 8730) {
@@ -84575,6 +110155,273 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_libraryvm_waiters() != 21289) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_changed() != 23569) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_inputs() != 52177) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_layout() != 56310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_selected() != 42383) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_send() != 49028) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_tabs() != 60776) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_apptabsvm_version() != 5607) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_active_group() != 16005) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_changed() != 26227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_entry() != 50709) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_favourites_on_server() != 3391) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_fetched() != 58638) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_groups() != 43347) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_hidden_channels() != 60603) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_last_channel() != 63500) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_mini_list() != 33893) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_on_now() != 32119) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_previous_channel() != 41701) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_rows() != 16902) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_search() != 16177) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_search_hits() != 46685) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_send() != 29564) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_take_effects() != 57165) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_tick() != 59456) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_tuned() != 61301) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_updated_text() != 13029) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_version() != 17269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_view() != 21919) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_zap_order() != 36478) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_edit_list() != 54113) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_home_rail() != 45350) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livechannelsvm_row_count() != 20242) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_activate() != 40630) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_body() != 64175) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_cell_at() != 59399) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_cell_detail() != 60718) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_changed() != 47426) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_day_sheet_footnote() != 26548) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_day_sheet_title() != 37308) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_days() != 56233) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_initial_focus() != 30524) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_initial_focus_row() != 60022) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_neighbour() != 23959) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_now_label() != 40723) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_now_line_min() != 10427) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_row_texts() != 4515) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_rows() != 5068) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_ruler() != 64478) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_search_hits() != 46532) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_send() != 27128) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_state() != 30477) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_updated_text() != 7513) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_version() != 56860) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_window() != 65367) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_airing_id() != 40269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_now_detail() != 50584) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_liveguidevm_shown_day() != 53732) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_availability() != 8882) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_channels_vm() != 37592) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_failure_text() != 9584) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_family() != 29183) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_guide_vm() != 43269) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_live_tv_vm() != 45283) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_refresh_admin() != 42365) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetv_set_server_owner() != 50121) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_change_tracks() != 9924) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_changed() != 9175) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_channels() != 51352) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_dismiss_handoff() != 44642) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_end_session() != 51942) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_guide() != 58486) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_hand_over() != 3652) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_handoff_menu_input() != 52511) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_handoff_state() != 14240) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_player() != 59446) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_select() != 60787) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_send_session() != 36438) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_send_tabs() != 53068) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_session() != 20038) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_session_changed() != 25833) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_session_version() != 20137) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_state() != 18174) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_tune_failure_text() != 29822) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_version() != 54817) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_hit_detail() != 12197) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_no_data_texts() != 57488) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_now_info() != 64946) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_page() != 24166) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_livetvvm_page_for() != 11089) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_loadselectionmodel_begin_load() != 40446) {
@@ -84682,6 +110529,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_loginmodel_use_quick_connect() != 6759) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_send() != 33132) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_set_pin_input() != 630) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_set_side_code() != 21548) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_state() != 47292) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_loginflowmodel_take_effects() != 47727) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_lookmodel_begin_preview() != 46714) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -84695,6 +110557,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_lookmodel_end_preview() != 12240) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_lookmodel_end_season() != 39162) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_lookmodel_free_looks() != 39852) {
@@ -84757,7 +110622,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_supportmodel_decide() != 40449) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_supportmodel_dismiss_card() != 28291) {
+    if (uniffi_swiftly_uniffi_checksum_method_supportmodel_launch_count() != 16799) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_supportmodel_playback_progress() != 64933) {
@@ -84769,13 +110634,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_supportmodel_record_launch() != 20020) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_supportmodel_record_sheet_shown() != 57706) {
+    if (uniffi_swiftly_uniffi_checksum_method_supportmodel_record_notice_shown() != 48565) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_supportmodel_set_status() != 2155) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_swiftly_uniffi_checksum_method_supportmodel_snooze_card() != 2124) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_supportmodel_status() != 49722) {
@@ -84871,13 +110733,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_playerengine_set_fill() != 29575) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_playerengine_place() != 9969) {
+    if (uniffi_swiftly_uniffi_checksum_method_playerengine_set_picture() != 57854) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_playerengine_stop() != 13682) {
+    if (uniffi_swiftly_uniffi_checksum_method_playerengine_place() != 55676) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_playerengine_pip() != 18774) {
+    if (uniffi_swiftly_uniffi_checksum_method_playerengine_stop() != 59267) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_playerengine_pip() != 50827) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_playerengine_live_edge() != 36735) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_playergrouphook_toggle() != 47688) {
@@ -85366,6 +111234,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_seerrlistsscreen_load_discover() != 55468) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_seerrlistsscreen_load_genres() != 20839) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_seerrlistsscreen_load_home() != 2906) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -85564,10 +111435,28 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_settingsvm_version() != 55528) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_settingsvm_page() != 22868) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_cloudsyncmodel_run() != 26531) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_settingssyncmodel_run() != 40413) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_settingssyncmodel_run_with_seerr() != 29203) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_cloudstore_read() != 34896) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_cloudstore_write() != 129) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_cloudstore_available() != 36908) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_cloudstore_account_id() != 57480) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_keyvaluestore_get() != 56100) {
@@ -85741,7 +111630,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_constructor_core_new() != 59131) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_constructor_crashnoticemodel_new() != 37913) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_constructor_discordpresencemodel_new() != 24103) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_constructor_loglinkmodel_new() != 20341) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_constructor_logringmodel_new() != 7621) {
@@ -85765,7 +111660,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_constructor_legacysupportwatch_new() != 53678) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_constructor_apptabsvm_new() != 16083) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_constructor_loadselectionmodel_new() != 48893) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_constructor_loginflowmodel_new() != 32450) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_constructor_shufflerunmodel_mixed() != 20645) {
@@ -85795,7 +111696,11 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_constructor_seerrtitlescreen_new() != 34593) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_constructor_cloudsyncmodel_new() != 16813) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
+    uniffiCallbackInitCloudStore()
     uniffiCallbackInitDatagramHost()
     uniffiCallbackInitDateText()
     uniffiCallbackInitDownloadHost()
@@ -85816,6 +111721,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitSettingsStore()
     uniffiCallbackInitStreamForwardHost()
     uniffiCallbackInitSyncPlayHost()
+    uniffiCallbackInitTimeZoneSource()
     uniffiCallbackInitWebSocketLink()
     return InitializationResult.ok
 }()

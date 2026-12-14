@@ -162,6 +162,9 @@ pub enum SignInCause {
     MediaServerUnreachable,
     /// Signed in but Seerr sent no session.
     NoSession,
+    /// The stored session was refused after the connect (401/403, for example the media user was
+    /// disabled): the session is gone, sign in again.
+    SessionLost,
     /// Any other 4xx/5xx of Seerr.
     ServerError(u16),
 }
@@ -253,11 +256,26 @@ impl AddressEntry {
     }
 }
 
+/// Why Seerr cannot be linked by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Impossible {
+    /// The user signed in without a password (Quick Connect, passwordless user): Seerr cannot take
+    /// the media server account. The form asks for the password once, for Seerr only.
+    NotViaMediaServer,
+}
+
 /// The one state of the Seerr sign-in screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeerrSetup {
     /// Not connected: show the form.
     NotConnected {
+        /// Address row or not.
+        entry: AddressEntry,
+    },
+    /// Linking by itself is impossible: the sentence says why over the form (one-time password).
+    Impossible {
+        /// Why.
+        why: Impossible,
         /// Address row or not.
         entry: AddressEntry,
     },
@@ -314,6 +332,10 @@ pub enum SetupEvent {
     EditAddress,
     /// "Trennen".
     Disconnect,
+    /// The media account has no password the automatic sign-in could use (Quick Connect user).
+    NoMediaPassword,
+    /// Seerr refused the session after the connect (401/403).
+    SessionLost,
 }
 
 /// An event that does not fit the state.
@@ -332,6 +354,7 @@ impl SeerrSetup {
     pub fn entry(&self) -> &AddressEntry {
         match self {
             Self::NotConnected { entry }
+            | Self::Impossible { entry, .. }
             | Self::SigningIn { entry, .. }
             | Self::Failed { entry, .. }
             | Self::Connected { entry, .. } => entry,
@@ -348,7 +371,10 @@ impl SeerrSetup {
         Ok(match (self, event) {
             // A new run starts from a resting state, never in the middle of one.
             (
-                S::NotConnected { .. } | S::Failed { .. } | S::Connected { .. },
+                S::NotConnected { .. }
+                | S::Impossible { .. }
+                | S::Failed { .. }
+                | S::Connected { .. },
                 E::Begin {
                     is_admin,
                     config,
@@ -368,6 +394,21 @@ impl SeerrSetup {
                 S::NotConnected { entry } | S::Failed { entry, .. },
                 E::Try(attempt @ (Attempt::Automatic | Attempt::By(_))),
             ) if entry != AddressEntry::NotSetUp => S::SigningIn { attempt, entry },
+            (S::Impossible { entry, .. }, E::Try(attempt @ Attempt::By(_))) => {
+                S::SigningIn { attempt, entry }
+            }
+            (S::NotConnected { entry }, E::NoMediaPassword)
+                if matches!(entry, AddressEntry::Known { .. }) =>
+            {
+                S::Impossible {
+                    why: Impossible::NotViaMediaServer,
+                    entry,
+                }
+            }
+            (S::Connected { entry, .. }, E::SessionLost) => S::Failed {
+                cause: SignInCause::SessionLost,
+                entry,
+            },
             (
                 S::SigningIn {
                     attempt: Attempt::Session,

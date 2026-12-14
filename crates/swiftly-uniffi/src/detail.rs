@@ -7,7 +7,7 @@ use swiftly_vm::{
     AccountRef, ActionsPart, BottomPart, CastTile, Change, CollectionRailPart, DownloadField,
     DownloadState, EpisodeRow, EpisodesStatus, FailKind, FileExcerpt, FileRow, HeroPart, ImageRef,
     LoadFailure, MenuEntry, MenuKind, PlayAction, PlayButton, PlayReadiness, ProofPart, ProofPhase,
-    SeasonRow, SeasonsPart, SeriesButtonPart, SeriesSpec, Tile, VersionOption, WatcherTile,
+    SeasonRow, SeasonsPart, SeriesButtonPart, SeriesSpec, Tile, VersionOption, WatcherTile, WatchlistState,
 };
 
 use crate::error::CoreError;
@@ -99,12 +99,20 @@ pub struct DownloadField {
     pub caption: String,
 }
 
+#[uniffi::remote(Enum)]
+pub enum WatchlistState {
+    Loading,
+    On,
+    Off,
+}
+
 #[uniffi::remote(Record)]
 pub struct ActionsPart {
     pub version: u64,
     pub play: PlayButton,
     pub watched: bool,
     pub favorite: bool,
+    pub watchlist: WatchlistState,
     pub favorite_caption: String,
     pub toggle_error: Option<String>,
     pub proof: ProofPart,
@@ -599,12 +607,14 @@ pub struct EpisodeRow {
     pub title: String,
     pub code: Option<String>,
     pub overview: Option<String>,
+    pub rating: Option<String>,
     pub runtime: Option<String>,
     pub remaining: Option<String>,
     pub progress: Option<f32>,
     pub watched: bool,
     pub image: Option<ImageRef>,
     pub image_blur_hash: Option<String>,
+    pub missing: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -650,6 +660,7 @@ pub struct SeriesButtonPart {
     pub progress: Option<f32>,
     pub watched: bool,
     pub favorite: bool,
+    pub watchlist: WatchlistState,
     pub favorite_caption: String,
     pub toggle_error: Option<String>,
     pub message: Option<String>,

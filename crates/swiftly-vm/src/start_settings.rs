@@ -13,6 +13,9 @@ use swiftly_settings::{KeyValueStore, Settings, keys};
 pub fn load_core_switches<S: KeyValueStore>(settings: &Settings<S>) {
     switches::set_hide_empty_series(settings.get(&keys::LEERE_SERIEN_AUSBLENDEN));
     switches::set_server_delete_locked(settings.get(&keys::LOESCHEN_SPERREN));
+    switches::set_show_missing_episodes(settings.get(&keys::FEHLENDE_FOLGEN_AN));
+    switches::set_episode_images_in_lists(settings.get(&keys::FOLGENBILD_IN_LISTEN));
+    switches::set_landscape_collections(settings.get(&keys::SAMMLUNGEN_QUER));
 }
 
 /// Everything the core needs from the stored settings at start: the one-time migration of the subtitle language to the

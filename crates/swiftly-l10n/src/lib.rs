@@ -1,6 +1,6 @@
 //! Localisation for Swiftly. **German wording is the key**, exactly as with Swift's
 //! `String(localized:)`. The catalogue in `catalog_data.rs` is generated from the Apple
-//! sources (`cargo run -p swiftly-l10n --bin gen_catalog`, `--check` in CI) so
+//! sources (`cargo run -p swiftly-l10n --bin l10n -- generate`, `l10n check` in CI) so
 //! `Localizable.xcstrings` stays the single source of truth.
 //!
 //! ```
@@ -9,13 +9,18 @@
 //! assert_eq!(ru.plural("%lld Folgen", 5, &[]), "5 эпизодов");
 //! ```
 
+pub mod android;
+pub mod apple;
 pub mod catalog;
 #[rustfmt::skip]
 mod catalog_data;
 pub mod check;
 pub mod codegen;
 pub mod error_text;
+pub mod files;
+pub mod fill;
 pub mod format;
+pub mod lint;
 pub mod locale;
 pub mod plural;
 pub mod source;
@@ -100,6 +105,18 @@ impl Translator {
 
 static CURRENT: RwLock<Option<Locale>> = RwLock::new(None);
 
+thread_local! {
+    /// A language of this one thread that wins over the process-wide one (tests only: they run in parallel in one process).
+    static THREAD_LOCALE: std::cell::RefCell<Option<Locale>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Sets (or clears, with `None`) the language of the calling thread only; every text read on this thread uses it before
+/// the process-wide language. Tests that need another language use this, so the parallel tests of the same process keep
+/// the process-wide language they read.
+pub fn set_thread_locale(locale: Option<Locale>) {
+    THREAD_LOCALE.with(|l| *l.borrow_mut() = locale);
+}
+
 /// Sets the process-wide locale used by the free functions [`t`], [`t_args`], [`plural`].
 pub fn set_locale(locale: Locale) {
     let mut guard = CURRENT
@@ -119,6 +136,9 @@ pub fn set_device_locale(tag: Option<&str>) -> Locale {
 
 /// The process-wide locale; German until set.
 pub fn current_locale() -> Locale {
+    if let Some(l) = THREAD_LOCALE.with(|l| l.borrow().clone()) {
+        return l;
+    }
     CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -131,10 +151,11 @@ pub fn current_locale() -> Locale {
 /// language), a key the catalogue does not know and a key that is a counted phrase come back as the key itself; texts
 /// with arguments go through [`t_args`] / [`plural`] instead.
 pub fn tr(key: &'static str) -> &'static str {
+    let thread = THREAD_LOCALE.with(|l| l.borrow().clone());
     let guard = CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(locale) = guard.as_ref() else {
+    let Some(locale) = thread.as_ref().or(guard.as_ref()) else {
         return key;
     };
     if locale.language() == Locale::SOURCE_LANGUAGE {
@@ -160,3 +181,4 @@ pub fn t_args(key: &str, args: &[Arg]) -> String {
 pub fn plural(key: &str, n: i64, args: &[Arg]) -> String {
     Translator::new(current_locale()).plural(key, n, args)
 }
+// touch2

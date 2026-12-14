@@ -17,7 +17,7 @@ use crate::Translator;
 pub fn page_error(tr: &Translator, error: &ErrorKind) -> String {
     match error {
         ErrorKind::Http { status: 401, .. } => {
-            tr.t("Die Anmeldung gilt nicht mehr. Bitte neu anmelden.")
+            tr.t("Die Anmeldung gilt nicht mehr.")
         }
         _ => readable_error(tr, error),
     }
@@ -30,7 +30,7 @@ pub fn readable_error(tr: &Translator, error: &ErrorKind) -> String {
         ErrorKind::Certificate(reason) => certificate_text(tr, *reason),
         ErrorKind::Transport(reason) => transport_text(tr, reason),
         ErrorKind::NotAuthenticated => tr.t("Nicht angemeldet."),
-        ErrorKind::TwoFactor => tr.t("Dein Server will eine Zwei-Faktor-Bestätigung. Gib dieses Gerät im Browser frei oder melde dich mit einem App-Passwort an."),
+        ErrorKind::TwoFactor => tr.t("Dein Server verlangt eine Zwei-Faktor-Bestätigung."),
         ErrorKind::InvalidServerUrl => tr.t("Die Adresse konnte nicht gelesen werden."),
         ErrorKind::Http { status, .. } => match status {
             401 => tr.t("Benutzername oder Passwort stimmt nicht."),
@@ -44,8 +44,8 @@ pub fn readable_error(tr: &Translator, error: &ErrorKind) -> String {
         ErrorKind::NoPlayableSource => tr.t("Der Server nennt keine abspielbare Fassung."),
         ErrorKind::PlaybackRejected(reason) => match reason.as_str() {
             "NotAllowed" => tr.t("Der Server lässt dieses Konto den Titel nicht abspielen."),
-            "RateLimitExceeded" => tr.t("Der Server lässt gerade keine weitere Wiedergabe zu. Die Bandbreite für dieses Konto ist ausgeschöpft."),
-            _ => tr.t("Der Server findet keine Fassung, die er an dieses Gerät schicken darf. Meist ist Umwandeln für dieses Konto abgeschaltet."),
+            "RateLimitExceeded" => tr.t("Der Server lässt gerade keine weitere Wiedergabe zu."),
+            _ => tr.t("Der Server findet keine Fassung für dieses Gerät."),
         },
         ErrorKind::QuickConnectExpired => tr.t("Der Code ist abgelaufen oder falsch."),
         ErrorKind::Cancelled => String::new(),
@@ -59,7 +59,7 @@ pub fn quick_connect_end_text(tr: &Translator, last_failed: bool) -> String {
     if last_failed {
         tr.t("Der Server hat nicht geantwortet.")
     } else {
-        tr.t("Der Code ist abgelaufen. Hol dir einen neuen.")
+        tr.t("Der Code ist abgelaufen.")
     }
 }
 
@@ -98,7 +98,7 @@ pub fn readable_url_error_system(tr: &Translator, code: i32, description: &str) 
 fn transport_text(tr: &Translator, reason: &TransportReason) -> String {
     match reason {
         TransportReason::NoHttpResponse => "Keine HTTP-Antwort.".into(),
-        TransportReason::LoginPage => tr.t("Vor dem Server sitzt eine Anmeldeseite, etwa Cloudflare Access oder Authelia. Trag die Header, die sie verlangt, unter „Erweitert“ ein."),
+        TransportReason::LoginPage => login_page_text(tr),
         TransportReason::QuickConnectDisabled => tr.t("Der Server hat Quick Connect abgeschaltet."),
         TransportReason::RefreshRejected => "Der Server hat die Auffrischung abgelehnt.".into(),
         TransportReason::RemoteDeviceSilent => tr.t("Das andere Gerät hat nicht reagiert."),
@@ -181,7 +181,7 @@ fn certificate_text(tr: &Translator, reason: CertificateReason) -> String {
 /// the server so the user knows where to sign in again. `server` is the kind's name ("Emby").
 pub fn unreadable_account_text(tr: &Translator, server: &str) -> String {
     tr.t_args(
-        "Dein Konto bei %@ konnte nicht gelesen werden. Melde dich neu an.",
+        "Dein Konto bei %@ konnte nicht gelesen werden.",
         &[crate::Arg::Str(server.to_owned())],
     )
 }
@@ -189,7 +189,7 @@ pub fn unreadable_account_text(tr: &Translator, server: &str) -> String {
 /// The one notice for servers that need a new sign-in (u7-5, u7-1b), the same on every shell: the sentence for a
 /// refused token (`revoked`), then the one for unreadable entries naming `unreadable` servers. `None` when both are empty.
 pub fn needs_sign_in_notice(tr: &Translator, revoked: bool, unreadable: &[&str]) -> Option<String> {
-    let revoked_text = revoked.then(|| tr.t("Die Anmeldung gilt nicht mehr. Bitte neu anmelden."));
+    let revoked_text = revoked.then(|| tr.t("Die Anmeldung gilt nicht mehr."));
     if unreadable.is_empty() {
         return revoked_text;
     }
@@ -198,6 +198,12 @@ pub fn needs_sign_in_notice(tr: &Translator, revoked: bool, unreadable: &[&str])
         Some(r) => format!("{r} {text}"),
         None => text,
     })
+}
+
+/// The sentence when a sign-in page (Cloudflare Access, Authelia, ...) answers instead of the server, the same on
+/// every shell and in every sign-in flow.
+pub fn login_page_text(tr: &Translator) -> String {
+    tr.t("Vor dem Server sitzt eine Anmeldeseite.")
 }
 
 /// The short label on an account row that cannot be used until the user signs in again.
@@ -392,7 +398,7 @@ mod tests {
             body: None,
         };
         let said = page_error(&de(), &e);
-        assert_eq!(said, "Die Anmeldung gilt nicht mehr. Bitte neu anmelden.");
+        assert_eq!(said, "Die Anmeldung gilt nicht mehr.");
         // The sign-in form keeps its own sentence for the same status.
         assert_eq!(
             readable_error(&de(), &e),

@@ -113,10 +113,9 @@ fn problem_text(p: &EmbyProblem) -> String {
                 .into()],
         ),
         EmbyProblem::BadAddress => swiftly_l10n::tr("Die Adresse ist nicht gültig.").into(),
-        EmbyProblem::LoginPage => swiftly_l10n::tr(
-            "Vor dem Server sitzt eine Anmeldeseite. Trag unter Erweitert den Header ein, den sie verlangt.",
-        )
-        .into(),
+        EmbyProblem::LoginPage => swiftly_l10n::error_text::login_page_text(
+            &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
+        ),
     }
 }
 

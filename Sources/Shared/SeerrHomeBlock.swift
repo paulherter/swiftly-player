@@ -1,6 +1,8 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
 import SwiftlyCore
+import SwiftlyDesign
 
 /// **What Seerr adds to the Home page**, in two sections that sit in the Home row order like any other row
 /// (Settings > Darstellung > Startseite): the banner "<Titel> ist da" with Abspielen and a close X plus the
@@ -9,7 +11,7 @@ import SwiftlyCore
 /// Every word and the decision whether anything shows come from the core (`SeerrHomeInfo.show`): without a
 /// connection, or with nothing to say, nothing is drawn, not even a heading. The Home page loads this together
 /// with its own rows; until Seerr answers, the banner's room of the last start holds a calm skeleton of the card's
-/// final shape (`ArrivalSkeleton`) that the real card fades in over, and the other parts keep their room blank
+/// final shape (`SwiftlySkeletonStack`) that the real card fades in over, and the other parts keep their room blank
 /// (`SeerrReserved`), so nothing pops in and pushes the rows down.
 struct SeerrHomeBlock: View {
     /// Which section of the core's block this draws.
@@ -31,7 +33,7 @@ struct SeerrHomeBlock: View {
             VStack(alignment: .leading, spacing: Theme.railsSpacing) {
                 if part == .arrival {
                     let pending = info.state == .pending
-                    VStack(spacing: 12) {
+                    VStack(spacing: SwiftlyTokens.Spacing.md) {
                         if !info.arrivals.isEmpty {
                             ArrivalStack(arrivals: info.arrivals,
                                          expanded: info.arrivalsExpanded,
@@ -39,12 +41,16 @@ struct SeerrHomeBlock: View {
                                          openTitle: open,
                                          close: { flow.dismissArrival($0) },
                                          setExpanded: { flow.setArrivalsExpanded($0) })
+                                // **On iPad the card ends with the second "Weiterschauen" tile**, the phone card scaled
+                                // to the grid, so "Abspielen" stands near the text instead of at the far window edge
+                                .frame(maxWidth: arrivalWidth, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .modifier(SeerrReserved(pending: pending))
                                 // Pending: the skeleton of the exact final shape sits under the (invisible) cards and
                                 // stays until the real ones are opaque, so the card tone never dips in between.
                                 .background {
                                     if pending {
-                                        ArrivalSkeleton(count: info.arrivals.count)
+                                        SwiftlySkeletonStack.arrival(count: info.arrivals.count, wide: wide)
                                             .transition(.asymmetric(
                                                 insertion: .identity,
                                                 removal: .opacity.animation(Theme.reveal.delay(0.2))))
@@ -80,6 +86,13 @@ struct SeerrHomeBlock: View {
         }
     }
 
+    /// The width of the arrival stack: the whole row on the phone; on iPad two landscape tiles of the row below plus
+    /// the page margins (the card carries the margins itself).
+    private var arrivalWidth: CGFloat {
+        guard wide else { return .infinity }
+        return 2 * Theme.railsLandscapeWidth(wide: true) + Theme.tileSpacing + 2 * Theme.margin(wide: true)
+    }
+
     private func has(_ info: SwiftlyCore.SeerrHomeInfo) -> Bool {
         switch part {
         case .arrival: info.arrival != nil || info.attention != nil
@@ -88,20 +101,22 @@ struct SeerrHomeBlock: View {
     }
 
     private func requested(_ info: SwiftlyCore.SeerrHomeInfo) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
             RailTitle(name: info.railTitle)
                 .padding(.horizontal, Theme.margin(wide: wide))
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Theme.tileSpacing) {
                     ForEach(info.rail) { card in
-                        NavigationLink(value: card.route) {
-                            SeerrTile(card: card, width: Theme.railsWidth(wide: wide))
+                        SeerrTitleLink(card, row: "seerr-requests") {
+                            SwiftlyTile(card: card, width: Theme.railsWidth(wide: wide))
                         }
-                        .buttonStyle(Theme.PressRow())
+                        .buttonStyle(Theme.PressButton())
                     }
                 }
                 .padding(.horizontal, Theme.margin(wide: wide))
             }
+            // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
+            .swiftlyRailHoverRoom()
             .scrollIndicators(.hidden)
         }
     }
@@ -111,11 +126,11 @@ struct SeerrHomeBlock: View {
 /// (`ArrivalDeck`, `arrivalsExpanded`); this draws the cards by their place in the core's order.
 ///
 /// - Closed: the front card, up to two cards peek out below it (lifted by a shadow, edged by a light hairline, so they
-///   read on a dark page) and a small count sits in the front card. A tap on the stack opens it.
+/// read on a dark page) and a small count sits in the front card. A tap on the stack opens it.
 /// - Open: every card in a list, each slides to its place a little after the one above it, "Weniger anzeigen" below
-///   closes it again. All cards are the same views in both states, so open and close are one interruptible spring.
+/// closes it again. All cards are the same views in both states, so open and close are one interruptible spring.
 /// - Dismiss: any card moves away to either side with the finger (`SwipeAwayCard`, scroll physics: 1:1, momentum, rubber
-///   band) or with its X; the cards below close the gap with the same spring. The last card closes the block.
+/// band) or with its X; the cards below close the gap with the same spring. The last card closes the block.
 /// - Reduce Motion: cards switch place at once, only opacity eases.
 private struct ArrivalStack: View {
     let arrivals: [SwiftlyCore.SeerrArrival]
@@ -151,6 +166,11 @@ private struct ArrivalStack: View {
                               // The first tap on a closed stack opens it; after that a tap opens the title.
                               tap: { stacked && !open ? setExpanded(true) : openTitle(arrival.libraryId) },
                               close: { close(arrival.requestId) })
+                    // **Its own height, never the stack's.** The notice's button column holds a `Spacer`, so a card
+                    // proposed the stack's height (card + closed room) took all of it; that height was measured back
+                    // into `cardHeight`, the stack grew by the room again, and so on: an endless layout loop that froze
+                    // the app with two or more arrivals (iPad, 99 % CPU in layout).
+                    .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                         if index == 0, height > 0 { cardHeight = height }
                     }
@@ -188,9 +208,9 @@ private struct ArrivalStack: View {
     private var collapseButton: some View {
         Button { setExpanded(false) } label: {
             Text("Weniger anzeigen")
-                .font(.app(size: 13, weight: .semibold))
+                .font(.app(size: SwiftlyTokens.TypeScale.captionDefault.size, weight: .semibold))
                 .foregroundStyle(Theme.fontQuiet)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, SwiftlyTokens.Spacing.md)
                 .frame(height: 32)
                 .background(Theme.groupsArea, in: Capsule())
                 // 32 drawn, 44 to hit.
@@ -207,6 +227,7 @@ private struct ArrivalStack: View {
 /// `SwipeRow`): the card sits in a horizontal scroll area between two empty fields, so UIKit decides horizontal against
 /// vertical, the card follows the finger 1:1, carries its speed and bounces at the end. Once it has left the area
 /// (and the finger is up) the core drops it and the cards below close the gap.
+// lint-components: allow swipe-away scroll physics of the arrivals; the package has no swipe card
 private struct SwipeAwayCard: View {
     let arrival: SwiftlyCore.SeerrArrival
     let badge: Int?
@@ -224,6 +245,9 @@ private struct SwipeAwayCard: View {
     /// The card has been seen in its place: before that the scroll area still reports offset 0 (the empty field), which
     /// must not count as "the card went away".
     @State private var seated = false
+    /// Where the area stands; set back to the card when the area changes width (see `onScrollGeometryChange`).
+    @State private var position = ScrollPosition(id: Field.card, anchor: .center)
+    @Environment(\.wide) private var wide
 
     /// From this share of the card's width outside the area, the card counts as gone.
     private let leaves: CGFloat = 0.7
@@ -232,7 +256,9 @@ private struct SwipeAwayCard: View {
         ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 Color.clear.frame(height: 1).containerRelativeFrame(.horizontal).id(Field.away)
+                // The same side margin as every other card on the page (`CardView` carried it; the package notice does not).
                 ArrivalBanner(arrival: arrival, badge: badge, depth: depth, lifted: lifted, play: play, tap: tap, close: close)
+                    .padding(.horizontal, Theme.margin(wide: wide))
                     .containerRelativeFrame(.horizontal)
                     .id(Field.card)
                 Color.clear.frame(height: 1).containerRelativeFrame(.horizontal).id(Field.gone)
@@ -245,7 +271,18 @@ private struct SwipeAwayCard: View {
         // The card starts in the middle field, without a scroll animation (a scroll position set after the first frame
         // would slide the card in from the side).
         .defaultScrollAnchor(.center)
+        .scrollPosition($position)
         .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.x, $0.containerSize.width] } action: { _, new in
+            // **A new width puts the card back in its place.** The area kept its old offset when it got narrower (the
+            // iPad's width cap, a relayout while scrolling the page), so the card stood off to the right with only its
+            // edge showing, and the stale offset
+            // could even count as swiped away.
+            if width > 0, abs(new[1] - width) > 1, phase != .interacting, !left {
+                width = new[1]
+                seated = false
+                position.scrollTo(id: Field.card, anchor: .center)
+                return
+            }
             offset = new[0]
             width = new[1]
             decide()
@@ -282,142 +319,60 @@ private struct ArrivalBanner: View {
     /// A tap on the card or its cover (the pill and the X keep their own taps).
     let tap: () -> Void
     let close: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        CardView {
-            HStack(spacing: 12) {
-                Picture(url: arrival.poster.flatMap { URL(string: $0) }, corner: 6)
-                    .frame(width: 40, height: 60)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: arrival.line)
-                        .growing(15, .semibold)
-                        .lineLimit(2)
-                    HStack(spacing: 6) {
-                        Text("Deine Anfrage")
-                            .font(Theme.small)
-                            .foregroundStyle(Theme.fontVeryQuiet)
-                        if let badge {
-                            Text(verbatim: badge.formatted())
-                                .font(Theme.badge)
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.fontQuiet)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Theme.area, in: Capsule())
-                                .transition(.opacity)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction(.default, tap)
-                ValuePill(symbol: "play.fill", text: String(localized: "Abspielen"), perform: play)
-                Button(action: close) {
-                    Image(icon: "xmark", size: 13)
-                        .font(.app(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.fontQuiet)
-                        // 28 drawn, 44 to hit.
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(Theme.PressButton())
-                .padding(.trailing, -10)
-                .accessibilityLabel(Text("Ausblenden"))
-            }
-            .padding(.vertical, 12)
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
+        SwiftlyNotice(card: arrival.line, caption: "Deine Anfrage", badge: badge,
+                      hasPicture: arrival.poster.flatMap { URL(string: $0) } != nil,
+                      picture: { Picture(url: arrival.poster.flatMap { URL(string: $0) }, corner: 0) },
+                      actionTitle: "Abspielen", actionGlyph: Image(icon: "play.fill", size: 11), action: play,
+                      closeGlyph: Image(icon: "xmark", size: 13), closeLabel: "Ausblenden", close: close)
+            .appParts()
             .contentShape(Rectangle())
             .onTapGesture(perform: tap)
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous)
-                    .fill(Color.black.opacity(0.10 * Double(depth)))
-                    .allowsHitTesting(false)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous)
-                    .strokeBorder(Color.white.opacity(depth > 0 ? 0.12 : 0), lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
-        }
-        .shadow(color: .black.opacity(lifted ? 0.28 : 0), radius: 8, y: 3)
-    }
-}
-
-/// **The card before it exists.** While Seerr has not answered, the banner's room of the last start (one card, or the
-/// stack with its peeking cards) holds the card's own shape: the same tone, corners, peek, shadow and hairline as the
-/// real ones, with quiet bars where the poster, the two lines and the pill will be. A slow, faint light passes over the
-/// bars (nothing at Reduce Motion). It is laid out by the real, invisible cards on top of it, so it has exactly their
-/// size; the real card fades in over it in place.
-private struct ArrivalSkeleton: View {
-    let count: Int
-    @Environment(\.wide) private var wide
-
-    private let peek = ArrivalMotion.peek
-    private let shownBehind = 2
-
-    var body: some View {
-        GeometryReader { box in
-            let behind = min(count - 1, shownBehind)
-            let card = max(box.size.height - (count > 1 ? ArrivalMotion.closedRoom : 0), 0)
-            ZStack(alignment: .top) {
-                ForEach(Array((0...behind).reversed()), id: \.self) { depth in
-                    let shape = RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous)
-                    shape.fill(Theme.groupsArea)
-                        .overlay(shape.fill(Color.black.opacity(0.10 * Double(depth))))
-                        .overlay(shape.strokeBorder(Color.white.opacity(depth > 0 ? 0.12 : 0), lineWidth: 1))
-                        .overlay { if depth == 0 { bars } }
-                        .frame(height: card)
-                        .scaleEffect(1 - 0.05 * CGFloat(depth), anchor: .bottom)
-                        .offset(y: CGFloat(depth) * peek)
-                        .shadow(color: .black.opacity(count > 1 && depth < shownBehind ? 0.28 : 0), radius: 8, y: 3)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(Text(verbatim: badge.map { String(localized: "\($0) Meldungen") } ?? ""))
+            .accessibilityAction(.default, tap)
+            .background {
+                // Reduce Transparency: the stacked cards behind must not shine through.
+                if reduceTransparency {
+                    RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous).fill(Theme.groupsArea)
                 }
             }
-            .padding(.horizontal, Theme.margin(wide: wide))
-            .frame(width: box.size.width, height: box.size.height, alignment: .top)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    /// Poster, two lines, pill: the places of the real card's parts (same insets as `ArrivalBanner`).
-    private var bars: some View {
-        let shapes = HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous).frame(width: 40, height: 60)
-            VStack(alignment: .leading, spacing: 8) {
-                Capsule().frame(width: 150, height: 14)
-                Capsule().frame(width: 84, height: 11)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Capsule().frame(width: 92, height: Theme.pillMinHeight)
-            Color.clear.frame(width: 28, height: 1)
-        }
-        .padding(.vertical, 12)
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
-        return shapes
-            .foregroundStyle(Theme.area)
-            .overlay { SkeletonLight().mask(shapes) }
+            .overlay(
+                RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
+                    .fill(Color.black.opacity(SwiftlyTokens.State.stackStepDim * Double(depth)))
+                    .allowsHitTesting(false)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.card, style: .continuous)
+                    .strokeBorder(SwiftlyTokens.Colors.borderHairline.color.opacity(depth > 0 ? 1 : 0), lineWidth: SwiftlyPartsTheme.rowHairline)
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: SwiftlyTokens.Shadows.small.color.color.opacity(lifted ? 1 : 0), radius: SwiftlyTokens.Shadows.small.blur,
+                    y: SwiftlyTokens.Shadows.small.y)
     }
 }
 
-/// A faint band of light that passes over the skeleton bars about every two seconds, slowly and without a hard edge
-/// (apple-design: a placeholder breathes, it does not flash). Reduce Motion: no movement.
-private struct SkeletonLight: View {
-    @State private var moved = false
-
-    var body: some View {
+/// **The card before it exists**, in the phone's metrics: while Seerr has not answered, the banner's room of the last start
+/// (one card, or the stack with its peeking cards) holds the card's own shape (`SwiftlySkeletonStack`). It is laid out by the
+/// real, invisible cards on top of it, so it has exactly their size; the real card fades in over it in place.
+private extension SwiftlySkeletonStack {
+    static func arrival(count: Int, wide: Bool) -> some View {
         GeometryReader { box in
-            LinearGradient(colors: [.clear, Color.white.opacity(0.08), .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: box.size.width * 0.55)
-                .offset(x: moved ? box.size.width : -box.size.width * 0.55)
-        }
-        .clipped()
-        .onAppear {
-            guard !Theme.motionReduced else { return }
-            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: false)) { moved = true }
+            let card = max(box.size.height - (count > 1 ? ArrivalMotion.closedRoom : 0), 0)
+            SwiftlySkeletonStack(
+                count: count, cardHeight: card, shownBehind: 2, peek: ArrivalMotion.peek, corner: Theme.cornerCard,
+                fill: Theme.groupsArea, barFill: Theme.area, depthTone: .black, hairline: Color.white.opacity(0.12),
+                light: Color.white.opacity(0.08), shadow: true,
+                bars: SwiftlySkeletonCardBars(
+                    poster: SwiftlyNoticeMetric.picture,
+                    lines: [CGSize(width: 150, height: 14), CGSize(width: 84, height: 11)],
+                    pill: CGSize(width: 92, height: Theme.pillMinHeight), tail: 28, spacing: SwiftlyTokens.Spacing.md,
+                    padding: EdgeInsets(top: SwiftlyNoticeMetric.padding, leading: SwiftlyNoticeMetric.padding,
+                                        bottom: SwiftlyNoticeMetric.padding, trailing: SwiftlyNoticeMetric.padding)))
+                .padding(.horizontal, Theme.margin(wide: wide))
+                .frame(width: box.size.width, height: box.size.height, alignment: .top)
         }
     }
 }
@@ -429,12 +384,12 @@ private struct AttentionLine: View {
     var body: some View {
         CardView {
             NavigationLink(value: SeerrAdminRoute()) {
-                HStack(spacing: 14) {
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
                     Image(icon: "clock", size: Theme.rowSymbolSize)
                         .font(.app(size: Theme.rowSymbolSize))
                         .frame(width: Theme.rowIconWidth)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: attention.title)
                             .font(.app(size: Theme.rowTitleSize, weight: .medium))
                         Text(verbatim: attention.detail)
@@ -444,11 +399,11 @@ private struct AttentionLine: View {
                     Spacer(minLength: 0)
                     SeerrCountMark(count: Int(attention.count))
                     Image(icon: "chevron.right", size: 13)
-                        .font(.app(size: 13, weight: .semibold))
+                        .font(.app(size: SwiftlyTokens.TypeScale.captionDefault.size, weight: .semibold))
                         .accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.font)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, SwiftlyTokens.Spacing.lg)
                 .padding(.vertical, Theme.rowPadV)
                 .frame(minHeight: Theme.rowHeight)
                 .contentShape(Rectangle())
@@ -469,8 +424,8 @@ struct SeerrCountMark: View {
                 .font(Theme.badge)
                 .monospacedDigit()
                 .foregroundStyle(Theme.reason)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .padding(.horizontal, SwiftlyTokens.Spacing.sm)
+                .padding(.vertical, SwiftlyTokens.Spacing.xs)
                 .background(Theme.warning, in: Capsule())
                 .accessibilityHidden(true)
         }

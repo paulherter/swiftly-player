@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn tones_points_color() {
-        assert_eq!(image_tone_color(vec![], 0.5, 0.5), 0xFF10_1010u32 as i32);
+        assert_eq!(image_tone_color(vec![], 0.5, 0.5), 0xFF0A_0A0Bu32 as i32); // page ground surface.base #0A0A0B
         assert!(image_tone_points(vec![], 1, 3, 10.0, 10.0, 0.0, 0.0).is_empty());
         assert_eq!(
             image_tone_points(vec![], 3, 3, 10.0, 10.0, 20.0, 0.0).len(),

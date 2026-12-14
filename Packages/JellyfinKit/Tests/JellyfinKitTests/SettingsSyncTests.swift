@@ -95,15 +95,17 @@ struct SettingsSyncTests {
     func seerr() {
         let access = SeerrAccess(address: URL(string: "https://seerr.example")!, cookie: "connect.sid=1")
         let t1 = Date(timeIntervalSince1970: 1_000), t2 = Date(timeIntervalSince1970: 2_000)
+        // The session cookie never travels (8eec04c44): what comes back is the same connection without it.
+        let travelled = SeerrAccess(address: access.address, cookie: "")
         let written = SettingsSync.seerrFields(access, changed: t2)
         // Nothing on the server: push what is here.
         #expect(SettingsSync.seerrStep(remote: [:], localChanged: nil, hasLocal: true) == .push)
         #expect(SettingsSync.seerrStep(remote: [:], localChanged: nil, hasLocal: false) == .nothing)
         // Server newer: take it, the connection survives the round trip.
         #expect(SettingsSync.seerrStep(remote: written, localChanged: t1, hasLocal: false)
-                == .adopt(access, changed: t2))
+                == .adopt(travelled, changed: t2))
         #expect(SettingsSync.seerrStep(remote: written, localChanged: nil, hasLocal: false)
-                == .adopt(access, changed: t2))
+                == .adopt(travelled, changed: t2))
         // Device newer: write it; the same time: done.
         let old = SettingsSync.seerrFields(access, changed: t1)
         #expect(SettingsSync.seerrStep(remote: old, localChanged: t2, hasLocal: true) == .push)

@@ -456,12 +456,14 @@ impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {
     async fn tiles_of(&self, cards: Result<Vec<TitleCard>, AskError>) -> Vec<SeerrTileCard> {
         let t = swiftly_l10n::Translator::new(self.hub.locale_of());
         let today = today_utc();
-        cards
-            .unwrap_or_default()
-            .iter()
-            .map(|c| tile_of(&t, c, &today))
-            .filter(|tile| !tile.on_server)
-            .collect()
+        crate::seerr_title::dedupe_tiles(
+            cards
+                .unwrap_or_default()
+                .iter()
+                .map(|c| tile_of(&t, c, &today))
+                .filter(|tile| !tile.on_server)
+                .collect(),
+        )
     }
 }
 impl<T: HttpTransport, J: CookieJar> SeerrListsScreen<T, J> {

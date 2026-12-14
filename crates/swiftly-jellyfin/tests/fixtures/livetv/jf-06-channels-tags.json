@@ -1,0 +1,139 @@
+{
+ "Items": [
+  {
+   "Name": "Swiftly One",
+   "ServerId": "serverid",
+   "Id": "3a33085b4974d822ae39eadb3da70de3",
+   "ChannelId": null,
+   "Number": "101",
+   "ChannelNumber": "101",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "3a33085b-4974-d822-ae39-eadb3da70de3",
+    "ItemId": "3a33085b4974d822ae39eadb3da70de3"
+   },
+   "ImageTags": {
+    "Primary": "00559daf40c600df3204578722e11b8e"
+   },
+   "BackdropImageTags": [],
+   "ImageBlurHashes": {
+    "Primary": {
+     "00559daf40c600df3204578722e11b8e": "e04o.HoyfQoyfQoyfQfQfQfQfQfQfQfQfQoyfQfQfQfQfQfQfQfQfQ"
+    }
+   },
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV",
+   "Tags": [
+    "News",
+    "Sport"
+   ]
+  },
+  {
+   "Name": "Swiftly Sports",
+   "ServerId": "serverid",
+   "Id": "1ba166c90a6aac7e7b4109406f5d6393",
+   "ChannelId": null,
+   "Number": "102",
+   "ChannelNumber": "102",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "1ba166c9-0a6a-ac7e-7b41-09406f5d6393",
+    "ItemId": "1ba166c90a6aac7e7b4109406f5d6393"
+   },
+   "ImageTags": {
+    "Primary": "b0956fd3c2745fc6a6a501fea5375c58"
+   },
+   "BackdropImageTags": [],
+   "ImageBlurHashes": {
+    "Primary": {
+     "b0956fd3c2745fc6a6a501fea5375c58": "e08NOoxafQxafQxafQfQfQfQfQfQfQfQfQxafQfQfQfQfQfQfQfQfQ"
+    }
+   },
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV",
+   "Tags": [
+    " Sport ",
+    "",
+    "Sport"
+   ]
+  },
+  {
+   "Name": "Swiftly News",
+   "ServerId": "serverid",
+   "Id": "24b7f8d79914aad3e90d98c12f1efde9",
+   "ChannelId": null,
+   "Number": "103",
+   "ChannelNumber": "103",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "24b7f8d7-9914-aad3-e90d-98c12f1efde9",
+    "ItemId": "24b7f8d79914aad3e90d98c12f1efde9"
+   },
+   "ImageTags": {
+    "Primary": "4a856550300db1cf50d2df49866cd58c"
+   },
+   "BackdropImageTags": [],
+   "ImageBlurHashes": {
+    "Primary": {
+     "4a856550300db1cf50d2df49866cd58c": "e0B_x;$,fQ$,fQ$,fQfQfQfQfQfQfQfQfQ$,fQfQfQfQfQfQfQfQfQ"
+    }
+   },
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV",
+   "Tags": [
+    "Kids"
+   ]
+  },
+  {
+   "Name": "Swiftly NoGuide",
+   "ServerId": "serverid",
+   "Id": "6868cbe8db5ae840f74077628a98d20d",
+   "ChannelId": null,
+   "Number": "104",
+   "ChannelNumber": "104",
+   "IsFolder": false,
+   "Type": "TvChannel",
+   "UserData": {
+    "PlaybackPositionTicks": 0,
+    "PlayCount": 0,
+    "IsFavorite": false,
+    "Played": false,
+    "Key": "6868cbe8-db5a-e840-f740-77628a98d20d",
+    "ItemId": "6868cbe8db5ae840f74077628a98d20d"
+   },
+   "ImageTags": {
+    "Primary": "b7c24eafecf8fcf299a9658184c9d960"
+   },
+   "BackdropImageTags": [],
+   "ImageBlurHashes": {
+    "Primary": {
+     "b7c24eafecf8fcf299a9658184c9d960": "e0FpCA=ifQ=ifQ=ijufQjufQfQfQfQfQfQ=ijufQjufQfQfQfQfQfQ"
+    }
+   },
+   "LocationType": "Remote",
+   "MediaType": "Video",
+   "ChannelType": "TV",
+   "Tags": []
+  }
+ ],
+ "TotalRecordCount": 4,
+ "StartIndex": 0
+}

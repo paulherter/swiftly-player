@@ -8,29 +8,29 @@ import Foundation
 /// **Current behaviour:**
 ///
 /// - **Skipping** (intro, recap …) is shown above the picture for ``knopfdauer``
-///   from the start of the section and then fades out if nobody presses it (it used to
-///   stay for the whole length of the intro). After that it belongs to the controls:
+/// from the start of the section and then fades out if nobody presses it (it used to
+/// stay for the whole length of the intro). After that it belongs to the controls:
 ///   **while they are open it is shown**; if they are reopened within the section it
-///   comes back with them and goes with them. The time only counts while playing and
-///   keeps running with the controls open; closing them after it is up takes the
-///   button along.
+/// comes back with them and goes with them. The time only counts while playing and
+/// keeps running with the controls open; closing them after it is up takes the
+/// button along.
 ///
 ///   *Rejected:* an earlier version showed it for as long as the section ran, whether
-///   the controls were open or not. The version before sent it away for good after
+/// the controls were open or not. The version before sent it away for good after
 ///   **one** open and close of the controls, which looked as if it sometimes went with
-///   the controls and sometimes not. Now one rule applies: after the time is up it
-///   goes exactly with them, every time.
+/// the controls and sometimes not. Now one rule applies: after the time is up it
+/// goes exactly with them, every time.
 /// - **Next episode** as a card exists only with a credits section from the server
 ///   (``Abschnittslogik/cardDue(position:dauer:abschnitte:hatNaechsteFolge:)``).
-///   It stays, the fill runs for ``countdown``, and when it looks full, the next
-///   episode starts after ``nachlauf``. With “Next episode automatically” off
+/// It stays, the fill runs for ``countdown``, and when it looks full, the next
+/// episode starts after ``nachlauf``. With “Next episode automatically” off
 ///   (``Advance``) the platforms pass `cardDue: false`: no card, no advance. Opening the controls **deliberately**
-///   meanwhile cancels it; then only the normal button in the controls remains. Without
-///   a credits section playback never continues by itself.
+/// meanwhile cancels it; then only the normal button in the controls remains. Without
+/// a credits section playback never continues by itself.
 /// - **Pointer movement is not a cancel**: on Mac, Linux and Windows every mouse
-///   movement brings up the controls. If they open that way (``Oeffnung/nebenbei``),
-///   the card stays in place and keeps counting. Only a click on the picture, a key or
-///   a button (``Oeffnung/bewusst``) cancels it.
+/// movement brings up the controls. If they open that way (``Oeffnung/nebenbei``),
+/// the card stays in place and keeps counting. Only a click on the picture, a key or
+/// a button (``Oeffnung/bewusst``) cancels it.
 ///
 /// *Which* offer applies is decided by ``Abschnittslogik``; presentation and focus
 /// are up to the platform. Time comes in as elapsed seconds per tick, not as a clock,
@@ -78,9 +78,19 @@ public struct OfferingLayer: Sendable, Equatable {
         case nobody
         case skip(to: Double)
         case nextEpisode
+        /// "Next episode" without the automatic advance: a button above the picture that shows by itself for
+        /// ``buttonDuration`` and then goes with the controls, exactly like a skip button.
+        case nextButton
     }
 
     private var occasion: Occasion = .nobody
+    /// A button above the picture (skip, or "Next episode" without the automatic advance).
+    private var occasionIsButton: Bool {
+        switch occasion {
+        case .skip, .nextButton: true
+        default: false
+        }
+    }
     private var offering: ButtonOffering = .nobody
     private var closed = false
     private var run: Double = 0
@@ -161,7 +171,7 @@ public struct OfferingLayer: Sendable, Equatable {
         let newOccasion: Occasion
         switch new {
         case let .skip(to, _): newOccasion = .skip(to: to)
-        case .nextEpisode: newOccasion = cardDue ? .nextEpisode : .nobody
+        case .nextEpisode: newOccasion = cardDue ? .nextEpisode : .nextButton
         case .nobody: newOccasion = .nobody
         }
         if newOccasion != occasion {
@@ -175,9 +185,9 @@ public struct OfferingLayer: Sendable, Equatable {
         }
         offering = new
 
-        if case .skip = occasion, running, elapsed > 0, !closed {
+        if occasionIsButton, running, elapsed > 0, !closed {
             buttonRun += elapsed
-            if autoSkip, !triggered, buttonRun >= Self.buttonDuration + Self.postRun {
+            if autoSkip, case .skip = occasion, !triggered, buttonRun >= Self.buttonDuration + Self.postRun {
                 triggered = true
                 autoSkipDue = true
             }
@@ -281,13 +291,13 @@ public struct OfferingLayer: Sendable, Equatable {
     /// A running countdown is thereby cancelled.
     ///
     /// - Returns: `true` if there was something to close; Back has then done its job here
-    ///   and must not leave the player.
+    /// and must not leave the player.
     @discardableResult
     public mutating func close() -> Bool {
         guard occasion != .nobody, !closed, !triggered else { return false }
         // A hidden button is already gone: Back then belongs to the player,
         // not to an overlay nobody sees.
-        if case .skip = occasion, buttonExpired { return false }
+        if occasionIsButton, buttonExpired { return false }
         if occasion == .nextEpisode { nextCancelled = true }
         closed = true
         return true
@@ -429,3 +439,4 @@ public struct AccountPreGift: Sendable, Equatable, Decodable {
         }
     }
 }
+

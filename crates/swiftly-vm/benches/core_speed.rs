@@ -12,7 +12,7 @@
 //! before (bare transport, one-thread runtime) next to the after (layer, multi-thread runtime).
 //! Numbers are wall times (median of several runs) and counted requests / bytes on the "wire".
 
-#[path = "../tests/common/mod.rs"]
+#[path = "../tests/it/common/mod.rs"]
 mod common;
 
 use std::collections::HashMap;
@@ -146,6 +146,7 @@ fn host(spawner: Arc<dyn Spawner>) -> Host {
         locale: Locale::parse("de"),
         device_name: "Bench".into(),
         client_version: "0.0.0".into(),
+        zone: swiftly_vm::utc_zone(),
         cache: None,
     }
 }

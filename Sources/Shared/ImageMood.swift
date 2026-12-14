@@ -1,3 +1,4 @@
+import SwiftlyDesign
 import SwiftUI
 
 // MARK: - Color from the image (experiment, branch experiment-glas)
@@ -10,19 +11,23 @@ import SwiftUI
 /// An image without color (empty tones) shows nothing: then `reason` stays.
 struct MoodLoader<ContentBody: View>: View {
     let url: URL?
+    let blurHash: String?
     let content: ([Double]) -> ContentBody
     @Environment(\.arrivalFades) private var arrivalFades
     @State private var tones: [Double]
 
-    init(url: URL?, @ViewBuilder content: @escaping ([Double]) -> ContentBody) {
+    /// - `blurHash`: the picture's BlurHash when the page has it at once. Its hues stand in the first frame while the
+    ///   picture's own are not known yet; the real ones then replace them with the soft reveal.
+    init(url: URL?, blurHash: String? = nil, @ViewBuilder content: @escaping ([Double]) -> ContentBody) {
         self.url = url
+        self.blurHash = blurHash
         self.content = content
-        _tones = State(initialValue: url.flatMap { ImageTone.shared.remembered(for: $0) } ?? [])
+        _tones = State(initialValue: url.flatMap { ImageTone.shared.remembered(for: $0) } ?? ImageTone.tones(blurHash: blurHash))
     }
 
     /// Soft, without overshoot: a color arriving is not a button.
     private static var reveal: Animation {
-        Theme.motionReduced ? Theme.fadeReduced : .smooth(duration: 0.55)
+        Theme.motionReduced ? Theme.fadeReduced : SwiftlyMotion.crossfade
     }
 
     var body: some View {
@@ -40,6 +45,11 @@ struct MoodLoader<ContentBody: View>: View {
         .accessibilityHidden(true)
         .task(id: url) {
             guard let url else { tones = []; return }
+            // The page's hero arrived after this view was made: its BlurHash still gives the colour at once.
+            if tones.isEmpty, ImageTone.shared.remembered(for: url) == nil {
+                let quick = ImageTone.tones(blurHash: blurHash)
+                if !quick.isEmpty { tones = quick }
+            }
             if let alreadyPresent = ImageTone.shared.remembered(for: url) {
                 if alreadyPresent != tones { tones = alreadyPresent }
                 return
@@ -65,6 +75,8 @@ struct MoodLoader<ContentBody: View>: View {
 /// draws an edge.
 struct MoodReason: View {
     let url: URL?
+    /// The header picture's BlurHash: the colour is there in the page's first frame (see `MoodLoader`).
+    var blurHash: String? = nil
     /// Height of the header image.
     let since: CGFloat
     /// The color is distributed over this height as on TV; that is how it stood when
@@ -74,10 +86,10 @@ struct MoodReason: View {
     /// `reason` over 1300 pt in OKLab
     /// (``Bildton/netz(_:hoehe:farbhoehe:ab:auslauf:)``), lightness and chroma
     /// together, and ends exactly on it.
-    static let runOut: CGFloat = 1300
+    static let runOut: CGFloat = SwiftlyTokens.Backdrop.titleRunOut
 
     var body: some View {
-        MoodLoader(url: url) { tones in
+        MoodLoader(url: url, blurHash: blurHash) { tones in
             Self.network(tones, since: since)
         }
         .frame(height: since + Self.runOut)
@@ -88,7 +100,7 @@ struct MoodReason: View {
         let total = since + runOut
         return ZStack {
             ImageTone.network(tones, height: Double(total), colorHeight: Double(since + colorHeight),
-                         since: Double(since), runOut: Double(runOut))
+                         since: Double(since), runOut: Double(runOut), classic: true)
             ImageTone.noise
                 .resizable(resizingMode: .tile)
                 .opacity(0.008)

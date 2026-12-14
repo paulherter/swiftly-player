@@ -76,5 +76,6 @@ object CoreWords {
         const val PLACE = "place"
         const val STOP = "stop"
         const val PIP = "pip"
+        const val LIVEEDGE = "liveedge"
     }
 }

@@ -74,7 +74,7 @@ const fn e(name: &'static str, kind: Kind, per_server: bool) -> Entry {
     }
 }
 
-/// The device-owned names that stay out of every profile document (none of the 25 synced keys is hardware today; see
+/// The device-owned names that stay out of every profile document (none of the synced keys is hardware today; see
 /// the key scopes table in the u4 notes).
 pub fn device_names() -> Vec<&'static str> {
     ENTRIES
@@ -93,10 +93,29 @@ pub fn profile_names(per_server: bool) -> Vec<&'static str> {
         .collect()
 }
 
+/// The synced name of the closed Seerr arrival banners (request ids as text).
+pub const DISMISSED_NAME: &str = "seerrArrivalDismissed";
+/// Entries that take the server's value on a device that holds none of its own, whoever is newer.
+pub const ADOPT_IF_MISSING: [&str; 1] = ["startReihenfolge"];
+/// How many dismissed request ids are kept (the highest, i.e. newest, ones).
+pub const MAX_DISMISSED: usize = 500;
+
+/// The union of two devices' dismissed request ids: numeric ids ascending (request ids grow with time), no
+/// duplicates, text that is not an id dropped, capped at the newest [`MAX_DISMISSED`]. A dismissal on any device stays.
+pub fn union_dismissed(local: &[String], remote: &[String]) -> Vec<String> {
+    let ids: std::collections::BTreeSet<i64> = local
+        .iter()
+        .chain(remote)
+        .filter_map(|t| t.trim().parse::<i64>().ok())
+        .collect();
+    let skip = ids.len().saturating_sub(MAX_DISMISSED);
+    ids.into_iter().skip(skip).map(|i| i.to_string()).collect()
+}
+
 /// The synced settings, in the order of `SettingsSync.entries` (`SettingsSync.swift:59-79`).
 /// **Per user and independent of the device, nothing else:** Wi-Fi only, volume, fill screen,
 /// buffer, counters, debug and everything about downloads stay on the device.
-pub const ENTRIES: [Entry; 25] = [
+pub const ENTRIES: [Entry; 51] = [
     e("tonSprache", Kind::Text, false),
     e("utSprache", Kind::Text, false),
     e("utAuto", Kind::Bool, false),
@@ -118,11 +137,40 @@ pub const ENTRIES: [Entry; 25] = [
     e("startGenres", Kind::List, false),
     e("startBibliotheken", Kind::Json, true),
     e("seerrServer", Kind::Json, true),
+    e("droppedneedleServer", Kind::Json, true),
+    // Music (new in Rust): per user, independent of the device.
+    e("playback.loudness_levelling", Kind::Bool, false),
+    e("playback.lyrics", Kind::Bool, false),
+    e("playback.lyrics_online", Kind::Bool, false),
+    e("playback.scrobble", Kind::Bool, false),
+    e("appearance.cover_tint", Kind::Bool, false),
     // Appended last: the setting "end time in the player" (it replaces the old key `restzeitAlsEnde`, retired).
     e("endzeitImPlayer", Kind::Bool, false),
     e("naechsteWiederschauen", Kind::Bool, false),
     e("naechsteMaxTage", Kind::Int, false),
+    e("naechsteKnopfAus", Kind::Bool, false),
     e("bibliothekenAus", Kind::List, true),
+    // Live TV (CORE-PLAN section 8).
+    e("liveVersteckt", Kind::List, true),
+    e("liveFavoritenZuerst", Kind::Bool, false),
+    e("liveStart", Kind::Text, false),
+    e("liveAktiv", Kind::Bool, false),
+    e("startLive", Kind::Bool, false),
+    // Wave B: formerly device-only, now follow the account (a per-title map travels as a JSON object).
+    e("technikschild", Kind::Bool, false),
+    e("leereSerienAusblenden", Kind::Bool, false),
+    e("gesehenVonAn", Kind::Bool, false),
+    e("utJeTitel", Kind::Json, false),
+    e("tonJeTitel", Kind::Json, false),
+    e("loeschenSperren", Kind::Bool, false),
+    e("liveSortierung", Kind::Text, true),
+    e("fehlendeFolgenAn", Kind::Bool, false),
+    e("weiterschauenEineReihe", Kind::Bool, false),
+    e("folgenbildInListen", Kind::Bool, false),
+    e("seitenleisteBibliotheken", Kind::List, true),
+    e("sammlungenQuer", Kind::Bool, false),
+    e("startReihenfolge", Kind::List, true),
+    e("seerrArrivalDismissed", Kind::List, false),
 ];
 
 /// The entry for a device key as `UserDefaults` knows it; a `|server` suffix is ignored.
@@ -223,8 +271,21 @@ pub fn read_from_store(
             crate::Value::StrList(l) => Some(SyncValue::List(l)),
             _ => None,
         },
-        Kind::Json => store.get_data(device_key).map(SyncValue::Json),
+        Kind::Json => store.get_data(device_key).map(SyncValue::Json).or_else(|| {
+            // A per-title map is held as a string map and travels as a JSON object.
+            match store.get(device_key)? {
+                crate::Value::StrMap(m) => serde_json::to_vec(&m).ok().map(SyncValue::Json),
+                _ => None,
+            }
+        }),
     }
+}
+
+/// Whether the registry holds this key as a `[String: String]` map.
+fn is_string_map(name: &str) -> bool {
+    crate::keys::ALL
+        .iter()
+        .any(|k| k.name == name && k.value_type == crate::ValueType::StringMap)
 }
 
 /// Writes synced values into a store (what "apply" does on the device).
@@ -247,6 +308,12 @@ pub fn apply_to_store(
             SyncValue::Int(i) => crate::Value::Int(*i),
             SyncValue::Text(s) => crate::Value::Str(s.clone()),
             SyncValue::List(l) => crate::Value::StrList(l.clone()),
+            SyncValue::Json(d) if is_string_map(e.name) => {
+                match serde_json::from_slice::<BTreeMap<String, String>>(d) {
+                    Ok(m) => crate::Value::StrMap(m),
+                    Err(_) => continue,
+                }
+            }
             SyncValue::Json(d) => crate::Value::Data(d.clone()),
         };
         store.set(&key, v)?;

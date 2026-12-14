@@ -1,5 +1,6 @@
 #if BETA_REDIRECT
 import SwiftUI
+import SwiftlyDesign
 
 /// The only screen of the "move to the App Store" build for TestFlight testers.
 ///
@@ -15,13 +16,13 @@ struct BetaRedirectView: View {
     var body: some View {
         ZStack {
             Theme.reason.ignoresSafeArea()
-            VStack(spacing: 20) {
+            VStack(spacing: SwiftlyTokens.Spacing.page) {
                 Spacer(minLength: 0)
                 Image("AppIconPreview-Standard")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 96, height: 96)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.tileWide, style: .continuous))
                     .accessibilityHidden(true)
                 Text("Swiftly gibt es jetzt im App Store")
                     .font(.title2.weight(.bold))
@@ -45,8 +46,8 @@ struct BetaRedirectView: View {
                 .buttonStyle(.plain)
             }
             .frame(maxWidth: 480)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
+            .padding(.horizontal, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.xs))
+            .padding(.vertical, SwiftlyTokens.Spacing.xl)
         }
         .preferredColorScheme(.dark)
     }

@@ -30,6 +30,14 @@ use swiftly_vm::GroupRow;
 /// The name a new group starts with (`Filmabend`).
 pub const DEFAULT_NAME: &str = "Filmabend";
 
+/// "Staffel 1 \u{b7} Folge 2" in the language of the app.
+fn season_episode(season: i64, episode: i64) -> String {
+    swiftly_l10n::t_args(
+        "Staffel %lld \u{b7} Folge %lld",
+        &[season.into(), episode.into()],
+    )
+}
+
 /// What the create panel says the group will watch (`SharedPanel.titleLine`): an episode as "Series · Staffel 1 ·
 /// Folge 2", "Series · Name" when the numbers are missing, anything else by its name.
 pub fn title_line(
@@ -43,7 +51,7 @@ pub fn title_line(
         return name.to_owned();
     }
     match (season, number) {
-        (Some(s), Some(e)) => format!("{series} \u{b7} Staffel {s} \u{b7} Folge {e}"),
+        (Some(s), Some(e)) => format!("{series} \u{b7} {}", season_episode(s, e)),
         _ => format!("{series} \u{b7} {name}"),
     }
 }
@@ -52,9 +60,9 @@ pub fn title_line(
 /// anything else (the player's own line of a film is year, runtime and genre; the card does not carry it).
 pub fn exit_line(player_line: &str) -> String {
     if let Some((s, e)) = parse_code(player_line) {
-        return format!("Staffel {s} \u{b7} Folge {e}");
+        return season_episode(s, e);
     }
-    if player_line.starts_with("Staffel ") {
+    if player_line.starts_with(&format!("{} ", swiftly_l10n::tr("Staffel"))) {
         return player_line.to_owned();
     }
     String::new()
@@ -65,7 +73,7 @@ pub fn exit_line(player_line: &str) -> String {
 pub fn receive_lines(item: &swiftly_model::Item) -> (String, String) {
     match item.series_name.as_deref().filter(|s| !s.is_empty()) {
         Some(series) => match (item.parent_index_number, item.index_number) {
-            (Some(s), Some(e)) => (series.to_owned(), format!("Staffel {s} \u{b7} Folge {e}")),
+            (Some(s), Some(e)) => (series.to_owned(), season_episode(s, e)),
             _ => (series.to_owned(), item.name.clone()),
         },
         None => (item.name.clone(), String::new()),

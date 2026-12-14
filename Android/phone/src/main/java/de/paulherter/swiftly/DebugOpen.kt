@@ -23,6 +23,7 @@ class DebugOpen(val page: String, val itemId: String, val itemName: String) {
         "series" -> Region.Series to emptyList()
         "downloads" -> Region.Downloads to emptyList()
         "search" -> Region.Search to emptyList()
+        "live" -> Region.LiveTv to emptyList()
         "movie-detail" -> Region.Movies to listOf(Destination(itemId, itemName, "Movie"))
         "series-detail" -> Region.Series to listOf(Destination(itemId, itemName, "Series"))
         "watchlist" -> Region.Start to listOf(Destination("merkliste", "Merkliste", "Merkliste"))

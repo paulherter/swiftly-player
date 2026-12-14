@@ -1,5 +1,7 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 // MARK: - Collections
 
@@ -68,17 +70,17 @@ struct CollectionView: View {
                 grid(columns: Theme.columns(usableNow: usable, wide: wide), usable: usable)
             }
             if state.disrupted {
-                EmptyState.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model, from: source) } })
+                SwiftlyStatusPage.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model, from: source) } })
             } else if state.items.isEmpty, !state.loads {
-                EmptyState(
-                    symbol: state.filter == .all ? "tray" : "line.3.horizontal.decrease",
-                    headerLine: state.filter == .all ? "Hier ist noch nichts" : "Nichts gefunden",
-                    text: state.filter == .all
-                        ? "Sobald in dieser Sammlung etwas liegt, taucht es hier auf."
-                        : "Unter \u{201E}\(state.filter.label)\u{201C} liegt gerade nichts. Nimm einen anderen Filter.",
-                    quietButton: state.filter == .all
-                        ? ("Aktualisieren", { Task { await state.load(model, from: source) } })
-                        : ("Filter zurücksetzen", { state.filter = .all }))
+                SwiftlyStatusPage(
+                    symbol: state.isNarrowed ? "line.3.horizontal.decrease" : "tray",
+                    title: state.isNarrowed ? "Nichts gefunden" : "Hier ist noch nichts",
+                    text: state.isNarrowed
+                        ? "Mit diesem Filter liegt gerade nichts in der Liste."
+                        : "Sobald in dieser Sammlung etwas liegt, taucht es hier auf.",
+                    quiet: state.isNarrowed
+                        ? ("Filter zurücksetzen", { state.resetNarrowing() })
+                        : ("Aktualisieren", { _ = Task { await state.load(model, from: source) } }))
             }
         }
         .shelfSheets(state: state, filter: filter,
@@ -122,17 +124,21 @@ struct CollectionView: View {
 
     /// The letter of the first loaded title on screen, written only when it changes.
     private func updateTopLetter() {
-        guard let alphabet = shownAlphabet,
-              let item = state.items.first(where: { onScreen.ids.contains($0.id) }) else { return }
-        let letter = state.key(of: item, in: alphabet)
-        if letter != topLetter { topLetter = letter }
+        guard shownAlphabet != nil else { return }
+        // One scan per burst of appear/disappear calls (about six tiles per row passed), not one per tile.
+        onScreen.coalesce {
+            guard let alphabet = shownAlphabet,
+                  let item = state.items.first(where: { onScreen.ids.contains($0.id) }) else { return }
+            let letter = state.key(of: item, in: alphabet)
+            if letter != topLetter { topLetter = letter }
+        }
     }
 
     private var header: some View {
         BlurHeader(offset: offset) {
             VStack(alignment: .leading, spacing: 0) {
                 SubpageHeader(title: collection.name, back: { back() }, bottom: 0) {
-                    if wide, state.total > 0 { CountMark(count: state.total) }
+                    if wide, state.countShown != nil || state.loads { CountMark(count: state.countShown) }
                 }
                 .padding(.horizontal, -Theme.margin(wide: wide))
                 ShelfControls(state: state, filter: filter,
@@ -149,17 +155,18 @@ struct CollectionView: View {
             if state.items.isEmpty, state.loads {
                 GridPlaceholder(columns: columns)
                     .padding(.horizontal, Theme.margin(wide: wide))
-                    .padding(.top, 8)
+                    .padding(.top, SwiftlyTokens.Spacing.sm)
                     .transition(.opacity)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.tileSpacing),
                                      count: columns),
                       alignment: .leading, spacing: Theme.gridRowGap) {
                 ForEach(state.items) { item in
-                    NavigationLink(value: item) {
-                        PosterTile(model: model, item: item, width: nil)
+                    TitleLink(item) {
+                        SwiftlyTile(model: model, item: item, width: nil)
                     }
                     .buttonStyle(Theme.PressButton())
+                    .swiftlyZoomSource(id: item.id)
                     .tileMenu(item, model: model)
                     .id(item.id)
                     .onAppear {
@@ -176,15 +183,15 @@ struct CollectionView: View {
                 // **After the own parts**, dimmed with the calm capsule; a tap opens the Seerr page.
                 if state.filter == .all {
                     ForEach(seerrCards) { card in
-                        NavigationLink(value: card.route) { SeerrTile(card: card) }
+                        SeerrTitleLink(card) { SwiftlyTile(card: card) }
                             .buttonStyle(Theme.PressButton())
                     }
                 }
             }
             .padding(.leading, Theme.margin(wide: wide))
             .padding(.trailing, trailingLane)
-            .padding(.top, 8)
-            .padding(.bottom, 40)
+            .padding(.top, SwiftlyTokens.Spacing.sm)
+            .padding(.bottom, (SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg))
             .opacity(state.items.isEmpty ? 0 : 1)
         }
         .scrollIndicators(.hidden)
@@ -201,6 +208,10 @@ struct CollectionView: View {
                                            trailing: trailingLane, usable: usable, spacing: Theme.tileSpacing)
             withAnimation(Motion.select) { reader.scrollTo(new.id, anchor: anchor) }
         }
+        .onScrollPhaseChange { _, phase in
+            // A finger on the list ends a running letter jump (`LibraryModel.cancelJump`); its own glide is `.animating`.
+            if phase == .interacting { state.cancelJump() }
+        }
         .overlay(alignment: .trailing) {
             if let alphabet = shownAlphabet {
                 AlphabetRail(index: alphabet, current: topLetter) { letter in
@@ -210,10 +221,12 @@ struct CollectionView: View {
                     }
                 }
                 .padding(.trailing, (trailingLane - AlphabetRail.width) / 2)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.top, SwiftlyTokens.Spacing.sm)
+                .padding(.bottom, SwiftlyTokens.Spacing.xl)
             }
         }
+        // The top edge is the veil's alone (the header draws it; no system shade under the status bar).
+        .swiftlyTopEdgeIsOurs()
         .safeAreaInset(edge: .top, spacing: 0) { header }
         }
     }
@@ -268,7 +281,7 @@ struct CollectionMosaic: View {
     private func content(width: CGFloat, height: CGFloat) -> some View {
         let slot = rails.isEmpty ? [[]] : rails
         let railsHeight = (height - CGFloat(slot.count - 1) * 2) / CGFloat(slot.count)
-        return VStack(spacing: 2) {
+        return VStack(spacing: 0) {
             ForEach(Array(slot.enumerated()), id: \.offset) { _, stack in
                 row(stack, width: width, height: railsHeight)
             }
@@ -277,7 +290,7 @@ struct CollectionMosaic: View {
 
     private func row(_ stack: [Item], width: CGFloat, height: CGFloat) -> some View {
         let fieldWidth = stack.isEmpty ? width : (width - CGFloat(stack.count - 1) * 2) / CGFloat(stack.count)
-        return HStack(spacing: 2) {
+        return HStack(spacing: 0) {
             if stack.isEmpty {
                 inputField(url: nil, width: fieldWidth, height: height)
             } else {
@@ -337,18 +350,32 @@ struct ShelfControls: View {
 
     /// The same pills on every width: iPad is the iPhone row, only wider.
     private var row: some View {
-        HStack(spacing: 8) {
+        // Chips and count at their natural width; in a window too narrow for them (~284 pt in Split View 1/3) the row
+        // scrolls sideways instead of pushing the count out of the frame.
+        ViewThatFits(in: .horizontal) {
+            rowContent
+            ScrollView(.horizontal, showsIndicators: false) { rowContent }
+            // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
+            .swiftlyRailHoverRoom()
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(spacing: SwiftlyTokens.Spacing.sm) {
             if let onlyCount {
                 Spacer(minLength: 0)
-                if !wide { CountMark(count: onlyCount) }
+                if onlyCount > 0, !wide { CountMark(count: onlyCount) }
+            } else if state.items.isEmpty, state.disrupted || (!state.loads && !state.isNarrowed) {
+                // Nothing to filter or sort: the server did not answer, or the library is empty (a filter that empties the list
+                // keeps its chips, `isNarrowed`). The row stays empty at the same height (see below), as on Start.
+                Spacer(minLength: 0)
             } else {
-                ValuePill(symbol: "line.3.horizontal.decrease",
-                          text: state.pillText) { filterOpen = true }
-                ValuePill(symbol: "arrow.up.arrow.down",
-                          text: state.sorting.label) { sortingOpen = true }
-                Spacer(minLength: 8)
+                AppParts.chip(state.pillText, symbol: "line.3.horizontal.decrease") { filterOpen = true }
+                AppParts.chip(state.sorting.label, symbol: "arrow.up.arrow.down") { sortingOpen = true }
                 // Only once we know it. A zero that is not one yet would be a false statement.
-                if state.total > 0, !wide { CountMark(count: state.total) }
+                // The count stands right after the chips (decision E:35), not at the far edge.
+                if !wide, state.countShown.map({ $0 > 0 }) ?? state.loads { CountMark(count: state.countShown) }
+                Spacer(minLength: 8)
             }
         }
         // **The same height as with pills, also without them.**
@@ -368,7 +395,7 @@ extension View {
                        filterOpen: Binding<Bool>, sortingOpen: Binding<Bool>) -> some View {
         self
             .overlay(alignment: .topTrailing) {
-                SelectionSheet(opened: filterOpen,
+                SwiftlySheet(opened: filterOpen,
                              title: "Filtern",
                              entries: state.sheetRows(offered: filter),
                              label: { $0.label },
@@ -380,12 +407,14 @@ extension View {
                 if open { state.sheetOpened(offered: filter) } else { state.sheetClosed() }
             }
             .overlay(alignment: .topTrailing) {
-                SelectionSheet(opened: sortingOpen,
+                // The direction sits in the same sheet, under its own heading (B17).
+                SwiftlySheet(opened: sortingOpen,
                              title: "Sortieren",
-                             entries: Sorting.allCases,
+                             entries: SortEntry.all,
                              label: { $0.label },
-                             isSelected: { $0 == state.sorting },
-                             select: { state.sorting = $0 })
+                             isSelected: { $0.isSelected(in: state) },
+                             select: { $0.apply(to: state) },
+                             category: { $0 == .turned(false) ? "Reihenfolge" : nil })
             }
             // A filter the page no longer offers (the watchlist, switched off) must not
             // keep narrowing the list with no pill left to undo it.
@@ -425,13 +454,13 @@ struct CollectionRail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rails, id: \.collection.id) { rail in
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.md) {
                     NavigationLink(value: CollectionRoute(collection: rail.collection.item, art: art)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                                 RailTitle(text: "Teil der Sammlung")
                                 Image(icon: "chevron.right", size: 13)
-                                    .font(.app(size: 13, weight: .semibold))
+                                    .font(.app(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .semibold))
                                     .foregroundStyle(Theme.font)
                             }
                             Text(verbatim: rail.collection.item.name)
@@ -443,21 +472,64 @@ struct CollectionRail: View {
                     }
                     .buttonStyle(Theme.PressButton())
                     .padding(.horizontal, Theme.margin(wide: wide))
+                    #if os(tvOS)
+                    // A focused tile grows upward: room so it does not touch the name of the collection.
+                    .padding(.bottom, SwiftlyTokens.TV.Spacing.sm)
+                    #endif
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: Theme.tileSpacing) {
                             ForEach(rail.title) { other in
-                                NavigationLink(value: other) {
-                                    PosterTile(model: model, item: other)
+                                TitleLink(other) {
+                                    SwiftlyTile(model: model, item: other)
                                 }
                                 .buttonStyle(Theme.PressButton())
+                                .swiftlyZoomSource(id: other.id)
                             }
                         }
                         .padding(.horizontal, Theme.margin(wide: wide))
                     }
+                    // Room for a tile growing under the pointer (the rail cut the caption and the picture's corners).
+                    .swiftlyRailHoverRoom()
                 }
                 .padding(.top, Theme.railsSpacing)
             }
+        }
+    }
+}
+
+/// One row of the sort sheet: an order, or the direction the list runs in.
+enum SortEntry: Identifiable, Equatable {
+    case order(Sorting)
+    case turned(Bool)
+
+    static var all: [SortEntry] { Sorting.allCases.map(SortEntry.order) + [.turned(false), .turned(true)] }
+
+    var id: String {
+        switch self {
+        case .order(let sorting): sorting.rawValue
+        case .turned(let down): down ? "absteigend" : "aufsteigend"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .order(let sorting): sorting.label
+        case .turned(let down): down ? String(localized: "Absteigend") : String(localized: "Aufsteigend")
+        }
+    }
+
+    @MainActor func isSelected(in state: LibraryModel) -> Bool {
+        switch self {
+        case .order(let sorting): sorting == state.sorting
+        case .turned(let down): down == (state.descending ?? state.descendingShown)
+        }
+    }
+
+    @MainActor func apply(to state: LibraryModel) {
+        switch self {
+        case .order(let sorting): state.sorting = sorting
+        case .turned(let down): state.descending = down
         }
     }
 }

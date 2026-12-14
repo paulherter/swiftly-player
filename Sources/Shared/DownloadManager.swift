@@ -375,7 +375,7 @@ final class DownloadManager {
     func networkObserve() {
         guard sentry == nil else { return }
         let w = NWPathMonitor()
-        w.pathUpdateHandler = { [weak self] path in
+        w.pathUpdateHandler = { @Sendable [weak self] path in
             let wlan = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             let distance = path.status != .satisfied
             Task { @MainActor in self?.networkStatus(wLAN: wlan, noNetwork: distance) }
@@ -392,11 +392,27 @@ final class DownloadManager {
     }
 
     #if DEBUG
+    /// Neighbour snapshots (`Tests/GatesIOS`) only: a list without a core or a transfer layer, and the network verdict.
+    func seedForGates(_ items: [DownloadItem], noNetwork distance: Bool) {
+        // The real path monitor answers a moment later and would overwrite the seeded verdict ("Wartet auf Netz" never showed).
+        sentry?.cancel()
+        sentry = nil
+        pinnedForGates = true
+        entries = items
+        noNetwork = distance
+        wLAN = !distance
+    }
+
+    @ObservationIgnored private var pinnedForGates = false
+
     /// Self-test without network (`OfflineRun`): same effect as the path monitor.
     func simulateNetwork(distance: Bool) { networkStatus(wLAN: !distance, noNetwork: distance) }
     #endif
 
     private func networkStatus(wLAN wlan: Bool, noNetwork distance: Bool) {
+        #if DEBUG
+        if pinnedForGates { return }
+        #endif
         let first = !networkRead
         networkRead = true
         guard first || wlan != wLAN || distance != noNetwork else { return }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +29,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -121,6 +125,40 @@ fun QuietButton(text: String, modifier: Modifier = Modifier, action: () -> Unit)
     }
 }
 
+/** What a sign-in field holds, for the system's autofill and the password manager (`InputField.Content` on iOS). */
+enum class FieldContent { Plain, Username, Password }
+
+/**
+ * Registers the field with Android's autofill: a password manager sees a username or password and can
+ * offer to fill it. Compose 1.7 (the BOM of this project) has no `semantics { contentType }` yet, so this
+ * uses the autofill tree. [Plain] adds nothing. Not for the Plex profile PIN, which is a fixed PIN and
+ * must neither be filled nor saved. The look of the field does not change.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun Modifier.autofillAs(content: FieldContent, fill: (String) -> Unit): Modifier {
+    if (content == FieldContent.Plain) return this
+    val autofill = androidx.compose.ui.platform.LocalAutofill.current
+    val tree = androidx.compose.ui.platform.LocalAutofillTree.current
+    val fillNow = androidx.compose.runtime.rememberUpdatedState(fill)
+    val node = remember(content) {
+        androidx.compose.ui.autofill.AutofillNode(
+            autofillTypes = listOf(
+                if (content == FieldContent.Password) androidx.compose.ui.autofill.AutofillType.Password
+                else androidx.compose.ui.autofill.AutofillType.Username),
+            onFill = { fillNow.value(it) })
+    }
+    androidx.compose.runtime.DisposableEffect(node) {
+        tree.children[node.id] = node
+        onDispose { tree.children.remove(node.id) }
+    }
+    return this
+        .onGloballyPositioned { node.boundingBox = it.boundsInWindow() }
+        .onFocusChanged { state ->
+            if (state.isFocused) autofill?.requestAutofillForNode(node) else autofill?.cancelAutofillForNode(node)
+        }
+}
+
 /**
  * Mirrors `Eingabefeld` in `Sources/Shared/Components.swift`: icon 17 in a 20 wide column, 48 high,
  * surface, corner `eckeFeld`, text 15, placeholder `schriftSehrLeise`. **No border:** a field is a
@@ -132,13 +170,16 @@ fun QuietButton(text: String, modifier: Modifier = Modifier, action: () -> Unit)
  */
 @Composable
 fun InputField(
-    text: String, change: (String) -> Unit, symbol: Glyph, placeholder: String,
-    secret: Boolean = false, address: Boolean = false, completion: () -> Unit = {}
+    text: String, change: (String) -> Unit, symbol: Glyph?, placeholder: String,
+    secret: Boolean = false, address: Boolean = false, content: FieldContent = FieldContent.Plain,
+    eye: Boolean = true, completion: () -> Unit = {}
 ) {
     // **The whole surface takes the tap**, not just the text line, as on iPhone. Before, a tap beside
     // the line did not place a cursor.
     val focus = remember { FocusRequester() }
     if (secret) VisibilityProtection()
+    // The eye only switches the mask on and off (login contract); the label comes from the shared catalog.
+    var shown by remember { androidx.compose.runtime.mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().height(Theme.buttonHeight).background(Theme.area, smoothRoundedShape(Theme.cornerField))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focus.requestFocus() }
@@ -146,22 +187,29 @@ fun InputField(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Icon 17 in a 20 wide column, so fields with differently wide icons line up.
-        Box(Modifier.width(Theme.characterColumn), contentAlignment = Alignment.Center) {
+        if (symbol != null) Box(Modifier.width(Theme.characterColumn), contentAlignment = Alignment.Center) {
             Symbol(symbol, 17.dp, color = Theme.fontVeryQuiet)
         }
-        Box(Modifier.padding(start = 10.dp).fillMaxWidth()) {
+        Box(Modifier.padding(start = if (symbol != null) 10.dp else 0.dp).weight(1f)) {
             if (text.isEmpty()) Text(placeholder, style = Theme.body, color = Theme.fontVeryQuiet)
             BasicTextField(
                 value = text, onValueChange = change, singleLine = true,
                 textStyle = Theme.body.copy(color = Theme.font),
                 cursorBrush = SolidColor(Theme.accent),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                visualTransformation = if (secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = when { secret -> KeyboardType.Password; address -> KeyboardType.Uri; else -> KeyboardType.Text },
                     autoCorrectEnabled = false, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { completion() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).autofillAs(content, change)
             )
+        }
+        if (secret && eye) {
+            Box(Modifier.size(44.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { shown = !shown },
+                contentAlignment = Alignment.Center) {
+                Symbol(if (shown) Glyph.EyeSlash else Glyph.EyeOpen, 17.dp, color = Theme.fontVeryQuiet,
+                    description = translated(if (shown) "Passwort verbergen" else "Passwort zeigen"))
+            }
         }
     }
 }

@@ -19,6 +19,10 @@ public enum VersionNumber {
     public static let outBundle: String = {
         let b = Bundle.main.infoDictionary
         if let short = b?["CFBundleShortVersionString"] as? String, !short.isEmpty {
+            // A device build from to-iphone.sh carries its commit (`SwiftlyCommit`); it says which state is installed.
+            if let commit = b?["SwiftlyCommit"] as? String, !commit.isEmpty, !commit.hasPrefix("$(") {
+                return "\(short) (\(commit))"
+            }
             if let build = b?["CFBundleVersion"] as? String, !build.isEmpty {
                 return "\(short) (\(build))"
             }

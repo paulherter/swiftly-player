@@ -1,5 +1,6 @@
 import JellyfinKit
 import SwiftUI
+import SwiftlyDesign
 import struct SwiftlyCore.WhatsNewLine
 
 /// **"What's new": once after an update, filled from `whatsnew/<version>.json`.**
@@ -12,7 +13,7 @@ import struct SwiftlyCore.WhatsNewLine
 ///
 /// Lives in the gift sheet (`GiftFlow`), so it never meets another sheet from below.
 /// Included in the iPhone/iPad and Mac targets.
-struct WhatsNewSheet: View {
+struct WhatsNewPane: View {
     let entry: WhatsNewPage
     /// The gift of the entry can still be picked up (in its window, not owned).
     let giftAvailable: Bool
@@ -25,26 +26,26 @@ struct WhatsNewSheet: View {
             Text("Neu in Version \(entry.version)")
                 .giftFont(13, .semibold)
                 .foregroundStyle(Theme.fontVeryQuiet)
-                .padding(.top, 34)
+                .padding(.top, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.sm)
             Text(verbatim: entry.title)
                 .giftFont(28, .bold)
                 .foregroundStyle(Theme.font)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, 6)
+                .padding(.top, SwiftlyTokens.Spacing.xs)
 
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                 ForEach(entry.lines.indices, id: \.self) { index in
                     row(entry.lines[index])
                 }
             }
-            .padding(.top, 26)
+            .padding(.top, SwiftlyTokens.Spacing.xl)
 
             if let gift {
-                HStack(spacing: 14) {
-                    LookTile(look: gift, size: 44)
+                HStack(spacing: SwiftlyTokens.Spacing.md) {
+                    SwiftlyLookCard(look: gift, size: 44)
                         .matchedGeometryEffect(id: "gift", in: icon)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: gift.name)
                             .giftFont(15, .semibold)
                             .foregroundStyle(Theme.font)
@@ -54,39 +55,39 @@ struct WhatsNewSheet: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(14)
+                .padding(SwiftlyTokens.Spacing.md)
                 .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-                .padding(.top, 24)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             }
 
             Spacer(minLength: 16)
 
-            VStack(spacing: 10) {
+            VStack(spacing: SwiftlyTokens.Spacing.sm) {
                 Button(action: primary) { Text(primaryTitle) }
-                    .buttonStyle(GiftButton(primary: true))
+                    .buttonStyle(.primary(lockedArea: Theme.raised))
                 if gift != nil {
                     Button { GiftFlow.shared.close() } label: { Text("Nicht jetzt") }
-                        .buttonStyle(GiftButton(primary: false))
+                        .buttonStyle(.secondary(area: Theme.raised))
                 }
             }
         }
         .padding(.horizontal, Theme.sheetInset)
-        .padding(.bottom, 16)
-        .overlay(alignment: .topTrailing) { CloseButton { GiftFlow.shared.close() } }
+        .padding(.bottom, SwiftlyTokens.Spacing.lg)
+        .closeCorner { GiftFlow.shared.close() }
     }
 
     /// One entry: the symbol in a fixed 28 pt square, centered on the text block beside it
     /// (the line when there is one, both lines when there are two). `firstTextBaseline`
     /// put the symbol's baseline on the title's and so the symbol above the middle.
     private func row(_ item: WhatsNewLine) -> some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: SwiftlyTokens.Spacing.md) {
             Image(icon: item.symbol, size: 19)
-                .font(.app(size: 19, weight: .regular))
+                .font(.app(size: SwiftlyTokens.TypeScale.labelAccount.size, weight: .regular))
                 .symbolRenderingMode(.monochrome)
                 .foregroundStyle(Theme.font)
                 .frame(width: 28, height: 28)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: item.title)
                     .giftFont(15, .semibold)
                     .foregroundStyle(Theme.font)

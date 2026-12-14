@@ -26,7 +26,13 @@
     "fill",
     "place",
     "stop",
-    "pip"
+    "pip",
+    "liveedge"
+  ],
+  "engine.liveEvent": [
+    "live",
+    "livelost",
+    "liveended"
   ],
   "engine.pip": [
     "start",
@@ -58,6 +64,12 @@
   "playback.infoArt": [
     "gut",
     "warnend"
+  ],
+  "playback.liveCause": [
+    "ended",
+    "engine",
+    "staleId",
+    "network"
   ],
   "player.firstFrameRat": [
     "nichts",

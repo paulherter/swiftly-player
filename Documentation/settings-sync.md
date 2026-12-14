@@ -29,9 +29,10 @@ Every key is `swiftly.` plus the name below. Values are text.
 | `tonSprache` | text | preferred audio language, empty = server decides |
 | `utSprache` | text | preferred subtitle language |
 | `utAuto` | `true`/`false` | subtitles automatically |
-| `utAussehen` | JSON object | subtitle look: `{"size": "small\|normal\|large\|huge", "colour": "white\|yellow\|grey", "outline": "off\|thin\|normal", "shadow": false, "background": false, "position": "bottom\|raised", "keepFileStyle": true}`; a missing or unknown field reads as its default (`SubtitleLook`) |
+| `utAussehen` | JSON object | subtitle look: `{"size": "small\|normal\|large\|huge", "colour": "white\|yellow\|grey", "outline": "off\|thin\|normal", "shadow": false, "background": false, "boxOpacity": "light\|medium\|strong", "position": "bottom\|raised", "keepFileStyle": true}`; a missing or unknown field reads as its default (`SubtitleLook`) |
 | `naechsteAuto` | `true`/`false` | next episode automatically (only present once chosen in the app) |
 | `introAbspannAuto` | `true`/`false` | skip intro and credits automatically |
+| `naechsteKnopfAus` | `true`/`false` | hide the "Next episode" button in the player (autoplay stays as set) |
 | `vorSek` | integer 0 to 3600 | seconds forward |
 | `zurueckSek` | integer 0 to 3600 | seconds back |
 | `titelAlsLogo` | `true`/`false` | title as logo |

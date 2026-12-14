@@ -2,6 +2,7 @@ package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.*
 import de.paulherter.swiftly.shared.Texts
+import de.paulherter.swiftly.shared.translated
 
 /**
  * **The pure `Kern` rules from the Rust core**, with the names and argument types of the old static calls
@@ -74,6 +75,19 @@ object KernRules {
     /** The order a collection page starts on (release year): the core's rule, same for phone and TV. */
     fun collectionPageSorting(): String = legacyCollectionPageSorting()
 
+    // Display rules (`swiftly_rules`): the shell asks, it does not decide.
+    /** What a tap on a home tile does; [railKey] is the raw row name of the core ("Weiterschauen", "Nächste Folge"). */
+    fun tileTarget(railKey: String?, type: String?): RuleTileTarget = ruleTileTarget(
+        when (railKey) { "Weiterschauen" -> RuleHomeRail.CONTINUE_WATCHING; "Nächste Folge" -> RuleHomeRail.NEXT_UP; else -> RuleHomeRail.OTHER },
+        type, hasSeries = type == "Episode", collectionType = null)
+    /** The page type a destination routes by: a collection (the core's tile rule, also for a lost type) always reads "BoxSet". */
+    fun pageType(type: String?, collectionType: String? = null): String? =
+        if (ruleTileTarget(RuleHomeRail.OTHER, type, hasSeries = false, collectionType = collectionType) == RuleTileTarget.OPEN_COLLECTION) "BoxSet" else type
+    /** Whether a title counts as begun ("Fortsetzen" instead of "Abspielen"), from the resume point in seconds. */
+    fun begun(resumeSeconds: Double?): Boolean = ruleBegun(resumeSeconds?.let { (it * 10_000_000.0).toLong() })
+    /** The age rating as its badge text: a plain number reads "ab N", other text stays. */
+    fun ageText(raw: String?): String? = ruleAgeBadge(raw)?.let { if (it.fromAge) translated("ab %@", it.text) else it.text }
+
     /** Subtitle clearance above the controls (`swiftly_rules::subtitle_lift`): px from the picture's bottom edge, 0 when the controls are clear. */
     fun subtitleClearance(pictureHeightPx: Float, controlsTopPx: Float, spacingPx: Float): Float =
         subtitleBottomMargin(0.0, pictureHeightPx.toDouble(), controlsTopPx.toDouble(), spacingPx.toDouble()).toFloat()
@@ -87,7 +101,7 @@ object KernRules {
     fun searchHistoryKeyAccount(account: String): String = legacySearchHistoryKeyAccount(account)
     fun searchHistoryRemember(word: String, raw: String): String = legacySearchHistoryRemember(word, raw)
     fun searchHistoryList(raw: String): String = legacySearchHistoryList(raw)
-    fun searchKeyRows(speech: Boolean): String = legacySearchKeyRows(speech)
+    fun searchKeyRows(speech: Boolean): String = legacySearchKeyRows(speech, language)
     fun searchKeyTyped(character: String, term: String): String = legacySearchKeyTyped(character, term)
     fun searchKeySpace(term: String): String = legacySearchKeySpace(term)
     fun searchKeySpaceFits(term: String): Boolean = legacySearchKeySpaceFits(term)

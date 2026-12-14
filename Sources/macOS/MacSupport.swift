@@ -2,6 +2,7 @@ import AppKit
 import JellyfinKit
 import StoreKit
 import SwiftUI
+import SwiftlyDesign
 
 // **"Support Swiftly" on the Mac.** Derived from `Sources/Shared/SupportViews.swift`
 // (iPhone leads); what is asked and when lives in the package and `SupportModel`.
@@ -16,6 +17,7 @@ import SwiftUI
 
 /// Primary (white) and secondary (filled area) with the same height and width, so the
 /// two choices weigh the same. Hover and press follow the other Mac buttons.
+// lint-components: allow Mac press/hover look; shared-name shim for Sources/Shared, DimPressStyle.mac differs
 private struct SupportButtonStyle: ButtonStyle {
     let primary: Bool
 
@@ -60,7 +62,7 @@ private struct SupportButtonStyle: ButtonStyle {
 struct MacSupporterMark: View {
     var body: some View {
         if SupportModel.shared.isSupporter {
-            HStack(spacing: 4) {
+            HStack(spacing: SwiftlyTokens.Spacing.xs) {
                 Image(icon: "heart.fill")
                     .foregroundStyle(Theme.accent)
                     .accessibilityHidden(true)
@@ -106,29 +108,29 @@ struct MacSupportSettingsGroup: View {
     var body: some View {
         let support = SupportModel.shared
         SettingGroup(title: "Swiftly") {
-            ValuesRow(symbol: "heart.fill",
+            SwiftlyRow(.action, symbol: "heart.fill",
                       title: Text(SupportCopy.supportSwiftly.localized),
                       under: Text(SupportCopy.sayThanks.localized),
                       value: support.isSupporter ? SupportCopy.thankYou.localized : nil,
                       action: { support.open() })
-                .padding(16)
+                .padding(SwiftlyTokens.Spacing.lg)
             #if DEBUG
             if !Self.snapshotWithoutDebugRows {
-            SheetLine().padding(.leading, Theme.separatorInsetCard)
-            ValuesRow(symbol: "eye", title: Text(verbatim: "Preview (debug)"))
-            ValuesRow(symbol: "rectangle.bottomhalf.inset.filled", title: Text(verbatim: "Show the card now"),
+            SwiftlySheetLine().padding(.leading, Theme.separatorInsetCard)
+            SwiftlyRow(.value, symbol: "eye", title: Text(verbatim: "Preview (debug)"))
+            SwiftlyRow(.action, symbol: "rectangle.bottomhalf.inset.filled", title: Text(verbatim: "Show the card now"),
                       action: { support.debugShowCard() })
-            ValuesRow(symbol: "party.popper", title: Text(verbatim: "Show the thank-you sheet now"),
+            SwiftlyRow(.action, symbol: "party.popper", title: Text(verbatim: "Show the thank-you sheet now"),
                       action: { support.debugShowThanks() })
-            ValuesRow(symbol: "heart.fill", title: Text(verbatim: "Mark as supporter"),
+            SwiftlyRow(.action, symbol: "heart.fill", title: Text(verbatim: "Mark as supporter"),
                       action: { support.debugMarkSupporter() })
-            ValuesRow(symbol: "creditcard", title: Text(verbatim: "Simulate purchases (no App Store)"),
+            SwiftlyRow(.action, symbol: "creditcard", title: Text(verbatim: "Simulate purchases (no App Store)"),
                       value: support.simulatePurchases ? "On" : "Off",
                       action: { support.simulatePurchases.toggle() })
-            ValuesRow(symbol: "icloud.slash", title: Text(verbatim: "Prices unavailable in the sheet"),
+            SwiftlyRow(.action, symbol: "icloud.slash", title: Text(verbatim: "Prices unavailable in the sheet"),
                       value: support.forcePricesUnavailable ? "On" : "Off",
                       action: { support.forcePricesUnavailable.toggle() })
-            ValuesRow(symbol: "calendar", title: Text(verbatim: "Halloween season now"),
+            SwiftlyRow(.action, symbol: "calendar", title: Text(verbatim: "Halloween season now"),
                       value: LookClock.seasonOverride ? "On" : "Off",
                       action: {
                           LookClock.seasonOverride.toggle()
@@ -136,13 +138,13 @@ struct MacSupportSettingsGroup: View {
                               NotificationCenter.default.post(name: .lookBatNow, object: nil)
                           }
                       })
-            ValuesRow(symbol: "gift", title: Text(verbatim: "Show the gift pop-up now"),
+            SwiftlyRow(.action, symbol: "gift", title: Text(verbatim: "Show the gift pop-up now"),
                       action: { GiftFlow.shared.show(.offer(.halloween)) })
-            ValuesRow(symbol: "sparkles", title: Text(verbatim: "Show What's New now"),
+            SwiftlyRow(.action, symbol: "sparkles", title: Text(verbatim: "Show What's New now"),
                       action: {
                           if let entry = WhatsNewPage.bundled(for: "1.0.8") { GiftFlow.shared.show(.whatsNew(entry)) }
                       })
-            ValuesRow(symbol: "arrow.counterclockwise", title: Text(verbatim: "Reset support state"),
+            SwiftlyRow(.action, symbol: "arrow.counterclockwise", title: Text(verbatim: "Reset support state"),
                       action: {
                           support.debugReset()
                           SupportFlow.shared.reset()
@@ -150,49 +152,6 @@ struct MacSupportSettingsGroup: View {
             }
             #endif
         }
-    }
-}
-
-// MARK: - Card
-
-/// **The quiet card at the end of the home page.** "Not now" hides it for 30 days;
-/// the second "Not now" ends it for good, so the card needs no menu.
-struct MacSupportCard: View {
-    var body: some View {
-        let support = SupportModel.shared
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if support.watchedHours >= SupportCopy.cardMinimumHours {
-                        Text(String(format: SupportCopy.cardWatchedHours.localized, support.watchedHours))
-                            .font(Theme.listTitle)
-                            .foregroundStyle(Theme.font)
-                    }
-                    Text(SupportCopy.cardAsk.localized)
-                        .font(Theme.body)
-                        .foregroundStyle(Theme.fontQuiet)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 10) {
-                Button(SupportCopy.cardSupport.localized) { support.open() }
-                    .buttonStyle(SupportButtonStyle(primary: true))
-                Button(SupportCopy.notNow.localized) {
-                    withAnimation(Theme.reveal) { support.snoozeCard() }
-                }
-                .buttonStyle(SupportButtonStyle(primary: false))
-            }
-            .padding(.top, 16)
-        }
-        .padding(18)
-        .background(Theme.groupsArea,
-                    in: RoundedRectangle(cornerRadius: Theme.cornerCard, style: .continuous))
-        // A form, not a bar across a wide window.
-        .frame(maxWidth: Theme.formWidth + 60, alignment: .leading)
-        .padding(.horizontal, Theme.edgeSpacing)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .transition(.opacity)
     }
 }
 
@@ -210,56 +169,45 @@ extension View {
 
 private struct MacSupportPresentation: ViewModifier {
     let model: AppModel
-    /// The rating prompt and the Discord hint come 1.5 s after the player closes;
-    /// this keeps the sheet out of that moment.
-    @State private var playerClosedAt = Date.distantPast
-
     func body(content: Content) -> some View {
         @Bindable var support = SupportModel.shared
         content
+            // lint-components: allow support sheet is hosted by this window, not a new sheet type
             .sheet(isPresented: $support.presented, onDismiss: {
                 support.closed()
                 SupportFlow.shared.sheetClosed()
             }) {
                 // The same sheet as on iPhone, in a 480 pt window sheet.
-                SupportGrowSheet(model: model)
+                SupportGrowPage(model: model)
                     .frame(width: 480, height: 660)
             }
             .task {
                 try? await Task.sleep(for: .seconds(SupportPrompt.quietAfterLaunch + 1))
-                ask(sheet: true)
+                ask()
             }
             .onChange(of: model.playerOpen) { _, open in
                 guard !open else { return }
-                playerClosedAt = .now
                 // The card may appear behind the closing player; the sheet waits.
-                ask(sheet: false)
+                ask()
             }
             // Not scenePhase: on the Mac it does not follow the app being frontmost.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                ask(sheet: true)
+                ask()
             }
             // A page (settings, profile, a title) lies over Start: the sheet waits (`GiftFlow.pagesAboveStart`) and asks again
             // when the window is bare.
             .onChange(of: GiftFlow.shared.pagesAboveStart) { _, depth in
-                if depth == 0 { ask(sheet: true) }
+                if depth == 0 { ask() }
             }
     }
 
-    private func ask(sheet: Bool) {
-        guard model.phase == .ready else { return }
+    private func ask() {
+        guard model.phase == .ready, GiftFlow.shared.pagesAboveStart == 0 else { return }
         #if DEBUG
         // Proof hook: `-SwiftlyNoSupportAsk` keeps the ask off the window capture of a running-app proof.
         if ProcessInfo.processInfo.arguments.contains("-SwiftlyNoSupportAsk") { return }
         #endif
-        // One big ask per session: after the gift or What's New the sheet waits.
-        let gift = GiftFlow.shared
-        SupportModel.shared.evaluate(
-            isPlaying: model.playerOpen,
-            sheetAllowed: sheet && !model.ratingDue && !model.discordHintDue && !gift.bigAskShown
-                && gift.stage == nil && gift.pagesAboveStart == 0
-                && Date.now.timeIntervalSince(playerClosedAt) > 10)
-        if SupportModel.shared.presented { gift.noteBigAsk() }
+        SupportModel.shared.evaluate(isPlaying: model.playerOpen)
     }
 }
 
@@ -279,5 +227,21 @@ struct MacBatLayer: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
                 lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
             }
+    }
+}
+
+// MARK: - Notice
+
+/// **The rare notice at the top of the home page**, the Mac twin of the shared `SupportAsk`: the same notice card and
+/// rules (the core's `SupportPrompt`), kept to a form width instead of the phone's reading width.
+struct SupportAsk: View {
+    var body: some View {
+        let support = SupportModel.shared
+        SwiftlyNotice(card: SupportCopy.cardAsk.localized, hasPicture: false, picture: { EmptyView() },
+                      actionTitle: "Unterstützen", action: { support.open() },
+                      closeGlyph: Image(icon: "xmark", size: 13), closeLabel: "Ausblenden",
+                      close: { withAnimation(Theme.reveal) { support.closeCard() } })
+            .frame(maxWidth: Theme.formWidth + 60, alignment: .leading)
+            .transition(.opacity)
     }
 }

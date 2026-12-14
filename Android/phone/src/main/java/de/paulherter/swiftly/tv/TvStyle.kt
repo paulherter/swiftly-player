@@ -1,13 +1,28 @@
 package de.paulherter.swiftly.tv
 
 import de.paulherter.swiftly.AppLog
+import de.paulherter.swiftly.shared.FieldContent
+import de.paulherter.swiftly.shared.autofillAs
 import de.paulherter.swiftly.shared.VisibilityProtection
 import de.paulherter.swiftly.shared.DesignTokens
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import de.paulherter.swiftly.shared.smoothRoundedShape
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,6 +158,12 @@ object TvTheme {
     const val focusMagnifierSmall = TvSpec.focusMagnifierSmall
     const val focusMagnifier = TvSpec.focusMagnifier
     const val focusMagnifierWide = TvSpec.focusMagnifierWide
+    /** Tiles (`TileStyle` size .tv on tvOS): they grow like a small thing so one stands out among equal neighbours. */
+    const val focusMagnifierTile = TvSpec.focusMagnifierTile
+    /** The edge of light inside a focused tile's picture (`tvFocusLight`): white, `focusRimTop` fading to `focusRimBottom`. */
+    val focusRim = TvSpec.focusRim
+    val focusRimTop = Color.White.copy(alpha = TvSpec.focusRimTopOpacity)
+    val focusRimBottom = Color.White.copy(alpha = TvSpec.focusRimBottomOpacity)
     val focusArea = Color.White.copy(alpha = TvSpec.focusAreaOpacity)
     /** `.easeOut(duration: 0.14)`. */
     val focusCurve = TvSpec.focusCurve
@@ -180,7 +202,7 @@ object TvTheme {
     // Design caption under a tile: mt 18, one 34 high line, drops 14 when focused (tvOS pt / 2).
     val captionTop = 9.dp
     val captionLine = 17.dp
-    val captionDrop = 7.dp
+    val captionDrop = TvSpec.tileCaptionDrop
     /** Design tab: 68 high, 28 padding. */
     val tabHeight = tvDp(DesignTokens.Tv.SIZE_TAB_HEIGHT)
     val tabPadding = tvDp(DesignTokens.Tv.SPACE_TAB_PAD_H)
@@ -286,6 +308,48 @@ fun tvFocusSurface(focus: Boolean): Color =
     androidx.compose.animation.animateColorAsState(
         if (focus) TvTheme.focusArea else TvTheme.focusArea.copy(alpha = 0f),
         tvTween(TvSpec.focusMs), label = "focusSurface").value
+
+private fun outlinePath(o: androidx.compose.ui.graphics.Outline): Path = when (o) {
+    is androidx.compose.ui.graphics.Outline.Generic -> o.path
+    is androidx.compose.ui.graphics.Outline.Rounded -> Path().apply { addRoundRect(o.roundRect) }
+    is androidx.compose.ui.graphics.Outline.Rectangle -> Path().apply { addRect(o.rect) }
+}
+
+/**
+ * **What focus adds to a tile's picture** (`SwiftlyTileTVFocusLight` on tvOS): the edge of light inside the picture's shape
+ * and one sheen band that sweeps across when focus arrives. Put it on the picture after its `clip`. With "reduce motion"
+ * there is no sweep. Values from `tv-spec.json`.
+ */
+fun Modifier.tvFocusLight(on: Boolean, shape: Shape): Modifier = composed {
+    val calm = motionReduced()
+    val light by animateFloatAsState(if (on) 1f else 0f, if (calm) Motion.fadeReduced() else tween(TvTheme.focusDuration, easing = TvTheme.focusCurve), label = "focusRim")
+    val sweep = remember { Animatable(0f) }
+    LaunchedEffect(on, calm) {
+        sweep.snapTo(0f)
+        if (on && !calm) {
+            // Short dwell: flicking across a row must not flash every tile; leaving focus cancels this effect.
+            delay(120)
+            sweep.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
+        }
+    }
+    drawWithCache {
+        val width = TvTheme.focusRim.toPx()
+        val outline = shape.createOutline(Size(size.width - width, size.height - width), layoutDirection, this)
+        val rim = Brush.verticalGradient(listOf(TvTheme.focusRimTop, TvTheme.focusRimBottom), startY = -width / 2, endY = size.height - width / 2)
+        val band = size.width * 0.7f
+        val bandBrush = Brush.horizontalGradient(listOf(Color.Transparent, Color.White.copy(alpha = TvSpec.tileSheenOpacity), Color.Transparent), startX = 0f, endX = band)
+        onDrawWithContent {
+            drawContent()
+            if (light > 0f) translate(width / 2, width / 2) { drawOutline(outline, rim, alpha = light, style = Stroke(width)) }
+            if (on && sweep.value in 0.001f..0.999f) {
+                clipPath(outlinePath(shape.createOutline(size, layoutDirection, this@drawWithCache))) {
+                    val x = -band + (size.width + band) * sweep.value
+                    rotate(20f, Offset(size.width / 2, size.height / 2)) { translate(x, -size.height * 0.3f) { drawRect(bandBrush, size = Size(band, size.height * 1.6f)) } }
+                }
+            }
+        }
+    }
+}
 
 /** Whether the Filme/Serien grid is scrolled under the tabs (`LibraryScroll` on tvOS); the soft shade shows only then. */
 object TvLibraryScroll {
@@ -467,7 +531,11 @@ fun TvButton(text: String?, symbol: Glyph? = null, modifier: Modifier = Modifier
             released: Boolean = true, symbolToText: Boolean = false, description: String? = text, active: Boolean? = null,
             /** Menu key or long OK: the tile menu (`tileMenuPanel`). */
             lengthy: (() -> Unit)? = null,
-            focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
+            focusChanged: (Boolean) -> Unit = {},
+            /** A text link: no surface at rest, the accent as ink (the "Erweitert" link of the sign-in pages). */
+            quiet: Boolean = false,
+            /** The surface fills the width its modifier gives (the full-width primary button of the sign-in pages). */
+            wide: Boolean = false, perform: () -> Unit) {
     // **Icon-only buttons** (no visible text) still need a description for TalkBack; `description`
     // falls back to `text` where both coincide.
     FocusArea(modifier.semantics {
@@ -477,13 +545,13 @@ fun TvButton(text: String?, symbol: Glyph? = null, modifier: Modifier = Modifier
         }, magnifier = TvTheme.focusMagnifier, focusChanged = focusChanged, lengthy = lengthy, lift = true, liftCorner = TvTheme.corner,
         perform = { if (released) perform() }) { focus ->
         // The active watchlist button stays white (its filled symbol says it); Direct Play is the only colored mark.
-        val color = if (!released) Theme.fontVeryQuiet else if (focus) Theme.reason else Theme.font
+        val color = if (!released) Theme.fontVeryQuiet else if (focus) Theme.reason else if (quiet) Theme.accent else Theme.font
         // **A symbol alone has no surface at rest** below the 76 pt button row (the heart, bar icons); in the row it
         // carries the same .10 fill as the labelled buttons.
         val bare = text == null && height < TvTheme.buttonHeight
-        Row(Modifier.height(height).then(if (text == null) Modifier.width(height) else Modifier)
+        Row(Modifier.height(height).then(if (text == null) Modifier.width(height) else if (wide) Modifier.fillMaxWidth() else Modifier)
                 .clip(smoothRoundedShape(TvTheme.corner))
-                .background(if (!released) Theme.area else if (focus) Color.White else if (bare) Color.Transparent else Color.White.copy(alpha = 0.10f))
+                .background(if (!released) Theme.area else if (focus) Color.White else if (bare || quiet) Color.Transparent else Color.White.copy(alpha = 0.10f))
                 .padding(horizontal = if (text == null) 0.dp else 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
@@ -561,7 +629,30 @@ fun TvField(value: String, change: (String) -> Unit, placeholder: String, modifi
           secret: Boolean = false, imeAction: ImeAction = ImeAction.Next,
           keyboardType: KeyboardType = KeyboardType.Text, keyboardAction: () -> Unit = {},
           /** Off while the page works on what was typed (`.disabled(...)` on tvOS). */
-          enabled: Boolean = true, next: (() -> Unit)? = null) {
+          enabled: Boolean = true, next: (() -> Unit)? = null,
+          content: FieldContent = FieldContent.Plain,
+          /** A glyph in front of the text (the globe of the address field) and the surface at rest. */
+          icon: Glyph? = null, rest: Color = Theme.area) {
+    if (!secret) {
+        TvFieldCore(value, change, placeholder, modifier, false, true, imeAction, keyboardType, keyboardAction, enabled, next, content, icon, rest)
+        return
+    }
+    // A secret field gets the eye beside it, as on the phone: it only switches the mask; the label is the catalog's.
+    var shown by remember { mutableStateOf(false) }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        TvFieldCore(value, change, placeholder, Modifier.weight(1f), true, !shown, imeAction, keyboardType, keyboardAction, enabled, next, content, icon, rest)
+        TvButton(null, if (shown) Glyph.EyeSlash else Glyph.EyeOpen,
+            description = translated(if (shown) "Passwort verbergen" else "Passwort zeigen")) { shown = !shown }
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun TvFieldCore(value: String, change: (String) -> Unit, placeholder: String, modifier: Modifier,
+          secret: Boolean, masked: Boolean, imeAction: ImeAction,
+          keyboardType: KeyboardType, keyboardAction: () -> Unit,
+          enabled: Boolean, next: (() -> Unit)?,
+          content: FieldContent, icon: Glyph? = null, rest: Color = Theme.area) {
     var focus by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
     val focusSteerer = androidx.compose.ui.platform.LocalFocusManager.current
@@ -589,21 +680,26 @@ fun TvField(value: String, change: (String) -> Unit, placeholder: String, modifi
     BasicTextField(value, change, singleLine = true, enabled = enabled,
         textStyle = TvTheme.body.copy(color = color),
         cursorBrush = SolidColor(color),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = if (secret && masked) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(imeAction = imeAction, keyboardType = keyboardType),
         keyboardActions = KeyboardActions(onDone = { complete() }, onGo = { complete() }, onSearch = { complete() }, onNext = { goNext() }),
-        modifier = modifier.height(TvTheme.buttonHeight)
+        modifier = modifier.height(TvTheme.buttonHeight).autofillAs(content, change)
             .onFocusChanged { focus = it.isFocused; typing = it.isFocused && TvKeyboardHandoff.take() }
             .remoteBarField(onOpen = { typing = true }),
         decorationBox = { inner ->
             // **No border**: a field is a filled capsule, not a drawn outline, on TV as well. At rest `area`,
             // not `erhoeht`: `erhoeht` is what lies **on** a surface.
             Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.corner))
-                    .background(if (focus) Color.White else Theme.area)
+                    .background(if (focus) Color.White else rest)
                     .padding(horizontal = 15.dp), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, style = TvTheme.body,
-                                        color = if (focus) Theme.reason.copy(alpha = 0.45f) else Theme.fontVeryQuiet)
-                inner()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    icon?.let { Symbol(it, 17.dp, color = if (focus) Theme.reason.copy(alpha = 0.55f) else Theme.fontVeryQuiet, strength = Strength.Medium) }
+                    Box(Modifier.weight(1f)) {
+                        if (value.isEmpty()) Text(placeholder, style = TvTheme.body,
+                                                color = if (focus) Theme.reason.copy(alpha = 0.45f) else Theme.fontVeryQuiet)
+                        inner()
+                    }
+                }
             }
         })
     }
@@ -738,7 +834,7 @@ fun TvMenuRow(text: String, modifier: Modifier = Modifier, symbol: Glyph? = null
 
 /**
  * Mirrors `TileContent`: image, below it title and subtitle, **always there**, never over the
- * image and never only on focus. The magnification is the only focus indicator.
+ * image and never only on focus. Focus is the growth (`focusMagnifierTile`), the edge of light and one sheen sweep (`tvFocusLight`).
  */
 @Composable
 fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean = false, progress: Double? = null,
@@ -746,6 +842,8 @@ fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean =
              modifier: Modifier = Modifier, opacity: Float = 1f, titleQuiet: Boolean = false,
              /** Watched: the image is only darker, not translucent (`WATCHED_DIM`, like `Gesehenhaken`). */
              dimmed: Boolean = false,
+             /** The server knows this title but has no file: said by TalkBack as well. */
+             missingNote: String? = null,
              /** Menu key or long OK: the tile menu. */
              lengthy: (() -> Unit)? = null,
              focusChanged: (Boolean) -> Unit = {},
@@ -766,7 +864,8 @@ fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean =
     }
     val description = listOfNotNull(
         title, subline,
-        share?.let { translated("%lld Prozent gesehen", (it * 100).toInt()) } ?: marksWording
+        share?.let { translated("%lld Prozent gesehen", (it * 100).toInt()) } ?: marksWording,
+        missingNote
     ).joinToString(", ")
     // The caption reads the tile's focus (`TileContent`): the focused title is white and semibold and drops 14 pt.
     var tileFocus by remember { mutableStateOf(false) }
@@ -774,9 +873,11 @@ fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean =
         if (motionReduced()) Motion.fadeReduced() else tween(TvTheme.focusDuration, easing = TvTheme.focusCurve), label = "titelsenkung")
     Column(modifier.width(width)) {
         FocusArea(modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = description },
-                  focusChanged = { tileFocus = it; focusChanged(it) }, lengthy = lengthy, lift = true, perform = perform) {
+                  magnifier = TvTheme.focusMagnifierTile,
+                  focusChanged = { tileFocus = it; focusChanged(it) }, lengthy = lengthy, lift = true, perform = perform) { focus ->
+            val shape = smoothRoundedShape(TvTheme.cornerTile)
             Box(Modifier.size(width, if (landscape) TvTheme.landscapeHeight else TvTheme.posterHeight)
-                    .clip(smoothRoundedShape(TvTheme.cornerTile)).background(Theme.area)) {
+                    .clip(shape).background(Theme.area).tvFocusLight(focus, shape)) {
                 // No placeholder drawing of its own: if the image is missing or still loading, `Theme.area`
                 // stays visible, as `Picture` does in `Sources/tvOS/Style.swift` (also just a surface, no icon).
                 if (substitute != null) Box(Modifier.fillMaxSize().alpha(opacity)) { substitute() }

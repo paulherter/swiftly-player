@@ -1,5 +1,7 @@
 import JellyfinKit
+import SwiftlyDesign
 import SwiftUI
+import SwiftlyDesign
 
 /// Everything saved to the watchlist, across all libraries: the Mac version.
 ///
@@ -20,13 +22,10 @@ struct WatchlistView: View {
 
     init(model: AppModel) {
         self.model = model
-        let freshValue = WatchlistModel()
-        _state = State(initialValue: freshValue)
-        _genre = State(initialValue: RememberGenre.toward(art: freshValue.genre))
+        _state = State(initialValue: WatchlistModel())
     }
-    /// The view's pill and the kind in the model must say the same at start: the model
-    /// fetches it from storage, the view reads it from there.
-    @State private var genre: RememberGenre
+    /// The pill says the model's kind (the core's remembered one until the viewer picks another).
+    private var genre: RememberGenre { RememberGenre.toward(art: state.genre) }
 
     /// Where the page stands, as its own object so a scroll tick does not re-evaluate the
     /// whole body. Reasoning at `HeaderState`.
@@ -49,7 +48,7 @@ struct WatchlistView: View {
                     if state.total > 0 { CountMark(count: state.total) }
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
                     // **Two buttons instead of six chips:** the same change as on Filme and Serien, so
                     // neighboring pages ask the same question the same way.
                     SelectionButton(symbol: "square.grid.2x2",
@@ -58,7 +57,6 @@ struct WatchlistView: View {
                               label: { $0.label },
                               isSelected: { $0 == genre },
                               select: { fall in
-                                  genre = fall
                                   state.genre = fall.art
                               })
                     SelectionButton(symbol: state.sorting.symbol,
@@ -69,14 +67,14 @@ struct WatchlistView: View {
                               select: { state.sorting = $0 })
                     Spacer(minLength: 0)
                 }
-                .padding(.top, 14)
+                .padding(.top, SwiftlyTokens.Spacing.md)
                 .modifier(PullFade(state: headerState))
                 .zIndex(20)
 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: SwiftlyTokens.Spacing.page) {
                     ForEach(state.items, id: \.id) { entryRecord in
                         Button { navigator.openIt(.title(entryRecord), in: section) } label: {
-                            PosterCell(title: entryRecord.name,
+                            SwiftlyTile(poster: entryRecord.name,
                                          secondLine: entryRecord.productionYear.map { "\($0)" },
                                          image: model.imageURL(for: entryRecord, portrait: true),
                                          progress: entryRecord.userData?.playedPercentage
@@ -97,11 +95,11 @@ struct WatchlistView: View {
                         }
                     }
                 }
-                .padding(.top, 22)
+                .padding(.top, SwiftlyTokens.Spacing.xl)
             }
             .padding(.horizontal, Theme.edgeSpacing)
-            .padding(.top, Theme.contentTop)
-            .padding(.bottom, 40)
+            .padding(.top, Theme.rootContentTop)
+            .padding(.bottom, SwiftlyTokens.Spacing.xl + SwiftlyTokens.Spacing.lg)
         }
         // The look's glow, the same on every main page; goes up with the content.
         .lookGlow()
@@ -118,7 +116,7 @@ struct WatchlistView: View {
             if state.items.isEmpty, state.loads {
                 GridPlaceholder(columns: 6, rails: 2)
                     .padding(.horizontal, Theme.edgeSpacing)
-                    .padding(.top, Theme.contentTop + 90)
+                    .padding(.top, Theme.rootContentTop + 90)
                     .allowsHitTesting(false)
             }
         }
@@ -128,11 +126,11 @@ struct WatchlistView: View {
                 // (`WatchlistModel.disrupted`). Only one answer used to be shown, and the wrong one
                 // sends the user to the server instead of the network.
                 if state.disrupted {
-                    EmptyState.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model) } })
+                    SwiftlyStatusPage.serverDived(model, trouble: state.trouble, retry: { Task { await state.load(model) } })
                 } else {
                     // **The empty state says how to get something in.** Otherwise it is a dead end.
-                    EmptyState(symbol: "bookmark",
-                                headerLine: "Noch nichts gemerkt",
+                    SwiftlyStatusPage(symbol: "bookmark",
+                                title: "Noch nichts gemerkt",
                                 text: "Auf jeder Film- und Serienseite steht „Merkliste“ in der Knopfreihe. Was du dort antippst, sammelt sich hier.")
                 }
             }

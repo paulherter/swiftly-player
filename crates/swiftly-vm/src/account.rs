@@ -24,6 +24,24 @@ pub struct AccountRef {
 }
 
 impl AccountRef {
+    /// The key everything remembered per account is filed under across devices (`Session.accountKey`,
+    /// the accounts crate's `Account::account_key`): kind prefix, server identity (Plex: the machine) and
+    /// user id. The remembered tracks of a series use it, so every platform finds the same entry.
+    pub fn storage_key(&self) -> String {
+        let (prefix, identity) = match (self.server_kind, &self.plex_machine_id) {
+            (ServerKind::Plex, Some(m)) => ("plex:", m.clone()),
+            (ServerKind::Plex, None) => (
+                "plex:",
+                self.base_url.to_lowercase().trim_end_matches('/').to_string(),
+            ),
+            (kind, _) => (
+                if kind == ServerKind::Emby { "emby:" } else { "" },
+                self.base_url.to_lowercase().trim_end_matches('/').to_string(),
+            ),
+        };
+        format!("{prefix}{identity}|{}", self.user_id)
+    }
+
     /// The key of the stored home page preview: address and user, no token
     /// (`Session.accountKey`).
     pub fn key(&self) -> String {

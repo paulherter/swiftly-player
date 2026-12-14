@@ -228,7 +228,7 @@ impl Prepared {
 }
 
 /// Stops that did not get through are kept in the settings file (`pending.reports`).
-struct SettingsPending(Arc<swiftly_settings::JsonFileStore>, Mutex<()>);
+pub(crate) struct SettingsPending(pub(crate) Arc<swiftly_settings::JsonFileStore>, pub(crate) Mutex<()>);
 
 impl PendingSink for SettingsPending {
     fn record(&self, report: PendingReport) {
@@ -466,6 +466,7 @@ async fn prepare(
         series_id: item.series_id.clone(),
         track_title: Some(track_title),
         downloaded: false,
+        playback: swiftly_vm::Playback::Vod,
     };
     Ok(Prepared::Ready(Box::new(Ready {
         spec,
@@ -601,6 +602,7 @@ async fn prepare_plex(
         series_id: r.item.series_id.clone(),
         track_title: Some(r.track_title.clone()),
         downloaded: false,
+        playback: swiftly_vm::Playback::Vod,
     };
     let server =
         match swiftly_vm::make_client(&net, &host, &account).map_err(|e| crate::live::say(&e))? {
@@ -730,7 +732,13 @@ pub fn episode_card(e: &swiftly_model::Item) -> crate::player_host::EpisodeCardD
     };
     let sub = [
         minutes.map(|m| swiftly_l10n::t_args("%lld Min.", &[m.into()])),
-        rest.map(|r| swiftly_l10n::t_args("Noch %lld Min.", &[r.into()])),
+        rest.map(|r| {
+            swiftly_vm::live_texts::remaining_words(
+                &swiftly_l10n::Translator::new(swiftly_l10n::current_locale()),
+                r,
+                true,
+            )
+        }),
     ]
     .into_iter()
     .flatten()
@@ -1089,10 +1097,7 @@ impl CorePlanner {
         if let Some((item, file)) =
             crate::live_downloads::finished(&crate::live_downloads::downloads_dir(), &key, &ask.id)
         {
-            let second = match (item.season, item.episode) {
-                (Some(s), Some(e)) => format!("S{s} · F{e}"),
-                _ => String::new(),
-            };
+            let second = crate::live_offline::episode_tag(item.season, item.episode);
             let _ = tx.send(
                 crate::live_offline::offline_spec(&item, &file, ask.since)
                     .map(|spec| Switched::bare(spec, (item.title.clone(), second))),
@@ -1323,6 +1328,17 @@ impl Core {
 
 /// The engine for commands and the same engine as event and frame source.
 pub type Engines = (Arc<dyn PlaybackEngine>, Arc<dyn LiveEngine>);
+
+/// A fresh engine and its feed for the Live TV player (the factory of the run, else libmpv).
+///
+/// # Errors
+/// Text when the engine cannot start.
+pub fn live_engines() -> Result<Engines, String> {
+    match FACTORY.get() {
+        Some(f) => f(),
+        None => engine(),
+    }
+}
 
 /// Makes the engine of a platform that brings its own (Android: Media3 over JNI).
 pub type EngineFactory = Box<dyn Fn() -> Result<Engines, String> + Send + Sync>;
@@ -1699,6 +1715,9 @@ impl ContainerIds {
 struct IdsEngine(Arc<dyn PlaybackEngine>, Arc<ContainerIds>);
 
 impl PlaybackEngine for IdsEngine {
+    fn live_edge(&self) {
+        self.0.live_edge();
+    }
     fn load(&self, mut r: swiftly_playback::engine::EngineLoad) {
         self.1.switch_to(&r.url);
         r.audio_server_index = r.audio_server_index.map(|i| self.1.to_file(i));

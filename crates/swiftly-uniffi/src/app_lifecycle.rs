@@ -18,6 +18,10 @@ pub enum LifecycleDecision {
         /// Seconds to go back before playing (0 for none).
         jump_back: f64,
     },
+    /// Live channel away longer than the limit: stop it and free the tuner.
+    Stop,
+    /// Live channel back in time: jump to the live edge and play.
+    JumpToLive,
 }
 
 impl From<Decision> for LifecycleDecision {
@@ -26,6 +30,8 @@ impl From<Decision> for LifecycleDecision {
             Decision::Nothing => Self::Nothing,
             Decision::Pause => Self::Pause,
             Decision::Play { jump_back } => Self::Play { jump_back },
+            Decision::Stop => Self::Stop,
+            Decision::JumpToLive => Self::JumpToLive,
         }
     }
 }

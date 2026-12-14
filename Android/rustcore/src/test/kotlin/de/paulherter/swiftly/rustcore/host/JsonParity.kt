@@ -108,7 +108,7 @@ object JsonParity {
      * Next Up episode of the same series (one card per series). The old answer's tile `droppedId` must be gone from the new first
      * row, the "Nächste Folge" row must carry a tile of the same series (same tile name), and the rest of the page is compared as usual.
      * One more intended change is applied to the old answer: its `restzeit` is the untranslated German catalogue key ("Noch 80 Min.", the old
-     * Swift test run found no English entry); the core now localizes it ("80 min left" for "en").
+     * Swift test run found no English entry); the core now localizes it and words more than an hour as hours and minutes ("1 hr 20 min left" for "en", "Noch 1 Std. 20 Min." for "de").
      */
     fun diffContinueYieldsToNextUp(old: String, new: String, droppedId: String): String? {
         val a = JSONObject(old.trim())
@@ -133,7 +133,11 @@ object JsonParity {
             val ts = rows.getJSONObject(r).getJSONArray("kacheln")
             for (i in 0 until ts.length()) {
                 val t = ts.getJSONObject(i)
-                germanRest.find(t.optString("restzeit"))?.let { t.put("restzeit", "${it.groupValues[1]} min left") }
+                germanRest.find(t.optString("restzeit"))?.let {
+                    val total = it.groupValues[1].toInt(); val h = total / 60; val m = total % 60
+                    // The core words more than an hour as hours and minutes ("1 hr 20 min left", "2 hr left").
+                    t.put("restzeit", if (h == 0) "$m min left" else if (m == 0) "$h hr left" else "$h hr $m min left")
+                }
             }
         }
         return diff(a, parse(new), "$")

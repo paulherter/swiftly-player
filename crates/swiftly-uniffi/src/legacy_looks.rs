@@ -108,7 +108,7 @@ fn secs(ms: i64) -> f64 {
 /// Every look, the accent dots and the glow strengths (`Kern.looksCatalog`).
 #[uniffi::export]
 pub fn legacy_looks_catalog() -> String {
-    let glows: Map<String, Value> = [LookGlow::Off, LookGlow::Soft, LookGlow::Bright]
+    let glows: Map<String, Value> = [LookGlow::None, LookGlow::Off, LookGlow::Soft, LookGlow::Bright]
         .into_iter()
         .map(|g| {
             (
@@ -378,7 +378,8 @@ mod tests {
         let c = parse(&legacy_looks_catalog());
         assert_eq!(c["looks"].as_array().unwrap().len(), Look::ALL.len());
         assert!(!c["accents"].as_array().unwrap().is_empty());
-        assert_eq!(c["glows"].as_object().unwrap().len(), 3);
+        // None (Dynamisch), Off, Soft, Bright since 6f4da80b7.
+        assert_eq!(c["glows"].as_object().unwrap().len(), 4);
     }
 
     #[test]
