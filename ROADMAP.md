@@ -5,14 +5,15 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-16 08:00 UTC
+Last reviewed: 2026-12-15 23:00 UTC
 
 ## In progress: the new design
 
 The whole app gets a new design, device by device. The iPhone and the iPad are done: both have the new design in the 1.2.0 beta on TestFlight,
 and the iPhone Duo (foldable) layout is finished and follows in the next beta. The Mac is built and being tested;
-window resizing and a few visual details are still open. Apple TV is well along on Home and the detail pages, with settings and search being redone now.
-Android phones are being brought up to the iPhone design, then comes the tablet layout, then Android TV, and last Windows and Linux.
+window resizing and a few visual details are still open. Apple TV is well along: Home, detail pages and settings are redone, Live TV and the player are being finished.
+Android phones are nearly at the iPhone design, then comes the tablet layout, then Android TV, and last Windows and Linux.
+A polish pass over every device and a faster start follow.
 Every finished platform goes out as a beta first; the stores follow together. Alongside the redesign we are working on
 subtitles that look and behave the same everywhere, settings that sync between all your devices, one shared translation file for every platform,
 and a Downloads row at the top of the Profile with a reworked Downloads page. Many reported bugs are already fixed and ship with the next update.
@@ -72,10 +73,10 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-163 | 1 | Android | Android player: subtitles seeked into the middle of a cue show at once, Adjust timing moves by 0.1 s like on iPhone, and the end of a file after a seek is the end instead of a false connection notice. (requested by the team) | done |
 | SP-164 | 1 | Mac | The Mac app builds as a Mac app again: full screen keeps the title bar's room, resizing the window takes the new size at once, and Esc closes sheets, covers and pages. (requested by the team) | done |
 | SP-093 | 2 | Languages | Translation: one shared language file in the core holds every text of the app in every language, so all platforms show the same words and nothing appears in the wrong language. English is the base language; a check now stops untranslated text before a release. (requested by the team, `@augustinpasq`, `kadn.`, `rocoooking`) | in progress |
-| SP-026 | 2 | Languages | Times, durations and ratings follow the chosen app language on every platform. (requested by `kadn.`, `rocoooking`) | in progress |
 | SP-052 | 2 | Languages | More app languages: German and English stay first-class, French comes next, then the most used languages. (requested by `@augustinpasq`) | in progress |
 | SP-094 | 2 | Android TV | On Android TV the focused item is clearer and larger, and on a series page moving down goes to the episodes instead of scrolling the page. (requested by `@code-by-gunnar`, `@whereareiam`) | planned |
 | SP-095 | 2 | Apple TV | In the TV settings, pressing Right enters the list, the side without focus is dimmed, and Back returns to where you were. (requested by `@whereareiam`) | planned |
+| SP-026 | 2 | Languages | Times, durations and ratings follow the chosen app language on every platform. (requested by `kadn.`, `rocoooking`) | done |
 | SP-036 | 2 | Apple TV | Apple TV has an optional focus outline that can be switched on or off in the settings, and the selected item is larger than today. (requested by `zqqqx`, `@whereareiam`) | done |
 | SP-063 | 3 | Android TV | The audio track menu lists every audio track of the server and switching works, also when the server transcodes. AC-3 audio in MKV files plays with sound and the menu no longer hangs on loading. (requested by `@andrey-lysikov`, `@Oxulyss`, `sosjaosh223823`) | in progress |
 | SP-097 | 3 | Playback | Playback comes back with picture and sound after a pause with the screen off. (requested by `bybrooklyn`) | planned |
