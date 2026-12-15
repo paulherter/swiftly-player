@@ -1217,8 +1217,12 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             return Err(Rejected::NotAllowed);
         }
         let prev = QualityKeys {
-            direct_play: self.settings.get_for_server(&keys::IMMER_DIRECT_PLAY, &c.server),
-            limit_mbit: self.settings.get_for_server(&keys::BITRATEN_GRENZE, &c.server),
+            direct_play: self
+                .settings
+                .get_for_server(&keys::IMMER_DIRECT_PLAY, &c.server),
+            limit_mbit: self
+                .settings
+                .get_for_server(&keys::BITRATEN_GRENZE, &c.server),
         };
         let next = wanted.to_keys(&prev);
         self.put_server(&keys::IMMER_DIRECT_PLAY, &c.server, next.direct_play, fx)?;
@@ -1242,10 +1246,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
     fn set_skip(&self, value: &str, fx: &mut Vec<SettingsEffect>) -> Result<(), Rejected> {
         use crate::settings_tree::derived::SkipPair;
         let wanted = SkipPair::parse(value).ok_or(Rejected::InvalidValue)?;
-        let current = SkipPair::from_keys(
-            self.get(&keys::ZURUECK_SEK),
-            self.get(&keys::VOR_SEK),
-        );
+        let current = SkipPair::from_keys(self.get(&keys::ZURUECK_SEK), self.get(&keys::VOR_SEK));
         if !SkipPair::options_with(current).contains(&wanted) {
             return Err(Rejected::InvalidValue);
         }
@@ -1846,12 +1847,8 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         // Offline. On the phone, the tablet and the TV the switches of the areas (Live TV, Downloads) share one
         // section, "Funktionen"; it decides whether an area exists at all.
         let features_at = out.len();
-        let mut features = vec![self.switch(
-            "liveAktiv",
-            "Live TV",
-            None,
-            self.get(&keys::LIVE_AKTIV),
-        )];
+        let mut features =
+            vec![self.switch("liveAktiv", "Live TV", None, self.get(&keys::LIVE_AKTIV))];
         if c.capabilities.downloads {
             let on = self.get(&keys::DOWNLOADS_AN);
             let mut rows = vec![self.switch(
@@ -2490,7 +2487,10 @@ mod tests {
             })
         };
         set("quality", "8").unwrap();
-        assert_eq!(store.get_bool("immerDirectPlay|https://a:8096"), Some(false));
+        assert_eq!(
+            store.get_bool("immerDirectPlay|https://a:8096"),
+            Some(false)
+        );
         assert_eq!(store.get_int("bitratenGrenze|https://a:8096"), Some(8));
         set("quality", "original").unwrap();
         assert_eq!(store.get_bool("immerDirectPlay|https://a:8096"), Some(true));
@@ -2651,18 +2651,35 @@ mod tests {
             server_rows: true,
             ..Default::default()
         });
-        assert!(row(&vm, "oberflaecheGroesse").is_none(), "hidden unless the host offers it");
+        assert!(
+            row(&vm, "oberflaecheGroesse").is_none(),
+            "hidden unless the host offers it"
+        );
         let (vm, _, store) = vm_with(SettingsContext {
             server_rows: true,
             ui_scale_offered: true,
             ..Default::default()
         });
-        let RowControl::Choice { selected, options, .. } = row(&vm, "oberflaecheGroesse").unwrap().control else {
+        let RowControl::Choice {
+            selected, options, ..
+        } = row(&vm, "oberflaecheGroesse").unwrap().control
+        else {
             panic!("a choice row");
         };
         assert_eq!(selected, "100");
-        let labels: Vec<_> = options.iter().map(|o| (o.value.as_str(), o.label.as_str())).collect();
-        assert_eq!(labels, [("90", "90 %"), ("100", "100 %"), ("115", "115 %"), ("130", "130 %")]);
+        let labels: Vec<_> = options
+            .iter()
+            .map(|o| (o.value.as_str(), o.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("90", "90 %"),
+                ("100", "100 %"),
+                ("115", "115 %"),
+                ("130", "130 %")
+            ]
+        );
         vm.send(SettingsIntent::SetChoice {
             key: "oberflaecheGroesse".into(),
             value: "130".into(),
@@ -2974,7 +2991,11 @@ mod tests {
         // The Start page only arranges: its own switch for the Live TV row, no feature switch.
         assert_eq!(section_of(&vm, "startLive"), Some("Startseite"));
         assert!(on(&vm, "startLive"));
-        vm.send(SettingsIntent::SetSwitch { key: "startLive".into(), on: false }).unwrap();
+        vm.send(SettingsIntent::SetSwitch {
+            key: "startLive".into(),
+            on: false,
+        })
+        .unwrap();
         assert_eq!(store.get_bool("startLive"), Some(false));
         assert_eq!(store.get_bool("liveAktiv"), None);
     }

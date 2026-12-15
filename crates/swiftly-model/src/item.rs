@@ -570,7 +570,11 @@ impl From<UserItemDataWire> for UserItemData {
         let resuming = w.playback_position_ticks.is_some_and(|t| t > 0);
         Self {
             playback_position_ticks: w.playback_position_ticks,
-            played: if resuming && w.played == Some(true) { Some(false) } else { w.played },
+            played: if resuming && w.played == Some(true) {
+                Some(false)
+            } else {
+                w.played
+            },
             is_favorite: w.is_favorite,
             played_percentage: w.played_percentage,
             unplayed_item_count: w.unplayed_item_count,

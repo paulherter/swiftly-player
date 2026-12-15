@@ -555,7 +555,11 @@ fn continue_watching_drops_a_finished_title_on_refresh() {
         .iter()
         .find(|r| r.kind == RailKind::ContinueWatching)
         .unwrap();
-    assert_eq!(resume.ids, ["e1", "r2", "r3"], "the finished film is still on the rail");
+    assert_eq!(
+        resume.ids,
+        ["e1", "r2", "r3"],
+        "the finished film is still on the rail"
+    );
     assert_eq!(resume.tiles.len(), 3);
 }
 
@@ -592,7 +596,11 @@ fn the_home_error_text_follows_the_app_language() {
         "nas.local isn\u{2019}t answering. Is it still running, or is the Wi-Fi stuck?"
     );
     assert_eq!(denied.0, "Sign-in refused");
-    assert!(denied.1.starts_with("nas.local refused the sign-in"), "{}", denied.1);
+    assert!(
+        denied.1.starts_with("nas.local refused the sign-in"),
+        "{}",
+        denied.1
+    );
 }
 
 /// "Remove from Continue Watching": the title is gone from the rails part in the very call that sends the intent,
@@ -660,7 +668,11 @@ fn a_refused_removal_puts_the_title_back_in_place_with_one_hint_in_the_same_upda
     let seen = vm.version();
     net.gate.open();
     until(vm, "hint", |vm| vm.notice().message.is_some());
-    assert_eq!(continue_ids(vm), ["r1", "e1", "r2", "r3"], "back at its old place");
+    assert_eq!(
+        continue_ids(vm),
+        ["r1", "e1", "r2", "r3"],
+        "back at its old place"
+    );
     let notice = vm.notice();
     assert_eq!(notice.message.as_deref(), Some(REFUSED));
     assert_eq!(notice.seq, 1);
@@ -733,7 +745,11 @@ fn a_refresh_that_lands_while_the_removal_is_out_does_not_bring_the_title_back()
 
     net.gate.open();
     until(vm, "refresh landed", common::ready);
-    assert_eq!(continue_ids(vm), ["e1", "r2", "r3"], "the stale answer still had it");
+    assert_eq!(
+        continue_ids(vm),
+        ["e1", "r2", "r3"],
+        "the stale answer still had it"
+    );
     until(vm, "server knows", |_| {
         net.r1_removed.load(Ordering::SeqCst)
     });
@@ -919,7 +935,10 @@ fn a_row_needs_three_titles_and_the_page_has_at_most_eight_rows() {
     vm.send(HomeIntent::Load);
     until(vm, "ready", common::ready);
     // Two started titles are a row too (personal rows ignore the three-title rule); next up and the twelve new ones stay.
-    assert_eq!(titles(vm), ["Weiterschauen", "Nächste Folge", "Zuletzt hinzugefügt"]);
+    assert_eq!(
+        titles(vm),
+        ["Weiterschauen", "Nächste Folge", "Zuletzt hinzugefügt"]
+    );
     assert_eq!(continue_ids(vm), ["r1", "e1"]);
 
     // Nine chosen genres on a big server: three fixed rows, five genres, the rest is cut.
@@ -941,7 +960,10 @@ fn a_row_needs_three_titles_and_the_page_has_at_most_eight_rows() {
     until(vm, "ready", common::ready);
     let all = titles(vm);
     assert_eq!(all.len(), 8, "{all:?}");
-    assert_eq!(all[..3], ["Weiterschauen", "Nächste Folge", "Zuletzt hinzugefügt"]);
+    assert_eq!(
+        all[..3],
+        ["Weiterschauen", "Nächste Folge", "Zuletzt hinzugefügt"]
+    );
     assert_eq!(all[7], "Genre 5");
 }
 
@@ -966,7 +988,12 @@ fn a_small_server_is_one_row_with_everything() {
 #[test]
 fn personal_rows_stay_with_few_titles_and_on_a_small_server() {
     // Small server: one started title and two new ones.
-    let rig = common::rig(Net::new(true), Arc::new(MemoryStore::new()), "de", Some("TOKEN-B"));
+    let rig = common::rig(
+        Net::new(true),
+        Arc::new(MemoryStore::new()),
+        "de",
+        Some("TOKEN-B"),
+    );
     let vm = &rig.vm;
     vm.send(HomeIntent::Load);
     until(vm, "ready", common::ready);

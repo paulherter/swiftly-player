@@ -16,9 +16,7 @@ use crate::Translator;
 /// forms keep calling that one, where a 401 really is a wrong password.
 pub fn page_error(tr: &Translator, error: &ErrorKind) -> String {
     match error {
-        ErrorKind::Http { status: 401, .. } => {
-            tr.t("Die Anmeldung gilt nicht mehr.")
-        }
+        ErrorKind::Http { status: 401, .. } => tr.t("Die Anmeldung gilt nicht mehr."),
         _ => readable_error(tr, error),
     }
 }
@@ -37,7 +35,10 @@ pub fn readable_error(tr: &Translator, error: &ErrorKind) -> String {
             403 => tr.t("Dieses Konto darf das nicht."),
             404 => tr.t("Das gibt es auf dem Server nicht."),
             500..=599 => tr.t("Der Server hat einen Fehler gemeldet."),
-            s => tr.t_args("Der Server hat mit %lld geantwortet.", &[crate::Arg::Int(i64::from(*s))]),
+            s => tr.t_args(
+                "Der Server hat mit %lld geantwortet.",
+                &[crate::Arg::Int(i64::from(*s))],
+            ),
         },
         // Without the decoder text: it says nothing the user could act on.
         ErrorKind::Decoding(_) => tr.t("Die Antwort des Servers war unverständlich."),

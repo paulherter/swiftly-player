@@ -242,7 +242,9 @@ impl AccountsModel {
         let typed = match error {
             ErrorKind::Http { status, .. } => Some(E::Http { status: *status }),
             ErrorKind::Network { code } => Some(E::Network { code: *code }),
-            ErrorKind::Certificate(cause) => Some(E::Certificate { cause: (*cause).into() }),
+            ErrorKind::Certificate(cause) => Some(E::Certificate {
+                cause: (*cause).into(),
+            }),
             _ => None,
         };
         *self
@@ -760,7 +762,10 @@ impl AccountsModel {
         } else {
             client
         };
-        self.note_engine(&address, matches!(found, swiftly_jellyfin::Detected::Engine(_)));
+        self.note_engine(
+            &address,
+            matches!(found, swiftly_jellyfin::Detected::Engine(_)),
+        );
         let info: PublicSystemInfo = found.public_info();
         let (quick_connect, public_users) = match &client {
             ServerClient::Jellyfin(c) => {
@@ -1024,7 +1029,10 @@ mod tests {
             .link_up("http://engine.example".into(), "[]".into())
             .await
             .unwrap();
-        assert!(found.contains("0.1.0-rc.1.111") && !found.contains("10.11.3"), "{found}");
+        assert!(
+            found.contains("0.1.0-rc.1.111") && !found.contains("10.11.3"),
+            "{found}"
+        );
         let signed = m
             .sign_in(
                 "http://engine.example".into(),
@@ -1335,7 +1343,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login.take_failed_status(), None);
-        assert!(login.onboarding_sign_in("paul".into(), "wrong".into()).await.is_err());
+        assert!(
+            login
+                .onboarding_sign_in("paul".into(), "wrong".into())
+                .await
+                .is_err()
+        );
         assert_eq!(login.take_failed_status(), Some(401));
         assert_eq!(login.take_failed_status(), None, "read once");
     }
@@ -1347,7 +1360,12 @@ mod tests {
         let http = Recording::new(|_| Err(HttpFailure::Network { code: -1004 }));
         let m = model_over(Arc::new(Secrets::default()), http);
         let login = m.clone().legacy_login();
-        assert!(login.onboarding_connect("192.168.1.5:8096".into(), "[]".into()).await.is_err());
+        assert!(
+            login
+                .onboarding_connect("192.168.1.5:8096".into(), "[]".into())
+                .await
+                .is_err()
+        );
         assert_eq!(
             m.take_failed_error(),
             Some(crate::login_flow::LoginFlowError::Network { code: -1004 })
@@ -1716,10 +1734,7 @@ mod tests {
         assert_eq!(m.take_failed_status(), Some(500));
 
         // No answer at all: no status, and a later success clears nothing it never had.
-        let m = model_over(
-            Arc::new(Secrets::default()),
-            Arc::new(Refuses(None)),
-        );
+        let m = model_over(Arc::new(Secrets::default()), Arc::new(Refuses(None)));
         assert!(sign(Arc::clone(&m)).await.is_err());
         assert_eq!(m.take_failed_status(), None);
     }

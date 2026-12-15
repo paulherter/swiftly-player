@@ -211,7 +211,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     }
     async fn library_shares(&self, views: &[Item]) -> HashMap<String, LibraryShare> {
         match &self.source {
-            Source::Jellyfin(c) | Source::Engine(c, _) => swiftly_library::client_ext::library_shares(&**c, views).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
+                swiftly_library::client_ext::library_shares(&**c, views).await
+            }
             Source::Plex(c) => MediaServer::library_shares(&**c, views).await,
         }
     }
@@ -225,7 +227,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
     }
     async fn playlist_directory(&self) -> Result<PlaylistDirectory, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) | Source::Engine(c, _) => swiftly_library::client_ext::playlist_directory(&**c).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
+                swiftly_library::client_ext::playlist_directory(&**c).await
+            }
             Source::Plex(c) => MediaServer::playlist_directory(&**c).await,
         }
     }
@@ -583,7 +587,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         languages: Option<&LanguageIndex>,
     ) -> Result<TitleFilter, ErrorKind> {
         match &self.source {
-            Source::Jellyfin(c) | Source::Engine(c, _) => title_filter_narrowed(&**c, source, filter, languages).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
+                title_filter_narrowed(&**c, source, filter, languages).await
+            }
             Source::Plex(c) => {
                 MediaServer::title_filter(
                     &**c,
@@ -613,7 +619,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
             return Some(index);
         }
         match &self.source {
-            Source::Jellyfin(c) | Source::Engine(c, _) => language_index(&**c, source).await.ok().map(Arc::new),
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
+                language_index(&**c, source).await.ok().map(Arc::new)
+            }
             Source::Plex(_) => None,
         }
     }
@@ -886,9 +894,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
                 poster: ImageSelection::portrait(item, &self.addresses, 480).map(|u| u.to_string()),
                 wide: (swiftly_model::switches::landscape_collections()
                     && item.type_.as_deref() == Some("BoxSet"))
-                    .then(|| ImageSelection::collection_landscape(item, &self.addresses, 640))
-                    .flatten()
-                    .map(|u| u.to_string()),
+                .then(|| ImageSelection::collection_landscape(item, &self.addresses, 640))
+                .flatten()
+                .map(|u| u.to_string()),
                 count,
             })
             .collect()

@@ -3,9 +3,9 @@
 use swiftly_jellyfin::ServerKind;
 use swiftly_l10n::{Locale, Translator};
 use swiftly_settings::{KeyValueStore, MemoryStore, Settings, Value};
-use swiftly_vm::sync_keys as keys;
 use swiftly_vm::settings_tree::{PageId, TreeInput, build_page};
 use swiftly_vm::settings_tree_facts::stored_sync_footer;
+use swiftly_vm::sync_keys as keys;
 use swiftly_vm::{Capabilities, SettingsContext, last_synced};
 
 const NOW: f64 = 1_800_000_000.0;

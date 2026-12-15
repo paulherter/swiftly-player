@@ -33,7 +33,14 @@ pub fn secondary_line(year: Option<i64>, runtime_text: Option<&str>, genres: &[S
         parts.push(runtime.to_string());
     }
     if !genres.is_empty() {
-        parts.push(genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
+        parts.push(
+            genres
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     }
     parts.join(" · ")
 }
@@ -102,8 +109,14 @@ mod tests {
     #[test]
     fn age_number_reads_from_age() {
         assert_eq!(age_badge(Some("12")), Some(AgeBadge::FromAge("12".into())));
-        assert_eq!(age_badge(Some("PG-13")), Some(AgeBadge::Text("PG-13".into())));
-        assert_eq!(age_badge(Some("FSK 12")), Some(AgeBadge::Text("FSK 12".into())));
+        assert_eq!(
+            age_badge(Some("PG-13")),
+            Some(AgeBadge::Text("PG-13".into()))
+        );
+        assert_eq!(
+            age_badge(Some("FSK 12")),
+            Some(AgeBadge::Text("FSK 12".into()))
+        );
         assert_eq!(age_badge(Some("")), None);
         assert_eq!(age_badge(None), None);
     }
@@ -111,13 +124,20 @@ mod tests {
     #[test]
     fn blank_age_is_no_badge() {
         assert_eq!(age_badge(Some("   ")), None);
-        assert_eq!(age_badge(Some(" 12 ")), Some(AgeBadge::FromAge("12".into())));
+        assert_eq!(
+            age_badge(Some(" 12 ")),
+            Some(AgeBadge::FromAge("12".into()))
+        );
     }
 
     #[test]
     fn line_year_runtime_two_genres() {
         assert_eq!(
-            secondary_line(Some(2019), Some("1 Std. 52 Min."), &g(&["Drama", "Krimi", "Thriller"])),
+            secondary_line(
+                Some(2019),
+                Some("1 Std. 52 Min."),
+                &g(&["Drama", "Krimi", "Thriller"])
+            ),
             "2019 · 1 Std. 52 Min. · Drama, Krimi"
         );
         assert_eq!(secondary_line(Some(2019), None, &[]), "2019");
@@ -141,15 +161,36 @@ mod tests {
     #[test]
     fn arrivals_rows() {
         use ArrivalsLine::*;
-        assert_eq!(arrivals_line(Some("Episode"), Some(2), Some(5), None, Some(2020)), Season(2));
-        assert_eq!(arrivals_line(Some("Episode"), None, Some(5), None, None), Episode(5));
-        assert_eq!(arrivals_line(Some("Episode"), None, None, None, Some(2020)), Empty);
-        assert_eq!(arrivals_line(Some("Season"), None, Some(3), None, None), Season(3));
+        assert_eq!(
+            arrivals_line(Some("Episode"), Some(2), Some(5), None, Some(2020)),
+            Season(2)
+        );
+        assert_eq!(
+            arrivals_line(Some("Episode"), None, Some(5), None, None),
+            Episode(5)
+        );
+        assert_eq!(
+            arrivals_line(Some("Episode"), None, None, None, Some(2020)),
+            Empty
+        );
+        assert_eq!(
+            arrivals_line(Some("Season"), None, Some(3), None, None),
+            Season(3)
+        );
         assert_eq!(arrivals_line(Some("Season"), None, None, None, None), Name);
-        assert_eq!(arrivals_line(Some("Series"), None, None, Some(4), Some(2020)), NewEpisodes(4));
-        assert_eq!(arrivals_line(Some("Series"), None, None, Some(0), Some(2020)), Year(2020));
+        assert_eq!(
+            arrivals_line(Some("Series"), None, None, Some(4), Some(2020)),
+            NewEpisodes(4)
+        );
+        assert_eq!(
+            arrivals_line(Some("Series"), None, None, Some(0), Some(2020)),
+            Year(2020)
+        );
         assert_eq!(arrivals_line(Some("Series"), None, None, None, None), Empty);
-        assert_eq!(arrivals_line(Some("Movie"), None, None, Some(9), Some(1999)), Year(1999));
+        assert_eq!(
+            arrivals_line(Some("Movie"), None, None, Some(9), Some(1999)),
+            Year(1999)
+        );
         assert_eq!(arrivals_line(None, None, None, None, None), Empty);
     }
 }

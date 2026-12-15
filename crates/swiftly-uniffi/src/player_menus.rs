@@ -860,7 +860,11 @@ pub fn player_menus_for(state: PlayerMenusState, inputs: PlayerMenusInputs) -> P
             PlayerMenuSleep::EndOfEpisode => swiftly_vm::SleepState::EndOfEpisode,
             PlayerMenuSleep::Minutes { minutes } => swiftly_vm::SleepState::Minutes(minutes),
         },
-        picture: if state.fill { swiftly_playback::engine::PictureMode::Fill } else { swiftly_playback::engine::PictureMode::Original },
+        picture: if state.fill {
+            swiftly_playback::engine::PictureMode::Fill
+        } else {
+            swiftly_playback::engine::PictureMode::Original
+        },
         quality: state.quality.map(|q| swiftly_vm::Quality {
             direct_play: q.direct_play,
             limit: q.limit,

@@ -1088,8 +1088,8 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
             s.kind = Some(flow.kind());
             s.address.clone_from(address);
             // The cause as a sentence (refused or unknown host: "no server reachable at this address").
-            s.error = Some(swiftly_l10n::error_text::readable_error(tr, cause))
-                .filter(|t| !t.is_empty());
+            s.error =
+                Some(swiftly_l10n::error_text::readable_error(tr, cause)).filter(|t| !t.is_empty());
         }
         Step::Who { users, preselected } => {
             s.step = LoginFlowStep::Who;
@@ -1117,8 +1117,12 @@ fn state_of(flow: &LoginFlow, tr: &Translator) -> LoginFlowState {
             s.can_sign_in = !user.trim().is_empty() && !*working;
             s.two_factor = matches!(error, Some(PasswordProblem::TwoFactor));
             s.error = error.as_ref().map(|e| match e {
-                PasswordProblem::Wrong => tr.t("Das Passwort passt nicht. Groß- und Kleinschreibung zählt."),
-                PasswordProblem::TwoFactor => tr.t("Dein Server verlangt eine Zwei-Faktor-Bestätigung."),
+                PasswordProblem::Wrong => {
+                    tr.t("Das Passwort passt nicht. Groß- und Kleinschreibung zählt.")
+                }
+                PasswordProblem::TwoFactor => {
+                    tr.t("Dein Server verlangt eine Zwei-Faktor-Bestätigung.")
+                }
                 PasswordProblem::MissingUser => tr.t("Gib noch deinen Benutzernamen ein."),
                 PasswordProblem::MissingPassword => tr.t("Gib noch dein Passwort ein."),
                 PasswordProblem::Other(text) => text.clone(),
@@ -1219,7 +1223,10 @@ mod tests {
 
     #[test]
     fn the_headers_intro_comes_from_the_catalogue_on_the_address_page_only() {
-        for (tag, start) in [("de", "Nur nötig, wenn vor deinem Server"), ("en", "Only needed if another service")] {
+        for (tag, start) in [
+            ("de", "Nur nötig, wenn vor deinem Server"),
+            ("en", "Only needed if another service"),
+        ] {
             let m = LoginFlowModel::new(LoginFlowEntry::FirstRun, tag.into());
             assert_eq!(m.state().headers_intro, None);
             let s = m.send(LoginFlowIntent::PickKind {

@@ -20,8 +20,7 @@ pub fn refused_line(request: &HttpRequest, response: &HttpResponse) -> Option<St
     }
     let end = response.body.len().min(BODY_BYTES);
     let body = String::from_utf8_lossy(&response.body[..end]);
-    let body = swiftly_support::log_ring::redact(&body)
-        .replace(['\n', '\r'], " ");
+    let body = swiftly_support::log_ring::redact(&body).replace(['\n', '\r'], " ");
     Some(format!(
         "[LiveTV] {} {} -> {} · {}",
         request.method.as_str(),

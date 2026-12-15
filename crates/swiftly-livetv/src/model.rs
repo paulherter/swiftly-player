@@ -128,7 +128,9 @@ pub enum TuneRef {
         channel_key: String,
     },
     /// A Swiftly Engine channel: the plan is asked for the channel id (the server picks the stream).
-    Engine { channel_id: String },
+    Engine {
+        channel_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

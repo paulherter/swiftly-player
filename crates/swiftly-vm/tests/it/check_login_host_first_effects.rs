@@ -16,7 +16,9 @@ fn an_added_account_queues_its_server_check_on_open() {
         server: "https://jf.example.com".into(),
     });
     assert!(
-        effects.iter().any(|e| matches!(e, Effect::CheckAddress { .. })),
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::CheckAddress { .. })),
         "AddAccount must ask the host to check the server when it opens"
     );
 }
@@ -45,5 +47,8 @@ fn apple_login_hosts_run_the_first_effects() {
             missing.push(f);
         }
     }
-    assert!(missing.is_empty(), "views make a run but never begin it: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "views make a run but never begin it: {missing:?}"
+    );
 }

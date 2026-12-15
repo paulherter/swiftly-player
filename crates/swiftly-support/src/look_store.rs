@@ -66,7 +66,8 @@ impl<S: KeyValueStore> LookStore<S> {
         let owned_before = self.state.owned().clone();
         let result = body(&mut self.state);
         // Into a season's look from an ordinary one: remember the ordinary one for the way back.
-        if self.state.saved().look().availability.is_some() && before.look().availability.is_none() {
+        if self.state.saved().look().availability.is_some() && before.look().availability.is_none()
+        {
             self.store
                 .set(storage_key::BEFORE_SEASON, Value::Data(before.encoded()))?;
         }

@@ -52,8 +52,18 @@ fn every_synced_entry_has_a_registered_synced_key_and_names_are_unique() {
             continue;
         }
         if let Some(k) = keys::ALL.iter().find(|k| k.name == e.name) {
-            assert_eq!(k.scope.is_synced(), e.owner == swiftly_settings::sync::Owner::Profile, "{}", e.name);
-            assert_eq!(e.per_server, k.scope == Scope::SyncedPerServer, "{}", e.name);
+            assert_eq!(
+                k.scope.is_synced(),
+                e.owner == swiftly_settings::sync::Owner::Profile,
+                "{}",
+                e.name
+            );
+            assert_eq!(
+                e.per_server,
+                k.scope == Scope::SyncedPerServer,
+                "{}",
+                e.name
+            );
         }
     }
 }
@@ -73,7 +83,11 @@ fn new_keys_round_trip_through_the_store() {
     // The per-server list lives under the server suffix, the switches under the bare name.
     assert!(read_from_store(&store, "seitenleisteBibliotheken", Kind::List).is_none());
     assert_eq!(
-        read_from_store(&store, &server_key("seitenleisteBibliotheken", "srv"), Kind::List),
+        read_from_store(
+            &store,
+            &server_key("seitenleisteBibliotheken", "srv"),
+            Kind::List
+        ),
         Some(SyncValue::List(vec!["s1".into(), "f2".into()]))
     );
     let got = collect("srv", |key, kind| read_from_store(&store, key, kind));
@@ -87,7 +101,11 @@ fn new_keys_round_trip_through_the_store() {
     // Through text and back, as the server stores it.
     for (name, v) in &got {
         let kind = ENTRIES.iter().find(|e| e.name == name).unwrap().kind;
-        assert_eq!(SyncValue::decode(&v.encoded(), kind).as_ref(), Some(v), "{name}");
+        assert_eq!(
+            SyncValue::decode(&v.encoded(), kind).as_ref(),
+            Some(v),
+            "{name}"
+        );
     }
 }
 
@@ -95,7 +113,10 @@ fn new_keys_round_trip_through_the_store() {
 fn another_servers_sidebar_order_is_not_collected() {
     let store = MemoryStore::new();
     let mut values = BTreeMap::new();
-    values.insert("seitenleisteBibliotheken".to_owned(), SyncValue::List(vec!["a".into()]));
+    values.insert(
+        "seitenleisteBibliotheken".to_owned(),
+        SyncValue::List(vec!["a".into()]),
+    );
     apply_to_store(&store, "one", &values).unwrap();
     let got = collect("two", |key, kind| read_from_store(&store, key, kind));
     assert!(!got.contains_key("seitenleisteBibliotheken"));

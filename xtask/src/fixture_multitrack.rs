@@ -36,7 +36,10 @@ pub(crate) fn movie() -> String {
 }
 
 pub(crate) fn playback_info() -> String {
-    format!(r#"{{"MediaSources":{},"PlaySessionId":"fx-session"}}"#, sources())
+    format!(
+        r#"{{"MediaSources":{},"PlaySessionId":"fx-session"}}"#,
+        sources()
+    )
 }
 
 /// Whether a search term (as typed, at least three letters) is the start of the title.

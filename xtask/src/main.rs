@@ -440,7 +440,8 @@ fn apple(args: &[String]) -> Result<(), Fail> {
             // uniffi-bindgen writes Swift-escaped names (`open`) into the C header; C has no backticks
             // (Werkzeuge/apple-core-remote.sh does the same with sed). Without this the Mac build stops in the header.
             let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            fs::write(headers.join(&name), strip_swift_escapes(&text)).map_err(|e| e.to_string())?;
+            fs::write(headers.join(&name), strip_swift_escapes(&text))
+                .map_err(|e| e.to_string())?;
         } else if name.ends_with(".modulemap") {
             fs::copy(&path, headers.join("module.modulemap")).map_err(|e| e.to_string())?;
         }

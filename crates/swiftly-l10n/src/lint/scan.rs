@@ -892,7 +892,13 @@ mod tests {
         let f = scan_rust(src, "a.rs", &known(), true);
         assert_eq!(
             keys(&f),
-            ["Filme", "Das geht nicht mehr", "Raw ä", "Das geht auch nicht", "Und Müll"]
+            [
+                "Filme",
+                "Das geht nicht mehr",
+                "Raw ä",
+                "Das geht auch nicht",
+                "Und Müll"
+            ]
         );
         assert!(
             f.iter()

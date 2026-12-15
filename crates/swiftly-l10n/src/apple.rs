@@ -221,7 +221,9 @@ pub fn render_stringsdict(entries: &BTreeMap<String, BTreeMap<PluralCategory, St
 
 /// The keys listed in `package-keys.txt` (format: [`crate::codegen::parse_package_keys`]).
 pub fn parse_package_keys(text: &str) -> Result<BTreeSet<String>, String> {
-    Ok(crate::codegen::parse_package_keys(text)?.into_keys().collect())
+    Ok(crate::codegen::parse_package_keys(text)?
+        .into_keys()
+        .collect())
 }
 
 /// The text a key has in the package `.lproj` files: the package wording where it differs from the app's.
@@ -500,7 +502,8 @@ mod tests {
 
     #[test]
     fn package_keys_skip_comments() {
-        let list = parse_package_keys("# c\n\"a\"\tboth\n\n\"b \\\"q\\\"\"\tpackage\n").expect("parses");
+        let list =
+            parse_package_keys("# c\n\"a\"\tboth\n\n\"b \\\"q\\\"\"\tpackage\n").expect("parses");
         assert_eq!(list, keys(&["a", "b \"q\""]));
     }
 }

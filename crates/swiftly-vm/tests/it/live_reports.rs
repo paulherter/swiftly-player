@@ -214,5 +214,8 @@ fn a_channel_tuned_after_a_stop_loads_again_and_waits_for_its_own_picture() {
     vm.send(PlayerIntent::Close, 106.0);
     // The same player takes the next channel (a live session keeps one player): its picture is not shown yet.
     vm.load_title(live_spec(1, Some("ls-2")), 110.0);
-    assert!(!vm.picture_shown(), "a stale picture flag hides the spinner over a black screen");
+    assert!(
+        !vm.picture_shown(),
+        "a stale picture flag hides the spinner over a black screen"
+    );
 }

@@ -63,17 +63,26 @@ fn key_counts_match_the_sources() {
     // The counts come from the translation files (the source of the catalogue), not from the Apple files.
     let t = swiftly_l10n::files::load(&root()).unwrap();
     for lang in ["de", "en", "ru"] {
-        let in_files: usize = [swiftly_l10n::files::Group::App, swiftly_l10n::files::Group::Direct]
-            .iter()
-            .map(|g| t.table(lang, *g).map_or(0, |table| table.len()))
-            .sum();
+        let in_files: usize = [
+            swiftly_l10n::files::Group::App,
+            swiftly_l10n::files::Group::Direct,
+        ]
+        .iter()
+        .map(|g| t.table(lang, *g).map_or(0, |table| table.len()))
+        .sum();
         assert_eq!(in_files, 2028, "translations/{lang}");
-        let info = t.table(lang, swiftly_l10n::files::Group::System).map_or(0, |table| table.len());
+        let info = t
+            .table(lang, swiftly_l10n::files::Group::System)
+            .map_or(0, |table| table.len());
         assert_eq!(info, 3, "InfoPlist {lang}");
     }
     let stats = cat.stats();
     assert_eq!(stats.len(), 12);
-    assert!(stats.contains(&SourceStat { source: "Localizable.xcstrings", lang: "ru", keys: 2028 - 65 }));
+    assert!(stats.contains(&SourceStat {
+        source: "Localizable.xcstrings",
+        lang: "ru",
+        keys: 2028 - 65
+    }));
 }
 
 #[test]
@@ -555,23 +564,37 @@ fn a_missing_language_falls_back_to_english_never_german() {
     static LANGS: &[(&str, Text)] = &[
         ("de", Text::Simple("Abspielen")),
         ("en", Text::Simple("Play")),
-        ("ru", Text::Simple("Играть"))
+        ("ru", Text::Simple("Играть")),
     ];
     static GERMAN_ONLY: &[(&str, Text)] = &[("de", Text::Simple("Nur deutsch"))];
     static ENTRIES: &[Entry] = &[
-        Entry { key: "Abspielen", origin: Origin::App, langs: LANGS },
-        Entry { key: "Nur deutsch", origin: Origin::App, langs: GERMAN_ONLY },
+        Entry {
+            key: "Abspielen",
+            origin: Origin::App,
+            langs: LANGS,
+        },
+        Entry {
+            key: "Nur deutsch",
+            origin: Origin::App,
+            langs: GERMAN_ONLY,
+        },
     ];
     let cat = Catalog::new(ENTRIES, &[], &[]);
     // French has no text: English, not German.
     let fr = Locale::parse("fr");
     assert_eq!(cat.t(&fr, "Abspielen"), "Play");
-    assert_eq!(cat.lookup(&fr, "Abspielen").resolution, Resolution::Fallback("en"));
+    assert_eq!(
+        cat.lookup(&fr, "Abspielen").resolution,
+        Resolution::Fallback("en")
+    );
     // German keeps German; Russian its own text.
     assert_eq!(cat.t(&Locale::parse("de"), "Abspielen"), "Abspielen");
     assert_eq!(cat.t(&Locale::parse("ru"), "Abspielen"), "Играть");
     // A key that exists only in German does not leak into another language: the key itself shows.
-    assert_eq!(cat.lookup(&fr, "Nur deutsch").resolution, Resolution::Missing);
+    assert_eq!(
+        cat.lookup(&fr, "Nur deutsch").resolution,
+        Resolution::Missing
+    );
     assert_eq!(cat.t(&fr, "Nur deutsch"), "Nur deutsch");
     assert_eq!(cat.t(&fr, "Gibt es nicht"), "Gibt es nicht");
     assert_eq!(Locale::parse("fr").fallback_chain(), vec!["fr", "en"]);

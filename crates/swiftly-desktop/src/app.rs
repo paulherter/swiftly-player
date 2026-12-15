@@ -335,7 +335,13 @@ struct Running {
     /// The system's media widgets (SMTC, MPRIS); only in the real app.
     media: Option<crate::media_keys::MediaSync<crate::os_media::OsMedia>>,
     /// Embedded libmpv has no native video window to keep the screen awake for us (Windows power request, Linux portal).
-    #[cfg(any(windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+    #[cfg(any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        )
+    ))]
     keep_awake: crate::keep_awake::KeepAwake,
     /// The Discord presence worker (the real app only, and only where it can run).
     discord: Option<crate::discord_link::Presence>,
@@ -1092,7 +1098,13 @@ impl ApplicationHandler<UserEvent> for App {
             cursor_hidden: false,
             player_window: crate::window_rules::PlayerWindow::default(),
             media,
-            #[cfg(any(windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+            #[cfg(any(
+                windows,
+                all(
+                    unix,
+                    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+                )
+            ))]
             keep_awake: crate::keep_awake::KeepAwake::default(),
             discord: (self.opts.live && !self.opts.offscreen && crate::discord_link::AVAILABLE)
                 .then(crate::discord_link::Presence::real),
@@ -1414,7 +1426,13 @@ impl ApplicationHandler<UserEvent> for App {
         self.note_quit(event_loop);
         // This runs even when minimised, when there is no drawable surface. Pausing or closing must still release
         // the request, and audio/video that continues in the background must still prevent idle sleep.
-        #[cfg(any(windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+        #[cfg(any(
+            windows,
+            all(
+                unix,
+                not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+            )
+        ))]
         if let Some(run) = self.run.as_mut() {
             let playing = self.opts.live
                 && !self.opts.offscreen
@@ -1804,9 +1822,8 @@ impl App {
                         "tab" => Key::Named(NamedKey::Tab),
                         // The player's letter keys (M mute, T tracks, F fullscreen).
                         // Live TV: L opens the channel list, digits and the dot type a channel number.
-                        letter @ ("m" | "t" | "f" | "l" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | ".") => {
-                            Key::Character(letter.into())
-                        }
+                        letter @ ("m" | "t" | "f" | "l" | "0" | "1" | "2" | "3" | "4" | "5"
+                        | "6" | "7" | "8" | "9" | ".") => Key::Character(letter.into()),
                         _ => continue,
                     };
                     crate::script::trace(&format!("script key {name}"));

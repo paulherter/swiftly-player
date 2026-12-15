@@ -10,9 +10,9 @@ mod core;
 mod core_words_contract;
 mod detail;
 mod diagnostics;
+mod downloads;
 mod engine;
 mod engine_ladder;
-mod downloads;
 mod error;
 mod gift_flow;
 mod hello;
@@ -95,24 +95,24 @@ pub use detail::{
 };
 pub use diagnostics::{
     DiscordAction, DiscordDisplayInfo, DiscordPresenceModel, DiscordSocketEnv,
-    DiscordSocketPlatform, DiscordStep, LogLinkAnswer, LogLinkModel, LogRingModel, LogoMeasurement, LogoSize, MarksFrame,
-    log_redact, log_share_text, title_marks_density_factor, title_marks_is_dark,
-    title_marks_measure, title_marks_size,
+    DiscordSocketPlatform, DiscordStep, LogLinkAnswer, LogLinkModel, LogRingModel, LogoMeasurement,
+    LogoSize, MarksFrame, log_redact, log_share_text, title_marks_density_factor,
+    title_marks_is_dark, title_marks_measure, title_marks_size,
 };
 pub use downloads::{
     DownloadHost, DownloadRequest, DownloadsIntent, DownloadsVm, RunningTransferInfo,
 };
 pub use engine::{
-    EngineBandwidthTest, EngineCall, EngineCapabilities, EngineChange, EngineExtra, EngineExtraKind,
-    EngineFailureInfo, EngineFailureKind, EngineHealth, EnginePerson, EnginePersonDetail,
-    EnginePersonHit, EnginePrepared, EngineProgress, EngineQuickConnectInfo,
-    EngineQuickConnectStart, EngineSearchResults,
-    EngineHome, EngineImage, EngineItem, EngineItemKind, EngineItemPage, EngineItemsQuery,
-    EngineLatestRow, EngineLibrary, EngineLibraryKind, EngineLogin, EngineMe, EngineMediaFile,
-    EngineModel, EnginePlan, EnginePlanChapter, EnginePlanRequest, EnginePlanSegment,
-    EnginePlanStream, EnginePlanTrickplay, EnginePlanVersion, EnginePlayMethod, EngineSegmentKind,
-    EngineSyncPage, EngineSystemInfo, EngineUser, EngineUserData, EngineUserDataPatch,
-    engine_all_calls, engine_failure_info, engine_required_feature, engine_uses_v1,
+    EngineBandwidthTest, EngineCall, EngineCapabilities, EngineChange, EngineExtra,
+    EngineExtraKind, EngineFailureInfo, EngineFailureKind, EngineHealth, EngineHome, EngineImage,
+    EngineItem, EngineItemKind, EngineItemPage, EngineItemsQuery, EngineLatestRow, EngineLibrary,
+    EngineLibraryKind, EngineLogin, EngineMe, EngineMediaFile, EngineModel, EnginePerson,
+    EnginePersonDetail, EnginePersonHit, EnginePlan, EnginePlanChapter, EnginePlanRequest,
+    EnginePlanSegment, EnginePlanStream, EnginePlanTrickplay, EnginePlanVersion, EnginePlayMethod,
+    EnginePrepared, EngineProgress, EngineQuickConnectInfo, EngineQuickConnectStart,
+    EngineSearchResults, EngineSegmentKind, EngineSyncPage, EngineSystemInfo, EngineUser,
+    EngineUserData, EngineUserDataPatch, engine_all_calls, engine_failure_info,
+    engine_required_feature, engine_uses_v1,
 };
 pub use engine_ladder::{
     EngineLadderAction, EngineLadderConfig, EngineLadderInput, EngineLadderState, EngineLadderStep,
@@ -135,8 +135,8 @@ pub use login::{
 pub use login_flow::{
     CodeWaitPart, LoginFlowCertificate, LoginFlowEffect, LoginFlowEntry, LoginFlowError,
     LoginFlowIntent, LoginFlowModel, LoginFlowPoll, LoginFlowState, LoginFlowStep, LoginPinInput,
-    LoginPlexLink, LoginPlexProfile, LoginPlexServer, NeedsSignInInfo, ProfilePinPart, ServerCardInfo,
-    WhoUserInfo, quick_connect_expires_in,
+    LoginPlexLink, LoginPlexProfile, LoginPlexServer, NeedsSignInInfo, ProfilePinPart,
+    ServerCardInfo, WhoUserInfo, quick_connect_expires_in,
 };
 pub use looks::{
     LookAccentInfo, LookEffectContext, LookEffectPage, LookInfo, LookKeep, LookModel,
@@ -192,8 +192,8 @@ pub use forwarder::{
     forward_request, forward_response_head,
 };
 pub use player::{
-    PlayerBuffer, PlayerEngineEvent, PlayerEngineState, PlayerLoad, PlayerMethod, PlayerPictureMode, PlayerPip,
-    PlayerRect, PlayerStream, PlayerSubtitleRoute,
+    PlayerBuffer, PlayerEngineEvent, PlayerEngineState, PlayerLoad, PlayerMethod,
+    PlayerPictureMode, PlayerPip, PlayerRect, PlayerStream, PlayerSubtitleRoute,
 };
 pub use probe::{
     EngineEvent, EngineLoad, EngineProbe, EngineState, PlayerProbe, ProbeReport, SubtitleRoute,

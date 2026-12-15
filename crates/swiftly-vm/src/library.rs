@@ -484,7 +484,9 @@ impl<T: HttpTransport + 'static> Kind<T> {
         languages: Option<&LanguageIndex>,
     ) -> Result<TitleFilter, ErrorKind> {
         match self {
-            Self::Jelly(c) | Self::Engine(c, _) => title_filter_narrowed(&**c, source, filter, languages).await,
+            Self::Jelly(c) | Self::Engine(c, _) => {
+                title_filter_narrowed(&**c, source, filter, languages).await
+            }
             Self::Plex(c) => {
                 MediaServer::title_filter(
                     &**c,
@@ -615,7 +617,12 @@ impl<T: HttpTransport + 'static> LibraryVm<T> {
             want: 0,
             windowed: std::collections::HashSet::new(),
             scope: account.as_ref().map(crate::cache::ViewCache::scope),
-            engine: crate::detail::engine_layer(&transport, &host, account.as_ref(), client.as_ref()),
+            engine: crate::detail::engine_layer(
+                &transport,
+                &host,
+                account.as_ref(),
+                client.as_ref(),
+            ),
             client,
             plex,
             state,

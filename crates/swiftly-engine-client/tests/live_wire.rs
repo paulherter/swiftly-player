@@ -149,7 +149,11 @@ async fn v1_and_the_jellyfin_path_agree() {
             }
         }
     }
-    println!("picked movie={} series={}", movie.is_some(), series.is_some());
+    println!(
+        "picked movie={} series={}",
+        movie.is_some(),
+        series.is_some()
+    );
     for (label, pick) in [("movie", movie), ("series", series)] {
         let Some(pick) = pick else { continue };
         // Search by the title.
@@ -189,8 +193,18 @@ async fn v1_and_the_jellyfin_path_agree() {
             streams(&v1_item),
             streams(&jf_item),
         );
-        let a: Vec<String> = v1_item.people.iter().flatten().map(|p| p.name.clone()).collect();
-        let b: Vec<String> = jf_item.people.iter().flatten().map(|p| p.name.clone()).collect();
+        let a: Vec<String> = v1_item
+            .people
+            .iter()
+            .flatten()
+            .map(|p| p.name.clone())
+            .collect();
+        let b: Vec<String> = jf_item
+            .people
+            .iter()
+            .flatten()
+            .map(|p| p.name.clone())
+            .collect();
         println!("[{label}] people same order: {}", a == b);
     }
 
@@ -309,9 +323,12 @@ async fn v1_detail_and_latest_match_the_jellyfin_route() {
             let full = jelly.item(&i.id).await.unwrap();
             let rich = n(&full.people) > 0 && n(&full.genres) > 0 && n(&full.studios) > 0;
             let has_files = full.media_sources.as_ref().is_some_and(|s| {
-                s.iter().any(|m| m.media_streams.as_ref().is_some_and(|t| t.len() > 1))
+                s.iter()
+                    .any(|m| m.media_streams.as_ref().is_some_and(|t| t.len() > 1))
             });
-            if kind == "Series" && rich || kind != "Series" && has_files && (rich || kind == "Episode") {
+            if kind == "Series" && rich
+                || kind != "Series" && has_files && (rich || kind == "Episode")
+            {
                 best = Some(full);
                 break;
             }
@@ -329,7 +346,11 @@ async fn v1_detail_and_latest_match_the_jellyfin_route() {
         );
         let mut diffs = Vec::new();
         leaf_diffs("", &a, &b, &mut diffs);
-        println!("[{label}] {} ({} diffs v1 | jellyfin)", jf.name, diffs.len());
+        println!(
+            "[{label}] {} ({} diffs v1 | jellyfin)",
+            jf.name,
+            diffs.len()
+        );
         let mut playback_only = 0;
         for d in &diffs {
             let covered = COVERED.iter().any(|c| d.starts_with(c));
@@ -374,7 +395,11 @@ async fn v1_detail_and_latest_match_the_jellyfin_route() {
                 .collect()
         };
         let same = key(&v1_list) == key(&jf);
-        println!("latest {label}: v1={} jellyfin={} same ids, kinds, names in order: {same}", v1_list.len(), jf.len());
+        println!(
+            "latest {label}: v1={} jellyfin={} same ids, kinds, names in order: {same}",
+            v1_list.len(),
+            jf.len()
+        );
         if !same {
             regressions.push(format!("latest {label}: order or content differs"));
         }

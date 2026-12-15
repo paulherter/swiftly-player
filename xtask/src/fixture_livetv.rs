@@ -293,7 +293,9 @@ fn guide() -> &'static [Prog] {
                 title,
             });
         };
-        let plain = [101_u32, 102, 103, 105].into_iter().chain(EXTRA_CHANNELS.iter().map(|(n, _)| *n));
+        let plain = [101_u32, 102, 103, 105]
+            .into_iter()
+            .chain(EXTRA_CHANNELS.iter().map(|(n, _)| *n));
         for ch in plain {
             let show = kind_of(ch).0;
             for k in -12_i64..=(7 * 48) {

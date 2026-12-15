@@ -166,7 +166,9 @@ fn the_direction_is_asked_of_the_server_and_survives_a_reload() {
     first.send(LibraryIntent::SetSorting {
         sorting: Sorting::Latest,
     });
-    wait_for("latest", || net.count("SortBy=DateCreated") == 1 && ready(&first));
+    wait_for("latest", || {
+        net.count("SortBy=DateCreated") == 1 && ready(&first)
+    });
     // The order's own direction until the user picks one.
     assert!(first.status().descending);
     first.send(LibraryIntent::SetDescending { descending: false });
@@ -189,7 +191,9 @@ fn the_direction_is_asked_of_the_server_and_survives_a_reload() {
     let again = vm(&net, &kv, spec(Some("movies"), None));
     assert!(!again.status().descending);
     again.send(LibraryIntent::Load);
-    wait_for("reloaded", || net.count("SortBy=DateCreated") == 3 && ready(&again));
+    wait_for("reloaded", || {
+        net.count("SortBy=DateCreated") == 3 && ready(&again)
+    });
     let urls = net.urls();
     let last = urls
         .iter()
@@ -204,7 +208,10 @@ fn the_direction_is_asked_of_the_server_and_survives_a_reload() {
     wait_for("rating", || ready(&again) && again.status().descending);
     // A library that never chose keeps the old defaults.
     let other = vm(&net, &kv, spec(Some("tvshows"), None));
-    assert!(other.status().descending, "recently added is descending by itself");
+    assert!(
+        other.status().descending,
+        "recently added is descending by itself"
+    );
 }
 
 #[test]

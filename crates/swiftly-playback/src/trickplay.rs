@@ -266,7 +266,8 @@ mod tests {
     }
 
     #[test]
-    fn several_versions_fall_back_to_the_title_and_ignore_dashes() -> Result<(), serde_json::Error> {
+    fn several_versions_fall_back_to_the_title_and_ignore_dashes() -> Result<(), serde_json::Error>
+    {
         let one = r#"{ "320": { "Width": 320, "Height": 180, "TileWidth": 10, "TileHeight": 10,
                        "ThumbnailCount": 5, "Interval": 1000 } }"#;
         let json = format!(
@@ -357,16 +358,34 @@ mod tests {
     fn choose_handles_empty_unusable_and_tied_offers() {
         assert_eq!(Trickplay::choose(&[], 320), None);
         let dead = [
-            Trickplay { interval: 0, ..detail() },
-            Trickplay { count: 0, ..detail() },
+            Trickplay {
+                interval: 0,
+                ..detail()
+            },
+            Trickplay {
+                count: 0,
+                ..detail()
+            },
         ];
         assert_eq!(Trickplay::choose(&dead, 320), None, "no usable entry");
         // Unusable entries never win, even when they fit the target best.
-        let mixed = [Trickplay { interval: 0, ..with_width(320) }, with_width(640)];
+        let mixed = [
+            Trickplay {
+                interval: 0,
+                ..with_width(320)
+            },
+            with_width(640),
+        ];
         assert_eq!(width(Trickplay::choose(&mixed, 320)), Some(640));
         // A tie keeps the first of equals.
-        let a = Trickplay { height: 1, ..with_width(320) };
-        let b = Trickplay { height: 2, ..with_width(320) };
+        let a = Trickplay {
+            height: 1,
+            ..with_width(320)
+        };
+        let b = Trickplay {
+            height: 2,
+            ..with_width(320)
+        };
         assert_eq!(Trickplay::choose(&[a, b], 320).map(|t| t.height), Some(1));
         assert_eq!(Trickplay::choose(&[b, a], 320).map(|t| t.height), Some(2));
     }
@@ -378,7 +397,11 @@ mod tests {
         assert_eq!(width(Trickplay::choose(&all, 321)), Some(640));
         assert_eq!(width(Trickplay::choose(&all, 0)), Some(320));
         assert_eq!(width(Trickplay::choose(&all, -10)), Some(320));
-        assert_eq!(width(Trickplay::choose(&all, 1281)), Some(1280), "above all: the largest");
+        assert_eq!(
+            width(Trickplay::choose(&all, 1281)),
+            Some(1280),
+            "above all: the largest"
+        );
     }
 
     #[test]
@@ -399,7 +422,10 @@ mod tests {
 
     #[test]
     fn tile_of_a_single_image_is_always_that_image() {
-        let one = Trickplay { count: 1, ..detail() };
+        let one = Trickplay {
+            count: 1,
+            ..detail()
+        };
         for s in [-1.0, 0.0, 10.0, 1e9] {
             assert_eq!(one.tile(s), want(0, 0, 0), "{s}");
         }

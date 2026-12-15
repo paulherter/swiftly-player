@@ -353,6 +353,13 @@ fn the_box_opacity_steps_reach_both_players_and_round_trip() {
     // An old stored look without the field keeps the box it always had.
     let old = SubtitleLook::read(Some(br#"{"background":true}"#));
     assert_eq!(old.box_opacity, BoxOpacity::Medium);
-    assert_eq!(old.vlc_options(0.82, 1080, Engine::Vlc3), SubtitleLook { background: true, ..SubtitleLook::STANDARD }.vlc_options(0.82, 1080, Engine::Vlc3));
+    assert_eq!(
+        old.vlc_options(0.82, 1080, Engine::Vlc3),
+        SubtitleLook {
+            background: true,
+            ..SubtitleLook::STANDARD
+        }
+        .vlc_options(0.82, 1080, Engine::Vlc3)
+    );
     assert!(opts.contains(&"--freetype-background-opacity=224".to_owned()));
 }

@@ -99,9 +99,15 @@ pub fn generate(p: &Parsed) -> String {
 /// JellyfinKit package ships it); `#` starts a comment line. The result maps the key to its origin.
 pub fn parse_package_keys(text: &str) -> Result<BTreeMap<String, Origin>, String> {
     let mut out = BTreeMap::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
-        let (key, kind) = line.rsplit_once('\t').ok_or_else(|| format!("package-keys.txt: no tab in {line}"))?;
-        let key = serde_json::from_str::<String>(key).map_err(|e| format!("package-keys.txt: {line}: {e}"))?;
+    for line in text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
+        let (key, kind) = line
+            .rsplit_once('\t')
+            .ok_or_else(|| format!("package-keys.txt: no tab in {line}"))?;
+        let key = serde_json::from_str::<String>(key)
+            .map_err(|e| format!("package-keys.txt: {line}: {e}"))?;
         let origin = match kind {
             "both" => Origin::Both,
             "package" => Origin::Package,
@@ -127,8 +133,15 @@ pub fn generate_files(t: &Translations, package_keys: &BTreeMap<String, Origin>)
     for (lang, groups) in &t.langs {
         for (group, table) in groups {
             for (key, text) in table {
-                let target = if *group == Group::System { &mut info } else { &mut app };
-                target.entry(key.clone()).or_default().insert(lang.clone(), text.clone());
+                let target = if *group == Group::System {
+                    &mut info
+                } else {
+                    &mut app
+                };
+                target
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(lang.clone(), text.clone());
                 if *group == Group::Direct {
                     direct.insert(key.clone());
                 }
@@ -156,18 +169,54 @@ pub fn generate_files(t: &Translations, package_keys: &BTreeMap<String, Origin>)
         entry(&mut out, key, Origin::App, langs);
     }
     out.push_str("];\n\nstatic STATS: &[SourceStat] = &[\n");
-    let is_plural = |langs: &Langs| matches!(langs.get(crate::files::SOURCE_LANG), Some(RawText::Plural(_)));
-    let packaged: BTreeMap<&String, &Langs> = app.iter().filter(|(k, _)| package_keys.contains_key(*k)).collect();
-    let count = |rows: &mut dyn Iterator<Item = &Langs>, lang: &str| rows.filter(|l| l.contains_key(lang)).count();
+    let is_plural = |langs: &Langs| {
+        matches!(
+            langs.get(crate::files::SOURCE_LANG),
+            Some(RawText::Plural(_))
+        )
+    };
+    let packaged: BTreeMap<&String, &Langs> = app
+        .iter()
+        .filter(|(k, _)| package_keys.contains_key(*k))
+        .collect();
+    let count = |rows: &mut dyn Iterator<Item = &Langs>, lang: &str| {
+        rows.filter(|l| l.contains_key(lang)).count()
+    };
     for (name, rows) in [
-        ("Localizable.xcstrings", app.iter().filter(|(k, _)| package_keys.get(*k) != Some(&Origin::Package)).map(|(_, l)| l).collect::<Vec<_>>()),
+        (
+            "Localizable.xcstrings",
+            app.iter()
+                .filter(|(k, _)| package_keys.get(*k) != Some(&Origin::Package))
+                .map(|(_, l)| l)
+                .collect::<Vec<_>>(),
+        ),
         ("InfoPlist.xcstrings", info.values().collect()),
-        ("Localizable.strings", packaged.values().copied().filter(|l| !is_plural(l)).collect()),
-        ("Localizable.stringsdict", packaged.values().copied().filter(|l| is_plural(l)).collect()),
+        (
+            "Localizable.strings",
+            packaged
+                .values()
+                .copied()
+                .filter(|l| !is_plural(l))
+                .collect(),
+        ),
+        (
+            "Localizable.stringsdict",
+            packaged
+                .values()
+                .copied()
+                .filter(|l| is_plural(l))
+                .collect(),
+        ),
     ] {
         for lang in source::PACKAGE_LANGS {
             let n = count(&mut rows.iter().copied(), lang);
-            let _ = writeln!(out, "    SourceStat {{ source: {}, lang: {}, keys: {} }},", lit(name), lit(lang), n);
+            let _ = writeln!(
+                out,
+                "    SourceStat {{ source: {}, lang: {}, keys: {} }},",
+                lit(name),
+                lit(lang),
+                n
+            );
         }
     }
     out.push_str("];\n\n/// The generated catalogue.\npub static CATALOG: Catalog = Catalog::new(ENTRIES, INFO_PLIST, STATS);\n");

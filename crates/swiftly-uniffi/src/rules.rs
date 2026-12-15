@@ -451,7 +451,12 @@ pub fn rule_tile_target(
         RuleHomeRail::NextUp => t::HomeRail::NextUp,
         RuleHomeRail::Other => t::HomeRail::Other,
     };
-    match t::tile_target(rail, item_type.as_deref(), has_series, collection_type.as_deref()) {
+    match t::tile_target(
+        rail,
+        item_type.as_deref(),
+        has_series,
+        collection_type.as_deref(),
+    ) {
         t::TileTarget::Play => RuleTileTarget::Play,
         t::TileTarget::OpenTitle => RuleTileTarget::OpenTitle,
         t::TileTarget::OpenSeries => RuleTileTarget::OpenSeries,
@@ -476,7 +481,10 @@ pub struct RuleRemaining {
 
 /// See [`RuleRemaining`].
 #[uniffi::export]
-pub fn rule_remaining(total_seconds: Option<f64>, since_seconds: Option<f64>) -> Option<RuleRemaining> {
+pub fn rule_remaining(
+    total_seconds: Option<f64>,
+    since_seconds: Option<f64>,
+) -> Option<RuleRemaining> {
     swiftly_rules::resume_label::remaining_parts(total_seconds, since_seconds)
         .map(|(hours, minutes)| RuleRemaining { hours, minutes })
 }
@@ -496,14 +504,24 @@ pub struct RuleAgeBadge {
 pub fn rule_age_badge(raw: Option<String>) -> Option<RuleAgeBadge> {
     use swiftly_rules::info_line::{AgeBadge, age_badge};
     age_badge(raw.as_deref()).map(|b| match b {
-        AgeBadge::FromAge(text) => RuleAgeBadge { text, from_age: true },
-        AgeBadge::Text(text) => RuleAgeBadge { text, from_age: false },
+        AgeBadge::FromAge(text) => RuleAgeBadge {
+            text,
+            from_age: true,
+        },
+        AgeBadge::Text(text) => RuleAgeBadge {
+            text,
+            from_age: false,
+        },
     })
 }
 
 /// Year, runtime and up to two genres in one line; `runtime_text` is already worded.
 #[uniffi::export]
-pub fn rule_secondary_line(year: Option<i64>, runtime_text: Option<String>, genres: Vec<String>) -> String {
+pub fn rule_secondary_line(
+    year: Option<i64>,
+    runtime_text: Option<String>,
+    genres: Vec<String>,
+) -> String {
     swiftly_rules::info_line::secondary_line(year, runtime_text.as_deref(), &genres)
 }
 
@@ -523,7 +541,12 @@ mod display_rule_tests {
     #[test]
     fn tap_targets() {
         assert_eq!(
-            rule_tile_target(RuleHomeRail::ContinueWatching, Some("Episode".into()), true, None),
+            rule_tile_target(
+                RuleHomeRail::ContinueWatching,
+                Some("Episode".into()),
+                true,
+                None
+            ),
             RuleTileTarget::Play
         );
         assert_eq!(
@@ -543,10 +566,28 @@ mod display_rule_tests {
     #[test]
     fn resume_and_age() {
         assert!(rule_begun(Some(5)) && !rule_begun(None));
-        assert_eq!(rule_remaining(Some(3600.0), Some(3000.0)), Some(RuleRemaining { hours: 0, minutes: 10 }));
-        assert_eq!(rule_age_badge(Some("12".into())), Some(RuleAgeBadge { text: "12".into(), from_age: true }));
-        assert_eq!(rule_age_badge(Some("PG".into())).map(|b| b.from_age), Some(false));
-        assert_eq!(rule_secondary_line(Some(2020), None, vec!["A".into(), "B".into(), "C".into()]), "2020 · A, B");
+        assert_eq!(
+            rule_remaining(Some(3600.0), Some(3000.0)),
+            Some(RuleRemaining {
+                hours: 0,
+                minutes: 10
+            })
+        );
+        assert_eq!(
+            rule_age_badge(Some("12".into())),
+            Some(RuleAgeBadge {
+                text: "12".into(),
+                from_age: true
+            })
+        );
+        assert_eq!(
+            rule_age_badge(Some("PG".into())).map(|b| b.from_age),
+            Some(false)
+        );
+        assert_eq!(
+            rule_secondary_line(Some(2020), None, vec!["A".into(), "B".into(), "C".into()]),
+            "2020 · A, B"
+        );
         assert_eq!(rule_landscape_steps(false, false).len(), 4);
     }
 }
@@ -597,10 +638,16 @@ mod poster_address_tests {
         .unwrap();
         assert!(url.contains("tag=abc"), "{url}");
         assert_eq!(
-            address(r#"{"Id":"f1","Name":"Ordner","Type":"Folder"}"#, swiftly_jellyfin::ServerKind::Jellyfin),
+            address(
+                r#"{"Id":"f1","Name":"Ordner","Type":"Folder"}"#,
+                swiftly_jellyfin::ServerKind::Jellyfin
+            ),
             None
         );
-        assert_eq!(address("not json", swiftly_jellyfin::ServerKind::Jellyfin), None);
+        assert_eq!(
+            address("not json", swiftly_jellyfin::ServerKind::Jellyfin),
+            None
+        );
     }
 }
 

@@ -12,12 +12,17 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use swiftly_l10n::fill::{self, Options};
 use swiftly_l10n::files;
+use swiftly_l10n::fill::{self, Options};
 
 /// Runs `fill` for the arguments after the command.
 pub fn run(root: &Path, args: &[String]) -> Result<ExitCode, String> {
-    let mut opts = Options { cmd: std::env::var("L10N_FILL_CMD").ok().filter(|c| !c.trim().is_empty()), ..Options::default() };
+    let mut opts = Options {
+        cmd: std::env::var("L10N_FILL_CMD")
+            .ok()
+            .filter(|c| !c.trim().is_empty()),
+        ..Options::default()
+    };
     let mut dry_run = false;
     let mut mark: Option<(String, Vec<String>)> = None;
     let mut iter = args.iter().peekable();
@@ -26,11 +31,16 @@ pub fn run(root: &Path, args: &[String]) -> Result<ExitCode, String> {
             "--root" => {
                 iter.next();
             }
-            "--lang" => opts.langs.push(iter.next().ok_or("--lang needs a code")?.clone()),
+            "--lang" => opts
+                .langs
+                .push(iter.next().ok_or("--lang needs a code")?.clone()),
             "--dry-run" => dry_run = true,
             "--limit" => {
                 let n = iter.next().ok_or("--limit needs a number")?;
-                opts.limit = Some(n.parse().map_err(|_| format!("--limit: {n:?} is not a number"))?);
+                opts.limit = Some(
+                    n.parse()
+                        .map_err(|_| format!("--limit: {n:?} is not a number"))?,
+                );
             }
             "--mark-fresh" => {
                 let lang = iter.next().ok_or("--mark-fresh needs a language")?.clone();
@@ -58,7 +68,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<ExitCode, String> {
                 jobs.truncate(limit);
             }
             for job in &jobs {
-                println!("{lang}\t{}\t{}\t{}", job.group.file(), job.reason.name(), job.key);
+                println!(
+                    "{lang}\t{}\t{}\t{}",
+                    job.group.file(),
+                    job.reason.name(),
+                    job.key
+                );
             }
             total += jobs.len();
         }
@@ -68,7 +83,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<ExitCode, String> {
     let reports = fill::run_real(root, &opts)?;
     let mut failed = false;
     for r in &reports {
-        println!("{}: wrote {}, rejected {}", r.lang, r.written, r.rejected.len());
+        println!(
+            "{}: wrote {}, rejected {}",
+            r.lang,
+            r.written,
+            r.rejected.len()
+        );
         for (key, why) in &r.rejected {
             eprintln!("  rejected {key:?}: {why}");
             failed = true;

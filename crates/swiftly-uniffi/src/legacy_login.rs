@@ -129,8 +129,10 @@ impl LegacyLogin {
             let answer = match self.accounts.raw_client(&candidate, ServerKind::Jellyfin) {
                 // An Engine answers the old public info as "Jellyfin Server 10.x"; its own answer gives its name and version.
                 Ok(c) => c.detect().await.map(|d| {
-                    self.accounts
-                        .note_engine(&candidate, matches!(d, swiftly_jellyfin::Detected::Engine(_)));
+                    self.accounts.note_engine(
+                        &candidate,
+                        matches!(d, swiftly_jellyfin::Detected::Engine(_)),
+                    );
                     d.public_info()
                 }),
                 Err(e) => Err(e),

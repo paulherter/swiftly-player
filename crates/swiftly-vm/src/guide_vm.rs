@@ -611,8 +611,11 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
     #[must_use]
     pub fn day_sheet_footnote(&self) -> String {
         let count = i64::try_from(self.inner.live().days.len()).unwrap_or(i64::MAX);
-        Translator::new(self.inner.host.locale.clone())
-            .plural("Dein Server hat Programm für %lld Tage.", count, &[])
+        Translator::new(self.inner.host.locale.clone()).plural(
+            "Dein Server hat Programm für %lld Tage.",
+            count,
+            &[],
+        )
     }
 
     /// The name of a day chip for the guide's day menu in the host's language: "Heute", "Morgen", then the
@@ -622,7 +625,12 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
         let tr = Translator::new(self.inner.host.locale.clone());
         let offset = i64::from(self.inner.host.zone.offset_minutes(chip.day_start_utc_ms));
         let local_days = (chip.day_start_utc_ms + offset * MINUTE_MS).div_euclid(DAY_MS);
-        day_chip_title(&tr, self.inner.host.locale.language(), chip.label, local_days)
+        day_chip_title(
+            &tr,
+            self.inner.host.locale.language(),
+            chip.label,
+            local_days,
+        )
     }
 
     /// The cell `row`/`cell` as text: title, episode, time left or start, genre. `None` for a gap
@@ -668,7 +676,8 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
             )
         };
         let genre = program.as_ref().and_then(|p| p.genres.first().cloned());
-        let meta_text = crate::live_texts::detail_meta_text(&tr, genre.as_deref(), c.start, c.end, now);
+        let meta_text =
+            crate::live_texts::detail_meta_text(&tr, genre.as_deref(), c.start, c.end, now);
         let name = self
             .inner
             .row_channels(&self.inner.live())
@@ -700,7 +709,12 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
     /// row does not exist; empty texts when no program airs then.
     #[must_use]
     pub fn row_texts(&self, row: u32, at: Option<UtcMs>) -> Option<crate::live_texts::RowTexts> {
-        let channel = self.inner.row_channels(&self.inner.live()).get(row as usize)?.id.clone();
+        let channel = self
+            .inner
+            .row_channels(&self.inner.live())
+            .get(row as usize)?
+            .id
+            .clone();
         let t = at.unwrap_or_else(|| self.inner.now());
         let mut programs = self.inner.cache.programs(
             &self.inner.scope,
@@ -717,7 +731,12 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
         }
         let nn = swiftly_livetv::now_next::now_next(&channel, &programs, t);
         let tr = Translator::new(self.inner.host.locale.clone());
-        Some(crate::live_texts::row_texts(&tr, &*self.inner.host.zone, &nn, at))
+        Some(crate::live_texts::row_texts(
+            &tr,
+            &*self.inner.host.zone,
+            &nn,
+            at,
+        ))
     }
 
     /// OK or a tap on a cell: a program that airs now tunes its channel (an event for the live
@@ -1607,7 +1626,7 @@ fn day_chip_title(tr: &Translator, language: &str, label: DayLabel, local_days: 
 
 #[cfg(test)]
 mod unit_tests {
-    use super::{cell_for, civil_from_days, day_chip_title, page_rows, DayLabel};
+    use super::{DayLabel, cell_for, civil_from_days, day_chip_title, page_rows};
     use swiftly_l10n::{Locale, Translator};
     use swiftly_livetv::{CellKind, GuideCell};
 
@@ -1633,8 +1652,16 @@ mod unit_tests {
         assert_eq!(cell_for(&row, 50), Some(0), "before the row");
         assert_eq!(cell_for(&row, 100), Some(0));
         assert_eq!(cell_for(&row, 199), Some(0));
-        assert_eq!(cell_for(&row, 200), Some(1), "a shared boundary belongs to the later cell");
-        assert_eq!(cell_for(&row, 300), Some(1), "the window end belongs to the last cell");
+        assert_eq!(
+            cell_for(&row, 200),
+            Some(1),
+            "a shared boundary belongs to the later cell"
+        );
+        assert_eq!(
+            cell_for(&row, 300),
+            Some(1),
+            "the window end belongs to the last cell"
+        );
         assert_eq!(cell_for(&row, 9_999), Some(1), "after the row");
     }
 
@@ -1647,19 +1674,35 @@ mod unit_tests {
         assert_eq!(page_rows(0, 0), 0..0);
         assert_eq!(page_rows(0, 75), 0..75);
         assert_eq!(page_rows(1, 75), 75..75);
-        assert_eq!(page_rows(u32::MAX, 10), 10..10, "a huge page number stays inside the list");
+        assert_eq!(
+            page_rows(u32::MAX, 10),
+            10..10,
+            "a huge page number stays inside the list"
+        );
     }
 
     #[test]
     fn civil_dates_around_epoch_leap_days_and_century_rules() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29), "2000 is a leap year");
+        assert_eq!(
+            civil_from_days(11_016),
+            (2000, 2, 29),
+            "2000 is a leap year"
+        );
         assert_eq!(civil_from_days(11_017), (2000, 3, 1));
         assert_eq!(civil_from_days(19_782), (2024, 2, 29));
         assert_eq!(civil_from_days(19_783), (2024, 3, 1));
-        assert_eq!(civil_from_days(19_723 + 365), (2024, 12, 31), "2024 has 366 days");
-        assert_eq!(civil_from_days(-25_508), (1900, 3, 1), "1900 is no leap year");
+        assert_eq!(
+            civil_from_days(19_723 + 365),
+            (2024, 12, 31),
+            "2024 has 366 days"
+        );
+        assert_eq!(
+            civil_from_days(-25_508),
+            (1900, 3, 1),
+            "1900 is no leap year"
+        );
     }
 
     #[test]
@@ -1668,11 +1711,28 @@ mod unit_tests {
         let en = Translator::new(Locale::parse("en"));
         let ru = Translator::new(Locale::parse("ru"));
         // 2020-12-02 was a Wednesday (index 2); days since epoch 18_598.
-        assert_eq!(day_chip_title(&de, "de", DayLabel::Weekday(2), 18_598), "Mi 2.12.");
-        assert_eq!(day_chip_title(&ru, "ru", DayLabel::Weekday(2), 18_598), "Ср 2.12.");
-        assert_eq!(day_chip_title(&en, "en", DayLabel::Weekday(2), 18_598), "Wed, Dec 2");
-        assert_eq!(day_chip_title(&en, "fr", DayLabel::Weekday(6), 18_598), "Sun, Dec 2", "other languages use English");
-        assert_eq!(day_chip_title(&de, "de", DayLabel::Weekday(200), 18_598), "So 2.12.", "weekday is clamped");
+        assert_eq!(
+            day_chip_title(&de, "de", DayLabel::Weekday(2), 18_598),
+            "Mi 2.12."
+        );
+        assert_eq!(
+            day_chip_title(&ru, "ru", DayLabel::Weekday(2), 18_598),
+            "Ср 2.12."
+        );
+        assert_eq!(
+            day_chip_title(&en, "en", DayLabel::Weekday(2), 18_598),
+            "Wed, Dec 2"
+        );
+        assert_eq!(
+            day_chip_title(&en, "fr", DayLabel::Weekday(6), 18_598),
+            "Sun, Dec 2",
+            "other languages use English"
+        );
+        assert_eq!(
+            day_chip_title(&de, "de", DayLabel::Weekday(200), 18_598),
+            "So 2.12.",
+            "weekday is clamped"
+        );
         assert_eq!(day_chip_title(&de, "de", DayLabel::Today, 0), "Heute");
         assert_eq!(day_chip_title(&de, "de", DayLabel::Tomorrow, 0), "Morgen");
         assert_eq!(day_chip_title(&en, "en", DayLabel::Today, 0), "Today");

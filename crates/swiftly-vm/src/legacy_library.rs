@@ -203,7 +203,9 @@ impl<T: HttpTransport + 'static> Calls<'_, T> {
     }
     async fn title_genre(&self, name: &str) -> Option<Vec<Item>> {
         match self.0 {
-            Source::Jellyfin(c) | Source::Engine(c, _) => HomePageSource::title(&**c, name, 200).await,
+            Source::Jellyfin(c) | Source::Engine(c, _) => {
+                HomePageSource::title(&**c, name, 200).await
+            }
             Source::Plex(c) => HomePageSource::title(&**c, name, 200).await,
         }
     }

@@ -14,7 +14,11 @@ fn settings() -> Settings<MemoryStore> {
 }
 
 fn ids(s: &Settings<MemoryStore>) -> Vec<String> {
-    home_rows::view(s, "srv", false, HomeForm::Handheld).rows.into_iter().map(|r| r.id).collect()
+    home_rows::view(s, "srv", false, HomeForm::Handheld)
+        .rows
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
 }
 
 #[test]

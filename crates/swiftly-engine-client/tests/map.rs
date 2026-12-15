@@ -38,15 +38,24 @@ fn a_movie_keeps_its_fields_and_images() {
     assert_eq!(tags.get("Primary").map(String::as_str), Some("t1"));
     let hash = &movie.image_blur_hashes.unwrap()["Primary"]["t1"];
     assert_eq!(hash, "LKO2?U%2Tw=w]~RBVZRi};RPxuwH");
-    assert_eq!(movie.date_created.as_deref(), Some("1970-01-01T00:16:40.0000000Z"));
+    assert_eq!(
+        movie.date_created.as_deref(),
+        Some("1970-01-01T00:16:40.0000000Z")
+    );
 }
 
 #[test]
 fn an_episode_gets_numbers_and_its_season() {
     let ep = map::item(&fixture::<v1::Item>("item-episode"));
     assert_eq!(ep.type_.as_deref(), Some("Episode"));
-    assert_eq!((ep.parent_index_number, ep.index_number), (Some(1), Some(1)));
-    assert_eq!(ep.season_id.as_deref(), Some("0000000000000000000000000000100c"));
+    assert_eq!(
+        (ep.parent_index_number, ep.index_number),
+        (Some(1), Some(1))
+    );
+    assert_eq!(
+        ep.season_id.as_deref(),
+        Some("0000000000000000000000000000100c")
+    );
     assert_eq!(ep.episode_code().as_deref(), Some("S1 · F1"));
 }
 
@@ -87,20 +96,28 @@ fn user_data_becomes_ticks_percent_and_flags() {
     j["runtimeMs"] = json!(200_000);
     j["userData"] = json!({"played": false, "playCount": 1, "positionMs": 50_000, "isFavorite": true,
         "lastPlayedAt": 86_400_000, "unplayedCount": 3});
-    let d = map::item(&serde_json::from_value(j).unwrap()).user_data.unwrap();
+    let d = map::item(&serde_json::from_value(j).unwrap())
+        .user_data
+        .unwrap();
     assert_eq!(d.playback_position_ticks, Some(500_000_000));
     assert_eq!(d.played, Some(false));
     assert_eq!(d.is_favorite, Some(true));
     assert_eq!(d.played_percentage, Some(25.0));
     assert_eq!(d.unplayed_item_count, Some(3));
-    assert_eq!(d.last_played_date.as_deref(), Some("1970-01-02T00:00:00.0000000Z"));
+    assert_eq!(
+        d.last_played_date.as_deref(),
+        Some("1970-01-02T00:00:00.0000000Z")
+    );
 }
 
 #[test]
 fn no_runtime_means_no_percentage() {
     let mut j = item_json(8, "movie", "Open");
-    j["userData"] = json!({"played": true, "playCount": 2, "positionMs": 9_000, "isFavorite": false});
-    let d = map::item(&serde_json::from_value(j).unwrap()).user_data.unwrap();
+    j["userData"] =
+        json!({"played": true, "playCount": 2, "positionMs": 9_000, "isFavorite": false});
+    let d = map::item(&serde_json::from_value(j).unwrap())
+        .user_data
+        .unwrap();
     assert_eq!(d.played_percentage, None);
     assert_eq!(d.played, Some(true));
 }
@@ -123,7 +140,9 @@ fn backdrop_logo_and_thumb_images() {
 #[test]
 fn a_title_without_pictures_has_no_image_maps() {
     let i = map::item(&serde_json::from_value(item_json(10, "movie", "Plain")).unwrap());
-    assert!(i.image_tags.is_none() && i.image_blur_hashes.is_none() && i.backdrop_image_tags.is_none());
+    assert!(
+        i.image_tags.is_none() && i.image_blur_hashes.is_none() && i.backdrop_image_tags.is_none()
+    );
 }
 
 #[test]
@@ -151,7 +170,13 @@ fn libraries_keep_order_and_collection_types() {
     let libs = map::libraries(&fixture("libraries"));
     let seen: Vec<_> = libs
         .iter()
-        .map(|l| (l.name.as_str(), l.collection_type.as_deref(), l.type_.as_deref()))
+        .map(|l| {
+            (
+                l.name.as_str(),
+                l.collection_type.as_deref(),
+                l.type_.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(
         seen,
@@ -161,9 +186,15 @@ fn libraries_keep_order_and_collection_types() {
             ("Private", Some("movies"), Some("CollectionFolder")),
         ]
     );
-    for (word, want) in [("music", Some("music")), ("videos", Some("homevideos")), ("mixed", None), ("future", None)] {
+    for (word, want) in [
+        ("music", Some("music")),
+        ("videos", Some("homevideos")),
+        ("mixed", None),
+        ("future", None),
+    ] {
         let l: v1::Library = serde_json::from_value(json!({"id": id(1), "name": "L", "kind": word,
-            "scanState": "idle", "rev": 1})).unwrap();
+            "scanState": "idle", "rev": 1}))
+        .unwrap();
         assert_eq!(map::library(&l).collection_type.as_deref(), want, "{word}");
     }
 }
@@ -176,7 +207,14 @@ fn home_rows_map_in_order() {
         .iter()
         .map(|r| (r.name.clone(), map::items(&r.items).len()))
         .collect();
-    assert_eq!(rows, [("Movies".into(), 1), ("Shows".into(), 1), ("Private".into(), 1)]);
+    assert_eq!(
+        rows,
+        [
+            ("Movies".into(), 1),
+            ("Shows".into(), 1),
+            ("Private".into(), 1)
+        ]
+    );
     assert!(map::items(&home.continue_watching).is_empty());
 }
 
@@ -185,10 +223,18 @@ fn people_become_jellyfin_people() {
     let page: v1::PeoplePage = serde_json::from_value(json!({"people": [
         {"id": id(20), "name": "Ada", "kind": "actor", "role": "Eve", "imageTag": "x"},
         {"id": id(21), "name": "Bo", "kind": "director"},
-        {"id": id(22), "name": "Cy", "kind": "guest_star"}]})).unwrap();
+        {"id": id(22), "name": "Cy", "kind": "guest_star"}]}))
+    .unwrap();
     let p = map::people(&page);
     assert_eq!(p.len(), 3);
-    assert_eq!((p[0].type_.as_deref(), p[0].role.as_deref(), p[0].primary_image_tag.as_deref()), (Some("Actor"), Some("Eve"), Some("x")));
+    assert_eq!(
+        (
+            p[0].type_.as_deref(),
+            p[0].role.as_deref(),
+            p[0].primary_image_tag.as_deref()
+        ),
+        (Some("Actor"), Some("Eve"), Some("x"))
+    );
     assert_eq!(p[1].type_.as_deref(), Some("Director"));
     assert_eq!(p[2].type_.as_deref(), Some("GuestStar"));
     let with = map::item_with_people(&fixture("item"), &page);
@@ -202,7 +248,8 @@ fn search_shows_movies_then_series() {
         "movies": [item_json(1, "movie", "M1"), item_json(2, "movie", "M2")],
         "series": [item_json(3, "series", "S1")],
         "episodes": [item_json(4, "episode", "E1")], "music": [],
-        "people": [{"id": id(30), "name": "Ada"}]})).unwrap();
+        "people": [{"id": id(30), "name": "Ada"}]}))
+    .unwrap();
     let names: Vec<_> = map::search(&r).into_iter().map(|i| i.name).collect();
     assert_eq!(names, ["M1", "M2", "S1"]);
 }
@@ -210,8 +257,14 @@ fn search_shows_movies_then_series() {
 #[test]
 fn dates_are_iso_for_old_and_far_days() {
     assert_eq!(map::iso_from_ms(0), "1970-01-01T00:00:00.0000000Z");
-    assert_eq!(map::iso_from_ms(951_782_400_000), "2000-02-29T00:00:00.0000000Z");
-    assert_eq!(map::iso_from_ms(1_767_225_599_000), "2025-12-31T23:59:59.0000000Z");
+    assert_eq!(
+        map::iso_from_ms(951_782_400_000),
+        "2000-02-29T00:00:00.0000000Z"
+    );
+    assert_eq!(
+        map::iso_from_ms(1_767_225_599_000),
+        "2025-12-31T23:59:59.0000000Z"
+    );
     assert_eq!(map::iso_from_ms(-1000), "1969-12-31T23:59:59.0000000Z");
 }
 
@@ -237,7 +290,10 @@ fn a_plain_library_list_goes_to_v1() {
 
 #[test]
 fn a_folder_goes_as_parent() {
-    let q = swiftly_jellyfin::ItemsQuery { parent_id: Some(id(9)), ..query() };
+    let q = swiftly_jellyfin::ItemsQuery {
+        parent_id: Some(id(9)),
+        ..query()
+    };
     let v = map::items_query(&q, |_| false).unwrap();
     assert_eq!(v.parent_id.map(|i| i.to_string()), Some(id(9)));
     assert!(v.library_id.is_none() && v.kind.is_none());
@@ -246,18 +302,90 @@ fn a_folder_goes_as_parent() {
 #[test]
 fn what_v1_cannot_do_stays_on_jellyfin() {
     let cases: Vec<(&str, swiftly_jellyfin::ItemsQuery)> = vec![
-        ("offset", swiftly_jellyfin::ItemsQuery { start_index: 100, ..query() }),
-        ("sort", swiftly_jellyfin::ItemsQuery { sort_by: "DateCreated".into(), ..query() }),
-        ("order", swiftly_jellyfin::ItemsQuery { sort_order: "Descending".into(), ..query() }),
-        ("filter", swiftly_jellyfin::ItemsQuery { filters: vec!["IsUnplayed".into()], ..query() }),
-        ("watched", swiftly_jellyfin::ItemsQuery { is_watched: Some(true), ..query() }),
-        ("ids", swiftly_jellyfin::ItemsQuery { ids: vec![id(1)], ..query() }),
-        ("person", swiftly_jellyfin::ItemsQuery { person_ids: vec![id(1)], ..query() }),
-        ("genre", swiftly_jellyfin::ItemsQuery { genres: vec!["Drama".into()], ..query() }),
-        ("year", swiftly_jellyfin::ItemsQuery { years: vec![2020], ..query() }),
-        ("two kinds", swiftly_jellyfin::ItemsQuery { include_item_types: vec!["Movie".into(), "Series".into()], ..query() }),
-        ("odd kind", swiftly_jellyfin::ItemsQuery { include_item_types: vec!["Photo".into()], ..query() }),
-        ("not an id", swiftly_jellyfin::ItemsQuery { parent_id: Some("abc".into()), ..query() }),
+        (
+            "offset",
+            swiftly_jellyfin::ItemsQuery {
+                start_index: 100,
+                ..query()
+            },
+        ),
+        (
+            "sort",
+            swiftly_jellyfin::ItemsQuery {
+                sort_by: "DateCreated".into(),
+                ..query()
+            },
+        ),
+        (
+            "order",
+            swiftly_jellyfin::ItemsQuery {
+                sort_order: "Descending".into(),
+                ..query()
+            },
+        ),
+        (
+            "filter",
+            swiftly_jellyfin::ItemsQuery {
+                filters: vec!["IsUnplayed".into()],
+                ..query()
+            },
+        ),
+        (
+            "watched",
+            swiftly_jellyfin::ItemsQuery {
+                is_watched: Some(true),
+                ..query()
+            },
+        ),
+        (
+            "ids",
+            swiftly_jellyfin::ItemsQuery {
+                ids: vec![id(1)],
+                ..query()
+            },
+        ),
+        (
+            "person",
+            swiftly_jellyfin::ItemsQuery {
+                person_ids: vec![id(1)],
+                ..query()
+            },
+        ),
+        (
+            "genre",
+            swiftly_jellyfin::ItemsQuery {
+                genres: vec!["Drama".into()],
+                ..query()
+            },
+        ),
+        (
+            "year",
+            swiftly_jellyfin::ItemsQuery {
+                years: vec![2020],
+                ..query()
+            },
+        ),
+        (
+            "two kinds",
+            swiftly_jellyfin::ItemsQuery {
+                include_item_types: vec!["Movie".into(), "Series".into()],
+                ..query()
+            },
+        ),
+        (
+            "odd kind",
+            swiftly_jellyfin::ItemsQuery {
+                include_item_types: vec!["Photo".into()],
+                ..query()
+            },
+        ),
+        (
+            "not an id",
+            swiftly_jellyfin::ItemsQuery {
+                parent_id: Some("abc".into()),
+                ..query()
+            },
+        ),
     ];
     for (name, q) in cases {
         assert!(map::items_query(&q, |_| true).is_none(), "{name}");

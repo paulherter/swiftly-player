@@ -303,15 +303,27 @@ fn rows_page(tr: &Translator, input: &PageInput) -> RowsPage {
 /// "Favoriten" and "Alle Sender" in the group "all" when it has favourites, else one untitled block.
 pub fn sections(tr: &Translator, rows: &[RowRef], in_all_group: bool) -> Vec<Section> {
     let ids = |favourite: bool| -> Vec<String> {
-        rows.iter().filter(|r| r.favourite == favourite).map(|r| r.id.clone()).collect()
+        rows.iter()
+            .filter(|r| r.favourite == favourite)
+            .map(|r| r.id.clone())
+            .collect()
     };
     if in_all_group && rows.iter().any(|r| r.favourite) {
         return vec![
-            Section { title: Some(tr.t("Favoriten")), channel_ids: ids(true) },
-            Section { title: Some(tr.t("Alle Sender")), channel_ids: ids(false) },
+            Section {
+                title: Some(tr.t("Favoriten")),
+                channel_ids: ids(true),
+            },
+            Section {
+                title: Some(tr.t("Alle Sender")),
+                channel_ids: ids(false),
+            },
         ];
     }
-    vec![Section { title: None, channel_ids: rows.iter().map(|r| r.id.clone()).collect() }]
+    vec![Section {
+        title: None,
+        channel_ids: rows.iter().map(|r| r.id.clone()).collect(),
+    }]
 }
 
 /// The quiet line beside rows: a stale or never fetched guide says so and offers a refresh, offline and a running
@@ -329,7 +341,9 @@ pub fn status_line(
             true,
         ),
         GuideState::Offline { .. } => (tr.t("Kein Netz"), false),
-        GuideState::Cached { refreshing: true, .. } => (tr.t("Wird aktualisiert"), false),
+        GuideState::Cached {
+            refreshing: true, ..
+        } => (tr.t("Wird aktualisiert"), false),
         _ if matches!(list, ListView::BackOnline) => (tr.t("Wieder online"), false),
         _ => return None,
     };
@@ -341,20 +355,29 @@ pub fn status_line(
 
 /// "Jetzt" and the next [`RAIL_HOURS`] full hours after `now`.
 pub fn rail(tr: &Translator, now: i64, ticks: &[TickRef]) -> Vec<RailStop> {
-    let mut out = vec![RailStop { at: None, title: tr.t("Jetzt") }];
+    let mut out = vec![RailStop {
+        at: None,
+        title: tr.t("Jetzt"),
+    }];
     out.extend(
         ticks
             .iter()
             .filter(|t| t.at > now && t.local_minute == 0)
             .take(RAIL_HOURS)
-            .map(|t| RailStop { at: Some(t.at), title: t.label.clone() }),
+            .map(|t| RailStop {
+                at: Some(t.at),
+                title: t.label.clone(),
+            }),
     );
     out
 }
 
 /// The index of the day the window starts in: the last day that began at or before `origin`, else the first.
 pub fn shown_day(day_starts: &[i64], origin: i64) -> Option<usize> {
-    day_starts.iter().rposition(|&d| d <= origin).or(if day_starts.is_empty() { None } else { Some(0) })
+    day_starts
+        .iter()
+        .rposition(|&d| d <= origin)
+        .or(if day_starts.is_empty() { None } else { Some(0) })
 }
 
 #[cfg(test)]
@@ -370,7 +393,10 @@ mod tests {
     }
 
     fn row(id: &str, favourite: bool) -> RowRef {
-        RowRef { id: id.into(), favourite }
+        RowRef {
+            id: id.into(),
+            favourite,
+        }
     }
 
     fn input(list: ListView, rows: Vec<RowRef>) -> PageInput {
@@ -393,13 +419,20 @@ mod tests {
     }
 
     fn tick(at: i64, minute: u8, label: &str) -> TickRef {
-        TickRef { at, local_minute: minute, label: label.into() }
+        TickRef {
+            at,
+            local_minute: minute,
+            label: label.into(),
+        }
     }
 
     #[test]
     fn idle_and_loading_are_loading() {
         for list in [ListView::Idle, ListView::Loading] {
-            assert_eq!(page_state(&de(), &input(list, Vec::new())), PageState::Loading);
+            assert_eq!(
+                page_state(&de(), &input(list, Vec::new())),
+                PageState::Loading
+            );
         }
     }
 
@@ -419,7 +452,10 @@ mod tests {
     fn a_list_with_rows_but_no_row_to_show_is_loading_never_zero_channels() {
         // The guide window is empty until the programme answered; the page must not be read from it.
         for list in [ListView::Rows, ListView::BackOnline] {
-            assert_eq!(page_state(&de(), &input(list, Vec::new())), PageState::Loading);
+            assert_eq!(
+                page_state(&de(), &input(list, Vec::new())),
+                PageState::Loading
+            );
         }
         // And the other way: the guide has nothing yet, the list has its channels: the page has its rows.
         let mut i = input(ListView::Rows, rows());
@@ -430,7 +466,9 @@ mod tests {
     #[test]
     fn favourites_and_all_channels_are_two_blocks_only_in_the_group_all() {
         let with_favourite = vec![row("a", false), row("b", true), row("c", false)];
-        let PageState::Rows(page) = page_state(&de(), &input(ListView::Rows, with_favourite.clone())) else {
+        let PageState::Rows(page) =
+            page_state(&de(), &input(ListView::Rows, with_favourite.clone()))
+        else {
             panic!("rows expected");
         };
         let titles: Vec<_> = page.sections.iter().map(|s| s.title.as_deref()).collect();
@@ -440,7 +478,9 @@ mod tests {
 
         let mut other = input(ListView::Rows, with_favourite);
         other.in_all_group = false;
-        let PageState::Rows(page) = page_state(&de(), &other) else { panic!("rows expected") };
+        let PageState::Rows(page) = page_state(&de(), &other) else {
+            panic!("rows expected")
+        };
         assert_eq!(page.sections.len(), 1);
         assert_eq!(page.sections[0].title, None);
         assert_eq!(page.sections[0].channel_ids, ["a", "b", "c"]);
@@ -448,46 +488,69 @@ mod tests {
 
     #[test]
     fn empty_group_names_the_group_and_offers_all_channels() {
-        let PageState::Empty(n) = page_state(&de(), &input(ListView::EmptyGroup, Vec::new())) else {
+        let PageState::Empty(n) = page_state(&de(), &input(ListView::EmptyGroup, Vec::new()))
+        else {
             panic!("empty expected");
         };
         assert_eq!(n.kind, NoticeKind::Group);
         assert_eq!(n.title, "Hier läuft gerade nichts");
         assert_eq!(n.text, "In „Sport“ läuft gerade kein Sender.");
-        assert_eq!((n.action, n.action_label.as_str(), n.action_quiet), (NoticeAction::ShowAllChannels, "Alle Sender zeigen", false));
+        assert_eq!(
+            (n.action, n.action_label.as_str(), n.action_quiet),
+            (NoticeAction::ShowAllChannels, "Alle Sender zeigen", false)
+        );
     }
 
     #[test]
     fn no_channels_offers_a_quiet_refresh() {
-        let PageState::Empty(n) = page_state(&de(), &input(ListView::NoChannels, Vec::new())) else {
+        let PageState::Empty(n) = page_state(&de(), &input(ListView::NoChannels, Vec::new()))
+        else {
             panic!("empty expected");
         };
         assert_eq!(n.kind, NoticeKind::NoChannels);
         assert_eq!(n.title, "Keine Sender");
-        assert_eq!(n.text, "Dieser Server hat keine Sender. Richte im Server einen Tuner ein.");
-        assert_eq!((n.action, n.action_label.as_str(), n.action_quiet), (NoticeAction::Refresh, "Aktualisieren", true));
+        assert_eq!(
+            n.text,
+            "Dieser Server hat keine Sender. Richte im Server einen Tuner ein."
+        );
+        assert_eq!(
+            (n.action, n.action_label.as_str(), n.action_quiet),
+            (NoticeAction::Refresh, "Aktualisieren", true)
+        );
     }
 
     #[test]
     fn all_hidden_leads_to_the_edit_page() {
-        let PageState::AllHidden(n) = page_state(&de(), &input(ListView::AllHidden, Vec::new())) else {
+        let PageState::AllHidden(n) = page_state(&de(), &input(ListView::AllHidden, Vec::new()))
+        else {
             panic!("all hidden expected");
         };
         assert_eq!(n.kind, NoticeKind::AllHidden);
         assert_eq!(n.title, "Alle Sender ausgeblendet");
         assert_eq!(n.text, "Blende in „Sender bearbeiten“ wieder Sender ein.");
-        assert_eq!((n.action, n.action_label.as_str()), (NoticeAction::EditChannels, "Sender bearbeiten"));
+        assert_eq!(
+            (n.action, n.action_label.as_str()),
+            (NoticeAction::EditChannels, "Sender bearbeiten")
+        );
     }
 
     #[test]
     fn no_search_hits_names_the_query_and_clears_it() {
         let mut i = input(ListView::Rows, rows());
         i.query = "Tatort".into();
-        let PageState::NoSearchHits(n) = page_state(&de(), &i) else { panic!("no hits expected") };
+        let PageState::NoSearchHits(n) = page_state(&de(), &i) else {
+            panic!("no hits expected")
+        };
         assert_eq!(n.kind, NoticeKind::NoSearchHits);
         assert_eq!(n.title, "Nichts gefunden zu „Tatort“");
-        assert_eq!(n.text, "Kein Sender und keine Sendung in den nächsten 12 Stunden.");
-        assert_eq!((n.action, n.action_label.as_str(), n.action_quiet), (NoticeAction::ClearSearch, "Suche löschen", true));
+        assert_eq!(
+            n.text,
+            "Kein Sender und keine Sendung in den nächsten 12 Stunden."
+        );
+        assert_eq!(
+            (n.action, n.action_label.as_str(), n.action_quiet),
+            (NoticeAction::ClearSearch, "Suche löschen", true)
+        );
     }
 
     #[test]
@@ -495,9 +558,14 @@ mod tests {
         let mut i = input(ListView::Rows, rows());
         i.query = "b".into();
         i.hits.channels = vec![1];
-        let PageState::Search(s) = page_state(&de(), &i) else { panic!("search expected") };
+        let PageState::Search(s) = page_state(&de(), &i) else {
+            panic!("search expected")
+        };
         assert_eq!(s.channel_ids, ["b"]);
-        assert_eq!((s.channels_title.as_str(), s.programmes_title.as_str()), ("Sender", "Sendungen"));
+        assert_eq!(
+            (s.channels_title.as_str(), s.programmes_title.as_str()),
+            ("Sender", "Sendungen")
+        );
         assert!(!s.has_programmes);
     }
 
@@ -523,15 +591,30 @@ mod tests {
         };
         assert_eq!(p.trouble, Trouble::Unreachable);
         assert_eq!(p.text, "Live TV ist gerade nicht erreichbar.");
-        assert!(matches!(page_state(&de(), &input(offline, rows())), PageState::Rows(_)));
+        assert!(matches!(
+            page_state(&de(), &input(offline, rows())),
+            PageState::Rows(_)
+        ));
     }
 
     #[test]
     fn failures_without_rows_are_errors_by_cause() {
         let cases = [
-            (GuideFailure::Server, Trouble::Server, "Der Server hat einen Fehler gemeldet."),
-            (GuideFailure::Unreadable, Trouble::Unreadable, "Die Antwort des Servers war unverständlich."),
-            (GuideFailure::NoLiveTv, Trouble::Server, "Dieser Server hat kein Live TV."),
+            (
+                GuideFailure::Server,
+                Trouble::Server,
+                "Der Server hat einen Fehler gemeldet.",
+            ),
+            (
+                GuideFailure::Unreadable,
+                Trouble::Unreadable,
+                "Die Antwort des Servers war unverständlich.",
+            ),
+            (
+                GuideFailure::NoLiveTv,
+                Trouble::Server,
+                "Dieser Server hat kein Live TV.",
+            ),
         ];
         for (failure, trouble, text) in cases {
             for list in [ListView::Failed(failure), ListView::Stale(failure)] {
@@ -543,10 +626,16 @@ mod tests {
         }
         // A failure that says "no network" is the offline page, whichever way it arrived.
         let list = ListView::Failed(GuideFailure::Offline);
-        assert!(matches!(page_state(&de(), &input(list, Vec::new())), PageState::Offline(_)));
+        assert!(matches!(
+            page_state(&de(), &input(list, Vec::new())),
+            PageState::Offline(_)
+        ));
         // With cached rows a stale list stays a list.
         let list = ListView::Stale(GuideFailure::Server);
-        assert!(matches!(page_state(&de(), &input(list, rows())), PageState::Rows(_)));
+        assert!(matches!(
+            page_state(&de(), &input(list, rows())),
+            PageState::Rows(_)
+        ));
     }
 
     #[test]
@@ -557,23 +646,74 @@ mod tests {
         };
         let failure = GuideFailure::Server;
         assert_eq!(
-            say(G::Stale { fetched: NOW, failure }, Some("Aktualisiert vor 20 Min.")),
-            Some(("Aktualisiert vor 20 Min.".into(), Some("Aktualisieren".into())))
+            say(
+                G::Stale {
+                    fetched: NOW,
+                    failure
+                },
+                Some("Aktualisiert vor 20 Min.")
+            ),
+            Some((
+                "Aktualisiert vor 20 Min.".into(),
+                Some("Aktualisieren".into())
+            ))
         );
         assert_eq!(
-            say(G::Stale { fetched: NOW, failure }, None),
-            Some(("Noch nicht aktualisiert".into(), Some("Aktualisieren".into())))
+            say(
+                G::Stale {
+                    fetched: NOW,
+                    failure
+                },
+                None
+            ),
+            Some((
+                "Noch nicht aktualisiert".into(),
+                Some("Aktualisieren".into())
+            ))
         );
         assert_eq!(
-            say(G::Stale { fetched: 0, failure }, Some("ignored")),
-            Some(("Noch nicht aktualisiert".into(), Some("Aktualisieren".into())))
+            say(
+                G::Stale {
+                    fetched: 0,
+                    failure
+                },
+                Some("ignored")
+            ),
+            Some((
+                "Noch nicht aktualisiert".into(),
+                Some("Aktualisieren".into())
+            ))
         );
-        assert_eq!(say(G::Offline { has_cache: true, fetched: NOW }, None), Some(("Kein Netz".into(), None)));
         assert_eq!(
-            say(G::Cached { refreshing: true, fetched: NOW }, None),
+            say(
+                G::Offline {
+                    has_cache: true,
+                    fetched: NOW
+                },
+                None
+            ),
+            Some(("Kein Netz".into(), None))
+        );
+        assert_eq!(
+            say(
+                G::Cached {
+                    refreshing: true,
+                    fetched: NOW
+                },
+                None
+            ),
             Some(("Wird aktualisiert".into(), None))
         );
-        assert_eq!(say(G::Cached { refreshing: false, fetched: NOW }, None), None);
+        assert_eq!(
+            say(
+                G::Cached {
+                    refreshing: false,
+                    fetched: NOW
+                },
+                None
+            ),
+            None
+        );
         assert_eq!(say(G::Live { fetched: NOW }, None), None);
         assert_eq!(say(G::Loading, None), None);
     }
@@ -582,19 +722,34 @@ mod tests {
     fn back_online_says_so_unless_the_guide_has_something_to_say() {
         let back = ListView::BackOnline;
         let live = G::Live { fetched: NOW };
-        assert_eq!(status_line(&de(), &back, &live, None).map(|s| s.text), Some("Wieder online".into()));
-        let offline = G::Offline { has_cache: false, fetched: 0 };
-        assert_eq!(status_line(&de(), &back, &offline, None).map(|s| s.text), Some("Kein Netz".into()));
+        assert_eq!(
+            status_line(&de(), &back, &live, None).map(|s| s.text),
+            Some("Wieder online".into())
+        );
+        let offline = G::Offline {
+            has_cache: false,
+            fetched: 0,
+        };
+        assert_eq!(
+            status_line(&de(), &back, &offline, None).map(|s| s.text),
+            Some("Kein Netz".into())
+        );
     }
 
     #[test]
     fn the_status_line_only_sits_beside_rows() {
         let mut i = input(ListView::Rows, rows());
-        i.guide = G::Offline { has_cache: true, fetched: NOW };
+        i.guide = G::Offline {
+            has_cache: true,
+            fetched: NOW,
+        };
         assert!(matches!(page_state(&de(), &i), PageState::Rows(p) if p.status.is_some()));
         // No row: the page itself says what is going on, there is no line to carry.
         let mut i = input(ListView::Failed(GuideFailure::Server), Vec::new());
-        i.guide = G::Offline { has_cache: false, fetched: 0 };
+        i.guide = G::Offline {
+            has_cache: false,
+            fetched: 0,
+        };
         assert!(matches!(page_state(&de(), &i), PageState::Error(_)));
     }
 
@@ -613,7 +768,10 @@ mod tests {
         ];
         let stops = rail(&de(), NOW, &ticks);
         let titles: Vec<_> = stops.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Jetzt", "22:00", "23:00", "00:00", "01:00", "02:00"]);
+        assert_eq!(
+            titles,
+            ["Jetzt", "22:00", "23:00", "00:00", "01:00", "02:00"]
+        );
         assert_eq!(stops[0].at, None);
         assert_eq!(stops[1].at, Some(NOW + 3_600_000));
     }
@@ -642,7 +800,9 @@ mod tests {
         assert_eq!(n.action_label, "Show all channels");
         let mut i = input(ListView::Rows, rows());
         i.query = "x".into();
-        let PageState::NoSearchHits(n) = page_state(&en, &i) else { panic!("no hits expected") };
+        let PageState::NoSearchHits(n) = page_state(&en, &i) else {
+            panic!("no hits expected")
+        };
         assert_eq!(n.text, "No channel or programme in the next 12 hours.");
     }
 }

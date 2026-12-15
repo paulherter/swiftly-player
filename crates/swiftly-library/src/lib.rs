@@ -61,7 +61,7 @@ pub use start_order::{
     SeerrSection, StartOrder, is_seerr_row, library_row_id, seerr_row_default_on,
 };
 pub use start_rails::{
-    LibraryJump, MAX_RAILS, MIN_TILES, SMALL_LIBRARY, SMALL_RAIL_ID, StartRail, StartRailsEpisode, rail_shows,
-    small_library,
+    LibraryJump, MAX_RAILS, MIN_TILES, SMALL_LIBRARY, SMALL_RAIL_ID, StartRail, StartRailsEpisode,
+    rail_shows, small_library,
 };
 pub use store::{KeyValue, MemoryKeyValue, MemoryStore, Store};

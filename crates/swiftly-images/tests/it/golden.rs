@@ -479,9 +479,18 @@ fn mesh_matches_swift() {
     let (tones, since) = (vec![30.0, 200.0], 400.0);
     assert_eq!(
         mood::title_mesh(&tones, since),
-        mood::mesh_classic(&tones, since + mood::RUN_OUT, since + mood::COLOR_HEIGHT, since, mood::RUN_OUT)
+        mood::mesh_classic(
+            &tones,
+            since + mood::RUN_OUT,
+            since + mood::COLOR_HEIGHT,
+            since,
+            mood::RUN_OUT
+        )
     );
-    assert_ne!(mood::title_mesh(&tones, since), mood::detail_mesh(&tones, since));
+    assert_ne!(
+        mood::title_mesh(&tones, since),
+        mood::detail_mesh(&tones, since)
+    );
     assert_eq!((mood::COLOR_HEIGHT, mood::RUN_OUT), (900.0, 1300.0));
 }
 

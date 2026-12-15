@@ -168,7 +168,11 @@ mod tests {
             (true, i64::MAX, BITRATE_OPENED),
         ];
         for (direct, mbit, want) in cases {
-            assert_eq!(bitrate_limit_of(direct, mbit), want, "direct={direct} mbit={mbit}");
+            assert_eq!(
+                bitrate_limit_of(direct, mbit),
+                want,
+                "direct={direct} mbit={mbit}"
+            );
         }
     }
 }

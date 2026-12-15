@@ -374,9 +374,15 @@ fn a_rewatch_in_progress_is_not_watched() {
     let rewatch = data(r#"{"Played":true,"PlaybackPositionTicks":16460000000,"PlayCount":2}"#);
     assert_eq!(rewatch.played, Some(false));
     assert_eq!(rewatch.playback_position_ticks, Some(16_460_000_000));
-    assert_eq!(data(r#"{"Played":true,"PlaybackPositionTicks":0}"#).played, Some(true));
+    assert_eq!(
+        data(r#"{"Played":true,"PlaybackPositionTicks":0}"#).played,
+        Some(true)
+    );
     assert_eq!(data(r#"{"Played":true}"#).played, Some(true));
-    assert_eq!(data(r#"{"Played":false,"PlaybackPositionTicks":500}"#).played, Some(false));
+    assert_eq!(
+        data(r#"{"Played":false,"PlaybackPositionTicks":500}"#).played,
+        Some(false)
+    );
     // Written back unchanged in shape: the stored copy decodes to the same state.
     let again = data(&serde_json::to_string(&rewatch).expect("encode"));
     assert_eq!(again, rewatch);

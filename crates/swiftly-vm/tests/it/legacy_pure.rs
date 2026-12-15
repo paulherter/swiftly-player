@@ -60,7 +60,10 @@ fn search_keys_follow_the_language() {
             .collect()
     };
     assert_eq!(letters("en"), "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890-");
-    assert_eq!(letters("de"), "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{d6}\u{dc}\u{df}1234567890-");
+    assert_eq!(
+        letters("de"),
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{d6}\u{dc}\u{df}1234567890-"
+    );
     assert_eq!(letters("en"), letters_of(&search_key_rows(true)));
     assert_eq!(letters("ru").chars().count(), 44);
     assert!(letters("ru").starts_with('\u{410}'));
@@ -257,7 +260,12 @@ fn shape(speech: bool, lang: &str) -> Vec<Vec<(String, u64)>> {
             r.as_array()
                 .unwrap()
                 .iter()
-                .map(|k| (k["kind"].as_str().unwrap().to_owned(), k["span"].as_u64().unwrap()))
+                .map(|k| {
+                    (
+                        k["kind"].as_str().unwrap().to_owned(),
+                        k["span"].as_u64().unwrap(),
+                    )
+                })
                 .collect()
         })
         .collect()
@@ -266,16 +274,33 @@ fn shape(speech: bool, lang: &str) -> Vec<Vec<(String, u64)>> {
 #[test]
 fn search_key_rows_per_language_layout() {
     // (language, letter-key count, keys in the row that holds the last letter, plus the space key)
-    for (lang, letters, last_with_space) in [("en", 37usize, 2usize), ("de", 41, 6), ("ru", 44, 3)] {
+    for (lang, letters, last_with_space) in [("en", 37usize, 2usize), ("de", 41, 6), ("ru", 44, 3)]
+    {
         for speech in [false, true] {
             let rows = shape(speech, lang);
             let (footer, body) = rows.split_last().unwrap();
-            assert_eq!(body.len(), letters.div_ceil(6), "{lang} speech={speech}: row count");
-            assert!(body[..body.len() - 1].iter().all(|r| r.len() == 6 && r.iter().all(|k| k.0 == "letter")));
+            assert_eq!(
+                body.len(),
+                letters.div_ceil(6),
+                "{lang} speech={speech}: row count"
+            );
+            assert!(
+                body[..body.len() - 1]
+                    .iter()
+                    .all(|r| r.len() == 6 && r.iter().all(|k| k.0 == "letter"))
+            );
             let last = body.last().unwrap();
-            assert_eq!(last.len(), last_with_space, "{lang}: space joins the last letter row");
+            assert_eq!(
+                last.len(),
+                last_with_space,
+                "{lang}: space joins the last letter row"
+            );
             assert_eq!(last.last().unwrap(), &("space".to_owned(), 1));
-            assert_eq!(body.iter().flatten().filter(|k| k.0 == "letter").count(), letters, "{lang}");
+            assert_eq!(
+                body.iter().flatten().filter(|k| k.0 == "letter").count(),
+                letters,
+                "{lang}"
+            );
             let expected: Vec<(String, u64)> = if speech {
                 vec![("delete".into(), 3), ("speak".into(), 3)]
             } else {
@@ -301,10 +326,21 @@ fn search_key_rows_unknown_language_falls_back_to_english() {
 
 #[test]
 fn search_key_rows_accept_region_tags_and_carry_characters() {
-    assert_eq!(swiftly_vm::search_key_rows_in(true, "de-AT"), swiftly_vm::search_key_rows_in(true, "de"));
-    assert_eq!(swiftly_vm::search_key_rows_in(false, "ru_RU"), swiftly_vm::search_key_rows_in(false, "ru"));
+    assert_eq!(
+        swiftly_vm::search_key_rows_in(true, "de-AT"),
+        swiftly_vm::search_key_rows_in(true, "de")
+    );
+    assert_eq!(
+        swiftly_vm::search_key_rows_in(false, "ru_RU"),
+        swiftly_vm::search_key_rows_in(false, "ru")
+    );
     let rows = parse(&swiftly_vm::search_key_rows_in(true, "de"));
-    for key in rows.as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap()) {
+    for key in rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r.as_array().unwrap())
+    {
         let c = key["character"].as_str().unwrap();
         match key["kind"].as_str().unwrap() {
             "letter" => assert_eq!(c.chars().count(), 1),

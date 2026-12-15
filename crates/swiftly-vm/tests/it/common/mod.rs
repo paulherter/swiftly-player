@@ -156,7 +156,10 @@ impl Net {
             ));
         }
         if path.ends_with("Shows/NextUp") {
-            return list(&items_of(catalog, if b { &[] } else { &["e1", "e3", "e4", "e5"] }));
+            return list(&items_of(
+                catalog,
+                if b { &[] } else { &["e1", "e3", "e4", "e5"] },
+            ));
         }
         if path.ends_with("/Items") {
             if let Some(ids) = param(r, "Ids") {
@@ -189,7 +192,13 @@ impl Net {
             }
             return list(&items_of(
                 catalog,
-                if b { &["x2"] } else { &["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"] },
+                if b {
+                    &["x2"]
+                } else {
+                    &[
+                        "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12",
+                    ]
+                },
             ));
         }
         "{}".to_owned()

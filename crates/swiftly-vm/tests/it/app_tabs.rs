@@ -620,26 +620,54 @@ mod remembered_offer {
         let kv = Mem::default();
         assert!(resolve_live_offer(&kv, "http://a", &Ok(true)));
         // Cold start offline: the same server, now unreachable.
-        assert!(resolve_live_offer(&kv, "http://a", &Err(GuideFailure::Offline)));
-        assert!(resolve_live_offer(&kv, "http://a", &Err(GuideFailure::Server)));
-        assert!(resolve_live_offer(&kv, "http://a", &Err(GuideFailure::Unreadable)));
+        assert!(resolve_live_offer(
+            &kv,
+            "http://a",
+            &Err(GuideFailure::Offline)
+        ));
+        assert!(resolve_live_offer(
+            &kv,
+            "http://a",
+            &Err(GuideFailure::Server)
+        ));
+        assert!(resolve_live_offer(
+            &kv,
+            "http://a",
+            &Err(GuideFailure::Unreadable)
+        ));
         // A token the server dropped says nothing about Live TV: the stored offer stands.
-        assert!(resolve_live_offer(&kv, "http://a", &Err(GuideFailure::SessionExpired)));
+        assert!(resolve_live_offer(
+            &kv,
+            "http://a",
+            &Err(GuideFailure::SessionExpired)
+        ));
     }
 
     #[test]
     fn memory_is_per_server_and_unknown_means_off() {
         let kv = Mem::default();
         assert!(resolve_live_offer(&kv, "http://a", &Ok(true)));
-        assert!(!resolve_live_offer(&kv, "http://b", &Err(GuideFailure::Offline)));
+        assert!(!resolve_live_offer(
+            &kv,
+            "http://b",
+            &Err(GuideFailure::Offline)
+        ));
     }
 
     #[test]
     fn a_real_answer_replaces_the_memory() {
         let kv = Mem::default();
         assert!(resolve_live_offer(&kv, "http://a", &Ok(true)));
-        assert!(!resolve_live_offer(&kv, "http://a", &Err(GuideFailure::NoLiveTv)));
-        assert!(!resolve_live_offer(&kv, "http://a", &Err(GuideFailure::Offline)));
+        assert!(!resolve_live_offer(
+            &kv,
+            "http://a",
+            &Err(GuideFailure::NoLiveTv)
+        ));
+        assert!(!resolve_live_offer(
+            &kv,
+            "http://a",
+            &Err(GuideFailure::Offline)
+        ));
         assert!(!resolve_live_offer(&kv, "http://a", &Ok(false)));
     }
 }

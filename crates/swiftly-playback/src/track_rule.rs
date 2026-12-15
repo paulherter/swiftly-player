@@ -2849,8 +2849,14 @@ mod tests {
         let mut all = HashMap::new();
         all.insert("s1".to_owned(), "Deutsch".to_owned());
         let key = title_key(Some("s1"), "ep1", Some("acc|u"));
-        assert_eq!(read_choice(&all, &key), Some(Choice::Name("Deutsch".into())));
+        assert_eq!(
+            read_choice(&all, &key),
+            Some(Choice::Name("Deutsch".into()))
+        );
         let plain = title_key(Some("s1"), "ep1", Some("uid"));
-        assert_eq!(read_choice(&all, &plain), Some(Choice::Name("Deutsch".into())));
+        assert_eq!(
+            read_choice(&all, &plain),
+            Some(Choice::Name("Deutsch".into()))
+        );
     }
 }

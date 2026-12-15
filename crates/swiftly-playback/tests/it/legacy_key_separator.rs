@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use swiftly_playback::track_rule::{Choice, read_choice, title_key, write_choice};
 
 fn with(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-    pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
 }
 
 #[test]
@@ -13,13 +16,19 @@ fn an_account_name_with_the_separator_still_finds_the_bare_key() {
     let all = with(&[("s1", "Deutsch")]);
     let key = title_key(Some("s1"), "ep1", Some("me|a|b"));
     assert_eq!(key, "me|a|b|s1");
-    assert_eq!(read_choice(&all, &key), Some(Choice::Name("Deutsch".into())));
+    assert_eq!(
+        read_choice(&all, &key),
+        Some(Choice::Name("Deutsch".into()))
+    );
 }
 
 #[test]
 fn the_new_key_wins_over_the_bare_one() {
     let all = with(&[("s1", "Deutsch"), ("acc|u|s1", "English")]);
-    assert_eq!(read_choice(&all, "acc|u|s1"), Some(Choice::Name("English".into())));
+    assert_eq!(
+        read_choice(&all, "acc|u|s1"),
+        Some(Choice::Name("English".into()))
+    );
 }
 
 #[test]

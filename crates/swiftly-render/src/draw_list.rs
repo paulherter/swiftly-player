@@ -607,12 +607,25 @@ impl DrawList {
     /// A trimmed rounded-rectangle stroke: the outline of `r` (corner radius `radius`) from `from` to `to` in turns of its
     /// length (0..1), starting after the top-left corner and running clockwise (SVG `rect` with `pathLength=1` and a
     /// `stroke-dasharray`), round caps. The stroke lies inside `r`. Drawn as a chain of round dots like [`arc`](Self::arc).
-    pub fn trimmed_stroke(&mut self, r: Rect, color: Color, width: f32, radius: f32, from: f32, to: f32) {
+    pub fn trimmed_stroke(
+        &mut self,
+        r: Rect,
+        color: Color,
+        width: f32,
+        radius: f32,
+        from: f32,
+        to: f32,
+    ) {
         let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
         if r.w <= 0.0 || r.h <= 0.0 || width <= 0.0 || color.a <= 0.0 || to <= from {
             return;
         }
-        let inner = Rect::new(r.x + width / 2.0, r.y + width / 2.0, r.w - width, r.h - width);
+        let inner = Rect::new(
+            r.x + width / 2.0,
+            r.y + width / 2.0,
+            r.w - width,
+            r.h - width,
+        );
         if inner.w <= 0.0 || inner.h <= 0.0 {
             return;
         }
@@ -824,7 +837,10 @@ mod tests {
         // A full trim ends where it began.
         let mut full = DrawList::new(100.0, 60.0, 1.0);
         full.trimmed_stroke(r, Color::WHITE, 4.0, 20.0, 0.0, 1.0);
-        let (a, z) = (full.quads().first().unwrap().rect, full.quads().last().unwrap().rect);
+        let (a, z) = (
+            full.quads().first().unwrap().rect,
+            full.quads().last().unwrap().rect,
+        );
         assert!((a.x - z.x).abs() < 0.1 && (a.y - z.y).abs() < 0.1);
         let mut none = DrawList::new(100.0, 60.0, 1.0);
         none.trimmed_stroke(r, Color::WHITE, 4.0, 20.0, 0.4, 0.4);

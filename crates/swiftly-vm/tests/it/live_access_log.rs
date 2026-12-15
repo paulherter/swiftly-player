@@ -7,7 +7,6 @@ use futures_executor::block_on;
 use swiftly_net::{HttpRequest, HttpTransport, Method, MockTransport, Url};
 use swiftly_vm::LiveAccessLog;
 
-
 fn run(status: u16, body: &str) -> Vec<String> {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&lines);

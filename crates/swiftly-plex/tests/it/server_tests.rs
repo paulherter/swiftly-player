@@ -757,7 +757,8 @@ fn stale_route_moves_after_silence() {
 
 #[test]
 fn items_by_ids_resolves_library_ids_through_the_sections() {
-    let stub = Stub::new(|r| match r.url.path() {
+    let stub = Stub::new(|r| {
+        match r.url.path() {
         "/library/sections" => (
             200,
             r#"{"MediaContainer":{"size":2,"Directory":[{"key":"1","type":"movie","title":"Films","uuid":"a"},{"key":"2","type":"show","title":"Serien","uuid":"b"}]}}"#.into(),
@@ -767,6 +768,7 @@ fn items_by_ids_resolves_library_ids_through_the_sections() {
             r#"{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"9001","type":"collection","title":"Sammlung"}]}}"#.into(),
         ),
         _ => (404, String::new()),
+    }
     });
     let c = client_for(&stub);
     let ids = vec!["2".to_owned(), "9001".to_owned()];

@@ -89,14 +89,19 @@ pub struct Finding {
 /// Translations whose English text changed since they were made, as findings (`fill` would redo them).
 pub fn check_stale(t: &Translations, state: &files::State) -> Vec<Finding> {
     let mut out = Vec::new();
-    for lang in t.languages().into_iter().filter(|l| *l != files::SOURCE_LANG) {
+    for lang in t
+        .languages()
+        .into_iter()
+        .filter(|l| *l != files::SOURCE_LANG)
+    {
         for key in files::stale(t, state, lang) {
             out.push(Finding {
                 category: Category::Stale,
                 platform: lang.to_owned(),
                 file: format!("{}/{lang}", files::DIR),
                 key,
-                reason: "English text changed after this translation was made (run `l10n fill`)".to_owned(),
+                reason: "English text changed after this translation was made (run `l10n fill`)"
+                    .to_owned(),
             });
         }
     }

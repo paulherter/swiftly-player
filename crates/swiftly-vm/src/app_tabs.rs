@@ -316,8 +316,6 @@ pub fn resolve_live_offer(
             | GuideFailure::Server
             | GuideFailure::Unreadable
             | GuideFailure::SessionExpired,
-        ) => {
-            store.get(&key).is_some_and(|b| b.first() == Some(&1))
-        }
+        ) => store.get(&key).is_some_and(|b| b.first() == Some(&1)),
     }
 }

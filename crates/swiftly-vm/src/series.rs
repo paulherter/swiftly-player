@@ -1286,9 +1286,11 @@ impl<T: HttpTransport + 'static> Inner<T> {
             watched: live.watched,
             favorite: live.watchlist == WatchlistState::On,
             watchlist: live.watchlist,
-            favorite_caption: self
-                .text
-                .key(if live.watchlist == WatchlistState::On { "Gemerkt" } else { "Merken" }),
+            favorite_caption: self.text.key(if live.watchlist == WatchlistState::On {
+                "Gemerkt"
+            } else {
+                "Merken"
+            }),
             toggle_error: live.toggle_error.clone(),
             message: live.message.clone(),
             proof: ProofPart {

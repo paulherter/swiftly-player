@@ -61,12 +61,18 @@ pub fn library_list(offering: &SectionOffering, choice: &SectionSelection) -> Li
             key: e.remember_value(),
             label: selection_label(offering, &e),
             selected: &e == choice,
-            category: (Some(&e) == first.as_ref()).then(|| swiftly_l10n::tr("Bibliotheken").to_owned()),
+            category: (Some(&e) == first.as_ref())
+                .then(|| swiftly_l10n::tr("Bibliotheken").to_owned()),
         })
         .collect();
     LibraryList {
         title: if *choice == SectionSelection::All {
-            if series { swiftly_l10n::tr("Serien") } else { swiftly_l10n::tr("Filme") }.to_owned()
+            if series {
+                swiftly_l10n::tr("Serien")
+            } else {
+                swiftly_l10n::tr("Filme")
+            }
+            .to_owned()
         } else {
             selection_label(offering, choice)
         },

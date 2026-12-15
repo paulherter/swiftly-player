@@ -476,9 +476,17 @@ mod tests {
         assert_eq!(decay(1600.0, 300.0, 1300.0), 0.0);
         assert!((decay(301.0, 300.0, 1300.0) - 1.0).abs() < 0.0001);
         let c = color(&[200.0], 0.9, 0.1, 0.0);
-        assert!((c.r - REASON.r).abs() < 0.003 && (c.g - REASON.g).abs() < 0.003 && (c.b - REASON.b).abs() < 0.003);
+        assert!(
+            (c.r - REASON.r).abs() < 0.003
+                && (c.g - REASON.g).abs() < 0.003
+                && (c.b - REASON.b).abs() < 0.003
+        );
         let c = color_classic(&[200.0], 0.9, 0.1, 0.0);
-        assert!((c.r - REASON.r).abs() < 0.003 && (c.g - REASON.g).abs() < 0.003 && (c.b - REASON.b).abs() < 0.003);
+        assert!(
+            (c.r - REASON.r).abs() < 0.003
+                && (c.g - REASON.g).abs() < 0.003
+                && (c.b - REASON.b).abs() < 0.003
+        );
     }
 
     /// Brightest at the top right, where the backdrop sits.

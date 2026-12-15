@@ -213,7 +213,10 @@ impl ListRules {
                 return None;
             }
             let key = ListRules::title_key(i);
-            ["tmdb:", "imdb:", "tvdb:"].iter().any(|p| key.contains(p)).then_some(key)
+            ["tmdb:", "imdb:", "tvdb:"]
+                .iter()
+                .any(|p| key.contains(p))
+                .then_some(key)
         }
         let mut watched: HashSet<String> =
             existing.iter().map(|i| canon(&i.id).into_owned()).collect();
@@ -424,12 +427,23 @@ mod tests {
             i.production_year = Some(2026);
             i
         };
-        let list = vec![movie("a1", "Toy Story 5"), movie("b", "Anderer"), movie("a2", "Toy Story 5"), movie("a1", "Toy Story 5")];
+        let list = vec![
+            movie("a1", "Toy Story 5"),
+            movie("b", "Anderer"),
+            movie("a2", "Toy Story 5"),
+            movie("a1", "Toy Story 5"),
+        ];
         assert_eq!(ids(&ListRules::without_double_titles(&list)), ["a1", "b"]);
         // Two different movies with the same name but another year stay.
         let mut other = movie("c", "Toy Story 5");
         other.production_year = Some(1999);
-        assert_eq!(ids(&ListRules::without_double_titles(&[movie("a1", "Toy Story 5"), other])), ["a1", "c"]);
+        assert_eq!(
+            ids(&ListRules::without_double_titles(&[
+                movie("a1", "Toy Story 5"),
+                other
+            ])),
+            ["a1", "c"]
+        );
     }
     #[test]
     fn refresh_with_new_title_replaces() {
@@ -526,13 +540,19 @@ mod tests {
                 it.series_id = series.map(|s| format!("s{s}"));
             }
             if played {
-                it.user_data = Some(UserItemData { played: Some(true), ..UserItemData::default() });
+                it.user_data = Some(UserItemData {
+                    played: Some(true),
+                    ..UserItemData::default()
+                });
             }
             it
         }
 
         fn specs() -> impl Strategy<Value = Vec<Spec>> {
-            proptest::collection::vec((0u8..2, proptest::option::of(0u8..4), any::<bool>(), 0u8..12), 0..14)
+            proptest::collection::vec(
+                (0u8..2, proptest::option::of(0u8..4), any::<bool>(), 0u8..12),
+                0..14,
+            )
         }
 
         proptest! {

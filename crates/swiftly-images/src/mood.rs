@@ -48,11 +48,24 @@ pub fn mesh(tones: &[f64], height: f64, color_height: f64, since: f64, run_out: 
 }
 
 /// [`mesh`] with the title page's classic colour (version 1.1.1) instead of the mixed surface.
-pub fn mesh_classic(tones: &[f64], height: f64, color_height: f64, since: f64, run_out: f64) -> Mesh {
+pub fn mesh_classic(
+    tones: &[f64],
+    height: f64,
+    color_height: f64,
+    since: f64,
+    run_out: f64,
+) -> Mesh {
     mesh_with(tones, height, color_height, since, run_out, true)
 }
 
-fn mesh_with(tones: &[f64], height: f64, color_height: f64, since: f64, run_out: f64, classic: bool) -> Mesh {
+fn mesh_with(
+    tones: &[f64],
+    height: f64,
+    color_height: f64,
+    since: f64,
+    run_out: f64,
+    classic: bool,
+) -> Mesh {
     const COLUMNS: usize = 5;
     let mut rows = vec![0.0, since * 0.5, since];
     for i in 1..=10 {
@@ -68,7 +81,11 @@ fn mesh_with(tones: &[f64], height: f64, color_height: f64, since: f64, run_out:
                 REASON
             } else {
                 let at = 1.0_f64.min(y / color_height);
-                if classic { av::color_classic(tones, x, at, f) } else { av::color(tones, x, at, f) }
+                if classic {
+                    av::color_classic(tones, x, at, f)
+                } else {
+                    av::color(tones, x, at, f)
+                }
             };
             points.push(MeshPoint {
                 x: x as f32,
@@ -124,8 +141,14 @@ mod tests {
     fn reason_is_surface_base() {
         let base = swiftly_design::tokens_generated::color::SURFACE_BASE;
         let (r, g, b) = (f64::from(base.r), f64::from(base.g), f64::from(base.b));
-        assert!((REASON.r - r).abs() < 1e-6 && (REASON.g - g).abs() < 1e-6 && (REASON.b - b).abs() < 1e-6,
-            "mood::REASON {:?} is not surface.base {:?}", (REASON.r, REASON.g, REASON.b), (base.r, base.g, base.b));
+        assert!(
+            (REASON.r - r).abs() < 1e-6
+                && (REASON.g - g).abs() < 1e-6
+                && (REASON.b - b).abs() < 1e-6,
+            "mood::REASON {:?} is not surface.base {:?}",
+            (REASON.r, REASON.g, REASON.b),
+            (base.r, base.g, base.b)
+        );
     }
 
     /// The last mesh row is exactly the ground, for every column: nothing left to fade.
@@ -134,8 +157,13 @@ mod tests {
         let mesh = detail_mesh(&[200.0, 30.0, 120.0], 350.0);
         let last = &mesh.points[mesh.points.len() - mesh.columns..];
         for p in last {
-            assert!((p.color.r - REASON.r).abs() < 1e-4 && (p.color.g - REASON.g).abs() < 1e-4
-                && (p.color.b - REASON.b).abs() < 1e-4, "last row {:?} is not REASON", p.color);
+            assert!(
+                (p.color.r - REASON.r).abs() < 1e-4
+                    && (p.color.g - REASON.g).abs() < 1e-4
+                    && (p.color.b - REASON.b).abs() < 1e-4,
+                "last row {:?} is not REASON",
+                p.color
+            );
         }
     }
 }

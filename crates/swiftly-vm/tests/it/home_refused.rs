@@ -181,7 +181,11 @@ fn without_a_connection_the_downloaded_titles_are_the_first_row() {
         s.status == Status::Ready && !s.preview && !s.refreshing
     });
     assert!(
-        online.rails().rails.iter().all(|r| r.id != swiftly_vm::DOWNLOADED_RAIL),
+        online
+            .rails()
+            .rails
+            .iter()
+            .all(|r| r.id != swiftly_vm::DOWNLOADED_RAIL),
         "no download row with a connection"
     );
 }

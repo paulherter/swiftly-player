@@ -41,7 +41,10 @@ const MAC_TEXT: &[(&str, &str)] = &[
         "return .snappy(duration: duration)",
     ),
     // Hover: a computed property since reduced motion swaps in the linear fade; the full motion stays `motion.quick`.
-    ("Sources/macOS/Style.swift", "static var timeFloat: Animation"),
+    (
+        "Sources/macOS/Style.swift",
+        "static var timeFloat: Animation",
+    ),
     (
         "Sources/macOS/Style.swift",
         "SwiftlyDesignTokens.Desktop.motionQuickDuration)   // token motion.quick",
@@ -148,8 +151,11 @@ fn panels_sheets_and_the_section_switch() {
         "{k} {c}"
     );
     // The picker is `Theme.spring` = `SwiftlyMotion.sheet` = the shared token `sheet`: read from the token source, not copied.
-    let token = swiftly_motion::swift_tokens::motion_token(&swiftly_motion::swift_tokens::token_source(), "sheet")
-        .expect("token sheet in the token source");
+    let token = swiftly_motion::swift_tokens::motion_token(
+        &swiftly_motion::swift_tokens::token_source(),
+        "sheet",
+    )
+    .expect("token sheet in the token source");
     let (k, c) = spring(Id::AccountPicker);
     let (tk, tc) = token.spring();
     assert!(

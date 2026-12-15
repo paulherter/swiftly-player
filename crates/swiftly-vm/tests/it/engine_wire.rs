@@ -12,8 +12,8 @@ use futures_executor::block_on;
 use swiftly_jellyfin::ServerKind;
 use swiftly_net::MockTransport;
 use swiftly_vm::{
-    AccountRef, LegacyHomeArgs, LegacyPageArgs, legacy_home_json, legacy_library_json,
-    legacy_search_json, LegacyLibraryCall,
+    AccountRef, LegacyHomeArgs, LegacyLibraryCall, LegacyPageArgs, legacy_home_json,
+    legacy_library_json, legacy_search_json,
 };
 
 fn fixture(name: &str) -> String {
@@ -39,7 +39,10 @@ const ENGINE: &str = r#"{"product":"swiftly-engine","features":[]}"#;
 const SEARCH: &str = r#"{"movies":[{"id":"00000000000000000000000000001007","libraryId":"00000000000000000000000000001001","kind":"movie","title":"Movie","sortTitle":"movie","addedAt":0,"modifiedAt":0,"rev":1,"files":[]}],"series":[],"episodes":[],"music":[],"people":[]}"#;
 
 fn paths(m: &MockTransport) -> Vec<String> {
-    m.requests().iter().map(|r| r.url.path().to_owned()).collect()
+    m.requests()
+        .iter()
+        .map(|r| r.url.path().to_owned())
+        .collect()
 }
 
 #[test]
@@ -52,7 +55,10 @@ fn search_asks_v1_on_an_engine() {
     let json = block_on(legacy_search_json(&m, &host(), &account(), "movie", &[])).unwrap();
     assert!(json.contains("Movie"), "{json}");
     let asked = paths(&m);
-    assert!(asked.iter().any(|p| p.ends_with("/swiftly/v1/search")), "{asked:?}");
+    assert!(
+        asked.iter().any(|p| p.ends_with("/swiftly/v1/search")),
+        "{asked:?}"
+    );
     assert!(!asked.iter().any(|p| p.ends_with("/Items")), "{asked:?}");
 }
 
@@ -61,14 +67,23 @@ fn search_stays_on_jellyfin_when_the_engine_does_not_answer_as_one() {
     let m = Arc::new(MockTransport::new().route("/swiftly/v1/system", 404, "{}"));
     let _ = block_on(legacy_search_json(&m, &host(), &account(), "movie", &[]));
     let asked = paths(&m);
-    assert!(!asked.iter().any(|p| p.ends_with("/swiftly/v1/search")), "{asked:?}");
+    assert!(
+        !asked.iter().any(|p| p.ends_with("/swiftly/v1/search")),
+        "{asked:?}"
+    );
     assert!(asked.iter().any(|p| p.ends_with("/Items")), "{asked:?}");
 }
 
 #[test]
 fn a_narrowed_search_stays_on_jellyfin() {
     let m = Arc::new(MockTransport::new().route("/swiftly/v1/system", 200, ENGINE));
-    let _ = block_on(legacy_search_json(&m, &host(), &account(), "movie", &["lib".into()]));
+    let _ = block_on(legacy_search_json(
+        &m,
+        &host(),
+        &account(),
+        "movie",
+        &["lib".into()],
+    ));
     assert!(!paths(&m).iter().any(|p| p.ends_with("/swiftly/v1/search")));
 }
 
@@ -88,10 +103,20 @@ fn a_library_list_asks_v1_and_keeps_the_total() {
         count: 100,
         ..LegacyPageArgs::default()
     };
-    let json = block_on(legacy_library_json(&m, &host(), &account(), LegacyLibraryCall::Page, &args)).unwrap();
+    let json = block_on(legacy_library_json(
+        &m,
+        &host(),
+        &account(),
+        LegacyLibraryCall::Page,
+        &args,
+    ))
+    .unwrap();
     assert!(json.contains("Movie"), "{json}");
     let asked = paths(&m);
-    assert!(asked.iter().any(|p| p.ends_with("/swiftly/v1/items")), "{asked:?}");
+    assert!(
+        asked.iter().any(|p| p.ends_with("/swiftly/v1/items")),
+        "{asked:?}"
+    );
     assert!(!asked.iter().any(|p| p.ends_with("/Items")), "{asked:?}");
 }
 
@@ -110,9 +135,18 @@ fn a_list_sorted_by_date_stays_on_jellyfin() {
         count: 100,
         ..LegacyPageArgs::default()
     };
-    let _ = block_on(legacy_library_json(&m, &host(), &account(), LegacyLibraryCall::Page, &args));
+    let _ = block_on(legacy_library_json(
+        &m,
+        &host(),
+        &account(),
+        LegacyLibraryCall::Page,
+        &args,
+    ));
     let asked = paths(&m);
-    assert!(!asked.iter().any(|p| p.ends_with("/swiftly/v1/items")), "{asked:?}");
+    assert!(
+        !asked.iter().any(|p| p.ends_with("/swiftly/v1/items")),
+        "{asked:?}"
+    );
     assert!(asked.iter().any(|p| p.ends_with("/Items")), "{asked:?}");
 }
 
@@ -124,18 +158,38 @@ fn home_rows_come_from_v1_home() {
             .route("/swiftly/v1/home", 200, &fixture("home"))
             .route("/swiftly/v1/libraries", 200, &fixture("libraries")),
     );
-    let _json = block_on(legacy_home_json(&m, &host(), &account(), &LegacyHomeArgs::default())).unwrap();
+    let _json = block_on(legacy_home_json(
+        &m,
+        &host(),
+        &account(),
+        &LegacyHomeArgs::default(),
+    ))
+    .unwrap();
     let asked = paths(&m);
-    assert!(asked.iter().any(|p| p.ends_with("/swiftly/v1/home")), "{asked:?}");
+    assert!(
+        asked.iter().any(|p| p.ends_with("/swiftly/v1/home")),
+        "{asked:?}"
+    );
     // The continue-watching row comes from v1, and so does the new-additions rail.
-    assert!(!asked.iter().any(|p| p.ends_with("/Items/Resume")), "{asked:?}");
-    assert!(asked.iter().any(|p| p.ends_with("/swiftly/v1/items/latest")), "{asked:?}");
+    assert!(
+        !asked.iter().any(|p| p.ends_with("/Items/Resume")),
+        "{asked:?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .any(|p| p.ends_with("/swiftly/v1/items/latest")),
+        "{asked:?}"
+    );
 }
 
 #[test]
 fn the_new_rail_comes_from_v1_latest_one_row_per_title() {
     let row = |n: u32, kind: &str, title: &str| {
-        format!(r#"{{"id":"{n:032x}","libraryId":"{:032x}","kind":"{kind}","title":"{title}","sortTitle":"{title}","addedAt":0,"modifiedAt":0,"rev":1,"files":[]}}"#, 1)
+        format!(
+            r#"{{"id":"{n:032x}","libraryId":"{:032x}","kind":"{kind}","title":"{title}","sortTitle":"{title}","addedAt":0,"modifiedAt":0,"rev":1,"files":[]}}"#,
+            1
+        )
     };
     let latest = format!(
         r#"{{"items":[{},{},{}]}}"#,
@@ -150,7 +204,13 @@ fn the_new_rail_comes_from_v1_latest_one_row_per_title() {
             .route("/swiftly/v1/home", 200, &fixture("home"))
             .route("/swiftly/v1/libraries", 200, &fixture("libraries")),
     );
-    let json = block_on(legacy_home_json(&m, &host(), &account(), &LegacyHomeArgs::default())).unwrap();
+    let json = block_on(legacy_home_json(
+        &m,
+        &host(),
+        &account(),
+        &LegacyHomeArgs::default(),
+    ))
+    .unwrap();
     assert!(json.contains("Show"), "{json}");
     // A title in two libraries is one tile.
     assert_eq!(json.matches("\"Same\"").count(), 1, "{json}");
@@ -165,7 +225,13 @@ fn the_new_rail_stays_on_jellyfin_when_v1_has_no_latest_call() {
             .route("/swiftly/v1/home", 200, &fixture("home"))
             .route("/swiftly/v1/libraries", 200, &fixture("libraries")),
     );
-    let _ = block_on(legacy_home_json(&m, &host(), &account(), &LegacyHomeArgs::default())).unwrap();
+    let _ = block_on(legacy_home_json(
+        &m,
+        &host(),
+        &account(),
+        &LegacyHomeArgs::default(),
+    ))
+    .unwrap();
     let asked = paths(&m);
     assert!(asked.iter().any(|p| p.ends_with("/Items")), "{asked:?}");
 }

@@ -420,9 +420,11 @@ pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
             *PIN_MADE.lock().ok()? = Some(std::time::Instant::now());
             json(r#"{"id":7,"code":"K7QMXXXX","expiresIn":900}"#)
         }
-        ("GET", "/api/v2/pins/7") if mode == "expired" => {
-            Some(Reply(404, "application/json", br#"{"errors":[{"code":1020,"message":"Code not found or expired"}]}"#.to_vec()))
-        }
+        ("GET", "/api/v2/pins/7") if mode == "expired" => Some(Reply(
+            404,
+            "application/json",
+            br#"{"errors":[{"code":1020,"message":"Code not found or expired"}]}"#.to_vec(),
+        )),
         ("GET", "/api/v2/pins/7") => {
             let ready = PIN_MADE
                 .lock()
@@ -443,7 +445,9 @@ pub(crate) fn account(method: &str, path: &str, query: &str) -> Option<Reply> {
                 r#"{{"users":[{{"id":"1","uuid":"u1","title":"Paul","protected":false,"admin":true,"thumb":"{base}/Users/u1/Images/Primary"}},{{"id":"2","uuid":"u2","title":"Mama","protected":true}}]}}"#
             ))
         }
-        ("POST", p) if p.starts_with("/api/v2/home/users/u2/switch") && !query.contains("pin=1234") => {
+        ("POST", p)
+            if p.starts_with("/api/v2/home/users/u2/switch") && !query.contains("pin=1234") =>
+        {
             Some(Reply(401, "application/json", b"{}".to_vec()))
         }
         ("POST", p) if p.starts_with("/api/v2/home/users/") && p.ends_with("/switch") => {

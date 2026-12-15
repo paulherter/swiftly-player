@@ -108,7 +108,8 @@ pub fn load(root: &Path) -> Result<Translations, String> {
             if !file.exists() {
                 continue;
             }
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let text =
+                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             let table = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
             groups.insert(group, table);
         }
@@ -116,7 +117,8 @@ pub fn load(root: &Path) -> Result<Translations, String> {
     }
     let notes = dir.join(NOTES);
     if notes.exists() {
-        let text = std::fs::read_to_string(&notes).map_err(|e| format!("{}: {e}", notes.display()))?;
+        let text =
+            std::fs::read_to_string(&notes).map_err(|e| format!("{}: {e}", notes.display()))?;
         out.notes = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", notes.display()))?;
     }
     Ok(out)
@@ -145,7 +147,11 @@ pub fn parse(text: &str) -> Result<Table, String> {
                 }
                 RawText::Plural(map)
             }
-            _ => return Err(format!("{key:?}: value is neither a string nor plural forms")),
+            _ => {
+                return Err(format!(
+                    "{key:?}: value is neither a string nor plural forms"
+                ));
+            }
         };
         table.insert(key.clone(), text);
     }
@@ -238,11 +244,14 @@ pub fn load_state(root: &Path) -> Result<State, String> {
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries {
         let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
-        let Some(lang) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let Some(lang) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let map: BTreeMap<String, String> =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         state.insert(lang.to_owned(), map);
@@ -264,7 +273,10 @@ pub fn save_state(root: &Path, state: &State) -> Result<(), String> {
 
 /// One state file in the layout of [`render`]: sorted keys, one entry per line.
 pub fn render_state(map: &BTreeMap<String, String>) -> String {
-    let table: Table = map.iter().map(|(k, v)| (k.clone(), RawText::Simple(v.clone()))).collect();
+    let table: Table = map
+        .iter()
+        .map(|(k, v)| (k.clone(), RawText::Simple(v.clone())))
+        .collect();
     render(&table)
 }
 
@@ -273,7 +285,11 @@ pub fn render_state(map: &BTreeMap<String, String>) -> String {
 pub fn fresh_state(t: &Translations, lang: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for group in Group::ALL {
-        for key in t.table(lang, group).into_iter().flat_map(|table| table.keys()) {
+        for key in t
+            .table(lang, group)
+            .into_iter()
+            .flat_map(|table| table.keys())
+        {
             if let Some(en) = t.get(SOURCE_LANG, key) {
                 out.insert(key.clone(), fingerprint(en));
             }
@@ -291,8 +307,14 @@ pub fn stale(t: &Translations, state: &State, lang: &str) -> Vec<String> {
     let stored = state.get(lang);
     let mut out = Vec::new();
     for group in Group::ALL {
-        for key in t.table(lang, group).into_iter().flat_map(|table| table.keys()) {
-            let Some(en) = t.get(SOURCE_LANG, key) else { continue };
+        for key in t
+            .table(lang, group)
+            .into_iter()
+            .flat_map(|table| table.keys())
+        {
+            let Some(en) = t.get(SOURCE_LANG, key) else {
+                continue;
+            };
             if stored.and_then(|m| m.get(key)) != Some(&fingerprint(en)) {
                 out.push(key.clone());
             }
@@ -315,7 +337,10 @@ mod tests {
         for l in [SOURCE_LANG, lang] {
             let mut table = Table::new();
             table.insert(key.to_owned(), text.clone());
-            t.langs.entry(l.to_owned()).or_default().insert(Group::App, table);
+            t.langs
+                .entry(l.to_owned())
+                .or_default()
+                .insert(Group::App, table);
         }
         t
     }
@@ -328,9 +353,18 @@ mod tests {
         // FNV-1a 64 of "a" is af63dc4c8601ec8c.
         assert_eq!(fingerprint(&simple("a")), "af63dc4c8601ec8c");
         let plural = |o: &str| {
-            RawText::Plural([(PluralCategory::One, "1 x".to_owned()), (PluralCategory::Other, o.to_owned())].into())
+            RawText::Plural(
+                [
+                    (PluralCategory::One, "1 x".to_owned()),
+                    (PluralCategory::Other, o.to_owned()),
+                ]
+                .into(),
+            )
         };
-        assert_ne!(fingerprint(&plural("%lld x")), fingerprint(&plural("%lld y")));
+        assert_ne!(
+            fingerprint(&plural("%lld x")),
+            fingerprint(&plural("%lld y"))
+        );
     }
 
     #[test]
@@ -338,7 +372,12 @@ mod tests {
         let mut t = one("de", "k", simple("Play"));
         let state: State = [("de".to_owned(), fresh_state(&t, "de"))].into();
         assert!(stale(&t, &state, "de").is_empty());
-        t.langs.get_mut("en").unwrap().get_mut(&Group::App).unwrap().insert("k".into(), simple("Play now"));
+        t.langs
+            .get_mut("en")
+            .unwrap()
+            .get_mut(&Group::App)
+            .unwrap()
+            .insert("k".into(), simple("Play now"));
         assert_eq!(stale(&t, &state, "de"), vec!["k".to_owned()]);
         // No stored fingerprint: cannot be proven fresh. The source language is never stale.
         assert_eq!(stale(&t, &State::new(), "de"), vec!["k".to_owned()]);
@@ -372,8 +411,14 @@ mod tests {
             let lang = entry.file_name().to_string_lossy().into_owned();
             for group in Group::ALL {
                 let file = path(&root, &lang, group);
-                let Ok(text) = std::fs::read_to_string(&file) else { continue };
-                assert!(render(&parse(&text).unwrap()) == text, "{} is not canonical", file.display());
+                let Ok(text) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
+                assert!(
+                    render(&parse(&text).unwrap()) == text,
+                    "{} is not canonical",
+                    file.display()
+                );
                 seen += 1;
             }
         }
@@ -386,7 +431,10 @@ mod tests {
         let t = load(&root).unwrap();
         let state = load_state(&root).unwrap();
         for lang in ["de", "ru"] {
-            assert!(stale(&t, &state, lang).is_empty(), "{lang} has stale translations");
+            assert!(
+                stale(&t, &state, lang).is_empty(),
+                "{lang} has stale translations"
+            );
         }
     }
 }

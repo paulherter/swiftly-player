@@ -80,9 +80,17 @@ fn p01_a_short_engine_length_does_not_replace_a_known_runtime() {
     s.set_growing_duration(true);
     s.intent(Intent::Start(0.0));
     s.apply(EngineEvent::Duration(15.0));
-    assert_eq!(s.duration_seconds(), 2002.98, "a growing transcode length is no length");
+    assert_eq!(
+        s.duration_seconds(),
+        2002.98,
+        "a growing transcode length is no length"
+    );
     s.apply(EngineEvent::Duration(1999.0));
-    assert_eq!(s.duration_seconds(), 1999.0, "a plausible engine length wins");
+    assert_eq!(
+        s.duration_seconds(),
+        1999.0,
+        "a plausible engine length wins"
+    );
 }
 
 #[test]
@@ -90,7 +98,11 @@ fn p01_a_direct_files_short_length_is_real() {
     let mut s = state(3600.0);
     s.intent(Intent::Start(0.0));
     s.apply(EngineEvent::Duration(150.0));
-    assert_eq!(s.duration_seconds(), 150.0, "no conversion, no growing length");
+    assert_eq!(
+        s.duration_seconds(),
+        150.0,
+        "no conversion, no growing length"
+    );
 }
 
 #[test]

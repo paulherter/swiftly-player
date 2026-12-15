@@ -77,7 +77,9 @@ pub struct LangReport {
 pub fn plan(t: &Translations, state: &State, lang: &str) -> Vec<Job> {
     let mut jobs = BTreeSet::new();
     for group in Group::ALL {
-        let Some(en) = t.table(files::SOURCE_LANG, group) else { continue };
+        let Some(en) = t.table(files::SOURCE_LANG, group) else {
+            continue;
+        };
         let own = t.table(lang, group);
         for (key, text) in en {
             let missing = match own.and_then(|o| o.get(key)) {
@@ -85,7 +87,11 @@ pub fn plan(t: &Translations, state: &State, lang: &str) -> Vec<Job> {
                 Some(v) => v.other().trim().is_empty() && !text.other().trim().is_empty(),
             };
             if missing {
-                jobs.insert(Job { group, key: key.clone(), reason: Reason::Missing });
+                jobs.insert(Job {
+                    group,
+                    key: key.clone(),
+                    reason: Reason::Missing,
+                });
             }
         }
     }
@@ -95,8 +101,14 @@ pub fn plan(t: &Translations, state: &State, lang: &str) -> Vec<Job> {
             continue;
         }
         for group in Group::ALL {
-            if t.table(files::SOURCE_LANG, group).is_some_and(|en| en.contains_key(&key)) {
-                jobs.insert(Job { group, key: key.clone(), reason: Reason::Stale });
+            if t.table(files::SOURCE_LANG, group)
+                .is_some_and(|en| en.contains_key(&key))
+            {
+                jobs.insert(Job {
+                    group,
+                    key: key.clone(),
+                    reason: Reason::Stale,
+                });
                 break;
             }
         }
@@ -107,7 +119,11 @@ pub fn plan(t: &Translations, state: &State, lang: &str) -> Vec<Job> {
 /// The languages to look at: the named ones, else every folder except English.
 pub fn languages(t: &Translations, opts: &Options) -> Result<Vec<String>, String> {
     if opts.langs.is_empty() {
-        Ok(t.languages().into_iter().filter(|l| *l != files::SOURCE_LANG).map(str::to_owned).collect())
+        Ok(t.languages()
+            .into_iter()
+            .filter(|l| *l != files::SOURCE_LANG)
+            .map(str::to_owned)
+            .collect())
     } else {
         opts.langs.iter().try_for_each(|l| check_lang(l))?;
         Ok(opts.langs.clone())
@@ -121,19 +137,35 @@ pub fn check_lang(lang: &str) -> Result<(), String> {
     let first = parts.next().unwrap_or("");
     let ok = (2..=3).contains(&first.len())
         && first.bytes().all(|b| b.is_ascii_lowercase())
-        && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()));
-    if ok { Ok(()) } else { Err(format!("{lang:?} is not a language code like `fr` or `pt-BR`")) }
+        && parts
+            .all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{lang:?} is not a language code like `fr` or `pt-BR`"
+        ))
+    }
 }
 
 /// Validates one answer for `key` and returns the text to store.
-pub fn validate(lang: &str, key: &str, en: &RawText, answer: &serde_json::Value, allow: &Allow) -> Result<RawText, String> {
+pub fn validate(
+    lang: &str,
+    key: &str,
+    en: &RawText,
+    answer: &serde_json::Value,
+    allow: &Allow,
+) -> Result<RawText, String> {
     let text = match (en, answer) {
         (RawText::Simple(_), serde_json::Value::String(s)) => RawText::Simple(s.clone()),
         (RawText::Plural(_), serde_json::Value::Object(forms)) => {
             let mut map = BTreeMap::new();
             for (name, form) in forms {
-                let category = PluralCategory::parse(name).ok_or_else(|| format!("unknown plural form {name:?}"))?;
-                let form = form.as_str().ok_or_else(|| format!("plural form {name:?} is not a string"))?;
+                let category = PluralCategory::parse(name)
+                    .ok_or_else(|| format!("unknown plural form {name:?}"))?;
+                let form = form
+                    .as_str()
+                    .ok_or_else(|| format!("plural form {name:?} is not a string"))?;
                 map.insert(category, form.to_owned());
             }
             let missing: Vec<&str> = plural::categories(lang)
@@ -145,7 +177,10 @@ pub fn validate(lang: &str, key: &str, en: &RawText, answer: &serde_json::Value,
                 return Err(format!("missing plural forms: {}", missing.join(", ")));
             }
             if let Some(extra) = map.keys().find(|c| !plural::categories(lang).contains(c)) {
-                return Err(format!("plural form {:?} is not used by {lang}", extra.as_str()));
+                return Err(format!(
+                    "plural form {:?} is not used by {lang}",
+                    extra.as_str()
+                ));
             }
             RawText::Plural(map)
         }
@@ -164,17 +199,25 @@ pub fn validate(lang: &str, key: &str, en: &RawText, answer: &serde_json::Value,
         if matches!(text, RawText::Simple(_)) {
             let got = format::signature(form);
             if got != wanted {
-                return Err(format!("placeholders {got:?} differ from English {wanted:?}"));
+                return Err(format!(
+                    "placeholders {got:?} differ from English {wanted:?}"
+                ));
             }
         } else if format::signature(form).iter().any(|p| !wanted.contains(p)) {
-            return Err(format!("placeholders {:?} are not in English {wanted:?}", format::signature(form)));
+            return Err(format!(
+                "placeholders {:?} are not in English {wanted:?}",
+                format::signature(form)
+            ));
         }
     }
     if let RawText::Plural(m) = &text
         && let Some(other) = m.get(&PluralCategory::Other)
         && format::signature(other) != wanted
     {
-        return Err(format!("placeholders of \"other\" {:?} differ from English {wanted:?}", format::signature(other)));
+        return Err(format!(
+            "placeholders of \"other\" {:?} differ from English {wanted:?}",
+            format::signature(other)
+        ));
     }
     // German-looking text is wrong everywhere but in German, unless English itself looks German (a brand, a loan word).
     if lang != "de" && !allow.allows(key) && german_free(en) {
@@ -197,7 +240,10 @@ fn german_free(en: &RawText) -> bool {
 fn text_json(t: &RawText) -> serde_json::Value {
     match t {
         RawText::Simple(s) => serde_json::Value::String(s.clone()),
-        RawText::Plural(m) => m.iter().map(|(c, s)| (c.as_str().to_owned(), serde_json::Value::String(s.clone()))).collect(),
+        RawText::Plural(m) => m
+            .iter()
+            .map(|(c, s)| (c.as_str().to_owned(), serde_json::Value::String(s.clone())))
+            .collect(),
     }
 }
 
@@ -205,7 +251,9 @@ fn text_json(t: &RawText) -> serde_json::Value {
 fn examples(t: &Translations, lang: &str) -> Vec<serde_json::Value> {
     let mut pool = Vec::new();
     for group in Group::ALL {
-        let Some(own) = t.table(lang, group) else { continue };
+        let Some(own) = t.table(lang, group) else {
+            continue;
+        };
         for (key, text) in own {
             if let Some(en) = t.table(files::SOURCE_LANG, group).and_then(|e| e.get(key))
                 && matches!(en, RawText::Simple(_))
@@ -221,14 +269,22 @@ fn examples(t: &Translations, lang: &str) -> Vec<serde_json::Value> {
 }
 
 /// The prompt for one batch. The entries are on one line after `ENTRIES:` so a test double can read them.
-pub fn prompt(t: &Translations, lang: &str, batch: &[&Job], hint: &BTreeMap<String, String>) -> String {
+pub fn prompt(
+    t: &Translations,
+    lang: &str,
+    batch: &[&Job],
+    hint: &BTreeMap<String, String>,
+) -> String {
     let entries: Vec<serde_json::Value> = batch
         .iter()
         .filter_map(|job| {
             let en = t.get(files::SOURCE_LANG, &job.key)?;
             let mut e = serde_json::json!({"key": job.key, "english": text_json(en)});
             if matches!(en, RawText::Plural(_)) {
-                e["plural_categories"] = plural::categories(lang).iter().map(|c| c.as_str()).collect();
+                e["plural_categories"] = plural::categories(lang)
+                    .iter()
+                    .map(|c| c.as_str())
+                    .collect();
             }
             if let Some(note) = t.notes.get(&job.key) {
                 e["note"] = note.clone().into();
@@ -284,7 +340,9 @@ fn run_command(cmd: Option<&str>, prompt: &str) -> Result<String, String> {
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });
-    let out = child.wait_with_output().map_err(|e| format!("translator failed: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("translator failed: {e}"))?;
     let _ = writer.join();
     if !out.status.success() {
         return Err(format!(
@@ -304,9 +362,17 @@ pub fn parse_answer(output: &str) -> Result<serde_json::Map<String, serde_json::
         && o.get("type").and_then(|v| v.as_str()) == Some("result")
     {
         if o.get("is_error").and_then(serde_json::Value::as_bool) == Some(true) {
-            return Err(format!("translator reported an error: {}", o.get("result").and_then(|v| v.as_str()).unwrap_or("")));
+            return Err(format!(
+                "translator reported an error: {}",
+                o.get("result").and_then(|v| v.as_str()).unwrap_or("")
+            ));
         }
-        text = o.get("result").and_then(|v| v.as_str()).ok_or("envelope without a result")?.trim().to_owned();
+        text = o
+            .get("result")
+            .and_then(|v| v.as_str())
+            .ok_or("envelope without a result")?
+            .trim()
+            .to_owned();
     }
     let (Some(start), Some(end)) = (text.find('{'), text.rfind('}')) else {
         return Err("the answer contains no JSON object".to_owned());
@@ -343,7 +409,8 @@ pub fn run(root: &Path, opts: &Options, runner: &Runner<'_>) -> Result<Vec<LangR
         for round in 0..2 {
             let mut rejected = Vec::new();
             for batch in todo.chunks(BATCH) {
-                let answer = runner(&prompt(&t, &lang, batch, &hint)).and_then(|o| parse_answer(&o));
+                let answer =
+                    runner(&prompt(&t, &lang, batch, &hint)).and_then(|o| parse_answer(&o));
                 let answer = match answer {
                     Ok(a) => a,
                     Err(e) => {
@@ -358,7 +425,9 @@ pub fn run(root: &Path, opts: &Options, runner: &Runner<'_>) -> Result<Vec<LangR
                     }
                 };
                 for job in batch {
-                    let Some(en) = t.get(files::SOURCE_LANG, &job.key) else { continue };
+                    let Some(en) = t.get(files::SOURCE_LANG, &job.key) else {
+                        continue;
+                    };
                     let verdict = answer
                         .get(&job.key)
                         .ok_or_else(|| "no answer for the key".to_owned())
@@ -401,11 +470,21 @@ pub fn run(root: &Path, opts: &Options, runner: &Runner<'_>) -> Result<Vec<LangR
                     files::save(root, &lang, group, table)?;
                 }
             }
-            files::save_state(root, &BTreeMap::from([(lang.clone(), state[&lang].clone())]))?;
+            files::save_state(
+                root,
+                &BTreeMap::from([(lang.clone(), state[&lang].clone())]),
+            )?;
         }
-        let mut report = LangReport { lang: lang.clone(), written: accepted.len(), rejected: Vec::new() };
+        let mut report = LangReport {
+            lang: lang.clone(),
+            written: accepted.len(),
+            rejected: Vec::new(),
+        };
         for job in todo {
-            report.rejected.push((job.key.clone(), hint.get(&job.key).cloned().unwrap_or_default()));
+            report.rejected.push((
+                job.key.clone(),
+                hint.get(&job.key).cloned().unwrap_or_default(),
+            ));
         }
         if let Some(e) = fatal {
             report.rejected.push(("(translator)".to_owned(), e));
@@ -435,6 +514,9 @@ pub fn mark_fresh(root: &Path, lang: &str, keys: &[String]) -> Result<usize, Str
     let mut state = files::load_state(root)?;
     let n = fresh.len();
     state.entry(lang.to_owned()).or_default().extend(fresh);
-    files::save_state(root, &BTreeMap::from([(lang.to_owned(), state[lang].clone())]))?;
+    files::save_state(
+        root,
+        &BTreeMap::from([(lang.to_owned(), state[lang].clone())]),
+    )?;
     Ok(n)
 }

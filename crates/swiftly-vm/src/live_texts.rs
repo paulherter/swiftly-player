@@ -15,9 +15,17 @@ pub fn remaining_words(translator: &Translator, minutes: i64, capital: bool) -> 
     let minutes = minutes.max(1);
     let (h, m) = (minutes / 60, minutes % 60);
     let (min_key, hour_key, both_key) = if capital {
-        ("Noch %lld Min.", "Noch %lld Std.", "Noch %lld Std. %lld Min.")
+        (
+            "Noch %lld Min.",
+            "Noch %lld Std.",
+            "Noch %lld Std. %lld Min.",
+        )
     } else {
-        ("noch %lld Min.", "noch %lld Std.", "noch %lld Std. %lld Min.")
+        (
+            "noch %lld Min.",
+            "noch %lld Std.",
+            "noch %lld Std. %lld Min.",
+        )
     };
     if h == 0 {
         translator.t_args(min_key, &[Arg::Int(m)])
@@ -46,11 +54,18 @@ pub fn clock_text(zone: &dyn ZoneOffset, t: UtcMs) -> String {
 
 /// The line under a row: "Danach 20:15 Tagesschau" for the program that follows, "Danach keine Daten" when the
 /// guide has none. `next` is its start and title.
-pub fn after_text(translator: &Translator, zone: &dyn ZoneOffset, next: Option<(UtcMs, &str)>) -> String {
+pub fn after_text(
+    translator: &Translator,
+    zone: &dyn ZoneOffset,
+    next: Option<(UtcMs, &str)>,
+) -> String {
     match next {
         Some((start, title)) => translator.t_args(
             "Danach %@ %@",
-            &[Arg::Str(clock_text(zone, start)), Arg::Str(title.to_owned())],
+            &[
+                Arg::Str(clock_text(zone, start)),
+                Arg::Str(title.to_owned()),
+            ],
         ),
         None => translator.t("Danach keine Daten"),
     }
@@ -145,7 +160,11 @@ pub fn hit_meta_text(
             parts.push(remaining_words(translator, minutes, false));
         }
     } else {
-        parts.push(format!("{}\u{2013}{}", clock_text(zone, start), clock_text(zone, end)));
+        parts.push(format!(
+            "{}\u{2013}{}",
+            clock_text(zone, start),
+            clock_text(zone, end)
+        ));
     }
     parts.join(" \u{b7} ")
 }
@@ -195,11 +214,21 @@ pub fn detail_meta_text(
     if let Some(g) = genre.filter(|g| !g.is_empty()) {
         parts.push(g.to_owned());
     }
-    parts.push(duration_words(translator, (end - start + MINUTE_MS / 2) / MINUTE_MS));
+    parts.push(duration_words(
+        translator,
+        (end - start + MINUTE_MS / 2) / MINUTE_MS,
+    ));
     if start > now_ms {
-        parts.push(starts_in_words(translator, (start - now_ms + MINUTE_MS - 1) / MINUTE_MS));
+        parts.push(starts_in_words(
+            translator,
+            (start - now_ms + MINUTE_MS - 1) / MINUTE_MS,
+        ));
     } else if end > now_ms {
-        parts.push(remaining_words(translator, (end - now_ms + MINUTE_MS - 1) / MINUTE_MS, false));
+        parts.push(remaining_words(
+            translator,
+            (end - now_ms + MINUTE_MS - 1) / MINUTE_MS,
+            false,
+        ));
     }
     parts.join(" \u{b7} ")
 }
@@ -241,9 +270,11 @@ pub fn guide_updated_text(
 ) -> Option<String> {
     use swiftly_livetv::guide_state::GuideState as S;
     match state {
-        S::Stale { fetched, .. } | S::Offline { has_cache: true, fetched } if *fetched > 0 => {
-            Some(updated_text(translator, now_ms, *fetched))
-        }
+        S::Stale { fetched, .. }
+        | S::Offline {
+            has_cache: true,
+            fetched,
+        } if *fetched > 0 => Some(updated_text(translator, now_ms, *fetched)),
         _ => None,
     }
 }
@@ -300,7 +331,10 @@ mod tests {
     fn prog(title: &str, from_min: i64, to_min: i64) -> swiftly_livetv::Program {
         swiftly_livetv::Program::new("p", "1", T0 + from_min * MIN, T0 + to_min * MIN, title)
     }
-    fn nn(now: Option<(&str, i64, i64)>, next: Option<(&str, i64, i64)>) -> swiftly_livetv::NowNext {
+    fn nn(
+        now: Option<(&str, i64, i64)>,
+        next: Option<(&str, i64, i64)>,
+    ) -> swiftly_livetv::NowNext {
         swiftly_livetv::NowNext {
             channel: swiftly_livetv::ChannelId("1".to_owned()),
             now: now.map(|(t, a, b)| prog(t, a, b)),
@@ -327,16 +361,31 @@ mod tests {
         let t = texts("de", &n, None);
         assert_eq!(t.after_text.as_deref(), Some("Danach 20:20 Film"));
         assert_eq!(t.range_text, None);
-        assert_eq!(texts("en", &n, None).after_text.as_deref(), Some("Next 20:20 Film"));
-        assert_eq!(texts("ru", &n, None).after_text.as_deref(), Some("Далее 20:20 Film"));
+        assert_eq!(
+            texts("en", &n, None).after_text.as_deref(),
+            Some("Next 20:20 Film")
+        );
+        assert_eq!(
+            texts("ru", &n, None).after_text.as_deref(),
+            Some("Далее 20:20 Film")
+        );
     }
 
     #[test]
     fn airing_row_without_a_next_program_says_no_data() {
         let n = nn(Some(("News", -10, 20)), None);
-        assert_eq!(texts("de", &n, None).after_text.as_deref(), Some("Danach keine Daten"));
-        assert_eq!(texts("en", &n, None).after_text.as_deref(), Some("Next: no data"));
-        assert_eq!(texts("ru", &n, None).after_text.as_deref(), Some("Далее: нет данных"));
+        assert_eq!(
+            texts("de", &n, None).after_text.as_deref(),
+            Some("Danach keine Daten")
+        );
+        assert_eq!(
+            texts("en", &n, None).after_text.as_deref(),
+            Some("Next: no data")
+        );
+        assert_eq!(
+            texts("ru", &n, None).after_text.as_deref(),
+            Some("Далее: нет данных")
+        );
     }
 
     #[test]
@@ -352,8 +401,14 @@ mod tests {
         let t = texts("de", &n, Some(T0));
         assert_eq!(t.range_text.as_deref(), Some("seit 19:50, bis 20:20"));
         assert_eq!(t.after_text.as_deref(), Some("Danach 20:20 Film"));
-        assert_eq!(texts("en", &n, Some(T0)).range_text.as_deref(), Some("since 19:50, until 20:20"));
-        assert_eq!(texts("ru", &n, Some(T0)).range_text.as_deref(), Some("с 19:50, до 20:20"));
+        assert_eq!(
+            texts("en", &n, Some(T0)).range_text.as_deref(),
+            Some("since 19:50, until 20:20")
+        );
+        assert_eq!(
+            texts("ru", &n, Some(T0)).range_text.as_deref(),
+            Some("с 19:50, до 20:20")
+        );
     }
 
     #[test]
@@ -361,7 +416,10 @@ mod tests {
         let n = nn(Some(("Film", 0, 90)), None);
         let t = texts("de", &n, Some(T0));
         assert_eq!(t.range_text.as_deref(), Some("20:00\u{2013}21:30"));
-        assert_eq!(t.after_text, None, "no next program: no line for a chosen time");
+        assert_eq!(
+            t.after_text, None,
+            "no next program: no line for a chosen time"
+        );
     }
 
     #[test]
@@ -396,9 +454,14 @@ mod tests {
     fn hit_meta_airing_edges() {
         let z = swiftly_livetv::time::FixedOffset(0);
         // Over already: no time left part; empty channel name: no leading separator.
-        assert_eq!(hit_meta_text(&tr("de"), &z, "", 0, 5, 10, true), "l\u{e4}uft");
+        assert_eq!(
+            hit_meta_text(&tr("de"), &z, "", 0, 5, 10, true),
+            "l\u{e4}uft"
+        );
         // Seconds left round up to one minute.
-        assert!(hit_meta_text(&tr("de"), &z, "X", 0, 10_001, 10_000, true).ends_with("noch 1 Min."));
+        assert!(
+            hit_meta_text(&tr("de"), &z, "X", 0, 10_001, 10_000, true).ends_with("noch 1 Min.")
+        );
     }
 
     #[test]
@@ -415,7 +478,15 @@ mod tests {
         // Across midnight local.
         let start = 22 * 60 * MINUTE_MS + 30 * MINUTE_MS; // 22:30 UTC = 23:30 local
         assert_eq!(
-            hit_meta_text(&tr("de"), &z, "ZDF", start, start + 60 * MINUTE_MS, 0, false),
+            hit_meta_text(
+                &tr("de"),
+                &z,
+                "ZDF",
+                start,
+                start + 60 * MINUTE_MS,
+                0,
+                false
+            ),
             "ZDF \u{b7} 23:30\u{2013}00:30"
         );
     }
@@ -427,20 +498,66 @@ mod tests {
         let now = 10 * MINUTE_MS;
         let fail = swiftly_livetv::GuideFailure::Offline;
         assert_eq!(
-            guide_updated_text(&t, &S::Stale { fetched: 8 * MINUTE_MS, failure: fail }, now).as_deref(),
+            guide_updated_text(
+                &t,
+                &S::Stale {
+                    fetched: 8 * MINUTE_MS,
+                    failure: fail
+                },
+                now
+            )
+            .as_deref(),
             Some("Aktualisiert vor 2 Min.")
         );
         assert_eq!(
-            guide_updated_text(&t, &S::Offline { has_cache: true, fetched: 10 * MINUTE_MS }, now).as_deref(),
+            guide_updated_text(
+                &t,
+                &S::Offline {
+                    has_cache: true,
+                    fetched: 10 * MINUTE_MS
+                },
+                now
+            )
+            .as_deref(),
             Some("Aktualisiert gerade eben")
         );
-        assert_eq!(guide_updated_text(&t, &S::Stale { fetched: 0, failure: fail }, now), None);
-        assert_eq!(guide_updated_text(&t, &S::Offline { has_cache: false, fetched: 0 }, now), None);
+        assert_eq!(
+            guide_updated_text(
+                &t,
+                &S::Stale {
+                    fetched: 0,
+                    failure: fail
+                },
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            guide_updated_text(
+                &t,
+                &S::Offline {
+                    has_cache: false,
+                    fetched: 0
+                },
+                now
+            ),
+            None
+        );
         assert_eq!(guide_updated_text(&t, &S::Live { fetched: 1 }, now), None);
         // The text moves with the clock (the 60 s tick) and speaks the user's language.
-        let s = S::Stale { fetched: 0 + MINUTE_MS, failure: fail };
-        assert_eq!(guide_updated_text(&tr("en"), &s, 61 * MINUTE_MS).as_deref(), Some("Updated 1 h ago"));
-        assert!(guide_updated_text(&tr("ru"), &s, 5 * MINUTE_MS).unwrap().starts_with("\u{41e}"));
+        let s = S::Stale {
+            fetched: 0 + MINUTE_MS,
+            failure: fail,
+        };
+        assert_eq!(
+            guide_updated_text(&tr("en"), &s, 61 * MINUTE_MS).as_deref(),
+            Some("Updated 1 h ago")
+        );
+        assert!(
+            guide_updated_text(&tr("ru"), &s, 5 * MINUTE_MS)
+                .unwrap()
+                .starts_with("\u{41e}")
+        );
     }
 
     fn de() -> Translator {
@@ -451,18 +568,32 @@ mod tests {
     fn detail_meta_has_genre_length_and_time_until_start() {
         let tr = de();
         let now = T0;
-        let m = |g: Option<&str>, from: i64, to: i64| detail_meta_text(&tr, g, T0 + from * MIN, T0 + to * MIN, now);
-        assert_eq!(m(Some("Sport"), 65, 110), "Sport \u{b7} 45 Min. \u{b7} in 1 Std. 5 Min.");
+        let m = |g: Option<&str>, from: i64, to: i64| {
+            detail_meta_text(&tr, g, T0 + from * MIN, T0 + to * MIN, now)
+        };
+        assert_eq!(
+            m(Some("Sport"), 65, 110),
+            "Sport \u{b7} 45 Min. \u{b7} in 1 Std. 5 Min."
+        );
         assert_eq!(m(None, 60, 120), "1 Std. \u{b7} in 1 Std.");
-        assert_eq!(m(Some("Doku"), 5, 95), "Doku \u{b7} 1 Std. 30 Min. \u{b7} in 5 Min.");
-        assert_eq!(m(Some("Film"), -10, 50), "Film \u{b7} 1 Std. \u{b7} noch 50 Min.");
+        assert_eq!(
+            m(Some("Doku"), 5, 95),
+            "Doku \u{b7} 1 Std. 30 Min. \u{b7} in 5 Min."
+        );
+        assert_eq!(
+            m(Some("Film"), -10, 50),
+            "Film \u{b7} 1 Std. \u{b7} noch 50 Min."
+        );
         assert_eq!(m(Some("Film"), -90, -30), "Film \u{b7} 1 Std.");
     }
 
     #[test]
     fn detail_meta_and_tune_label_are_translated() {
         let en = Translator::new(Locale::parse("en"));
-        assert_eq!(detail_meta_text(&en, Some("Sport"), T0 + 65 * MIN, T0 + 110 * MIN, T0), "Sport \u{b7} 45 min \u{b7} in 1 hr 5 min");
+        assert_eq!(
+            detail_meta_text(&en, Some("Sport"), T0 + 65 * MIN, T0 + 110 * MIN, T0),
+            "Sport \u{b7} 45 min \u{b7} in 1 hr 5 min"
+        );
         assert_eq!(tune_label(&en, "Das Erste"), "Tune in to Das Erste");
         assert_eq!(tune_label(&de(), "Das Erste"), "Das Erste einschalten");
         let ru = Translator::new(Locale::parse("ru"));
@@ -474,13 +605,24 @@ mod tests {
         let tr = de();
         let plus2 = swiftly_livetv::time::FixedOffset(120);
         let h = |zone: &dyn ZoneOffset, start_min: i64, airing: bool| {
-            hit_day_meta_text(&tr, zone, "Das Erste", T0 + start_min * MIN, T0 + (start_min + 30) * MIN, T0, airing)
+            hit_day_meta_text(
+                &tr,
+                zone,
+                "Das Erste",
+                T0 + start_min * MIN,
+                T0 + (start_min + 30) * MIN,
+                T0,
+                airing,
+            )
         };
         assert_eq!(h(&utc(), 30, false), "Das Erste \u{b7} heute");
         assert_eq!(h(&utc(), 4 * 60 + 30, false), "Das Erste \u{b7} morgen");
         // 22:00 UTC is already tomorrow at +02:00 while "now" (20:00 UTC) is still today there.
         assert_eq!(h(&plus2, 2 * 60 + 30, false), "Das Erste \u{b7} morgen");
         assert_eq!(h(&utc(), 30 + 24 * 60 + 4 * 60, false), "Das Erste");
-        assert_eq!(h(&utc(), -10, true), "Das Erste \u{b7} l\u{e4}uft \u{b7} noch 20 Min.");
+        assert_eq!(
+            h(&utc(), -10, true),
+            "Das Erste \u{b7} l\u{e4}uft \u{b7} noch 20 Min."
+        );
     }
 }

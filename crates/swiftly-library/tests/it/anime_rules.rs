@@ -20,14 +20,24 @@ fn genre_matches_in_any_case_and_with_spaces() {
 
 #[test]
 fn genre_must_be_the_whole_name() {
-    assert!(!has_anime_genre(&with_genres(Some(&["Animation", "Animated", "Anime Drama"]))));
+    assert!(!has_anime_genre(&with_genres(Some(&[
+        "Animation",
+        "Animated",
+        "Anime Drama"
+    ]))));
     assert!(!has_anime_genre(&with_genres(Some(&[]))));
     assert!(!has_anime_genre(&with_genres(None)));
 }
 
 #[test]
 fn library_name_containing_anime_counts_in_any_case() {
-    for n in ["Anime", "anime", "Meine ANIME Serien", "Shonen-Anime", "Animes"] {
+    for n in [
+        "Anime",
+        "anime",
+        "Meine ANIME Serien",
+        "Shonen-Anime",
+        "Animes",
+    ] {
         assert!(is_anime_library_name(n), "{n:?}");
     }
     for n in ["", "Serien", "Animation", "Filme"] {
@@ -42,7 +52,12 @@ fn split_sends_genre_library_or_everything_to_the_anime_row_and_keeps_order() {
         genres: Some(g.iter().map(|s| (*s).to_owned()).collect()),
         ..Item::default()
     };
-    let items = vec![mk("1", &[]), mk("2", &["anime"]), mk("3", &["Drama"]), mk("4", &[])];
+    let items = vec![
+        mk("1", &[]),
+        mk("2", &["anime"]),
+        mk("3", &["Drama"]),
+        mk("4", &[]),
+    ];
     let lib: std::collections::HashSet<String> = ["4".to_owned()].into();
     let (series, anime) = split_new_series(items.clone(), &lib, false);
     let ids = |v: &[Item]| v.iter().map(|i| i.id.clone()).collect::<Vec<_>>();

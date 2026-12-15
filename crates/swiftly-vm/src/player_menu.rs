@@ -1907,6 +1907,9 @@ mod list_button_label_tests {
         assert_eq!(list_button_label(false, true), swiftly_l10n::t("Folgen"));
         assert_eq!(list_button_label(true, false), swiftly_l10n::t("Sender"));
         assert_eq!(list_button_label(true, true), swiftly_l10n::t("Sender"));
-        assert_ne!(list_button_label(false, false), list_button_label(false, true));
+        assert_ne!(
+            list_button_label(false, false),
+            list_button_label(false, true)
+        );
     }
 }

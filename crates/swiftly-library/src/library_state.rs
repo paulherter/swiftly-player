@@ -977,7 +977,10 @@ mod tests {
                 ..
             }
         ));
-        assert_ne!(again.identifier(), LibraryState::new(None, &kv).identifier());
+        assert_ne!(
+            again.identifier(),
+            LibraryState::new(None, &kv).identifier()
+        );
         // Another order starts in its own direction again.
         let mut s = again;
         s.set_sorting(Sorting::Rating, &kv);

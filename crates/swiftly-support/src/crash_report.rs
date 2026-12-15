@@ -15,7 +15,13 @@ pub const FILE_NAME: &str = "Swiftly-Absturz.txt";
 pub const MAX_STACK: usize = 12_000;
 
 /// The crash report text: version line, system line, `Stand <ISO8601>`, the thread, an empty line, the stack.
-pub fn compose(version_line: &str, system: &str, unix_seconds: f64, thread: &str, stack: &str) -> String {
+pub fn compose(
+    version_line: &str,
+    system: &str,
+    unix_seconds: f64,
+    thread: &str,
+    stack: &str,
+) -> String {
     let stack = redact(stack);
     let stack: String = if stack.chars().count() > MAX_STACK {
         let head: String = stack.chars().take(MAX_STACK).collect();
@@ -76,8 +82,16 @@ mod tests {
 
     #[test]
     fn report_has_parts_and_no_secret() {
-        let t = compose("Swiftly 1.0 (Build 2)", "Android 15", 0.0, "main", "boom at http://u:pw@host/x?api_key=ABC123\n at A.b");
-        assert!(t.starts_with("Swiftly 1.0 (Build 2)\nAndroid 15\nStand 1970-01-01T00:00:00Z\nThread main\n\nboom"));
+        let t = compose(
+            "Swiftly 1.0 (Build 2)",
+            "Android 15",
+            0.0,
+            "main",
+            "boom at http://u:pw@host/x?api_key=ABC123\n at A.b",
+        );
+        assert!(t.starts_with(
+            "Swiftly 1.0 (Build 2)\nAndroid 15\nStand 1970-01-01T00:00:00Z\nThread main\n\nboom"
+        ));
         assert!(!t.contains("ABC123") && !t.contains("u:pw@"));
         assert!(t.ends_with("at A.b"));
     }

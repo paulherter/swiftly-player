@@ -86,10 +86,18 @@ fn a_film_request_sends_media_type_and_id_with_the_session_cookie() {
     screen.open_sheet(None);
     block_on(screen.load_sheet());
     let result = block_on(screen.confirm());
-    assert_eq!(result, SeerrRequestResult::Requested { auto_approved: false });
+    assert_eq!(
+        result,
+        SeerrRequestResult::Requested {
+            auto_approved: false
+        }
+    );
     let sent = posts(&world);
     assert_eq!(sent.len(), 1, "exactly one POST /api/v1/request");
-    assert_eq!(body(&sent[0]), json!({"mediaType": "movie", "mediaId": 603}));
+    assert_eq!(
+        body(&sent[0]),
+        json!({"mediaType": "movie", "mediaId": 603})
+    );
     assert_eq!(header(&sent[0], "Content-Type"), Some("application/json"));
     assert_eq!(header(&sent[0], "Cookie"), Some("connect.sid=s%3Aabc.def"));
 }
@@ -101,14 +109,30 @@ fn a_series_request_sends_the_ticked_seasons() {
     block_on(screen.load());
     // Opened from the primary button: the first season that can be asked for is ticked; the user adds the third.
     let sheet = screen.open_sheet(None);
-    assert_eq!(sheet.rows.iter().filter(|r| r.selected).map(|r| r.number).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        sheet
+            .rows
+            .iter()
+            .filter(|r| r.selected)
+            .map(|r| r.number)
+            .collect::<Vec<_>>(),
+        [1]
+    );
     block_on(screen.load_sheet());
     screen.toggle(3);
     let result = block_on(screen.confirm());
-    assert_eq!(result, SeerrRequestResult::Requested { auto_approved: false });
+    assert_eq!(
+        result,
+        SeerrRequestResult::Requested {
+            auto_approved: false
+        }
+    );
     let sent = posts(&world);
     assert_eq!(sent.len(), 1);
-    assert_eq!(body(&sent[0]), json!({"mediaType": "tv", "mediaId": 7777, "seasons": [1, 3]}));
+    assert_eq!(
+        body(&sent[0]),
+        json!({"mediaType": "tv", "mediaId": 7777, "seasons": [1, 3]})
+    );
 }
 
 #[test]
@@ -119,7 +143,12 @@ fn an_administrator_sends_server_quality_and_folder_with_the_film() {
     screen.open_sheet(None);
     block_on(screen.load_sheet());
     let result = block_on(screen.confirm());
-    assert_eq!(result, SeerrRequestResult::Requested { auto_approved: false });
+    assert_eq!(
+        result,
+        SeerrRequestResult::Requested {
+            auto_approved: false
+        }
+    );
     let sent = posts(&world);
     assert_eq!(sent.len(), 1);
     assert_eq!(

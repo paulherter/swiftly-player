@@ -848,16 +848,22 @@ fn engine_system(with_live_tv: bool) -> String {
 #[test]
 fn engine_without_the_livetv_feature_answers_through_jellyfin() {
     let (clock, _, scope) = setup();
-    let net = Arc::new(
-        swiftly_net::MockTransport::new().route("/swiftly/v1/system", 200, &engine_system(false)),
-    );
+    let net = Arc::new(swiftly_net::MockTransport::new().route(
+        "/swiftly/v1/system",
+        200,
+        &engine_system(false),
+    ));
     let src = engine(&net, &clock, &scope);
     // Before the question and without the feature the family is the Jellyfin one.
     assert_eq!(src.family(), ServerFamily::Jellyfin);
     let _ = block_on(src.availability());
     assert_eq!(src.family(), ServerFamily::Jellyfin);
     assert_eq!(src.guide_scope(), GuideScope::PerChannel);
-    assert!(net.requests().iter().all(|r| !r.url.path().contains("/swiftly/v1/livetv")));
+    assert!(
+        net.requests()
+            .iter()
+            .all(|r| !r.url.path().contains("/swiftly/v1/livetv"))
+    );
 }
 
 #[test]
@@ -893,7 +899,14 @@ fn engine_source_pages_locally_tunes_by_plan_and_closes_once() {
     assert_eq!(lists, 1);
 
     let tune = page.channels[0].tune.clone();
-    let handle = block_on(src.open(&tune, 3, &swiftly_livetv::SessionIds { session_id: "s".into() })).unwrap();
+    let handle = block_on(src.open(
+        &tune,
+        3,
+        &swiftly_livetv::SessionIds {
+            session_id: "s".into(),
+        },
+    ))
+    .unwrap();
     assert_eq!(handle.generation, 3);
     let close = handle.close.clone();
     block_on(src.close(&close, swiftly_livetv::CloseVia::Stopped));
@@ -905,9 +918,18 @@ fn engine_source_pages_locally_tunes_by_plan_and_closes_once() {
         .count();
     assert_eq!(deletes, 1, "a second close of the same open sends nothing");
     // Another family's channel is not this server's.
-    let jf = swiftly_livetv::TuneRef::Jellyfin { item_id: "x".into() };
+    let jf = swiftly_livetv::TuneRef::Jellyfin {
+        item_id: "x".into(),
+    };
     assert_eq!(
-        block_on(src.open(&jf, 4, &swiftly_livetv::SessionIds { session_id: "s".into() })).unwrap_err(),
+        block_on(src.open(
+            &jf,
+            4,
+            &swiftly_livetv::SessionIds {
+                session_id: "s".into()
+            }
+        ))
+        .unwrap_err(),
         swiftly_livetv::TuneFailure::NotFound
     );
 }

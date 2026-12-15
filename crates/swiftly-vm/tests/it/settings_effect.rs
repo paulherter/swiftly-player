@@ -97,7 +97,9 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("bibliothekenAus", Host(&[Ap, An, De])),
     (
         "seitenleisteBibliotheken",
-        Bookkeeping("sidebar library order: core rule only (`sidebar_libraries`), no sidebar section yet; see SP-040"),
+        Bookkeeping(
+            "sidebar library order: core rule only (`sidebar_libraries`), no sidebar section yet; see SP-040",
+        ),
     ),
     ("seerrServer", Host(&[Ap])),
     (
@@ -263,7 +265,9 @@ const EFFECTS: &[(&str, Effect)] = &[
     ("einstellungenSyncServer", Host(&[An])),
     (
         "einstellungenSyncAbgeglichen",
-        Bookkeeping("when a sync run last ended well; written by the core's store and cloud sync, read for the footer"),
+        Bookkeeping(
+            "when a sync run last ended well; written by the core's store and cloud sync, read for the footer",
+        ),
     ),
     ("letzterServer", Host(&[Ap, An])),
     ("nachmeldungen", Host(&[An])),

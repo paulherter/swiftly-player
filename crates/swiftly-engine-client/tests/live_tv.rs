@@ -75,7 +75,10 @@ fn now_and_next_become_programmes_with_their_kind() {
     let next = program(wire.next.as_ref().unwrap()).unwrap();
     assert_eq!(now.channel, ChannelId(first_channel_id()));
     assert_eq!(now.genres, vec!["Quiz".to_owned()]);
-    assert_eq!(next.episode_title.as_deref(), Some("Eine fast perfekte Masche"));
+    assert_eq!(
+        next.episode_title.as_deref(),
+        Some("Eine fast perfekte Masche")
+    );
     assert_eq!(next.kind, swiftly_livetv::ProgramKind::Series);
     assert_eq!(now.end, next.start);
 }
@@ -123,11 +126,18 @@ fn the_grid_asks_one_window_and_keeps_every_programme_once() {
     let c = client(mock);
     let grid = block_on(c.live_grid(from, to)).unwrap();
     let rows = guide["rows"].as_array().unwrap();
-    let once: usize = rows.iter().map(|r| r["programs"].as_array().unwrap().len()).sum();
+    let once: usize = rows
+        .iter()
+        .map(|r| r["programs"].as_array().unwrap().len())
+        .sum();
     // The second page answers the same rows again: nothing is counted twice.
     assert_eq!(grid.len(), once);
     let q = c.transport().requests()[0].url.query().unwrap().to_owned();
-    assert!(q.contains(&format!("from={from}")) && q.contains(&format!("to={to}")) && q.contains("limit=100"));
+    assert!(
+        q.contains(&format!("from={from}"))
+            && q.contains(&format!("to={to}"))
+            && q.contains("limit=100")
+    );
 }
 
 #[test]
@@ -153,9 +163,16 @@ fn a_tune_is_a_plan_with_a_full_stream_address_and_a_close_reference() {
     assert_eq!(handle.seekable, SeekInfo::None);
     assert_eq!(handle.method, PlayMethod::DirectPlay);
     assert_eq!(handle.container.as_deref(), Some("hls"));
-    assert!(handle.url.expose().starts_with("http://engine.test:8098/swiftly/v1/livetv/streams/"));
+    assert!(
+        handle
+            .url
+            .expose()
+            .starts_with("http://engine.test:8098/swiftly/v1/livetv/streams/")
+    );
     assert!(handle.url.expose().ends_with("/stream.m3u8?sig=SIG"));
-    assert!(matches!(handle.close, CloseRef::Engine { ref stream_id } if stream_id == "3137d55a68b38f2d7ef622cb4951a900"));
+    assert!(
+        matches!(handle.close, CloseRef::Engine { ref stream_id } if stream_id == "3137d55a68b38f2d7ef622cb4951a900")
+    );
     // The address never shows in a debug print.
     assert!(!format!("{handle:?}").contains("sig="));
     let sent = c.transport().last_request().unwrap();
@@ -170,7 +187,10 @@ fn a_tune_of_another_family_is_not_found() {
     let tune = TuneRef::Jellyfin {
         item_id: "x".into(),
     };
-    assert_eq!(block_on(c.live_open(&tune, 1)).unwrap_err(), TuneFailure::NotFound);
+    assert_eq!(
+        block_on(c.live_open(&tune, 1)).unwrap_err(),
+        TuneFailure::NotFound
+    );
     assert!(c.transport().requests().is_empty());
 }
 
@@ -189,10 +209,20 @@ fn a_stop_deletes_the_stream_and_a_gone_stream_is_no_failure() {
     block_on(c.live_close(&close));
     let sent = c.transport().last_request().unwrap();
     assert_eq!(sent.method, Method::Delete);
-    assert!(sent.url.path().ends_with("/livetv/streams/3137d55a68b38f2d7ef622cb4951a900"));
+    assert!(
+        sent.url
+            .path()
+            .ends_with("/livetv/streams/3137d55a68b38f2d7ef622cb4951a900")
+    );
     // The server answers 404 for a stream it already released: no panic, no error.
-    let gone = client(MockTransport::new().route("/livetv/streams/zz", 404, "{\"code\":\"not_found\",\"message\":\"x\",\"requestId\":\"r\"}"));
-    block_on(gone.live_close(&CloseRef::Engine { stream_id: "zz".into() }));
+    let gone = client(MockTransport::new().route(
+        "/livetv/streams/zz",
+        404,
+        "{\"code\":\"not_found\",\"message\":\"x\",\"requestId\":\"r\"}",
+    ));
+    block_on(gone.live_close(&CloseRef::Engine {
+        stream_id: "zz".into(),
+    }));
     // Another family's reference sends nothing.
     let other = client(MockTransport::new());
     block_on(other.live_close(&CloseRef::Plex {
@@ -220,7 +250,10 @@ fn a_favourite_is_put_or_deleted_and_the_server_keeps_it() {
     );
     block_on(c.live_favourite(&id, false)).unwrap();
     let seen = c.transport().requests();
-    assert_eq!((seen[0].method, seen[1].method), (Method::Put, Method::Delete));
+    assert_eq!(
+        (seen[0].method, seen[1].method),
+        (Method::Put, Method::Delete)
+    );
 }
 
 #[test]
@@ -265,8 +298,14 @@ fn failures_map_like_the_other_families() {
     assert_eq!(guide_failure(api(403)), GuideFailure::NoLiveTv);
     assert_eq!(guide_failure(api(404)), GuideFailure::NoLiveTv);
     assert_eq!(guide_failure(api(500)), GuideFailure::Server);
-    assert_eq!(guide_failure(EngineError::NotSignedIn), GuideFailure::SessionExpired);
-    assert_eq!(guide_failure(EngineError::Decode("x".into())), GuideFailure::Unreadable);
+    assert_eq!(
+        guide_failure(EngineError::NotSignedIn),
+        GuideFailure::SessionExpired
+    );
+    assert_eq!(
+        guide_failure(EngineError::Decode("x".into())),
+        GuideFailure::Unreadable
+    );
     assert_eq!(
         guide_failure(EngineError::Transport(ErrorKind::Network { code: -1004 })),
         GuideFailure::Offline
@@ -291,7 +330,8 @@ fn failures_map_like_the_other_families() {
 #[test]
 fn live_tv_v1_is_used_only_when_the_engine_lists_it() {
     let text = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../swiftly-proto/tests/fixtures/v1/system.json"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../swiftly-proto/tests/fixtures/v1/system.json"),
     )
     .unwrap();
     let mut v: Value = serde_json::from_str(&text).unwrap();

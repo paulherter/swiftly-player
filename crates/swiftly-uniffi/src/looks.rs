@@ -4,18 +4,20 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use swiftly_support::Calendar;
 use swiftly_support::gift::{
     BatBlock, EffectContext, EffectPage, LookEffects, LookGift, LookProfileEntry, SeasonEffect,
 };
 use swiftly_support::look::{Look, LookAccent, LookColor, LookSelection};
 use swiftly_support::look_store::{IconStep, LookStore, dock_icon_name, look_icon_step};
-use swiftly_support::subtitle::{BoxOpacity, Colour, Engine, Outline, Position, Size, SubtitleLook};
+use swiftly_support::subtitle::{
+    BoxOpacity, Colour, Engine, Outline, Position, Size, SubtitleLook,
+};
 use swiftly_support::support::{
     PromptContext, Source, SupportPlatform, SupportPrompt, SupportStatus, SupportStore,
     SupportUsage, WatchTimeCounter, WatchTimeFeed,
 };
 use swiftly_support::try_on::KeepResult;
-use swiftly_support::Calendar;
 
 use crate::error::CoreError;
 use crate::stores::KeyValueStore;
@@ -1223,8 +1225,14 @@ mod tests {
         let day = 86_400.0;
         m.record_launch(t0).unwrap();
         let ask = |days: f64| {
-            m.decide(t0 + days * day, false, 120.0, SupportPlatformKind::IPhone, 0)
-                .shows_card
+            m.decide(
+                t0 + days * day,
+                false,
+                120.0,
+                SupportPlatformKind::IPhone,
+                0,
+            )
+            .shows_card
         };
         assert!(!ask(13.9));
         assert!(ask(14.0));

@@ -9,7 +9,11 @@ pub fn generate(root: &Path) -> Result<(), String> {
     let outputs = apple::plan(root)?;
     let changed = apple::differences(root, &outputs);
     apple::write(root, &outputs)?;
-    println!("apple: generated {} files, {} changed", outputs.len(), changed.len());
+    println!(
+        "apple: generated {} files, {} changed",
+        outputs.len(),
+        changed.len()
+    );
     for path in changed {
         println!("  {}", path.display());
     }

@@ -322,7 +322,10 @@ pub(crate) fn header_value(raw: &str) -> String {
                 // A proxy in front of the server answers 400 to raw bytes over 0x7F in a header ("iPad für Anna");
                 // Jellyfin percent-decodes the Device value, so non-ASCII goes as %XX (same as the Swift twin).
                 let mut buf = [0u8; 4];
-                c.encode_utf8(&mut buf).bytes().map(|b| format!("%{b:02X}")).collect()
+                c.encode_utf8(&mut buf)
+                    .bytes()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect()
             }
         })
         .collect()

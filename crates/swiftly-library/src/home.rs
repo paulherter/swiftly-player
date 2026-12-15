@@ -1313,7 +1313,11 @@ mod tests {
         let mut q = Source::base();
         q.series_list = map(&[(
             "",
-            vec![show("s1", &["Drama"]), show("a1", &["anime"]), show("s2", &[])],
+            vec![
+                show("s1", &["Drama"]),
+                show("a1", &["anime"]),
+                show("s2", &[]),
+            ],
         )]);
         let h = run(&q, &LoadRequest::new(true));
         assert_eq!(ids(&h.new_series), Some(vec!["s1", "s2"]));

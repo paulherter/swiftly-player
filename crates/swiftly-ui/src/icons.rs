@@ -664,15 +664,28 @@ impl Icons {
     }
 
     /// [`picture`](Self::picture) for a picture that is not square: `w_pt` x `h_pt` points, resampled once to whole device pixels.
-    pub fn picture_box(&self, key: &str, src: &[u8], src_w: u32, src_h: u32, w_pt: f32, h_pt: f32) -> Node {
+    pub fn picture_box(
+        &self,
+        key: &str,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        w_pt: f32,
+        h_pt: f32,
+    ) -> Node {
         let s = self.scale.get();
-        let (pw, ph) = (((w_pt * s).round() as u32).max(8), ((h_pt * s).round() as u32).max(8));
+        let (pw, ph) = (
+            ((w_pt * s).round() as u32).max(8),
+            ((h_pt * s).round() as u32).max(8),
+        );
         let k = (key.to_owned(), pw);
         let cached = self.cache.borrow().get(&k).copied();
         let id = match cached {
             Some(id) => id,
             None => {
-                let id = self.cx.add_image(pw, ph, &resample_rgba(src, src_w, src_h, pw, ph));
+                let id = self
+                    .cx
+                    .add_image(pw, ph, &resample_rgba(src, src_w, src_h, pw, ph));
                 self.cache.borrow_mut().insert(k, id);
                 id
             }

@@ -93,9 +93,7 @@ impl FavouriteMode {
         match family {
             swiftly_livetv::ServerFamily::Jellyfin
             | swiftly_livetv::ServerFamily::Emby
-            | swiftly_livetv::ServerFamily::Engine => {
-                Self::Server
-            }
+            | swiftly_livetv::ServerFamily::Engine => Self::Server,
             swiftly_livetv::ServerFamily::Plex => Self::Local,
         }
     }
@@ -950,13 +948,16 @@ impl ChannelsState {
             .visible_ids(first as usize, count as usize)
             .into_iter()
             .filter(|id| !self.fetching.rows.contains(id))
-            .filter(|id| self.shelf_only.contains(id) || match self.now_next.get(id) {
-                None => true,
-                Some(nn) => match (&nn.now, &nn.next) {
-                    (Some(n), _) => n.end <= at,
-                    (None, Some(x)) => x.start <= at,
-                    (None, None) => false,
-                },
+            .filter(|id| {
+                self.shelf_only.contains(id)
+                    || match self.now_next.get(id) {
+                        None => true,
+                        Some(nn) => match (&nn.now, &nn.next) {
+                            (Some(n), _) => n.end <= at,
+                            (None, Some(x)) => x.start <= at,
+                            (None, None) => false,
+                        },
+                    }
             })
             .collect();
         if ids.is_empty() {
@@ -1264,7 +1265,9 @@ impl ChannelsState {
                 for mut nn in list {
                     match self.now_next.get(&nn.channel) {
                         // Same running program: the row's `next` is still right.
-                        Some(old) if old.now == nn.now && !self.shelf_only.contains(&nn.channel) => {
+                        Some(old)
+                            if old.now == nn.now && !self.shelf_only.contains(&nn.channel) =>
+                        {
                             nn.next = old.next.clone();
                         }
                         _ => {
@@ -1526,7 +1529,10 @@ impl<S: FavouriteStore + Send + 'static> Inner<S> {
                                 return;
                             }
                             if let Some(secs) = cache.channels_fetched(&scope) {
-                                Self::feed_weak(&weak, ChannelsInput::CacheTime((secs * 1000.0) as UtcMs));
+                                Self::feed_weak(
+                                    &weak,
+                                    ChannelsInput::CacheTime((secs * 1000.0) as UtcMs),
+                                );
                             }
                             Self::feed_weak(&weak, ChannelsInput::Cached(channels));
                         }));

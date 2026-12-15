@@ -229,15 +229,16 @@ mod tests {
         store_glow(look, supporter, None)
     }
 
-    fn store_glow(look: &str, supporter: bool, glow: Option<swiftly_support::look::LookGlow>) -> Mem {
+    fn store_glow(
+        look: &str,
+        supporter: bool,
+        glow: Option<swiftly_support::look::LookGlow>,
+    ) -> Mem {
         let m = Mem::default();
         let mut selection = LookSelection::of(look);
         selection.glow = glow;
-        m.set(
-            storage_key::SELECTION,
-            Value::Data(selection.encoded()),
-        )
-        .unwrap();
+        m.set(storage_key::SELECTION, Value::Data(selection.encoded()))
+            .unwrap();
         if supporter {
             let _ = SupportStore::new(m.clone()).set_status(SupportStatus::Supporter {
                 source: swiftly_support::support::Source::Key,
@@ -262,10 +263,17 @@ mod tests {
     #[test]
     fn a_supporters_look_gives_its_tone_and_strength() {
         // the look's colour is the choice "Farbe" (one strength, 20 percent); "Dynamisch" is the default.
-        let g = read(store_glow("neonNight", true, Some(swiftly_support::look::LookGlow::Soft)));
+        let g = read(store_glow(
+            "neonNight",
+            true,
+            Some(swiftly_support::look::LookGlow::Soft),
+        ));
         assert!(g.visible() && g.strength == 200, "{g:?}");
         assert_ne!(g.tone, 0);
-        assert!(!read(store_with("neonNight", true)).visible(), "default Dynamisch draws no look colour");
+        assert!(
+            !read(store_with("neonNight", true)).visible(),
+            "default Dynamisch draws no look colour"
+        );
     }
 
     fn quads(glow: Glow, scrolled: u16) -> Vec<swiftly_render::DrawQuad> {

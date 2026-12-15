@@ -83,7 +83,11 @@ impl TitleText {
         let total = item.runtime_seconds().filter(|t| *t > 0.0)?;
         let since = resume_from(item)?;
         let minutes = whole(((total - since) / 60.0).ceil()).max(1);
-        Some(crate::live_texts::remaining_words(&self.translator, minutes, true))
+        Some(crate::live_texts::remaining_words(
+            &self.translator,
+            minutes,
+            true,
+        ))
     }
 
     /// The line under the Play button: the remaining time of a started title, else its runtime ("1 Std. 52 Min."),

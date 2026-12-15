@@ -20,7 +20,8 @@ mod fill;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: l10n generate|check|sync|fill|export|init-state [--root <repo>] [command flags]";
+const USAGE: &str =
+    "usage: l10n generate|check|sync|fill|export|init-state [--root <repo>] [command flags]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,7 +33,10 @@ fn main() -> ExitCode {
         .iter()
         .position(|a| a == "--root")
         .and_then(|i| rest.get(i + 1))
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from);
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            PathBuf::from,
+        );
     let result = match command.as_str() {
         "generate" => generate(&root, rest),
         "check" => check::run(&root, rest),
@@ -53,7 +57,11 @@ fn main() -> ExitCode {
 
 /// `generate`: the Rust catalogue, then Apple, then Android.
 fn generate(root: &std::path::Path, args: &[String]) -> Result<ExitCode, String> {
-    let out = args.iter().position(|a| a == "--out").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    let out = args
+        .iter()
+        .position(|a| a == "--out")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
     if out.is_none() {
         catalog::generate(root)?;
         apple_cmd::generate(root)?;

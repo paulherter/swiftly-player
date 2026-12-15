@@ -9,9 +9,9 @@ use swiftly_proto::v1::play::{
     PrepareResponse, ProgressRequest, SearchResults, StopRequest,
 };
 use swiftly_proto::v1::{
-    ErrorBody, ExtraList, Home, Id, Item, ItemKind, ItemPage, LatestPage, LibraryList, LoginRequest, LoginResponse, Me,
-    PeoplePage, PersonDetail, QuickConnectInfo, QuickConnectPoll, QuickConnectRequest,
-    QuickConnectStart, SyncPage, System, UserData, UserDataPatch,
+    ErrorBody, ExtraList, Home, Id, Item, ItemKind, ItemPage, LatestPage, LibraryList,
+    LoginRequest, LoginResponse, Me, PeoplePage, PersonDetail, QuickConnectInfo, QuickConnectPoll,
+    QuickConnectRequest, QuickConnectStart, SyncPage, System, UserData, UserDataPatch,
 };
 
 use crate::error::{ApiCode, EngineError};
@@ -187,7 +187,10 @@ impl<T: HttpTransport> EngineClient<T> {
         Ok(response)
     }
 
-    pub(crate) async fn call<D: DeserializeOwned>(&self, req: HttpRequest) -> Result<D, EngineError> {
+    pub(crate) async fn call<D: DeserializeOwned>(
+        &self,
+        req: HttpRequest,
+    ) -> Result<D, EngineError> {
         let response = self.send_ok(req).await?;
         serde_json::from_slice(&response.body).map_err(|e| EngineError::Decode(e.to_string()))
     }

@@ -25,7 +25,9 @@ fn rows(answer: &str) -> Vec<(String, bool)> {
         .map(|r| {
             (
                 r["id"].as_str().unwrap().to_owned(),
-                r.get("fehlt").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                r.get("fehlt")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
             )
         })
         .collect()
@@ -33,13 +35,22 @@ fn rows(answer: &str) -> Vec<(String, bool)> {
 
 #[test]
 fn the_player_strip_drops_missing_episodes_the_page_marks_them() {
-    let net = Script::new(|r| r.url.path().ends_with("/Episodes").then(|| EPISODES.to_owned()));
+    let net = Script::new(|r| {
+        r.url
+            .path()
+            .ends_with("/Episodes")
+            .then(|| EPISODES.to_owned())
+    });
     let detail = LegacyDetail::new(&Arc::clone(&net), &host(), &account("TOKEN-A")).unwrap();
 
     let page = rows(&futures_executor::block_on(detail.episodes("s1", "se1")).unwrap());
     assert_eq!(
         page,
-        [("e1".into(), false), ("e2".into(), true), ("e3".into(), false)],
+        [
+            ("e1".into(), false),
+            ("e2".into(), true),
+            ("e3".into(), false)
+        ],
         "the page keeps the placeholder, marked"
     );
 

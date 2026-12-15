@@ -222,7 +222,9 @@ impl Run {
     }
 
     fn now(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64() + 1.0 + self.skew_ms.load(Ordering::Relaxed) as f64 / 1000.0
+        self.epoch.elapsed().as_secs_f64()
+            + 1.0
+            + self.skew_ms.load(Ordering::Relaxed) as f64 / 1000.0
     }
 
     pub(crate) fn advance(&self, ms: u64) {

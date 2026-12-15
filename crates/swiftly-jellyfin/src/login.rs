@@ -192,7 +192,10 @@ mod tests {
 
     #[test]
     fn the_ring_fraction_runs_from_full_to_empty() {
-        assert_eq!(QuickConnectDeadline::fraction(QuickConnectDeadline::SECONDS), 1.0);
+        assert_eq!(
+            QuickConnectDeadline::fraction(QuickConnectDeadline::SECONDS),
+            1.0
+        );
         assert_eq!(QuickConnectDeadline::fraction(150), 0.5);
         assert_eq!(QuickConnectDeadline::fraction(0), 0.0);
         assert_eq!(QuickConnectDeadline::fraction(9999), 1.0);

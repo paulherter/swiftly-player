@@ -4621,8 +4621,14 @@ mod round2_tests {
         // The proof row shows what `swiftly_vm` words ("ab 12" for a bare number, "FSK 16" as it is); the screen adds nothing.
         use swiftly_rules::info_line::{AgeBadge, age_badge};
         assert_eq!(age_badge(Some("12")), Some(AgeBadge::FromAge("12".into())));
-        assert_eq!(age_badge(Some("FSK 16")), Some(AgeBadge::Text("FSK 16".into())));
-        assert_eq!(age_badge(Some("PG-13")), Some(AgeBadge::Text("PG-13".into())));
+        assert_eq!(
+            age_badge(Some("FSK 16")),
+            Some(AgeBadge::Text("FSK 16".into()))
+        );
+        assert_eq!(
+            age_badge(Some("PG-13")),
+            Some(AgeBadge::Text("PG-13".into()))
+        );
         assert_eq!(age_badge(Some("")), None);
     }
 }

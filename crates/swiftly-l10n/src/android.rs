@@ -97,7 +97,10 @@ pub fn render(table: &BTreeMap<String, String>) -> String {
     if table.is_empty() {
         return "{}".to_owned();
     }
-    let body: Vec<String> = table.iter().map(|(k, v)| format!(" {}: {}", quote(k), quote(v))).collect();
+    let body: Vec<String> = table
+        .iter()
+        .map(|(k, v)| format!(" {}: {}", quote(k), quote(v)))
+        .collect();
     format!("{{\n{}\n}}", body.join(",\n"))
 }
 
@@ -125,7 +128,10 @@ fn quote(s: &str) -> String {
 pub fn generate(translations: &Translations) -> Output {
     let mut output = Output::default();
     for (lang, groups) in &translations.langs {
-        for (group, files) in [(Group::App, &mut output.main), (Group::Direct, &mut output.direct)] {
+        for (group, files) in [
+            (Group::App, &mut output.main),
+            (Group::Direct, &mut output.direct),
+        ] {
             let mut table = BTreeMap::new();
             if let Some(source) = groups.get(&group) {
                 add(&mut table, source);

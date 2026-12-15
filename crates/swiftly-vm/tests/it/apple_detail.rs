@@ -373,7 +373,9 @@ fn a_placeholder_episode_is_marked_and_a_press_on_it_plays_nothing() {
         }
         if p.ends_with("Shows/ser/Seasons") {
             return Some(list(
-                &[serde_json::json!({"Id": "se1", "Name": "Staffel 1", "Type": "Season", "IndexNumber": 1})],
+                &[
+                    serde_json::json!({"Id": "se1", "Name": "Staffel 1", "Type": "Season", "IndexNumber": 1}),
+                ],
                 1,
             ));
         }

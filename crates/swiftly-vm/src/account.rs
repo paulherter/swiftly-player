@@ -32,11 +32,21 @@ impl AccountRef {
             (ServerKind::Plex, Some(m)) => ("plex:", m.clone()),
             (ServerKind::Plex, None) => (
                 "plex:",
-                self.base_url.to_lowercase().trim_end_matches('/').to_string(),
+                self.base_url
+                    .to_lowercase()
+                    .trim_end_matches('/')
+                    .to_string(),
             ),
             (kind, _) => (
-                if kind == ServerKind::Emby { "emby:" } else { "" },
-                self.base_url.to_lowercase().trim_end_matches('/').to_string(),
+                if kind == ServerKind::Emby {
+                    "emby:"
+                } else {
+                    ""
+                },
+                self.base_url
+                    .to_lowercase()
+                    .trim_end_matches('/')
+                    .to_string(),
             ),
         };
         format!("{prefix}{identity}|{}", self.user_id)

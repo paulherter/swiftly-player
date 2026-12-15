@@ -1544,7 +1544,12 @@ mod tests {
             on_server: false,
             announcement: String::new(),
         };
-        let kept = dedupe_tiles(vec![tile("tv", 1), tile("movie", 1), tile("tv", 1), tile("tv", 2)]);
+        let kept = dedupe_tiles(vec![
+            tile("tv", 1),
+            tile("movie", 1),
+            tile("tv", 1),
+            tile("tv", 2),
+        ]);
         let keys: Vec<_> = kept.iter().map(|t| (t.art.as_str(), t.tmdb)).collect();
         assert_eq!(keys, vec![("tv", 1), ("movie", 1), ("tv", 2)]);
     }

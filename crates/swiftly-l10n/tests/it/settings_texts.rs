@@ -23,7 +23,10 @@ const KEYS: &[(&str, bool)] = &[
     ("Intro und Abspann überspringen", false),
     ("Auch Werbung, wenn der Server sie kennt", false),
     ("Nächste-Folge-Knopf ausblenden", false),
-    ("Automatisch weiter bleibt, wie du es eingestellt hast", false),
+    (
+        "Automatisch weiter bleibt, wie du es eingestellt hast",
+        false,
+    ),
     ("Zeigt Format und Bitrate", false),
     ("Zeigt, wann der Titel endet", false),
     ("Reihe hinzufügen", false),

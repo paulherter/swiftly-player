@@ -32,7 +32,10 @@ pub fn generate(root: &Path, out: Option<&Path>) -> Result<(), String> {
 pub fn stale_files(root: &Path) -> Result<Vec<String>, String> {
     let output = android::generate(&files::load(root)?);
     let mut stale = Vec::new();
-    for (dir, suffix, tables) in [(MAIN_DIR, "", &output.main), (DIRECT_DIR, ".direct", &output.direct)] {
+    for (dir, suffix, tables) in [
+        (MAIN_DIR, "", &output.main),
+        (DIRECT_DIR, ".direct", &output.direct),
+    ] {
         for (lang, text) in tables {
             let file = root.join(dir).join(format!("{lang}{suffix}.json"));
             if std::fs::read_to_string(&file).ok().as_deref() != Some(text) {

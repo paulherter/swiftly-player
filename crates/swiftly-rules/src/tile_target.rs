@@ -74,8 +74,14 @@ mod tests {
 
     #[test]
     fn continue_watching_plays_whatever_it_is() {
-        assert_eq!(tile_target(ContinueWatching, Some("Episode"), true, None), Play);
-        assert_eq!(tile_target(ContinueWatching, Some("Movie"), false, None), Play);
+        assert_eq!(
+            tile_target(ContinueWatching, Some("Episode"), true, None),
+            Play
+        );
+        assert_eq!(
+            tile_target(ContinueWatching, Some("Movie"), false, None),
+            Play
+        );
     }
 
     #[test]
@@ -98,20 +104,44 @@ mod tests {
 
     #[test]
     fn a_collection_opens_the_collection_page() {
-        assert_eq!(tile_target(Other, Some("BoxSet"), false, None), OpenCollection);
-        assert_eq!(tile_target(NextUp, Some("boxset"), false, None), OpenCollection);
-        assert_eq!(page_target(Some("BoxSet"), false, Some("boxsets")), OpenCollection);
-        assert_eq!(tile_target(ContinueWatching, Some("BoxSet"), false, None), Play);
+        assert_eq!(
+            tile_target(Other, Some("BoxSet"), false, None),
+            OpenCollection
+        );
+        assert_eq!(
+            tile_target(NextUp, Some("boxset"), false, None),
+            OpenCollection
+        );
+        assert_eq!(
+            page_target(Some("BoxSet"), false, Some("boxsets")),
+            OpenCollection
+        );
+        assert_eq!(
+            tile_target(ContinueWatching, Some("BoxSet"), false, None),
+            Play
+        );
     }
 
     #[test]
     fn a_missing_type_with_boxsets_collection_type_is_a_collection() {
-        assert_eq!(tile_target(Other, None, false, Some("boxsets")), OpenCollection);
-        assert_eq!(tile_target(Other, Some(""), false, Some("BoxSets")), OpenCollection);
+        assert_eq!(
+            tile_target(Other, None, false, Some("boxsets")),
+            OpenCollection
+        );
+        assert_eq!(
+            tile_target(Other, Some(""), false, Some("BoxSets")),
+            OpenCollection
+        );
         assert_eq!(tile_target(Other, None, false, Some("movies")), OpenTitle);
         assert_eq!(tile_target(Other, None, false, None), OpenTitle);
         // A library of collections keeps its real type and is no collection.
-        assert_eq!(tile_target(Other, Some("CollectionFolder"), false, Some("boxsets")), OpenTitle);
-        assert_eq!(tile_target(Other, Some("Movie"), false, Some("boxsets")), OpenTitle);
+        assert_eq!(
+            tile_target(Other, Some("CollectionFolder"), false, Some("boxsets")),
+            OpenTitle
+        );
+        assert_eq!(
+            tile_target(Other, Some("Movie"), false, Some("boxsets")),
+            OpenTitle
+        );
     }
 }

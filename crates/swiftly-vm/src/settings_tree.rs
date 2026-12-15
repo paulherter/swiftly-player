@@ -1199,9 +1199,10 @@ impl<S: KeyValueStore> Builder<'_, S> {
                     "Weiterschauen und Nächste Folge in einer Reihe",
                     self.s.get(&keys::WEITERSCHAUEN_EINE_REIHE),
                 );
-                one.under = Some(self.t.t(
-                    "Erst, was du angefangen hast, dann die nächste Folge anderer Serien",
-                ));
+                one.under = Some(
+                    self.t
+                        .t("Erst, was du angefangen hast, dann die nächste Folge anderer Serien"),
+                );
                 one
             },
             self.choice(
@@ -1500,7 +1501,10 @@ impl<S: KeyValueStore> Builder<'_, S> {
                                 "Nächste-Folge-Knopf ausblenden",
                                 self.s.get(&keys::NAECHSTE_KNOPF_AUS),
                             );
-                            r.under = Some(self.t.t("Automatisch weiter bleibt, wie du es eingestellt hast"));
+                            r.under = Some(
+                                self.t
+                                    .t("Automatisch weiter bleibt, wie du es eingestellt hast"),
+                            );
                             r
                         },
                         skip_row,

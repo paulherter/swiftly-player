@@ -763,7 +763,10 @@ impl LoginFlow {
             Step::Insecure { .. } => tr.t("Verbindung ist nicht verschlüsselt"),
             Step::Certificate { cause, .. } => tr.t(certificate_texts(*cause).0),
             // The server answered, with an error status: that is not "unreachable".
-            Step::Unreachable { cause: ErrorKind::Http { .. }, .. } => tr.t("Der Server hat die Anfrage abgelehnt"),
+            Step::Unreachable {
+                cause: ErrorKind::Http { .. },
+                ..
+            } => tr.t("Der Server hat die Anfrage abgelehnt"),
             Step::Unreachable { .. } => tr.t("Server ist nicht erreichbar"),
             Step::Who { .. } if matches!(self.entry, Entry::AddAccount { .. }) => {
                 tr.t("Wer kommt dazu?")
@@ -774,9 +777,7 @@ impl LoginFlow {
                 user_editable: false,
                 ..
             } if !user.is_empty() => user.clone(),
-            Step::Password { .. } | Step::SignInAgain { .. } | Step::SaveFailed => {
-                tr.t("Anmelden")
-            }
+            Step::Password { .. } | Step::SignInAgain { .. } | Step::SaveFailed => tr.t("Anmelden"),
             Step::Code { .. } => tr.t("Dein Code"),
             Step::PlexOpening | Step::PlexLink(_) => tr.t("Bei Plex anmelden"),
             Step::PlexFailed(problem) => problem.texts(tr).0,
@@ -843,14 +844,11 @@ impl LoginFlow {
             } else {
                 "Code wird geholt"
             })),
-            Step::PlexOpening | Step::PlexLink(_) => {
-                Some(tr.t("Dein Passwort sieht Swiftly nie."))
-            }
+            Step::PlexOpening | Step::PlexLink(_) => Some(tr.t("Dein Passwort sieht Swiftly nie.")),
             // Which server the certificate belongs to, so the card never leaves the person guessing.
-            Step::Certificate { address, .. } => Some(tr.t_args(
-                "Zertifikat von %@",
-                &[Arg::Str(server_host(address))],
-            )),
+            Step::Certificate { address, .. } => {
+                Some(tr.t_args("Zertifikat von %@", &[Arg::Str(server_host(address))]))
+            }
             _ => None,
         }
     }

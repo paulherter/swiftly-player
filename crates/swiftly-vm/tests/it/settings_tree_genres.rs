@@ -10,8 +10,11 @@ use swiftly_vm::{Capabilities, Platform, SettingsContext};
 #[test]
 fn chosen_genres_are_removable_rows_of_the_home_list() {
     let s = Settings::new(MemoryStore::new());
-    s.set(&keys::START_GENRES, vec!["Krimi".to_owned(), "Horror".to_owned()])
-        .unwrap();
+    s.set(
+        &keys::START_GENRES,
+        vec!["Krimi".to_owned(), "Horror".to_owned()],
+    )
+    .unwrap();
     let i = TreeInput {
         ctx: SettingsContext {
             platform: Platform::Desktop,

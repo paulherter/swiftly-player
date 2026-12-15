@@ -318,7 +318,19 @@ pub fn input_row(
     focused: bool,
     edit: Option<&swiftly_text::Display>,
 ) -> Node {
-    input_row_with(cx, icons, f, key, symbol, placeholder, value, secret, focused, edit, None)
+    input_row_with(
+        cx,
+        icons,
+        f,
+        key,
+        symbol,
+        placeholder,
+        value,
+        secret,
+        focused,
+        edit,
+        None,
+    )
 }
 
 /// `input_row` with a node at the trailing edge inside the field (the eye of the password field).
@@ -480,10 +492,22 @@ pub fn outline(cx: &Cx, icons: &Icons, f: &Fm, key: &str, label: &str, symbol: &
 pub fn secondary(cx: &Cx, icons: &Icons, f: &Fm, key: &str, label: &str, symbol: &str) -> Node {
     let parts = vec![
         icons.node(symbol, 17.0, true, color(color::TEXT_PRIMARY)),
-        t(cx, label, 15.0, 500, color::TEXT_PRIMARY, 1, swiftly_text::Align::Center),
+        t(
+            cx,
+            label,
+            15.0,
+            500,
+            color::TEXT_PRIMARY,
+            1,
+            swiftly_text::Align::Center,
+        ),
     ];
-    let inner = Node::hstack(Align::Center, Some(8.0), parts).frame(None, Some(48.0), Alignment::CENTER);
-    let n = wide(inner, Alignment::CENTER).background(Node::rect(color(color::SURFACE_CONTROL), 10.0), Alignment::CENTER);
+    let inner =
+        Node::hstack(Align::Center, Some(8.0), parts).frame(None, Some(48.0), Alignment::CENTER);
+    let n = wide(inner, Alignment::CENTER).background(
+        Node::rect(color(color::SURFACE_CONTROL), 10.0),
+        Alignment::CENTER,
+    );
     forms::tappable(n, f, key, 10.0)
 }
 
@@ -741,7 +765,15 @@ pub(crate) fn advanced(cx: &Cx, icons: &Icons, f: &Fm, p: &Parts) -> Node {
             .as_ref()
             .and_then(|v| v.state.headers_intro.clone())
             .unwrap_or_else(|| swiftly_l10n::tr("F\u{00FC}r einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse.").to_owned());
-        b.push(left(t(cx, &intro, 13.0, 400, color::TEXT_TERTIARY, 4, swiftly_text::Align::Start)));
+        b.push(left(t(
+            cx,
+            &intro,
+            13.0,
+            400,
+            color::TEXT_TERTIARY,
+            4,
+            swiftly_text::Align::Start,
+        )));
         for (i, (name, value)) in m.headers.iter().enumerate() {
             // The design's row: name and value share the width, a cross (x, 16) at the end removes the row.
             let remove = forms::tappable(
@@ -1742,11 +1774,22 @@ pub(crate) fn toast(cx: &Cx, icons: &Icons, text: &str, shown: bool) -> Node {
         Some(8.0),
         vec![
             icons.node("check", 15.0, true, color(color::TEXT_PRIMARY)),
-            tt(cx, text, 13.0, 500, color::TEXT_PRIMARY, 1, swiftly_text::Align::Center),
+            tt(
+                cx,
+                text,
+                13.0,
+                500,
+                color::TEXT_PRIMARY,
+                1,
+                swiftly_text::Align::Center,
+            ),
         ],
     )
     .padding(ins(10.0, 16.0, 10.0, 16.0))
-    .background(Node::rect(color(color::SURFACE_CONTROL), 18.0), Alignment::CENTER);
+    .background(
+        Node::rect(color(color::SURFACE_CONTROL), 18.0),
+        Alignment::CENTER,
+    );
     pill.padding(ins(0.0, 0.0, 28.0, 0.0)).opacity(
         if shown { 1.0 } else { 0.0 },
         Motion::of(if shown {

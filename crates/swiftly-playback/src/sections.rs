@@ -328,9 +328,9 @@ impl SectionLogic {
         if !now.visible() {
             return None;
         }
-        let here = Self::valid(sections)
-            .into_iter()
-            .find(|s| matches!(s.art, Art::IntroSegment | Art::Credits | Art::Ads) && s.contains(position))?;
+        let here = Self::valid(sections).into_iter().find(|s| {
+            matches!(s.art, Art::IntroSegment | Art::Credits | Art::Ads) && s.contains(position)
+        })?;
         match now {
             ButtonOffering::Skip { art, .. } if art == here.art => Some(Automatic {
                 segment: here,
@@ -449,8 +449,16 @@ impl SectionLogic {
     /// half of a known runtime it is no length yet and the runtime stands in. Otherwise the engine's own
     /// length wins (a direct file's length is real); with no engine length the runtime stands in.
     pub fn effective_duration(engine: f64, runtime: f64, may_grow: bool) -> f64 {
-        let engine = if engine.is_finite() && engine > 0.0 { engine } else { 0.0 };
-        let runtime = if runtime.is_finite() && runtime > 0.0 { runtime } else { 0.0 };
+        let engine = if engine.is_finite() && engine > 0.0 {
+            engine
+        } else {
+            0.0
+        };
+        let runtime = if runtime.is_finite() && runtime > 0.0 {
+            runtime
+        } else {
+            0.0
+        };
         if engine > 0.0 && !(may_grow && runtime > 0.0 && engine < runtime * 0.5) {
             engine
         } else {
@@ -1118,7 +1126,10 @@ mod tests {
     fn unknown_duration_never_offers_the_end_card() {
         for d in [0.0, -1.0, f64::NAN] {
             let eff = SectionLogic::effective_duration(d, 0.0, true);
-            assert!(!SectionLogic::card_due_with_tail(11.0, eff, &[], true), "{d}");
+            assert!(
+                !SectionLogic::card_due_with_tail(11.0, eff, &[], true),
+                "{d}"
+            );
         }
     }
 

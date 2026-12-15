@@ -405,15 +405,14 @@ fn settings_groups(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Vec<Node> {
         .collect()
 }
 
-
 use swiftly_vm::settings_tree::PageId;
 
 /// The title of a tree page as the core gives it.
 fn tree_title(p: &Parts, id: PageId, fallback: &'static str) -> String {
-    p.tree
-        .iter()
-        .find(|t| t.id == id)
-        .map_or_else(|| swiftly_l10n::tr(fallback).to_owned(), |t| t.title.clone())
+    p.tree.iter().find(|t| t.id == id).map_or_else(
+        || swiftly_l10n::tr(fallback).to_owned(),
+        |t| t.title.clone(),
+    )
 }
 
 /// The chevron of a row that opens below it.
@@ -448,7 +447,9 @@ fn tree_row(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx, r: &swiftly_vm::settings_tree
         C::Choice { shown, .. } => Trail::ValueChevron(shown.clone()),
         C::Info { value } => Trail::Value(value.clone()),
         C::Link { value, .. } => value.clone().map_or(Trail::Chevron, Trail::ValueChevron),
-        C::Action { confirm: Some(_), .. } => Trail::None,
+        C::Action {
+            confirm: Some(_), ..
+        } => Trail::None,
         C::Action { value, .. } => value
             .clone()
             .map_or(Trail::Icon("arrows-clockwise"), Trail::Value),
@@ -462,14 +463,26 @@ fn tree_row(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx, r: &swiftly_vm::settings_tree
     };
     // The design draws "Erweitert" with a chevron down.
     let opens_below = r.key == "erweitert";
-    let trail = if opens_below { Trail::Icon(CHEVRON_DOWN) } else { trail };
+    let trail = if opens_below {
+        Trail::Icon(CHEVRON_DOWN)
+    } else {
+        trail
+    };
     let check = r.key == "verbindungPruefen";
     // The server row is the check button of the page (design: a click on the server checks it, refresh icon at the end).
     let server_check = r.key == "serverInfo";
     let (trail, act) = if server_check {
-        (check_row(p).and_then(|c| c.0).map_or(Trail::Icon("arrows-clockwise"), Trail::Value), true)
+        (
+            check_row(p)
+                .and_then(|c| c.0)
+                .map_or(Trail::Icon("arrows-clockwise"), Trail::Value),
+            true,
+        )
     } else {
-        (trail, !matches!(r.control, C::Info { .. }) && (r.enabled || check))
+        (
+            trail,
+            !matches!(r.control, C::Info { .. }) && (r.enabled || check),
+        )
     };
     let base = forms::row_kb_ex(
         cx,
@@ -525,7 +538,11 @@ fn tree_row(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx, r: &swiftly_vm::settings_tree
 fn check_row(p: &Parts) -> Option<(Option<String>, Option<String>)> {
     use swiftly_vm::settings_tree::RowControl as C;
     let page = p.tree.iter().find(|t| t.id == PageId::ServerSync)?;
-    let r = page.sections.iter().flat_map(|s| &s.rows).find(|r| r.key == "verbindungPruefen")?;
+    let r = page
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .find(|r| r.key == "verbindungPruefen")?;
     let word = match &r.control {
         C::Action { value, .. } => value.clone(),
         _ => None,
@@ -568,46 +585,55 @@ fn tree_sections(
     for key in keys {
         // Every other page has one section per key; Erweitert has two untitled groups (headers and lock, then the
         // desktop extras: Discord, interface size), and both are drawn.
-        let take = if id == PageId::Advanced { usize::MAX } else { 1 };
-        for s in page.sections.iter().filter(|s| s.title_key == *key).take(take) {
-        let mut rows = Vec::new();
-        for r in desk_rows(s) {
-            if matches!(r.control, swiftly_vm::settings_tree::RowControl::Reorder { .. })
+        let take = if id == PageId::Advanced {
+            usize::MAX
+        } else {
+            1
+        };
+        for s in page
+            .sections
+            .iter()
+            .filter(|s| s.title_key == *key)
+            .take(take)
+        {
+            let mut rows = Vec::new();
+            for r in desk_rows(s) {
+                if matches!(r.control, swiftly_vm::settings_tree::RowControl::Reorder { .. })
                 || r.key == "reiheHinzufuegen"
                 // The desktop keeps its own Downloads switch (the Downloads page); only Live TV comes from "Funktionen" here.
                 || (id == PageId::Profile && r.key == "downloadsAn")
-            {
-                continue;
+                {
+                    continue;
+                }
+                rows.push(tree_row(cx, f, p, ctx, r));
+                if live && r.key == "liveAktiv" && p.live_offered && p.live_on {
+                    rows.push(forms::row_kb(
+                        cx,
+                        &ctx.icons,
+                        f,
+                        "go:live-edit",
+                        "sliders-horizontal",
+                        swiftly_l10n::tr("Sender bearbeiten"),
+                        None,
+                        Trail::Chevron,
+                        true,
+                    ));
+                }
             }
-            rows.push(tree_row(cx, f, p, ctx, r));
-            if live && r.key == "liveAktiv" && p.live_offered && p.live_on {
-                rows.push(forms::row_kb(
+            if !rows.is_empty() {
+                out.push(forms::setting_group_at(
                     cx,
-                    &ctx.icons,
                     f,
-                    "go:live-edit",
-                    "sliders-horizontal",
-                    swiftly_l10n::tr("Sender bearbeiten"),
-                    None,
-                    Trail::Chevron,
-                    true,
+                    &s.title,
+                    if out.is_empty() { 20.0 } else { 28.0 },
+                    rows,
+                    52.0,
                 ));
+                // The core's line under the group (the sync state, why a row is greyed).
+                if let Some(footer) = s.footer.as_deref().filter(|x| !x.is_empty()) {
+                    out.push(forms::note(cx, f, footer, false, false));
+                }
             }
-        }
-        if !rows.is_empty() {
-            out.push(forms::setting_group_at(
-                cx,
-                f,
-                &s.title,
-                if out.is_empty() { 20.0 } else { 28.0 },
-                rows,
-                52.0,
-            ));
-            // The core's line under the group (the sync state, why a row is greyed).
-            if let Some(footer) = s.footer.as_deref().filter(|x| !x.is_empty()) {
-                out.push(forms::note(cx, f, footer, false, false));
-            }
-        }
         }
     }
     out
@@ -899,7 +925,9 @@ fn pages_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Ctx, f: &Fm) -> Option<Node> 
             icons,
             env,
             f,
-            p.tree.iter().find(|t| t.id == swiftly_vm::settings_tree::PageId::HomeAddRow)?,
+            p.tree
+                .iter()
+                .find(|t| t.id == swiftly_vm::settings_tree::PageId::HomeAddRow)?,
         ),
         _ => return None,
     })
@@ -1271,15 +1299,15 @@ fn home_group(cx: &Cx, f: &Fm, p: &Parts, ctx: &Ctx) -> Node {
         ));
     }
     rows.push(forms::row_accent(
-            cx,
-            &ctx.icons,
-            f,
-            "home.add",
-            "plus",
-            swiftly_l10n::tr("Reihe hinzufügen"),
-            None,
-            Trail::Chevron,
-        ));
+        cx,
+        &ctx.icons,
+        f,
+        "home.add",
+        "plus",
+        swiftly_l10n::tr("Reihe hinzufügen"),
+        None,
+        Trail::Chevron,
+    ));
     forms::setting_group_at(cx, f, swiftly_l10n::tr("Reihen"), 20.0, rows, 52.0)
 }
 
@@ -1649,8 +1677,15 @@ fn reset_dialog(cx: &Cx, kind: swiftly_vm::settings_tree::ConfirmKind, window_h:
     let button = |i: usize, label: &str, c: swiftly_design::types::Colour| {
         let key = format!("ask.k.{i}");
         browse::wide(
-            text(cx, label, small(14.0, 500), c, Some(1), swiftly_text::Align::Center)
-                .frame(None, Some(34.0), Alignment::CENTER),
+            text(
+                cx,
+                label,
+                small(14.0, 500),
+                c,
+                Some(1),
+                swiftly_text::Align::Center,
+            )
+            .frame(None, Some(34.0), Alignment::CENTER),
             Alignment::CENTER,
         )
         .background(
@@ -1665,16 +1700,33 @@ fn reset_dialog(cx: &Cx, kind: swiftly_vm::settings_tree::ConfirmKind, window_h:
         Align::Center,
         Some(8.0),
         vec![
-            text(cx, swiftly_l10n::tr(title), small(15.0, 700), color::TEXT_PRIMARY, Some(2), swiftly_text::Align::Center),
-            text(cx, swiftly_l10n::tr(note), small(13.0, 400), color::TEXT_SECONDARY, Some(3), swiftly_text::Align::Center)
-                .padding(ins(0.0, 0.0, 6.0, 0.0)),
+            text(
+                cx,
+                swiftly_l10n::tr(title),
+                small(15.0, 700),
+                color::TEXT_PRIMARY,
+                Some(2),
+                swiftly_text::Align::Center,
+            ),
+            text(
+                cx,
+                swiftly_l10n::tr(note),
+                small(13.0, 400),
+                color::TEXT_SECONDARY,
+                Some(3),
+                swiftly_text::Align::Center,
+            )
+            .padding(ins(0.0, 0.0, 6.0, 0.0)),
             button(0, swiftly_l10n::tr("Zurücksetzen"), color::STATE_ERROR),
             button(1, swiftly_l10n::tr("Abbrechen"), color::TEXT_PRIMARY),
         ],
     )
     .padding(ins(20.0, 20.0, 20.0, 20.0))
     .frame(Some(320.0), None, Alignment::CENTER)
-    .background(Node::rect(color(color::SURFACE_RAISED), 14.0), Alignment::CENTER)
+    .background(
+        Node::rect(color(color::SURFACE_RAISED), 14.0),
+        Alignment::CENTER,
+    )
     .appear_offset(0.0, -slide)
     .exit_to(1.0, 1.0)
     .exit_offset(0.0, -slide)
@@ -1708,7 +1760,15 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                 // l10n:keep (section title_keys of the core tree, translated by the callee)
                 tree_sections(cx, f, p, ctx, PageId::Playback, &["Bild und Ton"], false),
                 // l10n:keep (section title_keys of the core tree, translated by the callee)
-                tree_sections(cx, f, p, ctx, PageId::Playback, &["Ablauf", "Im Player"], false),
+                tree_sections(
+                    cx,
+                    f,
+                    p,
+                    ctx,
+                    PageId::Playback,
+                    &["Ablauf", "Im Player"],
+                    false,
+                ),
             ],
             vec![],
         ),
@@ -1724,9 +1784,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                     left.push(forms::note(
                         cx,
                         f,
-                        swiftly_l10n::tr(
-                            "Ziehen zum Sortieren. Alt und Pfeil verschiebt.",
-                        ),
+                        swiftly_l10n::tr("Ziehen zum Sortieren. Alt und Pfeil verschiebt."),
                         false,
                         false,
                     ));
@@ -1735,9 +1793,18 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                 {
                     // Live TV is switched in the core's profile group "Funktionen" now; the desktop shows that switch where it was.
                     // l10n:keep (catalogue keys, translated by the callee)
-                    let mut right = tree_sections(cx, f, p, ctx, PageId::Profile, &["Funktionen"], true);
+                    let mut right =
+                        tree_sections(cx, f, p, ctx, PageId::Profile, &["Funktionen"], true);
                     // l10n:keep (catalogue keys, translated by the callee)
-                    right.extend(tree_sections(cx, f, p, ctx, PageId::Home, &["Anzeige", "Nächste Folge", ""], true));
+                    right.extend(tree_sections(
+                        cx,
+                        f,
+                        p,
+                        ctx,
+                        PageId::Home,
+                        &["Anzeige", "Nächste Folge", ""],
+                        true,
+                    ));
                     right
                 },
             ],
@@ -1749,7 +1816,18 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
             0.0,
             forms::Cols::Fixed,
             // l10n:keep (section title_keys of the core tree, translated by the callee)
-            vec![tree_sections(cx, f, p, ctx, PageId::HomeLibraries, &["Filme", "Serien", "Gemischt"], false), vec![]],
+            vec![
+                tree_sections(
+                    cx,
+                    f,
+                    p,
+                    ctx,
+                    PageId::HomeLibraries,
+                    &["Filme", "Serien", "Gemischt"],
+                    false,
+                ),
+                vec![],
+            ],
             vec![],
         ),
         Page::Tiles => (
@@ -1772,7 +1850,10 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
             0.0,
             forms::Cols::Fixed,
             // l10n:keep (catalogue keys, translated by the callee)
-            vec![tree_sections(cx, f, p, ctx, PageId::Advanced, &["", "Netzwerk"], false), vec![]],
+            vec![
+                tree_sections(cx, f, p, ctx, PageId::Advanced, &["", "Netzwerk"], false),
+                vec![],
+            ],
             vec![],
         ),
         _ => (
@@ -1793,15 +1874,25 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                         &["serverInfo", "seerr"],
                         &swiftly_l10n::tr("Server"),
                     )];
-                    if let Some(sentence) = check_row(p).and_then(|c| c.1).filter(|x| !x.is_empty()) {
+                    if let Some(sentence) = check_row(p).and_then(|c| c.1).filter(|x| !x.is_empty())
+                    {
                         left.push(forms::note(cx, f, &sentence, false, false));
                     }
                     left
                 },
                 {
                     // l10n:keep (catalogue keys, translated by the callee)
-                    let mut right = tree_sections(cx, f, p, ctx, PageId::ServerSync, &["Abgleich"], false);
-                    right.push(tree_rows_pick(cx, f, p, ctx, PageId::ServerSync, &["erweitert"], ""));
+                    let mut right =
+                        tree_sections(cx, f, p, ctx, PageId::ServerSync, &["Abgleich"], false);
+                    right.push(tree_rows_pick(
+                        cx,
+                        f,
+                        p,
+                        ctx,
+                        PageId::ServerSync,
+                        &["erweitert"],
+                        "",
+                    ));
                     right
                 },
             ],
@@ -2316,7 +2407,10 @@ impl SettingsScreen {
     }
 
     /// The options of the open choice row when a tree page of the desktop shows it.
-    fn tree_choice_options(&self, key: &str) -> Option<Vec<swiftly_vm::settings_tree::ChoiceOption>> {
+    fn tree_choice_options(
+        &self,
+        key: &str,
+    ) -> Option<Vec<swiftly_vm::settings_tree::ChoiceOption>> {
         use swiftly_vm::settings_tree::{PageId, RowControl as C};
         let id = match self.page {
             Page::Presentation => PageId::Home,
@@ -2388,12 +2482,13 @@ impl SettingsScreen {
                         }
                         _ => self.links.push(r.key.clone()),
                     },
-                    C::Action { confirm: Some(k), .. }
-                        if matches!(
-                            k,
-                            swiftly_vm::settings_tree::ConfirmKind::ResetHome
-                                | swiftly_vm::settings_tree::ConfirmKind::ResetSubtitleLook
-                        ) =>
+                    C::Action {
+                        confirm: Some(k), ..
+                    } if matches!(
+                        k,
+                        swiftly_vm::settings_tree::ConfirmKind::ResetHome
+                            | swiftly_vm::settings_tree::ConfirmKind::ResetSubtitleLook
+                    ) =>
                     {
                         self.ask = Some(*k);
                     }
@@ -2420,9 +2515,7 @@ impl SettingsScreen {
                             .send(SettingsIntent::SetLibraryGroup { kind, on: !all_on });
                     }
                     C::Action { .. } if r.key == "verbindungPruefen" => {
-                        let _ = self.vm.send(SettingsIntent::Action {
-                            key: r.key.clone(),
-                        });
+                        let _ = self.vm.send(SettingsIntent::Action { key: r.key.clone() });
                     }
                     _ => {}
                 }
@@ -4016,11 +4109,20 @@ mod tests {
         let mut s = SettingsScreen::new(desktop(), Cx::deterministic(), false);
         s.open_page("presentation");
         s.frame(0.0);
-        assert!(s.frame_of("trow:liveAktiv").is_some(), "the row is there, greyed");
-        assert!(s.frame_of("go:live-edit").is_none(), "no Live TV on the server: nothing to edit");
+        assert!(
+            s.frame_of("trow:liveAktiv").is_some(),
+            "the row is there, greyed"
+        );
+        assert!(
+            s.frame_of("go:live-edit").is_none(),
+            "no Live TV on the server: nothing to edit"
+        );
         tap(&mut s, "trow:liveAktiv");
         s.frame(0.0);
-        assert!(s.frame_of("go:live-edit").is_none(), "a greyed switch does not turn on");
+        assert!(
+            s.frame_of("go:live-edit").is_none(),
+            "a greyed switch does not turn on"
+        );
         s.set_live_offered(true);
         s.frame(0.0);
         assert!(s.frame_of("go:live-edit").is_some());
@@ -4119,7 +4221,10 @@ mod tests {
         let _ = s.frame(2000.0);
         s.clock(2000.0);
         let r = rows(&s);
-        assert_eq!(r[1].under.as_deref(), Some("Erreichbar — demo.swiftly.test 10.10.3"));
+        assert_eq!(
+            r[1].under.as_deref(),
+            Some("Erreichbar — demo.swiftly.test 10.10.3")
+        );
         assert_eq!(r[1].control, RowControl::Link { value: None });
         // Not on the phone: those rows are the desktop shell's.
         let t = SettingsScreen::new(
@@ -4395,9 +4500,15 @@ mod tests {
         assert!(summary(&s).is_some_and(|c| c.contains("Eigenes")));
         let before = s.look;
         tap(&mut s, "sub.reset");
-        assert!(s.ask.is_some() && s.look == before, "the question comes first");
+        assert!(
+            s.ask.is_some() && s.look == before,
+            "the question comes first"
+        );
         tap(&mut s, "ask.k.1");
-        assert!(s.ask.is_none() && s.look == before, "Abbrechen keeps the look");
+        assert!(
+            s.ask.is_none() && s.look == before,
+            "Abbrechen keeps the look"
+        );
         tap(&mut s, "sub.reset");
         tap(&mut s, "ask.k.0");
         assert!(s.look.is_standard() && s.undo.is_some());

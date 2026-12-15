@@ -280,7 +280,13 @@ fn the_notice_comes_at_most_once_every_sixty_days() {
         })
         .shows_card
     );
-    assert!(decide(&C { history, ..c(134.0) }).shows_card);
+    assert!(
+        decide(&C {
+            history,
+            ..c(134.0)
+        })
+        .shows_card
+    );
 }
 
 #[test]
@@ -299,7 +305,13 @@ fn old_histories_still_count() {
         })
         .shows_card
     );
-    assert!(decide(&C { history: old, ..c(80.0) }).shows_card);
+    assert!(
+        decide(&C {
+            history: old,
+            ..c(80.0)
+        })
+        .shows_card
+    );
     // "Don't show again" and a running snooze of older versions are kept.
     let dismissed = SupportPromptHistory {
         card_dismissed: true,
@@ -323,7 +335,13 @@ fn old_histories_still_count() {
         })
         .shows_card
     );
-    assert!(decide(&C { history: snoozed, ..c(100.0) }).shows_card);
+    assert!(
+        decide(&C {
+            history: snoozed,
+            ..c(100.0)
+        })
+        .shows_card
+    );
 }
 
 #[test]
@@ -491,10 +509,7 @@ fn copy_placeholders_and_wording() {
 
 #[test]
 fn copy_language_choice() {
-    assert_eq!(
-        SupportCopy::CLOSE.text_for_language("de-AT"),
-        "Ausblenden"
-    );
+    assert_eq!(SupportCopy::CLOSE.text_for_language("de-AT"), "Ausblenden");
     assert_eq!(SupportCopy::CLOSE.text_for_language("DE"), "Ausblenden");
     assert_eq!(SupportCopy::CLOSE.text_for_language("fr"), "Hide");
 }

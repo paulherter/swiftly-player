@@ -52,7 +52,11 @@ fn original_is_unchanged() {
     assert_eq!(p.glow, LookGlow::Off);
     assert_eq!(p.glow.opacity(), 0.0);
     assert_eq!(LookGlow::Soft.opacity(), 0.20, "Farbe: the one strength");
-    assert_eq!(LookGlow::Bright.opacity(), 0.20, "an old Kräftig is the colour at the same strength");
+    assert_eq!(
+        LookGlow::Bright.opacity(),
+        0.20,
+        "an old Kräftig is the colour at the same strength"
+    );
     assert_eq!(p.icon_name, None);
     assert_eq!(p.look.logo_gradient, &[LookColor::new(0x50D5DA)]);
     assert_eq!(p.look.background.css(), "#0A0A0B");

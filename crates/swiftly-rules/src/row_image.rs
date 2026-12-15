@@ -74,7 +74,13 @@ mod tests {
     fn jellyfin_episode_ends_with_the_still() {
         assert_eq!(
             landscape_steps(false, true),
-            vec![SeriesBackdrop, OwnBackdrop, SeriesThumb, OwnThumb, EpisodeStill]
+            vec![
+                SeriesBackdrop,
+                OwnBackdrop,
+                SeriesThumb,
+                OwnThumb,
+                EpisodeStill
+            ]
         );
     }
 
@@ -82,7 +88,15 @@ mod tests {
     fn plex_adds_two_steps_after_the_still() {
         assert_eq!(
             landscape_steps(true, true),
-            vec![SeriesBackdrop, OwnBackdrop, SeriesThumb, OwnThumb, EpisodeStill, PosterCut, BackdropWithoutTag]
+            vec![
+                SeriesBackdrop,
+                OwnBackdrop,
+                SeriesThumb,
+                OwnThumb,
+                EpisodeStill,
+                PosterCut,
+                BackdropWithoutTag
+            ]
         );
         assert_eq!(landscape_steps(true, false).len(), 6);
     }

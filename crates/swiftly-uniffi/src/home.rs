@@ -260,7 +260,14 @@ pub fn home_row_order_with_live(
         .iter()
         .map(|c| swiftly_library::StartLibrary::new(&c.id, &c.name, c.collection))
         .collect();
-    swiftly_library::StartOrder::applicable_with_live(&stored, disconnected, &libs, seerr, form, live)
+    swiftly_library::StartOrder::applicable_with_live(
+        &stored,
+        disconnected,
+        &libs,
+        seerr,
+        form,
+        live,
+    )
 }
 
 /// Where "Läuft gerade" (Live TV) goes among the rows a host draws (`rows`, in display order): the index right behind

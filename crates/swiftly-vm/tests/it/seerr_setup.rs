@@ -275,7 +275,12 @@ fn a_jellyfin_account_without_a_password_signs_in_with_the_name_alone() {
     let s = vm(mock());
     block_on(s.start(false, Some(config()), None, || None));
     let rows = s.info().methods;
-    let by = |m: M| rows.iter().find(|r| r.method == m).unwrap().password_required;
+    let by = |m: M| {
+        rows.iter()
+            .find(|r| r.method == m)
+            .unwrap()
+            .password_required
+    };
     // The name alone is enough for Jellyfin; the e-mail way still needs its password.
     assert!(!by(M::Jellyfin) && by(M::Local));
     block_on(s.sign_in(

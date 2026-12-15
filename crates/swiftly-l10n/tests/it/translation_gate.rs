@@ -20,7 +20,8 @@ fn translations() -> Option<Translations> {
 }
 
 fn allow() -> Allow {
-    let text = std::fs::read_to_string(root().join("crates/swiftly-l10n/lint-allow.txt")).unwrap_or_default();
+    let text = std::fs::read_to_string(root().join("crates/swiftly-l10n/lint-allow.txt"))
+        .unwrap_or_default();
     Allow::parse(&text).expect("lint-allow.txt parses (every line has a reason)")
 }
 
@@ -113,5 +114,11 @@ fn no_shipped_catalogue_text_is_empty() {
             }
         }
     }
-    assert!(empty.is_empty(), "{} empty texts per language {}\n{}", empty.len(), per_language(&empty), empty.join("\n"));
+    assert!(
+        empty.is_empty(),
+        "{} empty texts per language {}\n{}",
+        empty.len(),
+        per_language(&empty),
+        empty.join("\n")
+    );
 }

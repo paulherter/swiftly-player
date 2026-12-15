@@ -31,11 +31,11 @@ use crate::detail_more::{
     MenuKind, ProofPart, ProofPhase, TrailerCandidate, WatcherTile, age_rating_text, file_excerpt,
     more_menu, tile_menu, trailer_candidates,
 };
+use crate::engine_source::EngineSource;
 use crate::home::{Client, build_client};
 use crate::host::Host;
 use crate::load_state::LoadFailure;
 use crate::parts::{ImageRef, Tile};
-use crate::engine_source::EngineSource;
 use crate::plex::{Plex, build_plex_client, is_plex};
 use crate::tile::{Words, grid_tile, keyed_tiles, plex_grid_tile};
 use crate::title_text::{
@@ -1028,9 +1028,13 @@ impl<T: HttpTransport + 'static> Inner<T> {
             watched: live.watched,
             favorite: live.watchlist == crate::series::WatchlistState::On,
             watchlist: live.watchlist,
-            favorite_caption: self
-                .text
-                .key(if live.watchlist == crate::series::WatchlistState::On { "Gemerkt" } else { "Merken" }),
+            favorite_caption: self.text.key(
+                if live.watchlist == crate::series::WatchlistState::On {
+                    "Gemerkt"
+                } else {
+                    "Merken"
+                },
+            ),
             toggle_error: live.toggle_error.clone(),
             proof: ProofPart {
                 // The chips depend on the title (stars, age rating) and on the plan (Direct Play or a hint). The answer
@@ -1260,7 +1264,8 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 live.watched = data.as_ref().and_then(|d| d.played).unwrap_or(false);
             } else if live.watchlist == crate::series::WatchlistState::Loading {
                 // The fresh title failed: fall back to what the list knew rather than stay unknown.
-                live.watchlist = crate::series::WatchlistState::from_data(inner.item.user_data.as_ref());
+                live.watchlist =
+                    crate::series::WatchlistState::from_data(inner.item.user_data.as_ref());
             }
             inner.publish(&mut live, false);
         }));
@@ -1628,7 +1633,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             live.scope = account.as_ref().map(crate::cache::ViewCache::scope);
             (live.client, live.plex) =
                 clients(&self.transport, &self.host, account.as_ref()).unwrap_or((None, None));
-            live.engine = engine_layer(&self.transport, &self.host, account.as_ref(), live.client.as_ref());
+            live.engine = engine_layer(
+                &self.transport,
+                &self.host,
+                account.as_ref(),
+                live.client.as_ref(),
+            );
             live.cached = None;
             live.fresh = None;
             live.versions_failed = false;
@@ -1969,7 +1979,9 @@ impl<T: HttpTransport + 'static> Server<T> {
         id: &str,
     ) -> Result<Option<Item>, ErrorKind> {
         match self {
-            Self::Jelly(c) | Self::Engine(c, _) => swiftly_library::client_ext::state_in_series_checked(&**c, id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => {
+                swiftly_library::client_ext::state_in_series_checked(&**c, id).await
+            }
             Self::Plex(c) => MediaServer::state_in_series_checked(&**c, id).await,
         }
     }
@@ -2084,7 +2096,9 @@ impl<T: HttpTransport + 'static> Server<T> {
         source_id: Option<&str>,
     ) -> Result<Option<PlaybackPlan>, ErrorKind> {
         match self {
-            Self::Jelly(c) | Self::Engine(c, _) => fetch_plan(&**c, id, max_bitrate, source_id).await,
+            Self::Jelly(c) | Self::Engine(c, _) => {
+                fetch_plan(&**c, id, max_bitrate, source_id).await
+            }
             Self::Plex(c) => c
                 .plan_for(id, source_id, None, None)
                 .await

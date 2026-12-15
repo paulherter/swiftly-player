@@ -108,15 +108,20 @@ fn secs(ms: i64) -> f64 {
 /// Every look, the accent dots and the glow strengths (`Kern.looksCatalog`).
 #[uniffi::export]
 pub fn legacy_looks_catalog() -> String {
-    let glows: Map<String, Value> = [LookGlow::None, LookGlow::Off, LookGlow::Soft, LookGlow::Bright]
-        .into_iter()
-        .map(|g| {
-            (
-                glow_word(g).as_str().unwrap_or_default().to_owned(),
-                json!(g.opacity()),
-            )
-        })
-        .collect();
+    let glows: Map<String, Value> = [
+        LookGlow::None,
+        LookGlow::Off,
+        LookGlow::Soft,
+        LookGlow::Bright,
+    ]
+    .into_iter()
+    .map(|g| {
+        (
+            glow_word(g).as_str().unwrap_or_default().to_owned(),
+            json!(g.opacity()),
+        )
+    })
+    .collect();
     json!({
         "looks": Look::ALL.iter().map(look_json).collect::<Vec<_>>(),
         "accents": LookAccent::ALL.iter().map(accent_json).collect::<Vec<_>>(),

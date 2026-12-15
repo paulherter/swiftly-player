@@ -28,7 +28,10 @@ fn client(mock: MockTransport) -> JellyfinClient<MockTransport> {
 }
 
 fn page(fixture: &str) -> Vec<swiftly_livetv::Channel> {
-    let path = format!("{}/tests/fixtures/livetv/{fixture}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/fixtures/livetv/{fixture}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let c = client(MockTransport::new().route_fixture("LiveTv/Channels", path));
     block_on(c.livetv_channels(0, 75)).expect("page").channels
 }
@@ -54,5 +57,9 @@ fn a_server_without_tags_gives_only_all_and_favourites() {
     let ch = page("jf-03-channels-basic.json");
     assert!(ch.iter().all(|c| c.groups.is_empty()));
     let kinds: Vec<_> = build_groups(&ch).into_iter().map(|g| g.kind).collect();
-    assert!(kinds.iter().all(|k| matches!(k, GroupKind::All | GroupKind::Favourites)));
+    assert!(
+        kinds
+            .iter()
+            .all(|k| matches!(k, GroupKind::All | GroupKind::Favourites))
+    );
 }

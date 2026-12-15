@@ -291,11 +291,14 @@ fn the_android_phone_names_every_synced_key() {
     // A key no hand-written line handles (a newer core switch) must still reach the phone: `applySynced` ends in a
     // catch-all over the keys it did not read, and the sync run hands it the core's per-server and bool key sets.
     assert!(
-        apply.contains("if (name in used) continue") && apply.contains("coreSwitchesChanged?.invoke()"),
+        apply.contains("if (name in used) continue")
+            && apply.contains("coreSwitchesChanged?.invoke()"),
         "Settings.applySynced must end in a catch-all for every synced key it does not handle by hand"
     );
     assert!(
-        run.contains("applySynced(values,") && run.contains("it.perServer") && run.contains("SyncKind.BOOL"),
+        run.contains("applySynced(values,")
+            && run.contains("it.perServer")
+            && run.contains("SyncKind.BOOL"),
         "SettingsSyncRun.kt must pass the core's per-server and bool keys to applySynced"
     );
     for entry in ENTRIES.iter() {
@@ -343,7 +346,9 @@ fn an_empty_remote_list_keeps_the_local_ids() {
 
 #[test]
 fn the_dismissed_list_keeps_only_the_newest_ids() {
-    let many: Vec<String> = (1..=MAX_DISMISSED as i64 + 20).map(|i| i.to_string()).collect();
+    let many: Vec<String> = (1..=MAX_DISMISSED as i64 + 20)
+        .map(|i| i.to_string())
+        .collect();
     let out = union_dismissed(&many[..300], &many[100..]);
     assert_eq!(out.len(), MAX_DISMISSED);
     assert_eq!(out.last().map(String::as_str), Some("520"));
@@ -352,8 +357,14 @@ fn the_dismissed_list_keeps_only_the_newest_ids() {
 
 #[test]
 fn the_dismissed_list_and_the_start_order_are_synced_entries() {
-    let d = ENTRIES.iter().find(|e| e.name == "seerrArrivalDismissed").unwrap();
+    let d = ENTRIES
+        .iter()
+        .find(|e| e.name == "seerrArrivalDismissed")
+        .unwrap();
     assert!(d.kind == Kind::List && !d.per_server);
-    let o = ENTRIES.iter().find(|e| e.name == "startReihenfolge").unwrap();
+    let o = ENTRIES
+        .iter()
+        .find(|e| e.name == "startReihenfolge")
+        .unwrap();
     assert!(o.kind == Kind::List && o.per_server);
 }

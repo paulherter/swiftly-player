@@ -8,7 +8,6 @@
 
 #![allow(clippy::expect_used)]
 
-
 use serde_json::{Value, json};
 use swiftly_downloads::{
     Art, DownloadItem, DownloadQuality, DownloadState, decode_list, encode_list, load_list,

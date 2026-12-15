@@ -254,29 +254,28 @@ impl LiveTv {
         };
         let scope = Scope::new(&account.base_url, &account.user_id);
         let common = LiveCommon::new(Arc::clone(&host.clock), Some(epg.clone()), scope.clone());
-        let source = if let Some(engine) =
-            swiftly_vm::engine_live_client_for(&logged, &host, account)?
-        {
-            // A Swiftly Engine: Live TV over its own v1 API when it lists `livetv`, else over Jellyfin.
-            let client: JellyfinClient<Shared<swiftly_vm::LiveAccessLog<CoreTransport>>> =
-                swiftly_vm::account_client(&logged, &host, account)?;
-            let profile = live_device_profile(max_streaming_bitrate);
-            let fallback = LiveSource::jellyfin(
-                Arc::new(client),
-                profile,
-                max_streaming_bitrate,
-                common.clone(),
-            );
-            LiveSource::engine(engine, fallback, common)
-        } else if let Some(plex) = swiftly_vm::plex_client_for(&logged, &host, account)? {
-            // Plex: the signed-in account is no candidate for "end the other stream".
-            LiveSource::plex(plex, common).with_own_user(Some(account.user_id.clone()))
-        } else {
-            let client: JellyfinClient<Shared<swiftly_vm::LiveAccessLog<CoreTransport>>> =
-                swiftly_vm::account_client(&logged, &host, account)?;
-            let profile = live_device_profile(max_streaming_bitrate);
-            LiveSource::jellyfin(Arc::new(client), profile, max_streaming_bitrate, common)
-        };
+        let source =
+            if let Some(engine) = swiftly_vm::engine_live_client_for(&logged, &host, account)? {
+                // A Swiftly Engine: Live TV over its own v1 API when it lists `livetv`, else over Jellyfin.
+                let client: JellyfinClient<Shared<swiftly_vm::LiveAccessLog<CoreTransport>>> =
+                    swiftly_vm::account_client(&logged, &host, account)?;
+                let profile = live_device_profile(max_streaming_bitrate);
+                let fallback = LiveSource::jellyfin(
+                    Arc::new(client),
+                    profile,
+                    max_streaming_bitrate,
+                    common.clone(),
+                );
+                LiveSource::engine(engine, fallback, common)
+            } else if let Some(plex) = swiftly_vm::plex_client_for(&logged, &host, account)? {
+                // Plex: the signed-in account is no candidate for "end the other stream".
+                LiveSource::plex(plex, common).with_own_user(Some(account.user_id.clone()))
+            } else {
+                let client: JellyfinClient<Shared<swiftly_vm::LiveAccessLog<CoreTransport>>> =
+                    swiftly_vm::account_client(&logged, &host, account)?;
+                let profile = live_device_profile(max_streaming_bitrate);
+                LiveSource::jellyfin(Arc::new(client), profile, max_streaming_bitrate, common)
+            };
         let reporter = Arc::new(crate::player::report_desk(
             transport.foreign(),
             &host,
@@ -1453,8 +1452,24 @@ impl LiveChannelsVm {
                 .unwrap_or_default();
             let (start, end) = (hit.program.start, hit.program.end);
             LiveProgramHit {
-                meta_text: hit_meta_text(&self.core.translator, &*zone, name, start, end, now, airing),
-                day_meta_text: hit_day_meta_text(&self.core.translator, &*zone, name, start, end, now, airing),
+                meta_text: hit_meta_text(
+                    &self.core.translator,
+                    &*zone,
+                    name,
+                    start,
+                    end,
+                    now,
+                    airing,
+                ),
+                day_meta_text: hit_day_meta_text(
+                    &self.core.translator,
+                    &*zone,
+                    name,
+                    start,
+                    end,
+                    now,
+                    airing,
+                ),
                 start_text: clock_text(&*zone, start),
                 channel_id: hit.channel.0,
                 title: hit.program.title,
@@ -2710,7 +2725,10 @@ mod tests {
 
     #[test]
     fn the_guide_age_is_resolved_in_the_core() {
-        assert_eq!(live_updated_text("de".into(), 0, 0), "Aktualisiert gerade eben");
+        assert_eq!(
+            live_updated_text("de".into(), 0, 0),
+            "Aktualisiert gerade eben"
+        );
         assert_eq!(
             live_updated_text("de".into(), 5 * 60_000, 3 * 60_000),
             "Aktualisiert vor 2 Min."

@@ -7,7 +7,8 @@ use swiftly_vm::{
     AccountRef, ActionsPart, BottomPart, CastTile, Change, CollectionRailPart, DownloadField,
     DownloadState, EpisodeRow, EpisodesStatus, FailKind, FileExcerpt, FileRow, HeroPart, ImageRef,
     LoadFailure, MenuEntry, MenuKind, PlayAction, PlayButton, PlayReadiness, ProofPart, ProofPhase,
-    SeasonRow, SeasonsPart, SeriesButtonPart, SeriesSpec, Tile, VersionOption, WatcherTile, WatchlistState,
+    SeasonRow, SeasonsPart, SeriesButtonPart, SeriesSpec, Tile, VersionOption, WatcherTile,
+    WatchlistState,
 };
 
 use crate::error::CoreError;

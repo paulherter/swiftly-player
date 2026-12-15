@@ -412,7 +412,13 @@ impl SupportPrompt {
         if context.now - first < Self::NOTICE_DELAY {
             return false;
         }
-        match context.history.notice_shown_at.iter().copied().reduce(f64::max) {
+        match context
+            .history
+            .notice_shown_at
+            .iter()
+            .copied()
+            .reduce(f64::max)
+        {
             Some(last) => context.now - last >= Self::NOTICE_SPACING,
             None => true,
         }

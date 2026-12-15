@@ -1,7 +1,9 @@
 //! The bitrate limit per network: mobile data against Wi-Fi.
 
 use swiftly_rules::playback_levels::{
-    BITRATE_OPENED, MOBILE_LIMIT_FOLLOWS_WIFI, NetworkKind::{Mobile, Wifi}, max_bitrate,
+    BITRATE_OPENED, MOBILE_LIMIT_FOLLOWS_WIFI,
+    NetworkKind::{Mobile, Wifi},
+    max_bitrate,
 };
 
 const MB: i64 = 1_000_000;
@@ -9,15 +11,24 @@ const MB: i64 = 1_000_000;
 #[test]
 fn wifi_ignores_the_mobile_limit() {
     assert_eq!(max_bitrate(Wifi, false, 20, 2), 20 * MB);
-    assert_eq!(max_bitrate(Wifi, false, 20, MOBILE_LIMIT_FOLLOWS_WIFI), 20 * MB);
+    assert_eq!(
+        max_bitrate(Wifi, false, 20, MOBILE_LIMIT_FOLLOWS_WIFI),
+        20 * MB
+    );
     assert_eq!(max_bitrate(Wifi, false, 0, 2), BITRATE_OPENED);
 }
 
 #[test]
 fn mobile_uses_its_own_limit_or_follows_wifi() {
     assert_eq!(max_bitrate(Mobile, false, 20, 2), 2 * MB);
-    assert_eq!(max_bitrate(Mobile, false, 20, MOBILE_LIMIT_FOLLOWS_WIFI), 20 * MB);
-    assert_eq!(max_bitrate(Mobile, false, 0, MOBILE_LIMIT_FOLLOWS_WIFI), BITRATE_OPENED);
+    assert_eq!(
+        max_bitrate(Mobile, false, 20, MOBILE_LIMIT_FOLLOWS_WIFI),
+        20 * MB
+    );
+    assert_eq!(
+        max_bitrate(Mobile, false, 0, MOBILE_LIMIT_FOLLOWS_WIFI),
+        BITRATE_OPENED
+    );
 }
 
 #[test]

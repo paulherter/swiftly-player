@@ -25,7 +25,10 @@ pub fn begun(position_ticks: Option<i64>) -> bool {
 
 /// Whole hours and minutes left, rounded up, at least one minute (an unknown or negative
 /// rest counts as one minute). `None` without a positive runtime or a resume point.
-pub fn remaining_parts(total_seconds: Option<f64>, since_seconds: Option<f64>) -> Option<(i64, i64)> {
+pub fn remaining_parts(
+    total_seconds: Option<f64>,
+    since_seconds: Option<f64>,
+) -> Option<(i64, i64)> {
     let total = total_seconds.filter(|t| *t > 0.0)?;
     let since = since_seconds?;
     let left = total - since;
@@ -72,7 +75,12 @@ pub enum RowLead {
 
 /// `continueWatchingRow` lead: an episode with both numbers leads with its code, a movie
 /// with the year, everything else with nothing.
-pub fn row_lead(item_type: Option<&str>, season: Option<i64>, episode: Option<i64>, has_year: bool) -> RowLead {
+pub fn row_lead(
+    item_type: Option<&str>,
+    season: Option<i64>,
+    episode: Option<i64>,
+    has_year: bool,
+) -> RowLead {
     match (item_type, season, episode) {
         (Some("Episode"), Some(s), Some(e)) => RowLead::EpisodeCode(s, e),
         (Some("Movie"), _, _) if has_year => RowLead::Year,
@@ -118,8 +126,14 @@ mod tests {
 
     #[test]
     fn lead_of_the_row() {
-        assert_eq!(row_lead(Some("Episode"), Some(2), Some(5), false), RowLead::EpisodeCode(2, 5));
-        assert_eq!(row_lead(Some("Episode"), Some(2), None, true), RowLead::Nothing);
+        assert_eq!(
+            row_lead(Some("Episode"), Some(2), Some(5), false),
+            RowLead::EpisodeCode(2, 5)
+        );
+        assert_eq!(
+            row_lead(Some("Episode"), Some(2), None, true),
+            RowLead::Nothing
+        );
         assert_eq!(row_lead(Some("Movie"), None, None, true), RowLead::Year);
         assert_eq!(row_lead(Some("Movie"), None, None, false), RowLead::Nothing);
         assert_eq!(row_lead(Some("Series"), None, None, true), RowLead::Nothing);

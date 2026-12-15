@@ -807,7 +807,11 @@ fn an_empty_sign_in_tap_names_the_missing_field_and_sends_nothing() {
     assert!(f.reduce(Event::SignIn).is_empty());
     assert!(matches!(
         f.step(),
-        Step::Password { error: Some(PasswordProblem::MissingPassword), working: false, .. }
+        Step::Password {
+            error: Some(PasswordProblem::MissingPassword),
+            working: false,
+            ..
+        }
     ));
     // typing clears the hint
     f.reduce(Event::EditPassword(Secret::new("x")));
@@ -818,7 +822,10 @@ fn an_empty_sign_in_tap_names_the_missing_field_and_sends_nothing() {
     assert!(g.reduce(Event::SignIn).is_empty());
     assert!(matches!(
         g.step(),
-        Step::Password { error: Some(PasswordProblem::MissingUser), .. }
+        Step::Password {
+            error: Some(PasswordProblem::MissingUser),
+            ..
+        }
     ));
 }
 
@@ -1543,7 +1550,11 @@ fn a_code_that_arrives_before_any_clock_tick_counts_down_from_the_first_tick() {
     // code is on screen sends the first tick after the code; the wait must start there, not at clock 0.
     let mut f = code_with_code();
     f.reduce(Event::CodeTick(287.0));
-    assert!(f.code_part().unwrap().seconds_left >= 299, "{:?}", f.code_part());
+    assert!(
+        f.code_part().unwrap().seconds_left >= 299,
+        "{:?}",
+        f.code_part()
+    );
     f.reduce(Event::CodeTick(292.0));
     let left = f.code_part().unwrap().seconds_left;
     assert!((294..=296).contains(&left), "{left}");
@@ -1559,5 +1570,9 @@ fn a_renewed_code_still_anchors_at_the_last_clock_value() {
         confidential: "d".into(),
     })));
     f.reduce(Event::CodeTick(401.0));
-    assert!(f.code_part().unwrap().seconds_left >= 298, "{:?}", f.code_part());
+    assert!(
+        f.code_part().unwrap().seconds_left >= 298,
+        "{:?}",
+        f.code_part()
+    );
 }

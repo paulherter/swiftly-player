@@ -251,9 +251,11 @@ mod tests {
         let seen = rec.0.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(matches!(seen[0].method, NetMethod::Patch));
-        assert!(seen[0]
-            .headers
-            .iter()
-            .all(|h| !h.name.eq_ignore_ascii_case("X-HTTP-Method-Override")));
+        assert!(
+            seen[0]
+                .headers
+                .iter()
+                .all(|h| !h.name.eq_ignore_ascii_case("X-HTTP-Method-Override"))
+        );
     }
 }

@@ -660,7 +660,10 @@ fn auth_result_with(name: &str, real: bool) -> String {
     };
     let uid = if crate::fixture_big::enabled() {
         format!("u-{name}")
-    } else if sid == "fx" && name == "Mara" && std::env::var_os("SWIFTLY_FIXTURE_TWO_USERS").is_some() {
+    } else if sid == "fx"
+        && name == "Mara"
+        && std::env::var_os("SWIFTLY_FIXTURE_TWO_USERS").is_some()
+    {
         // A second person has an id of her own, so a client keeps both accounts ("Wer schaut?" at a cold start).
         "u2".to_string()
     } else if sid == "fx" {
@@ -984,24 +987,41 @@ pub(crate) fn route(method: &str, target: &str, body: &str) -> Reply {
     }
     // A watched mark a client writes sticks in the plain fixture too (POST/DELETE `/UserPlayedItems/{id}`), and every later
     // read of that film or episode carries `Played:true` until the mark is removed (point 85).
-    if path.contains("PlayedItems/") && let Some(reply) = flip_watched(method, path) {
+    if path.contains("PlayedItems/")
+        && let Some(reply) = flip_watched(method, path)
+    {
         return reply;
     }
     let reply = route_plain(method, target, body);
-    let reply = if method == "GET" && reply.1 == "application/json" && watched().lock().is_ok_and(|s| !s.is_empty()) {
+    let reply = if method == "GET"
+        && reply.1 == "application/json"
+        && watched().lock().is_ok_and(|s| !s.is_empty())
+    {
         match String::from_utf8(reply.2) {
             Ok(mut text) => {
-                let ids: Vec<String> = watched().lock().map(|s| s.iter().cloned().collect()).unwrap_or_default();
+                let ids: Vec<String> = watched()
+                    .lock()
+                    .map(|s| s.iter().cloned().collect())
+                    .unwrap_or_default();
                 for id in ids {
                     let key = format!(r#""Id":"{id}""#);
                     let mut from = 0;
                     while let Some(at) = text[from..].find(&key).map(|i| i + from) {
                         let rest = &text[at + key.len()..];
                         // A single item runs to its end; in a list an item ends where the next one (same id letter) starts.
-                        let end = if text.starts_with(r#"{"Id":""#) { rest.len() } else { rest.match_indices(r#",{"Id":""#).find(|(i, _)| rest[i + 8..].starts_with(&id[..1])).map_or(rest.len(), |(i, _)| i) };
+                        let end = if text.starts_with(r#"{"Id":""#) {
+                            rest.len()
+                        } else {
+                            rest.match_indices(r#",{"Id":""#)
+                                .find(|(i, _)| rest[i + 8..].starts_with(&id[..1]))
+                                .map_or(rest.len(), |(i, _)| i)
+                        };
                         if let Some(f) = rest[..end].find(r#""Played":false"#) {
                             let pos = at + key.len() + f;
-                            text.replace_range(pos..pos + r#""Played":false"#.len(), r#""Played":true"#);
+                            text.replace_range(
+                                pos..pos + r#""Played":false"#.len(),
+                                r#""Played":true"#,
+                            );
                         }
                         from = at + key.len();
                     }
@@ -1800,15 +1820,22 @@ fn real_avatar(size: u32) -> Vec<u8> {
 /// The favourites of the real shapes: a fixed set to start with ("Nordlicht" `ra0` and "Die Brücke" `ra2`), flipped by
 /// `POST`/`DELETE` of `/UserFavoriteItems/{id}` (or the classic `/Users/{u}/FavoriteItems/{id}`), so the next read shows it.
 fn favourites() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
-    SET.get_or_init(|| std::sync::Mutex::new(["ra0", "ra2"].iter().map(|s| (*s).to_owned()).collect()))
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        std::sync::Mutex::new(["ra0", "ra2"].iter().map(|s| (*s).to_owned()).collect())
+    })
 }
 
 /// `item` with `UserData.IsFavorite` set from the favourites (the id is the first `"Id"`).
 fn with_favourite(item: &str) -> String {
-    let on = favourites().lock().is_ok_and(|set| set.contains(&item_id(item)));
+    let on = favourites()
+        .lock()
+        .is_ok_and(|set| set.contains(&item_id(item)));
     if item.contains(r#""IsFavorite":"#) {
-        return item.replace(r#""IsFavorite":false"#, &format!(r#""IsFavorite":{on}"#)).replace(r#""IsFavorite":true"#, &format!(r#""IsFavorite":{on}"#));
+        return item
+            .replace(r#""IsFavorite":false"#, &format!(r#""IsFavorite":{on}"#))
+            .replace(r#""IsFavorite":true"#, &format!(r#""IsFavorite":{on}"#));
     }
     if !on {
         return item.to_owned();
@@ -1824,13 +1851,16 @@ fn with_favourite(item: &str) -> String {
 
 /// The films marked watched by a client (`POST`/`DELETE` of `/UserPlayedItems/{id}`): a second device reads them back.
 fn watched() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
     SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
 /// `item` with `UserData.Played` true when a client marked it watched.
 fn with_watched(item: &str) -> String {
-    let on = watched().lock().is_ok_and(|set| set.contains(&item_id(item)));
+    let on = watched()
+        .lock()
+        .is_ok_and(|set| set.contains(&item_id(item)));
     if !on {
         return item.to_owned();
     }
@@ -1850,8 +1880,15 @@ fn flip_watched(method: &str, path: &str) -> Option<Reply> {
     }
     let id = path.rsplit_once("PlayedItems/")?.1.trim_matches('/');
     let mut set = watched().lock().ok()?;
-    if method == "POST" { set.insert(id.to_owned()); } else { set.remove(id); }
-    Some(json(format!(r#"{{"Played":{},"ItemId":"{id}"}}"#, method == "POST")))
+    if method == "POST" {
+        set.insert(id.to_owned());
+    } else {
+        set.remove(id);
+    }
+    Some(json(format!(
+        r#"{{"Played":{},"ItemId":"{id}"}}"#,
+        method == "POST"
+    )))
 }
 
 /// A `POST`/`DELETE` of a favourite flips the flag; `None` for every other call.
@@ -1861,12 +1898,22 @@ fn flip_favourite(method: &str, path: &str) -> Option<Reply> {
     }
     let id = path.rsplit_once("FavoriteItems/")?.1.trim_matches('/');
     let mut set = favourites().lock().ok()?;
-    if method == "POST" { set.insert(id.to_owned()); } else { set.remove(id); }
-    Some(json(format!(r#"{{"IsFavorite":{},"ItemId":"{id}"}}"#, method == "POST")))
+    if method == "POST" {
+        set.insert(id.to_owned());
+    } else {
+        set.remove(id);
+    }
+    Some(json(format!(
+        r#"{{"IsFavorite":{},"ItemId":"{id}"}}"#,
+        method == "POST"
+    )))
 }
 
 fn real_json_list(items: &[String]) -> Reply {
-    let flagged: Vec<String> = items.iter().map(|i| with_watched(&with_favourite(i))).collect();
+    let flagged: Vec<String> = items
+        .iter()
+        .map(|i| with_watched(&with_favourite(i)))
+        .collect();
     json(list(&flagged))
 }
 
@@ -1889,10 +1936,14 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let types = param("IncludeItemTypes");
     let recursive = param("Recursive").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    if path.contains("FavoriteItems/") && let Some(reply) = flip_favourite(method, path) {
+    if path.contains("FavoriteItems/")
+        && let Some(reply) = flip_favourite(method, path)
+    {
         return Some(reply);
     }
-    if path.contains("PlayedItems/") && let Some(reply) = flip_watched(method, path) {
+    if path.contains("PlayedItems/")
+        && let Some(reply) = flip_watched(method, path)
+    {
         return Some(reply);
     }
     match segs.as_slice() {
@@ -1977,7 +2028,9 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 of_types(items, types.as_deref()).join(",")
             )))
         }
-        [.., "Items", id] if method == "GET" && real_find(id).is_some() => real_find(id).map(|i| json(with_watched(&with_favourite(&i)))),
+        [.., "Items", id] if method == "GET" && real_find(id).is_some() => {
+            real_find(id).map(|i| json(with_watched(&with_favourite(&i))))
+        }
         [.., "Items"] => {
             let ids = param("Ids").or_else(|| param("ids"));
             let plain = types
@@ -2701,13 +2754,20 @@ mod tests {
         assert!(info.contains(r#""Index":4"#) && info.contains("src-g2"));
         let Reply(status, kind, body) = get("/Videos/g2/stream?static=true");
         assert_eq!((status, kind), (200, "video/x-matroska"));
-        assert!(body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]), "an EBML header");
+        assert!(
+            body.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+            "an EBML header"
+        );
         let reply = get("/Videos/g2/src-g2/Subtitles/4/0/Stream.srt");
         assert!(text(&reply).contains("Extern"));
         let reply = get("/Users/u1/Items?searchTerm=Mehrspur&Recursive=true");
         let found = text(&reply);
         assert!(found.starts_with(r#"{"Items":[{"Id":"g2""#), "{found}");
-        for list in ["/Users/u1/Items", "/Users/u1/Items/Latest", "/UserItems/Resume"] {
+        for list in [
+            "/Users/u1/Items",
+            "/Users/u1/Items/Latest",
+            "/UserItems/Resume",
+        ] {
             let reply = get(list);
             assert!(!text(&reply).contains(r#""Id":"g2""#), "{list} lists g2");
         }

@@ -58,7 +58,6 @@ fn local_gaps(
     out
 }
 
-
 /// What the settings part of a round did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncOutcome {
@@ -1071,10 +1070,17 @@ mod tests {
         let (tablet, tablet_run) = device(&server);
         let (phone, phone_run) = device(&server);
         // The phone closed 1 and 5 weeks ago and synced then; the tablet closed 5 and 9 just now.
-        phone.set("seerrArrivalDismissed", list(&["1", "5"])).unwrap();
+        phone
+            .set("seerrArrivalDismissed", list(&["1", "5"]))
+            .unwrap();
         stamp_change(&*phone, 1000.0);
-        assert_eq!(futures_executor::block_on(phone_run.run(1001.0)), Ran::Pushed);
-        tablet.set("seerrArrivalDismissed", list(&["5", "9"])).unwrap();
+        assert_eq!(
+            futures_executor::block_on(phone_run.run(1001.0)),
+            Ran::Pushed
+        );
+        tablet
+            .set("seerrArrivalDismissed", list(&["5", "9"]))
+            .unwrap();
         stamp_change(&*tablet, 2000.0);
         // The tablet's document is newer: the phone applies it, yet keeps 1, and writes the union back.
         let again = futures_executor::block_on(tablet_run.run(2001.0));
@@ -1104,10 +1110,16 @@ mod tests {
         phone.set(&key, list(&["neueSerien", "seerr"])).unwrap();
         phone.set("zurueckSek", Stored::Int(15)).unwrap();
         stamp_change(&*phone, 1000.0);
-        assert_eq!(futures_executor::block_on(phone_run.run(1001.0)), Ran::Pushed);
+        assert_eq!(
+            futures_executor::block_on(phone_run.run(1001.0)),
+            Ran::Pushed
+        );
         // The tablet met the server already (took the document), then lost its order and changed another setting later:
         // the order still comes back to it although its own stamp is newer.
-        assert_eq!(futures_executor::block_on(tablet_run.run(1500.0)), Ran::Applied);
+        assert_eq!(
+            futures_executor::block_on(tablet_run.run(1500.0)),
+            Ran::Applied
+        );
         tablet.remove(&key).unwrap();
         tablet.set("zurueckSek", Stored::Int(30)).unwrap();
         stamp_change(&*tablet, 2000.0);
@@ -1132,7 +1144,10 @@ mod tests {
             .set(&key, list(&["seerr:arrival", "weiterschauen"]))
             .unwrap();
         stamp_change(&*phone, 1000.0);
-        assert_eq!(futures_executor::block_on(phone_run.run(1001.0)), Ran::Pushed);
+        assert_eq!(
+            futures_executor::block_on(phone_run.run(1001.0)),
+            Ran::Pushed
+        );
         // The iPad is new: its defaults are written (and stamped like any change) before the first pull.
         let (pad, pad_run) = device(&server);
         // Same account as the phone, but it never met a server copy (no REMOTE time).
@@ -1141,12 +1156,21 @@ mod tests {
         pad.set("zurueckSek", Stored::Int(30)).unwrap();
         pad.set(&key, list(&[])).unwrap();
         stamp_change(&*pad, 5000.0);
-        assert_eq!(futures_executor::block_on(pad_run.run(5001.0)), Ran::Applied);
+        assert_eq!(
+            futures_executor::block_on(pad_run.run(5001.0)),
+            Ran::Applied
+        );
         assert_eq!(pad.get_int("vorSek"), Some(10));
         assert_eq!(pad.get_int("zurueckSek"), Some(10));
-        assert_eq!(pad.get(&key), Some(list(&["seerr:arrival", "weiterschauen"])));
+        assert_eq!(
+            pad.get(&key),
+            Some(list(&["seerr:arrival", "weiterschauen"]))
+        );
         // And the phone's profile was not overwritten by the defaults.
-        assert_eq!(futures_executor::block_on(phone_run.run(5100.0)), Ran::Nothing);
+        assert_eq!(
+            futures_executor::block_on(phone_run.run(5100.0)),
+            Ran::Nothing
+        );
         assert_eq!(phone.get_int("vorSek"), Some(10));
     }
 

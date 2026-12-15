@@ -509,7 +509,12 @@ mod tests {
         // Anfragen" behind Continue watching and Next episode, until the user places them.
         assert_eq!(
             &ids(&s, true)[..4],
-            ["seerr:arrival", "weiterschauen", "naechsteFolge", "seerr:requests"]
+            [
+                "seerr:arrival",
+                "weiterschauen",
+                "naechsteFolge",
+                "seerr:requests"
+            ]
         );
         s.set(&keys::SEERR_REQUESTS_RAIL, true).unwrap();
         assert_eq!(seerr_row(&s, SeerrSection::Requests), Some(true));
@@ -538,7 +543,10 @@ mod tests {
             ["seerr:arrival", "seerr:requests"]
         );
         // The desktop shows the arrival cards too.
-        assert_eq!(seerr_ids(HomeForm::Desktop), ["seerr:arrival", "seerr:requests"]);
+        assert_eq!(
+            seerr_ids(HomeForm::Desktop),
+            ["seerr:arrival", "seerr:requests"]
+        );
         assert!(seerr_ids(HomeForm::Tv).is_empty());
     }
 

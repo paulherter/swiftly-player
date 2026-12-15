@@ -31,14 +31,14 @@ pub mod livetv_source;
 pub use autoplay_chain::{LIMIT, run_after_automatic};
 mod detail_more;
 mod downloads_vm;
+mod engine_source;
+pub mod features;
 pub mod guide_vm;
 mod history;
 mod home;
 mod home_fail_fast;
 pub mod home_launch;
-pub mod features;
 pub mod home_rows;
-mod engine_source;
 mod home_views;
 mod host;
 mod language_data;
@@ -144,6 +144,7 @@ pub use downloads_vm::{
     ListPart, OrphanOffer, OrphansPart, RowState, StoragePart, decimal_separator, downloads_part,
     rating_text,
 };
+pub use engine_source::engine_live_client_for;
 pub use history::{Bearing, NavHistory};
 pub use home::{DOWNLOADED_RAIL, HomePrefs, HomeVm, INITIAL_WINDOW, account_client};
 pub use host::{
@@ -168,14 +169,16 @@ pub use legacy_lists::{audio_languages, bitrate_levels, buffer_levels, languages
 pub use legacy_playback::LegacyPlayback;
 pub use legacy_playback_run::Stop as LegacyStop;
 pub use legacy_search::{
-    legacy_search_json, search_key_delete, search_key_hardware, search_key_rows, search_key_rows_in, search_key_space,
-    search_key_space_fits, search_key_typed, search_screen_state, search_titles_shown,
+    legacy_search_json, search_key_delete, search_key_hardware, search_key_rows,
+    search_key_rows_in, search_key_space, search_key_space_fits, search_key_typed,
+    search_screen_state, search_titles_shown,
 };
 pub use legacy_section::LegacySection;
 pub use library::{
     GridPart, LibraryIntent, LibrarySpec, LibraryStatus, LibraryStatusPart, LibraryVm, TileRequest,
 };
 pub use library_list::{LibraryList, ListEntry, selection_label};
+pub use live_access_log::{LiveAccessLog, LiveLogSink};
 pub use live_handoff::{
     LiveHandoffEffect, LiveHandoffEvent, LiveHandoffSource, LiveHandoffState, live_handoff_next,
 };
@@ -210,12 +213,12 @@ pub use player_extra::{
     SWITCH_FAILED_HINT, StartVeil, StartVeilEvent, TrackMemoryStore, counts_as_ready, kickoff,
 };
 pub use player_menu::{
-    list_button_label, ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
+    ActionRow, ChoicePage, DeviceRow, EpisodesPage, GroupInfo, GroupMember, HandoffDevice,
     HandoffInput, HandoffPage, HandoffState, LookGroup, LookPage, MemberRow, MemberStatus,
     MenuAction, MenuChoice, MenuInputs, MenuLevel, MenuState, OFFSET_KEY, OFFSET_STEP_FINE_MS,
     OFFSET_STEPS_MS, OffsetStepRow, OptionsPage, PanelTab, PlayerMenu, PlayerMenus, QualityPage,
     SleepPage, SleepState, SpeedRow, TimePage, TimeTab, TogetherPage, TrackChoice, TrackTab,
-    TrackTabPage, TracksPage, ValueRow, Words, build_menus, offset_label,
+    TrackTabPage, TracksPage, ValueRow, Words, build_menus, list_button_label, offset_label,
 };
 pub use player_more::{
     ENDS_AT_KEY, REMAINING_KEY, SMALL_WINDOW_TEXT, StreamReading, TimesLabel, VolumeState,
@@ -232,8 +235,6 @@ pub use player_start::{
     start_tracks,
 };
 pub use playlist::{PlaylistEmpty, PlaylistPart, PlaylistVm};
-pub use live_access_log::{LiveAccessLog, LiveLogSink};
-pub use engine_source::engine_live_client_for;
 pub use plex::plex_client_for;
 pub use profile_entry::{
     HubSection, HubSectionKind, ProfileEntry, ProfileEntryKind, profile_entry,
@@ -303,9 +304,10 @@ pub use server_admin::{
 pub use server_probe::{ProbeBoard, ProbeEvent, ServerProbe};
 pub use settings_sync_run::{
     Ran as SyncRan, SeerrOutcome, SettingsSyncCore, Settle, Settled, StoreSync, SyncOutcome,
-    SyncRound, account_switched, keys as sync_keys, profile_slot_plan, scope_profile_slots,
-    scope_seerr, seerr_key, settle, stamp_change, stamp_change_for, store_seerr, store_seerr_with,
-    stored_seerr, stored_seerr_with, stored_sync_state, sync_event, synced_values, last_synced,
+    SyncRound, account_switched, keys as sync_keys, last_synced, profile_slot_plan,
+    scope_profile_slots, scope_seerr, seerr_key, settle, stamp_change, stamp_change_for,
+    store_seerr, store_seerr_with, stored_seerr, stored_seerr_with, stored_sync_state, sync_event,
+    synced_values,
 };
 pub use settings_vm::{
     Capabilities, ChoiceOption, Confirm, HomeEdit, Platform, Rejected, Row, RowControl, Section,

@@ -162,10 +162,22 @@ fn signed_in() -> LoginFlow {
 
 /// (label, flow, title, line, note) in German, as the design words them.
 #[allow(clippy::type_complexity)]
-fn table() -> Vec<(&'static str, LoginFlow, &'static str, Option<&'static str>, Option<&'static str>)> {
+fn table() -> Vec<(
+    &'static str,
+    LoginFlow,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+)> {
     let trust = "Dem Zertifikat des Servers wird nicht vertraut. Meist ist es selbst erstellt. Nimm im WLAN die http-Adresse oder gib dem Server ein echtes Zertifikat, etwa von Let’s Encrypt.";
     vec![
-        ("welcome", LoginFlow::start(Entry::FirstRun).0, "Welchen Server hast du?", None, None),
+        (
+            "welcome",
+            LoginFlow::start(Entry::FirstRun).0,
+            "Welchen Server hast du?",
+            None,
+            None,
+        ),
         (
             "add server",
             LoginFlow::start(Entry::AddServer).0,
@@ -184,7 +196,13 @@ fn table() -> Vec<(&'static str, LoginFlow, &'static str, Option<&'static str>, 
             None,
             None,
         ),
-        ("checking", checking(ServerKind::Jellyfin), "Server wird geprüft", None, None),
+        (
+            "checking",
+            checking(ServerKind::Jellyfin),
+            "Server wird geprüft",
+            None,
+            None,
+        ),
         (
             "found",
             answered(ServerKind::Jellyfin, Ok(server(ServerKind::Jellyfin))),
@@ -196,81 +214,125 @@ fn table() -> Vec<(&'static str, LoginFlow, &'static str, Option<&'static str>, 
             "wrong kind emby",
             answered(ServerKind::Jellyfin, Ok(server(ServerKind::Emby))),
             "Dein Server nutzt Emby",
-            Some("Du hast Jellyfin gewählt, unter dieser Adresse läuft aber Emby. Du meldest dich dort genauso mit Name und Passwort an."),
+            Some(
+                "Du hast Jellyfin gewählt, unter dieser Adresse läuft aber Emby. Du meldest dich dort genauso mit Name und Passwort an.",
+            ),
             None,
         ),
         (
             "wrong kind plex",
             answered(ServerKind::Emby, Ok(server(ServerKind::Plex))),
             "Dein Server nutzt Plex",
-            Some("Du hast Emby gewählt, unter dieser Adresse läuft aber Plex. Bei Plex meldest du dich mit deinem Plex-Konto an."),
+            Some(
+                "Du hast Emby gewählt, unter dieser Adresse läuft aber Plex. Bei Plex meldest du dich mit deinem Plex-Konto an.",
+            ),
             None,
         ),
         (
             "insecure",
-            answered(ServerKind::Jellyfin, Err(ErrorKind::Network { code: -1004 })),
+            answered(
+                ServerKind::Jellyfin,
+                Err(ErrorKind::Network { code: -1004 }),
+            ),
             "Verbindung ist nicht verschlüsselt",
             Some("jf.example.com nutzt nur http. Dein Passwort geht dann ungeschützt durchs Netz."),
             None,
         ),
-        ("cert trust", cert(CertificateReason::NotTrusted), "Unbekanntes Zertifikat", Some(trust), Some("Zertifikat von jf.example.com")),
+        (
+            "cert trust",
+            cert(CertificateReason::NotTrusted),
+            "Unbekanntes Zertifikat",
+            Some(trust),
+            Some("Zertifikat von jf.example.com"),
+        ),
         (
             "cert expired",
             cert(CertificateReason::Expired),
             "Zertifikat abgelaufen",
-            Some("Das Zertifikat des Servers ist abgelaufen. Erneuere es auf dem Server, dann geht es wieder."),
+            Some(
+                "Das Zertifikat des Servers ist abgelaufen. Erneuere es auf dem Server, dann geht es wieder.",
+            ),
             Some("Zertifikat von jf.example.com"),
         ),
         (
             "cert not yet",
             cert(CertificateReason::AppliesNotYet),
             "Zertifikat gilt noch nicht",
-            Some("Das Zertifikat des Servers gilt noch nicht. Prüf die Uhrzeit auf dem Server und auf deinem Gerät."),
+            Some(
+                "Das Zertifikat des Servers gilt noch nicht. Prüf die Uhrzeit auf dem Server und auf deinem Gerät.",
+            ),
             Some("Zertifikat von jf.example.com"),
         ),
         (
             "cert other address",
             cert(CertificateReason::OtherAddress),
             "Zertifikat passt nicht",
-            Some("Das Zertifikat des Servers gehört zu einer anderen Adresse. Nimm die Adresse, für die es ausgestellt ist."),
+            Some(
+                "Das Zertifikat des Servers gehört zu einer anderen Adresse. Nimm die Adresse, für die es ausgestellt ist.",
+            ),
             Some("Zertifikat von jf.example.com"),
         ),
         (
             "cert otherwise",
             cert(CertificateReason::Otherwise),
             "Zertifikat nicht akzeptiert",
-            Some("Die sichere Verbindung zum Server kommt nicht zustande. Nimm im WLAN die http-Adresse oder prüf das Zertifikat auf dem Server."),
+            Some(
+                "Die sichere Verbindung zum Server kommt nicht zustande. Nimm im WLAN die http-Adresse oder prüf das Zertifikat auf dem Server.",
+            ),
             Some("Zertifikat von jf.example.com"),
         ),
         (
             "unreachable",
-            answered(ServerKind::Jellyfin, Err(ErrorKind::Network { code: -1001 })),
+            answered(
+                ServerKind::Jellyfin,
+                Err(ErrorKind::Network { code: -1001 }),
+            ),
             "Server ist nicht erreichbar",
-            Some("Unter dieser Adresse antwortet gerade nichts. Prüf, ob der Server an ist und ob dein Gerät im selben Netz ist."),
+            Some(
+                "Unter dieser Adresse antwortet gerade nichts. Prüf, ob der Server an ist und ob dein Gerät im selben Netz ist.",
+            ),
             None,
         ),
         ("who", who(Entry::FirstRun), "Wer schaut?", None, None),
         (
             "who, add account",
-            who(Entry::AddAccount { server: ADDR.into() }),
+            who(Entry::AddAccount {
+                server: ADDR.into(),
+            }),
             "Wer kommt dazu?",
             None,
             None,
         ),
-        ("password of a listed user", password(false), "anna", None, None),
-        ("password, name typed", password(true), "Anmelden", None, None),
+        (
+            "password of a listed user",
+            password(false),
+            "anna",
+            None,
+            None,
+        ),
+        (
+            "password, name typed",
+            password(true),
+            "Anmelden",
+            None,
+            None,
+        ),
         (
             "code being fetched",
             code(false),
             "Dein Code",
-            Some("Öffne Jellyfin auf einem anderen Gerät und gib ihn unter Profil › Quick Connect ein."),
+            Some(
+                "Öffne Jellyfin auf einem anderen Gerät und gib ihn unter Profil › Quick Connect ein.",
+            ),
             Some("Code wird geholt"),
         ),
         (
             "code shown",
             code(true),
             "Dein Code",
-            Some("Öffne Jellyfin auf einem anderen Gerät und gib ihn unter Profil › Quick Connect ein."),
+            Some(
+                "Öffne Jellyfin auf einem anderen Gerät und gib ihn unter Profil › Quick Connect ein.",
+            ),
             Some("Warte auf Freigabe"),
         ),
         (
@@ -310,7 +372,13 @@ fn table() -> Vec<(&'static str, LoginFlow, &'static str, Option<&'static str>, 
             Some("PIN eingeben"),
             None,
         ),
-        ("plex servers", plex_servers(), "Welcher Server?", None, None),
+        (
+            "plex servers",
+            plex_servers(),
+            "Welcher Server?",
+            None,
+            None,
+        ),
         (
             "plex failed",
             {
@@ -382,8 +450,14 @@ fn a_certificate_card_names_the_server() {
     let de = tr("de");
     let f = cert(CertificateReason::Expired);
     assert_eq!(f.certificate_host().as_deref(), Some("jf.example.com"));
-    assert_eq!(f.note(&de).as_deref(), Some("Zertifikat von jf.example.com"));
-    assert_eq!(f.note(&tr("ru")).as_deref(), Some("Сертификат от jf.example.com"));
+    assert_eq!(
+        f.note(&de).as_deref(),
+        Some("Zertifikat von jf.example.com")
+    );
+    assert_eq!(
+        f.note(&tr("ru")).as_deref(),
+        Some("Сертификат от jf.example.com")
+    );
     // Another step names no certificate host.
     assert_eq!(checking(ServerKind::Jellyfin).certificate_host(), None);
 }
@@ -396,5 +470,10 @@ fn the_pages_after_the_check_keep_the_server_card() {
     assert_eq!(card.name, "Home");
     assert!(card.address.contains(ADDR), "{}", card.address);
     // Nothing checked yet: no card.
-    assert!(LoginFlow::start(Entry::FirstRun).0.checked_server().is_none());
+    assert!(
+        LoginFlow::start(Entry::FirstRun)
+            .0
+            .checked_server()
+            .is_none()
+    );
 }

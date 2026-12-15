@@ -70,9 +70,13 @@ pub fn can_play_direct(format: Option<&AudioFormat>) -> bool {
     if matches!(
         f.codec.as_deref().map(str::to_ascii_lowercase).as_deref(),
         Some("vorbis" | "opus")
-    ) && !["ogg", "oga", "opus", "webm", "mka", ""]
-        .contains(&f.container.as_deref().unwrap_or("").to_ascii_lowercase().as_str())
-    {
+    ) && !["ogg", "oga", "opus", "webm", "mka", ""].contains(
+        &f.container
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+    ) {
         return false;
     }
     true

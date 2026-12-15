@@ -127,13 +127,21 @@ fn availability_counts_tuners_when_the_server_lists_them() {
 #[test]
 fn a_401_is_a_lost_session_a_403_is_no_right_and_a_5xx_is_a_server_error() {
     for (status, guide, tune) in [
-        (401, GuideFailure::SessionExpired, TuneFailure::SessionExpired),
+        (
+            401,
+            GuideFailure::SessionExpired,
+            TuneFailure::SessionExpired,
+        ),
         (403, GuideFailure::NoLiveTv, TuneFailure::Denied),
         (500, GuideFailure::Server, TuneFailure::Server(500)),
         (503, GuideFailure::Server, TuneFailure::Server(503)),
     ] {
         let c = jf(MockTransport::new().route("LiveTv/Info", status, "x"));
-        assert_eq!(block_on(c.livetv_availability()), Err(guide), "guide {status}");
+        assert_eq!(
+            block_on(c.livetv_availability()),
+            Err(guide),
+            "guide {status}"
+        );
         let c = jf(MockTransport::new().route("PlaybackInfo", status, "x"));
         assert_eq!(open(&c).expect_err("tune").failure, tune, "tune {status}");
     }

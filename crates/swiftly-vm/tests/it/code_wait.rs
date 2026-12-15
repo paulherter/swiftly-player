@@ -477,7 +477,11 @@ mod flow {
         assert_eq!(f.code_part().unwrap().code.as_deref(), Some("123456"));
         // the same code keeps waiting: the move asks for no second one
         let ticked = f.reduce(Event::CodeTick(2.0));
-        assert!(ticked.iter().all(|e| !matches!(e, Effect::StartQuickConnect)));
+        assert!(
+            ticked
+                .iter()
+                .all(|e| !matches!(e, Effect::StartQuickConnect))
+        );
         // an approved code signs in from the password step
         let t = poll_ticket(&ticked);
         let effects = f.reduce(Event::CodePolled {
@@ -495,7 +499,10 @@ mod flow {
         assert!(matches!(g.step(), Step::Who { .. }));
         assert!(g.code_part().is_some());
         let effects = g.reduce(Event::Back);
-        assert!(!matches!(g.step(), Step::Who { .. } | Step::Password { .. }));
+        assert!(!matches!(
+            g.step(),
+            Step::Who { .. } | Step::Password { .. }
+        ));
         assert!(g.code_part().is_none());
         assert!(
             effects
@@ -529,7 +536,11 @@ mod flow {
         let effects = f.reduce(Event::FoundShown);
         assert!(matches!(f.step(), Step::Who { .. }));
         assert!(f.code_part().is_none());
-        assert!(!effects.iter().any(|e| matches!(e, Effect::StartQuickConnect)));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::StartQuickConnect))
+        );
         f.reduce(Event::PickUser("anna".into()));
         assert!(matches!(f.step(), Step::Password { .. }));
         assert!(f.code_part().is_none());
@@ -541,12 +552,22 @@ mod flow {
         let (mut f, _) = who(false);
         assert!(f.code_part().is_none());
         let effects = f.set_side_code(true);
-        assert!(effects.iter().any(|e| matches!(e, Effect::StartQuickConnect)), "{effects:?}");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::StartQuickConnect)),
+            "{effects:?}"
+        );
         f.reduce(Event::CodeTick(0.0));
         f.reduce(Event::CodeStarted(Ok(login_code())));
         assert_eq!(f.code_part().unwrap().code.as_deref(), Some("123456"));
         let effects = f.set_side_code(false);
-        assert!(effects.iter().any(|e| matches!(e, Effect::StopQuickConnect)), "{effects:?}");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::StopQuickConnect)),
+            "{effects:?}"
+        );
         assert!(f.code_part().is_none());
     }
 
@@ -752,7 +773,10 @@ mod flow {
         assert_eq!(f.pin_hint(&de), "OK öffnet die Ziffern.");
         assert_eq!(f.pin_hint(&en), "OK opens the number pad.");
         f.set_pin_input(PinInput::AndroidTvRemote);
-        assert_eq!(f.pin_hint(&de), "Ziffern mit der Fernbedienung oder der Tastatur.");
+        assert_eq!(
+            f.pin_hint(&de),
+            "Ziffern mit der Fernbedienung oder der Tastatur."
+        );
         for c in "1234".chars() {
             f.reduce(Event::PlexPinDigit(c));
         }
@@ -761,7 +785,10 @@ mod flow {
         assert_eq!(f.pin_hint(&de), "Die PIN passt nicht. Versuchs noch mal.");
         assert_eq!(f.pin_hint(&en), "That PIN doesn't match. Try again.");
         f.reduce(Event::PlexPinSettled);
-        assert_eq!(f.pin_hint(&de), "Ziffern mit der Fernbedienung oder der Tastatur.");
+        assert_eq!(
+            f.pin_hint(&de),
+            "Ziffern mit der Fernbedienung oder der Tastatur."
+        );
     }
 
     #[test]

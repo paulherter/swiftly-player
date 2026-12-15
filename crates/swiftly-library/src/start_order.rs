@@ -201,7 +201,8 @@ impl StartOrder {
     pub fn after_watching(rows: &[String]) -> usize {
         rows.iter()
             .rposition(|r| {
-                r == StartRail::ContinueWatching.raw_value() || r == StartRail::NextEpisode.raw_value()
+                r == StartRail::ContinueWatching.raw_value()
+                    || r == StartRail::NextEpisode.raw_value()
             })
             .map_or(0, |i| i + 1)
     }
@@ -470,32 +471,59 @@ mod tests {
     #[test]
     fn the_live_shelf_and_new_sections_stand_behind_continue_and_next() {
         // The index a host inserts "Läuft gerade" at: right after the last of the two rows that carry on watching.
-        let rows = v(&["weiterschauen", "naechsteFolge", "neuzugaenge", "library:L1"]);
+        let rows = v(&[
+            "weiterschauen",
+            "naechsteFolge",
+            "neuzugaenge",
+            "library:L1",
+        ]);
         assert_eq!(StartOrder::after_watching(&rows), 2);
         // Only one of them shown (the other is switched off): behind that one.
-        assert_eq!(StartOrder::after_watching(&v(&["neuzugaenge", "naechsteFolge", "library:L1"])), 2);
+        assert_eq!(
+            StartOrder::after_watching(&v(&["neuzugaenge", "naechsteFolge", "library:L1"])),
+            2
+        );
         // Neither shown: the top, there is nothing to go behind.
-        assert_eq!(StartOrder::after_watching(&v(&["neuzugaenge", "library:L1"])), 0);
+        assert_eq!(
+            StartOrder::after_watching(&v(&["neuzugaenge", "library:L1"])),
+            0
+        );
         // A user who moved Continue watching down keeps the shelf behind it, never above it.
-        assert_eq!(StartOrder::after_watching(&v(&["neuzugaenge", "weiterschauen"])), 2);
+        assert_eq!(
+            StartOrder::after_watching(&v(&["neuzugaenge", "weiterschauen"])),
+            2
+        );
     }
 
     #[test]
     fn the_live_row_is_a_row_only_while_live_tv_is_a_feature() {
         let stored = v(&["weiterschauen", "naechsteFolge", "neuzugaenge"]);
         // Live TV off: no such row, whatever is stored.
-        let off = StartOrder::applicable_with_live(&v(&["live:now", "neuzugaenge"]), false, &[], false, HomeForm::Handheld, false);
+        let off = StartOrder::applicable_with_live(
+            &v(&["live:now", "neuzugaenge"]),
+            false,
+            &[],
+            false,
+            HomeForm::Handheld,
+            false,
+        );
         assert!(!off.iter().any(|r| r == LIVE_ROW));
         // Live TV on, never placed: behind Continue watching and Next episode.
-        let on = StartOrder::applicable_with_live(&stored, false, &[], false, HomeForm::Handheld, true);
+        let on =
+            StartOrder::applicable_with_live(&stored, false, &[], false, HomeForm::Handheld, true);
         assert_eq!(on.iter().position(|r| r == LIVE_ROW), Some(2));
         // A placed row keeps its place, a repeat is dropped.
         let moved = v(&["neuzugaenge", "live:now", "weiterschauen", "live:now"]);
-        let on = StartOrder::applicable_with_live(&moved, false, &[], false, HomeForm::Handheld, true);
+        let on =
+            StartOrder::applicable_with_live(&moved, false, &[], false, HomeForm::Handheld, true);
         assert_eq!(on.iter().position(|r| r == LIVE_ROW), Some(1));
         assert_eq!(on.iter().filter(|r| *r == LIVE_ROW).count(), 1);
         // The old call (no features) never lists it.
-        assert!(!StartOrder::applicable_for(&moved, false, &[], false, HomeForm::Handheld).iter().any(|r| r == LIVE_ROW));
+        assert!(
+            !StartOrder::applicable_for(&moved, false, &[], false, HomeForm::Handheld)
+                .iter()
+                .any(|r| r == LIVE_ROW)
+        );
     }
 
     #[test]
@@ -514,7 +542,10 @@ mod tests {
             rows(HomeForm::Handheld),
             v(&["seerr:requests", "seerr:arrival"])
         );
-        assert_eq!(rows(HomeForm::Desktop), v(&["seerr:requests", "seerr:arrival"]));
+        assert_eq!(
+            rows(HomeForm::Desktop),
+            v(&["seerr:requests", "seerr:arrival"])
+        );
         assert!(rows(HomeForm::Tv).is_empty());
         // Never stored: the same sections, behind Continue watching and Next episode.
         let fresh = StartOrder::applicable_for(&[], false, &[], true, HomeForm::Desktop);

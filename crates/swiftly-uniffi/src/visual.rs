@@ -160,7 +160,13 @@ pub fn mood_mesh_classic(
     since: f64,
     run_out: f64,
 ) -> MoodMesh {
-    mesh_of(mood::mesh_classic(&tones, height, color_height, since, run_out))
+    mesh_of(mood::mesh_classic(
+        &tones,
+        height,
+        color_height,
+        since,
+        run_out,
+    ))
 }
 
 /// The noise tile laid over the mesh (96 x 96 pixels, RGBA).

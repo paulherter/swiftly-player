@@ -683,11 +683,20 @@ fn the_home_reset_row_is_on_every_platform_including_tv() {
 /// The TV shares the log as a QR code (SP-044): the row is on every platform, the TV included.
 #[test]
 fn the_share_log_row_is_on_every_platform_including_tv() {
-    for platform in [Platform::Phone, Platform::Tablet, Platform::Desktop, Platform::Tv] {
+    for platform in [
+        Platform::Phone,
+        Platform::Tablet,
+        Platform::Desktop,
+        Platform::Tv,
+    ] {
         let pages = tree(&input(platform, ServerKind::Jellyfin, false), "de");
         let keys: Vec<&str> = pages
             .iter()
-            .flat_map(|p| p.sections.iter().flat_map(|s| s.rows.iter().map(|r| r.key.as_str())))
+            .flat_map(|p| {
+                p.sections
+                    .iter()
+                    .flat_map(|s| s.rows.iter().map(|r| r.key.as_str()))
+            })
             .collect();
         assert!(keys.contains(&"protokollTeilen"), "{platform:?}");
     }
@@ -704,19 +713,29 @@ fn the_live_tv_switch_is_in_the_profile_group_funktionen_and_dims_without_live_t
     let without = tree(&input(Platform::Phone, ServerKind::Jellyfin, false), "de");
     let row = find(&without, PageId::Profile, "liveAktiv").unwrap();
     assert!(!row.enabled);
-    assert_eq!(row.under.as_deref(), Some("Dieser Server hat kein Live TV."));
+    assert_eq!(
+        row.under.as_deref(),
+        Some("Dieser Server hat kein Live TV.")
+    );
     assert!(matches!(row.control, RowControl::Switch { on: false }));
 
     let en = tree(&input(Platform::Phone, ServerKind::Jellyfin, false), "en");
     assert_eq!(
-        find(&en, PageId::Profile, "liveAktiv").unwrap().under.as_deref(),
+        find(&en, PageId::Profile, "liveAktiv")
+            .unwrap()
+            .under
+            .as_deref(),
         Some("This server has no Live TV.")
     );
 
     // Switched off by the user: the row is off and Downloads stays out of the profile top.
     let s = Settings::new(MemoryStore::new());
     s.set(&swiftly_settings::keys::LIVE_AKTIV, false).unwrap();
-    let off = build_tree(&s, &Translator::new(Locale::parse("de")), &input(Platform::Phone, ServerKind::Jellyfin, true));
+    let off = build_tree(
+        &s,
+        &Translator::new(Locale::parse("de")),
+        &input(Platform::Phone, ServerKind::Jellyfin, true),
+    );
     assert!(matches!(
         find(&off, PageId::Profile, "liveAktiv").unwrap().control,
         RowControl::Switch { on: false }
@@ -732,7 +751,9 @@ fn the_tv_serves_the_network_row_the_headers_value_and_the_seerr_second_line() {
     // zero headers say "Keine" on every platform, as the designs do; a count replaces it
     for platform in [Platform::Phone, Platform::Desktop, Platform::Tv] {
         let pages = tree(&input(platform, ServerKind::Jellyfin, false), "de");
-        let RowControl::Link { value, .. } = &find(&pages, PageId::Advanced, "eigeneHeader").unwrap().control
+        let RowControl::Link { value, .. } = &find(&pages, PageId::Advanced, "eigeneHeader")
+            .unwrap()
+            .control
         else {
             panic!("not a link")
         };
@@ -740,14 +761,27 @@ fn the_tv_serves_the_network_row_the_headers_value_and_the_seerr_second_line() {
     }
     i.ctx.own_headers = 2;
     let pages = tree(&i, "en");
-    let RowControl::Link { value, .. } = &find(&pages, PageId::Advanced, "eigeneHeader").unwrap().control else {
+    let RowControl::Link { value, .. } = &find(&pages, PageId::Advanced, "eigeneHeader")
+        .unwrap()
+        .control
+    else {
         panic!("not a link")
     };
     assert_eq!(value.as_deref(), Some("2"));
     // the Seerr link keeps its second line on the TV, the other link rows stay one line
     let seerr = find(&pages, PageId::ServerSync, "seerr").unwrap();
-    assert_eq!(seerr.under.as_deref(), Some("Request what isn’t there yet"), "{:?}", seerr.under);
-    assert_eq!(find(&pages, PageId::Advanced, "eigeneHeader").unwrap().under, None);
+    assert_eq!(
+        seerr.under.as_deref(),
+        Some("Request what isn’t there yet"),
+        "{:?}",
+        seerr.under
+    );
+    assert_eq!(
+        find(&pages, PageId::Advanced, "eigeneHeader")
+            .unwrap()
+            .under,
+        None
+    );
 }
 
 /// The host-chosen layout: `Old` is the default, `New` orders the profile as element 10 (card, look card, Funktionen,
@@ -768,7 +802,16 @@ fn the_new_profile_layout_orders_the_blocks() {
     let t = titles(&new);
     assert_eq!(
         t,
-        ["", "", "Funktionen", "Einstellungen", "Konto", "Problem", "Swiftly", ""]
+        [
+            "",
+            "",
+            "Funktionen",
+            "Einstellungen",
+            "Konto",
+            "Problem",
+            "Swiftly",
+            ""
+        ]
     );
     assert_ne!(t, titles(&old));
     let pages = tree(&new, "de");
@@ -779,7 +822,12 @@ fn the_new_profile_layout_orders_the_blocks() {
             .collect()
     };
     let (o, n) = (tree(&old, "de"), pages);
-    for (a, b) in o.iter().zip(&n).skip(1).filter(|(a, _)| a.id != PageId::Tiles) {
+    for (a, b) in o
+        .iter()
+        .zip(&n)
+        .skip(1)
+        .filter(|(a, _)| a.id != PageId::Tiles)
+    {
         assert_eq!(rows(a), rows(b), "{:?}", a.id);
     }
 }

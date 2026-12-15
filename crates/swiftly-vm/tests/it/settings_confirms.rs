@@ -297,7 +297,10 @@ fn subtitle_look_rows_write_the_look() {
     assert_eq!(look.colour, Colour::Yellow);
     assert_eq!(look.outline, Outline::Thin);
     assert_eq!(look.position, Position::Raised);
-    assert_eq!(look.box_opacity, swiftly_support::subtitle::BoxOpacity::Strong);
+    assert_eq!(
+        look.box_opacity,
+        swiftly_support::subtitle::BoxOpacity::Strong
+    );
     assert!(look.shadow && look.background && !look.keep_file_style);
     // A wrong value is refused and leaves the look as it is.
     assert!(

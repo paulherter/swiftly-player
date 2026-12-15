@@ -9,8 +9,9 @@ use swiftly_vm::live_page as lp;
 use swiftly_vm::live_texts::updated_text;
 
 use super::{
-    ChannelsCore, LiveCellDetail, LiveChannelCard, LiveChannelRow, LiveChannelsVm, LiveDayChip, LiveFailure,
-    LiveGuideState, LiveGuideVm, LiveHandoffPart, LiveListView, LiveProgramHit, LiveTvVm,
+    ChannelsCore, LiveCellDetail, LiveChannelCard, LiveChannelRow, LiveChannelsVm, LiveDayChip,
+    LiveFailure, LiveGuideState, LiveGuideVm, LiveHandoffPart, LiveListView, LiveProgramHit,
+    LiveTvVm,
 };
 
 // ---- the state ----------------------------------------------------------------------------------------
@@ -135,10 +136,23 @@ impl From<lp::PageState> for LivePageState {
                     sections: p
                         .sections
                         .into_iter()
-                        .map(|s| LivePageSection { title: s.title, channel_ids: s.channel_ids })
+                        .map(|s| LivePageSection {
+                            title: s.title,
+                            channel_ids: s.channel_ids,
+                        })
                         .collect(),
-                    status: p.status.map(|s| LivePageStatus { text: s.text, refresh_label: s.refresh_label }),
-                    rail: p.rail.into_iter().map(|r| LivePageRailStop { at: r.at, title: r.title }).collect(),
+                    status: p.status.map(|s| LivePageStatus {
+                        text: s.text,
+                        refresh_label: s.refresh_label,
+                    }),
+                    rail: p
+                        .rail
+                        .into_iter()
+                        .map(|r| LivePageRailStop {
+                            at: r.at,
+                            title: r.title,
+                        })
+                        .collect(),
                 },
             },
             lp::PageState::Search(p) => Self::Search {
@@ -229,10 +243,22 @@ impl From<LiveGuideState> for GuideState {
         match s {
             LiveGuideState::Idle => Self::Idle,
             LiveGuideState::Loading => Self::Loading,
-            LiveGuideState::Cached { refreshing, fetched } => Self::Cached { refreshing, fetched },
+            LiveGuideState::Cached {
+                refreshing,
+                fetched,
+            } => Self::Cached {
+                refreshing,
+                fetched,
+            },
             LiveGuideState::Live { fetched } => Self::Live { fetched },
-            LiveGuideState::Stale { fetched, failure } => Self::Stale { fetched, failure: failure.into() },
-            LiveGuideState::NeverUpdated { failure } => Self::Stale { fetched: 0, failure: failure.into() },
+            LiveGuideState::Stale { fetched, failure } => Self::Stale {
+                fetched,
+                failure: failure.into(),
+            },
+            LiveGuideState::NeverUpdated { failure } => Self::Stale {
+                fetched: 0,
+                failure: failure.into(),
+            },
             LiveGuideState::Offline { has_cache, fetched } => Self::Offline { has_cache, fetched },
             LiveGuideState::Empty => Self::Empty,
             LiveGuideState::NoLiveTv { failure } => Self::NoLiveTv(failure.into()),
@@ -263,7 +289,12 @@ impl LiveTvVm {
             return Some(detail);
         }
         let core = &self.channels.core;
-        let row = core.vm.state().rows(0, u32::MAX).into_iter().find(|r| r.channel.id.0 == channel_id)?;
+        let row = core
+            .vm
+            .state()
+            .rows(0, u32::MAX)
+            .into_iter()
+            .find(|r| r.channel.id.0 == channel_id)?;
         let now = row.now?;
         Some(LiveCellDetail {
             channel_id,
@@ -319,11 +350,22 @@ impl LiveTvVm {
             .find(|g| g.id == active)
             .map(|g| tr.t(&g.title_key))
             .unwrap_or_default();
-        let updated = matches!(list, cvm::ListView::Stale(_) | cvm::ListView::Offline { .. })
-            .then(|| state.cache_fetched().map(|f| updated_text(tr, core.now_ms(), f)))
-            .flatten();
+        let updated = matches!(
+            list,
+            cvm::ListView::Stale(_) | cvm::ListView::Offline { .. }
+        )
+        .then(|| {
+            state
+                .cache_fetched()
+                .map(|f| updated_text(tr, core.now_ms(), f))
+        })
+        .flatten();
         let query = state.query().to_owned();
-        let hits = if query.trim().is_empty() { cvm::SearchHits::default() } else { state.search_hits() };
+        let hits = if query.trim().is_empty() {
+            cvm::SearchHits::default()
+        } else {
+            state.search_hits()
+        };
         let window = self.guide.vm.window();
         let input = lp::PageInput {
             list,
@@ -340,7 +382,11 @@ impl LiveTvVm {
                 .vm
                 .ruler()
                 .into_iter()
-                .map(|t| lp::TickRef { at: t.at, local_minute: t.local_minute, label: t.label() })
+                .map(|t| lp::TickRef {
+                    at: t.at,
+                    local_minute: t.local_minute,
+                    label: t.label(),
+                })
                 .collect(),
         };
         lp::page_state(tr, &input).into()
@@ -349,7 +395,8 @@ impl LiveTvVm {
     /// After a hand-over was sent the live session is over on this device.
     pub(super) fn close_after_handoff(&self, result: &LiveHandoffPart) {
         if matches!(result, LiveHandoffPart::Sent { .. }) {
-            self.facade.send_session(swiftly_vm::live_session_vm::LiveIntent::Stop);
+            self.facade
+                .send_session(swiftly_vm::live_session_vm::LiveIntent::Stop);
         }
     }
 }
@@ -404,7 +451,10 @@ impl ChannelsCore {
     pub(super) fn row_of(&self, r: cvm::ChannelRow, now: i64) -> LiveChannelRow {
         use swiftly_vm::live_texts::{after_text, remaining_text};
         LiveChannelRow {
-            remaining_text: r.now.as_ref().and_then(|p| remaining_text(&self.translator, now, p.end)),
+            remaining_text: r
+                .now
+                .as_ref()
+                .and_then(|p| remaining_text(&self.translator, now, p.end)),
             after_text: r.now.as_ref().map(|_| {
                 after_text(
                     &self.translator,
@@ -471,7 +521,10 @@ impl LiveChannelsVm {
         shown
             .map(|c| (c, true))
             .chain(hidden.into_iter().map(|c| (c, false)))
-            .map(|(c, shown)| LiveEditEntry { channel: self.core.card(c), shown })
+            .map(|(c, shown)| LiveEditEntry {
+                channel: self.core.card(c),
+                shown,
+            })
             .collect()
     }
 
@@ -481,9 +534,19 @@ impl LiveChannelsVm {
         let tr = &core.translator;
         let state = core.vm.state();
         let now = core.now_ms();
-        let rows: Vec<LiveChannelRow> = state.rows(0, u32::MAX).into_iter().map(|r| core.row_of(r, now)).collect();
+        let rows: Vec<LiveChannelRow> = state
+            .rows(0, u32::MAX)
+            .into_iter()
+            .map(|r| core.row_of(r, now))
+            .collect();
         let row_of = |id: &str| rows.iter().find(|r| r.channel.id == id);
-        let join = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+        let join = |parts: [Option<String>; 2]| {
+            parts
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} ")
+        };
         let last = state.last_channel();
         let mut tiles = Vec::new();
         if let Some(last) = last.clone() {
@@ -505,12 +568,18 @@ impl LiveChannelsVm {
             let row = row_of(&card.channel.id.0);
             tiles.push(LiveHomeTile {
                 title: card.program.title.clone(),
-                sub: join([Some(card.channel.name.clone()), row.and_then(|r| r.remaining_text.clone())]),
+                sub: join([
+                    Some(card.channel.name.clone()),
+                    row.and_then(|r| r.remaining_text.clone()),
+                ]),
                 progress: row.and_then(|r| r.progress),
                 channel: core.card(card.channel),
             });
         }
-        LiveHomeRail { title: tr.t("Läuft gerade"), tiles }
+        LiveHomeRail {
+            title: tr.t("Läuft gerade"),
+            tiles,
+        }
     }
 }
 
@@ -525,8 +594,16 @@ pub fn live_window_rows() -> u32 {
 /// The line under the title of a programme sheet: the time ("20:15\u{2013}21:45"), then the core's meta text.
 #[uniffi::export]
 pub fn live_detail_meta(detail: LiveCellDetail) -> String {
-    let time = if detail.time_range.is_empty() { detail.time_text } else { detail.time_range };
-    [time, detail.meta_text].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+    let time = if detail.time_range.is_empty() {
+        detail.time_text
+    } else {
+        detail.time_range
+    };
+    [time, detail.meta_text]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 #[cfg(test)]
@@ -539,10 +616,15 @@ mod tests {
         // "Never updated" is the core's stale state with nothing fetched.
         assert!(matches!(
             GuideState::from(LiveGuideState::NeverUpdated { failure }),
-            GuideState::Stale { fetched: 0, failure: lt::GuideFailure::Server }
+            GuideState::Stale {
+                fetched: 0,
+                failure: lt::GuideFailure::Server
+            }
         ));
         assert!(matches!(
-            cvm::ListView::from(LiveListView::Failed { failure: LiveFailure::Offline }),
+            cvm::ListView::from(LiveListView::Failed {
+                failure: LiveFailure::Offline
+            }),
             cvm::ListView::Failed(lt::GuideFailure::Offline)
         ));
         assert!(matches!(
@@ -566,7 +648,10 @@ mod tests {
             meta_text: "Sport \u{b7} 90 Min. \u{b7} noch 12 Min.".into(),
             tune_label: String::new(),
         };
-        assert_eq!(live_detail_meta(detail.clone()), "20:15\u{2013}21:45 \u{b7} Sport \u{b7} 90 Min. \u{b7} noch 12 Min.");
+        assert_eq!(
+            live_detail_meta(detail.clone()),
+            "20:15\u{2013}21:45 \u{b7} Sport \u{b7} 90 Min. \u{b7} noch 12 Min."
+        );
         detail.time_range = String::new();
         detail.meta_text = String::new();
         assert_eq!(live_detail_meta(detail), "Heute");

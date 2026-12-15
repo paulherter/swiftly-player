@@ -17,8 +17,12 @@ fn render(root: &Path) -> Result<(String, usize), String> {
     let package_keys = std::fs::read_to_string(&list)
         .map_err(|e| format!("{}: {e}", list.display()))
         .and_then(|t| codegen::parse_package_keys(&t))?;
-    let keys = translations.table(files::SOURCE_LANG, Group::App).map_or(0, |t| t.len())
-        + translations.table(files::SOURCE_LANG, Group::Direct).map_or(0, |t| t.len());
+    let keys = translations
+        .table(files::SOURCE_LANG, Group::App)
+        .map_or(0, |t| t.len())
+        + translations
+            .table(files::SOURCE_LANG, Group::Direct)
+            .map_or(0, |t| t.len());
     Ok((codegen::generate_files(&translations, &package_keys), keys))
 }
 
@@ -33,7 +37,8 @@ pub fn generate(root: &Path) -> Result<(), String> {
 
 /// True when `catalog_data.rs` is what `generate` would write.
 pub fn is_current(root: &Path) -> Result<bool, String> {
-    Ok(std::fs::read_to_string(target(root)).is_ok_and(|old| old == render(root).map_or_else(|_| String::new(), |r| r.0)))
+    Ok(std::fs::read_to_string(target(root))
+        .is_ok_and(|old| old == render(root).map_or_else(|_| String::new(), |r| r.0)))
 }
 
 /// `init-state`: counts every current translation as fresh (one-time start of `translations/.state`).
@@ -64,19 +69,27 @@ fn export(root: &Path, parsed: &source::Parsed) -> Result<usize, String> {
     let mut out: BTreeMap<(String, Group), files::Table> = BTreeMap::new();
     let mut package_keys = Vec::new();
     for (key, entry) in &parsed.merged {
-        let group = if parsed.direct_only.contains(key) { Group::Direct } else { Group::App };
+        let group = if parsed.direct_only.contains(key) {
+            Group::Direct
+        } else {
+            Group::App
+        };
         match entry.origin {
             Origin::App => {}
             Origin::Package => package_keys.push((key.clone(), "package")),
             Origin::Both => package_keys.push((key.clone(), "both")),
         }
         for (lang, text) in &entry.langs {
-            out.entry((lang.clone(), group)).or_default().insert(key.clone(), text.clone());
+            out.entry((lang.clone(), group))
+                .or_default()
+                .insert(key.clone(), text.clone());
         }
     }
     for (key, langs) in &parsed.info {
         for (lang, text) in langs {
-            out.entry((lang.clone(), Group::System)).or_default().insert(key.clone(), text.clone());
+            out.entry((lang.clone(), Group::System))
+                .or_default()
+                .insert(key.clone(), text.clone());
         }
     }
     for ((lang, group), table) in &out {

@@ -76,13 +76,14 @@ async fn status_and_body(url: &str) -> (u16, Vec<u8>) {
 #[ignore = "needs the lab Engine and SWIFTLY_LAB_LOGIN"]
 async fn the_engine_live_tv_works_end_to_end() {
     let Some(c) = connect().await else { return };
-    let now = 1_000 * i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap();
+    let now = 1_000
+        * i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
 
     // The tab shows, with the channels the lab was set up with.
     let info = c.live_info().await.unwrap();
@@ -90,12 +91,22 @@ async fn the_engine_live_tv_works_end_to_end() {
     if !info.enabled {
         let me = c.me().await.unwrap();
         let v = serde_json::to_value(&me).unwrap();
-        println!("INFO me: {}", serde_json::to_string(&v).unwrap().chars().take(900).collect::<String>());
+        println!(
+            "INFO me: {}",
+            serde_json::to_string(&v)
+                .unwrap()
+                .chars()
+                .take(900)
+                .collect::<String>()
+        );
     }
     assert!(info.enabled, "Live TV is off for the test account");
     let availability = c.live_availability(now).await.unwrap();
     assert!(availability.enabled);
-    println!("OK   info: {} channels, {} groups", info.channels, info.groups);
+    println!(
+        "OK   info: {} channels, {} groups",
+        info.channels, info.groups
+    );
 
     // 19 channels, the core's shape, ids stable and unique.
     let channels = c.live_all_channels().await.unwrap();
@@ -104,7 +115,11 @@ async fn the_engine_live_tv_works_end_to_end() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 19, "channel ids repeat");
-    assert!(channels.iter().all(|ch| matches!(ch.tune, TuneRef::Engine { .. })));
+    assert!(
+        channels
+            .iter()
+            .all(|ch| matches!(ch.tune, TuneRef::Engine { .. }))
+    );
     println!("OK   channels: {}", channels.len());
 
     // Das Erste, ZDF and ZDFneo carry what is on and what comes next.
@@ -130,11 +145,20 @@ async fn the_engine_live_tv_works_end_to_end() {
             .iter()
             .find(|ch| ch.name == name)
             .unwrap_or_else(|| panic!("{name} is not in the line-up"));
-        let now_p = wire.now.as_ref().unwrap_or_else(|| panic!("{name}: no now"));
-        let next_p = wire.next.as_ref().unwrap_or_else(|| panic!("{name}: no next"));
+        let now_p = wire
+            .now
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: no now"));
+        let next_p = wire
+            .next
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: no next"));
         let (a, b) = (program(now_p).unwrap(), program(next_p).unwrap());
         assert!(a.start <= now && now < a.end, "{name}: now is not on air");
-        assert!(b.start >= a.end - 1_000, "{name}: next starts before now ends");
+        assert!(
+            b.start >= a.end - 1_000,
+            "{name}: next starts before now ends"
+        );
         assert!(!a.title.is_empty() && !b.title.is_empty());
         assert!(channel(wire).logo.is_some(), "{name}: no logo");
         println!("OK   {name}: now and next");
@@ -153,7 +177,9 @@ async fn the_engine_live_tv_works_end_to_end() {
     let transport = ReqwestTransport::new().unwrap();
     let (mut key_bad, mut bearer_ok_where_key_bad) = (0, 0);
     for wire in &page.items {
-        let logo = channel(wire).logo.unwrap_or_else(|| panic!("{}: no logo", wire.name));
+        let logo = channel(wire)
+            .logo
+            .unwrap_or_else(|| panic!("{}: no logo", wire.name));
         let key_url = format!(
             "{LAB}/{}?tag={}&maxHeight=96&quality=90&ApiKey={token}",
             logo.path.trim_start_matches('/'),
@@ -168,7 +194,10 @@ async fn the_engine_live_tv_works_end_to_end() {
             );
             r.set_header("Authorization", &format!("Bearer {token}"));
             let bearer = transport.send(r).await.unwrap().status;
-            println!("INFO logo {}: ApiKey {key_status}, Bearer {bearer}", wire.name);
+            println!(
+                "INFO logo {}: ApiKey {key_status}, Bearer {bearer}",
+                wire.name
+            );
             if bearer == 200 {
                 bearer_ok_where_key_bad += 1;
             }
@@ -178,7 +207,10 @@ async fn the_engine_live_tv_works_end_to_end() {
         "INFO logos: {} channels, ApiKey not 200: {key_bad}, of those Bearer 200: {bearer_ok_where_key_bad}",
         page.items.len()
     );
-    assert_eq!(key_bad, 0, "logos not answering 200 over the ApiKey address");
+    assert_eq!(
+        key_bad, 0,
+        "logos not answering 200 over the ApiKey address"
+    );
 
     // Groups and the guide.
     let groups = c.live_groups().await.unwrap();
@@ -270,7 +302,10 @@ async fn the_engine_live_tv_works_end_to_end() {
             .unwrap_or_else(|e| panic!("{name}: stop failed: {e}"));
         c.live_close(&handle.close).await;
     }
-    assert!(played >= 1, "no channel answered with a playable hls address");
+    assert!(
+        played >= 1,
+        "no channel answered with a playable hls address"
+    );
     println!("OK   plan and stop ({played} hls)");
 
     // A person signed out gets the session-expired failure, not a missing right.

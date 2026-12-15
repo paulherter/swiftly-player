@@ -67,9 +67,11 @@ fn recorded_answers_pick_the_kind() {
         ),
         (
             "emby",
-            MockTransport::new()
-                .route(ENGINE, 404, "")
-                .route(PUBLIC, 200, &text("detect_emby_public.json")),
+            MockTransport::new().route(ENGINE, 404, "").route(
+                PUBLIC,
+                200,
+                &text("detect_emby_public.json"),
+            ),
             Want::Kind(ServerKind::Emby),
         ),
         (
@@ -134,7 +136,11 @@ fn the_engine_question_comes_first_and_has_three_seconds() {
     let c = client(mock);
     block_on(c.detect()).expect("detect");
     let seen = c.transport().requests();
-    assert!(seen[0].url.path().ends_with("/swiftly/v1/system"), "{:?}", seen[0].url);
+    assert!(
+        seen[0].url.path().ends_with("/swiftly/v1/system"),
+        "{:?}",
+        seen[0].url
+    );
     assert_eq!(seen[0].timeout, Some(Duration::from_secs(3)));
     assert!(seen[1].url.path().ends_with("/System/Info/Public"));
 }
@@ -180,7 +186,10 @@ fn an_engine_session_stores_kind_swiftly_and_an_old_blob_loads_as_jellyfin() {
     };
     let json = serde_json::to_string(&engine).expect("encode");
     assert!(json.contains(r#""kind":"swiftly""#), "{json}");
-    assert_eq!(serde_json::from_str::<Session>(&json).expect("decode"), engine);
+    assert_eq!(
+        serde_json::from_str::<Session>(&json).expect("decode"),
+        engine
+    );
     // A blob an older version wrote has no `kind` at all.
     let old = r#"{"accessToken":"t","userID":"u","userName":"n","serverURL":"https://j.test"}"#;
     assert_eq!(

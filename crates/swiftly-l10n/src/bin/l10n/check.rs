@@ -10,19 +10,28 @@
 //! Besides the translation files and the code scan it reports generated files that are not current (`generated`) and
 //! entries `l10n fill --dry-run` would redo because the English text changed (`stale`).
 
+use super::{android_cmd, apple_cmd, catalog};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::ExitCode;
-use super::{android_cmd, apple_cmd, catalog};
 use swiftly_l10n::files;
 use swiftly_l10n::lint::{self, Allow, Category, Finding, scan};
 
 /// Runs the gate for the arguments after `check`.
 pub fn run(root: &std::path::Path, args: &[String]) -> Result<ExitCode, String> {
     let flag = |name: &str| args.iter().any(|a| a == name);
-    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let value = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+    };
     let findings = findings(root, flag("--no-code"))?;
-    Ok(report(&findings, flag("--json"), flag("--strict"), value("--markdown")))
+    Ok(report(
+        &findings,
+        flag("--json"),
+        flag("--strict"),
+        value("--markdown"),
+    ))
 }
 
 fn findings(root: &std::path::Path, no_code: bool) -> Result<Vec<Finding>, String> {
@@ -34,18 +43,31 @@ fn findings(root: &std::path::Path, no_code: bool) -> Result<Vec<Finding>, Strin
     };
     let mut findings = lint::check_translations(&tr, &allow);
     findings.extend(lint::check_stale(&tr, &files::load_state(root)?));
-    let generated = |file: String, platform: &str| Finding {
+    let generated = |file: String, platform: &str| {
+        Finding {
         category: Category::Generated,
         platform: platform.to_owned(),
         file,
         key: String::new(),
         reason: "differs from the generator output (run `l10n generate`, after `l10n sync` when Xcode added keys)".to_owned(),
+    }
     };
     if !catalog::is_current(root)? {
-        findings.push(generated("crates/swiftly-l10n/src/catalog_data.rs".to_owned(), "rust"));
+        findings.push(generated(
+            "crates/swiftly-l10n/src/catalog_data.rs".to_owned(),
+            "rust",
+        ));
     }
-    findings.extend(apple_cmd::stale_files(root)?.into_iter().map(|f| generated(f, "apple")));
-    findings.extend(android_cmd::stale_files(root)?.into_iter().map(|f| generated(f, "android")));
+    findings.extend(
+        apple_cmd::stale_files(root)?
+            .into_iter()
+            .map(|f| generated(f, "apple")),
+    );
+    findings.extend(
+        android_cmd::stale_files(root)?
+            .into_iter()
+            .map(|f| generated(f, "android")),
+    );
     if !no_code {
         let known = scan::Known::from_translations(&tr);
         let code = scan::scan_repo(root, &known);

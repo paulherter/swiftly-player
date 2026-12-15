@@ -1213,7 +1213,12 @@ fn row_texts_read_the_programs_the_cache_refused_like_the_rows_do() {
     let row = &r.vm.rows(0, 3)[1];
     assert!(row.cells.len() > 1, "the row shows programs from memory");
     let t = r.vm.row_texts(1, None).unwrap();
-    assert!(t.after_text.as_deref().is_some_and(|x| x.starts_with("Danach ") && !x.contains("keine Daten")), "{t:?}");
+    assert!(
+        t.after_text
+            .as_deref()
+            .is_some_and(|x| x.starts_with("Danach ") && !x.contains("keine Daten")),
+        "{t:?}"
+    );
     let now = r.clock.ms();
     let t = r.vm.row_texts(1, Some(now)).unwrap();
     assert!(t.range_text.is_some(), "a chosen time has its range: {t:?}");
@@ -1757,7 +1762,11 @@ fn the_detail_carries_a_ready_meta_line_and_tune_button() {
     assert_eq!(d.meta_text, "Drama \u{b7} 1 Std. \u{b7} noch 55 Min.");
     assert_eq!(d.tune_label, "Channel 2 einschalten");
     let d = r.vm.cell_detail(2, 1).unwrap();
-    assert!(d.meta_text.contains(" \u{b7} in 55 Min."), "{}", d.meta_text);
+    assert!(
+        d.meta_text.contains(" \u{b7} in 55 Min."),
+        "{}",
+        d.meta_text
+    );
 }
 
 #[test]
@@ -1797,7 +1806,18 @@ fn row_texts_say_what_comes_after_and_the_range_at_a_chosen_time() {
     let t = r.vm.row_texts(2, None).unwrap();
     assert_eq!(
         t.after_text.as_deref(),
-        Some(format!("Danach {} {next_title}", r.vm.cell_detail(2, 1).unwrap().time_range.split('\u{2013}').next().unwrap()).as_str())
+        Some(
+            format!(
+                "Danach {} {next_title}",
+                r.vm.cell_detail(2, 1)
+                    .unwrap()
+                    .time_range
+                    .split('\u{2013}')
+                    .next()
+                    .unwrap()
+            )
+            .as_str()
+        )
     );
     assert_eq!(t.range_text, None);
     // A chosen time inside the running program: since .. until.
@@ -1805,7 +1825,11 @@ fn row_texts_say_what_comes_after_and_the_range_at_a_chosen_time() {
     assert_eq!(t.range_text, Some(format!("seit {from}, bis {to}")));
     // A chosen time at the start of the next program: its plain range.
     let t = r.vm.row_texts(2, Some(next_start)).unwrap();
-    assert!(t.range_text.as_deref().is_some_and(|x| x.contains('\u{2013}') && !x.starts_with("seit")));
+    assert!(
+        t.range_text
+            .as_deref()
+            .is_some_and(|x| x.contains('\u{2013}') && !x.starts_with("seit"))
+    );
     assert!(r.vm.row_texts(99, None).is_none());
 }
 

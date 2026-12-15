@@ -44,7 +44,11 @@ impl LogLink {
         let token = (0..TOKEN_LEN)
             .map(|i| ALPHABET[usize::from(random.get(i).copied().unwrap_or(0) & 31)] as char)
             .collect();
-        Self { token, body, serves: 0 }
+        Self {
+            token,
+            body,
+            serves: 0,
+        }
     }
 
     pub fn token(&self) -> &str {
@@ -53,7 +57,11 @@ impl LogLink {
 
     /// The address the QR code carries: `http://192.168.1.20:49321/<token>/Swiftly-Protokoll.txt`.
     pub fn url(&self, host: &str, port: u16) -> String {
-        let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
         format!("http://{host}:{port}/{}/{SHARE_FILE_NAME}", self.token)
     }
 
@@ -64,8 +72,12 @@ impl LogLink {
 
     /// The answer to one request head (everything up to the empty line).
     pub fn answer(&mut self, request: &[u8]) -> Answer {
-        let Ok(text) = std::str::from_utf8(request) else { return plain(400, "Bad Request") };
-        let Some(line) = text.lines().next() else { return plain(400, "Bad Request") };
+        let Ok(text) = std::str::from_utf8(request) else {
+            return plain(400, "Bad Request");
+        };
+        let Some(line) = text.lines().next() else {
+            return plain(400, "Bad Request");
+        };
         let mut parts = line.split(' ');
         let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         if !parts.next().is_some_and(|v| v.starts_with("HTTP/1.")) || parts.next().is_some() {
@@ -86,7 +98,10 @@ impl LogLink {
         );
         let mut bytes = head.into_bytes();
         bytes.extend_from_slice(self.body.as_bytes());
-        Answer { bytes, served: true }
+        Answer {
+            bytes,
+            served: true,
+        }
     }
 }
 
@@ -95,7 +110,10 @@ fn plain(status: u16, reason: &str) -> Answer {
         "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
     )
     .into_bytes();
-    Answer { bytes, served: false }
+    Answer {
+        bytes,
+        served: false,
+    }
 }
 
 /// Compares without stopping at the first difference.
@@ -108,13 +126,20 @@ mod tests {
     use super::*;
 
     fn link() -> LogLink {
-        LogLink::new(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 255], "Swiftly 1\n\nzeile".to_owned())
+        LogLink::new(
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 255],
+            "Swiftly 1\n\nzeile".to_owned(),
+        )
     }
     fn get(path: &str) -> Vec<u8> {
         format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").into_bytes()
     }
     fn status(a: &Answer) -> String {
-        String::from_utf8_lossy(&a.bytes).lines().next().unwrap_or("").to_owned()
+        String::from_utf8_lossy(&a.bytes)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
     }
 
     #[test]
@@ -122,13 +147,19 @@ mod tests {
         let l = link();
         assert_eq!(l.token(), "23456789ABC_");
         assert_eq!(l.token().len(), TOKEN_LEN);
-        assert_eq!(LogLink::new(&[32; 12], String::new()).token(), "222222222222");
+        assert_eq!(
+            LogLink::new(&[32; 12], String::new()).token(),
+            "222222222222"
+        );
     }
 
     #[test]
     fn url_names_host_port_token_and_file() {
         let l = link();
-        assert_eq!(l.url("192.168.1.20", 49321), "http://192.168.1.20:49321/23456789ABC_/Swiftly-Protokoll.txt");
+        assert_eq!(
+            l.url("192.168.1.20", 49321),
+            "http://192.168.1.20:49321/23456789ABC_/Swiftly-Protokoll.txt"
+        );
         assert!(l.url("fe80::1", 1).starts_with("http://[fe80::1]:1/"));
         assert!(l.url("[fe80::1]", 1).starts_with("http://[fe80::1]:1/"));
     }
@@ -148,10 +179,23 @@ mod tests {
     #[test]
     fn query_is_ignored_but_other_paths_are_404() {
         let mut l = link();
-        assert!(l.answer(&get("/23456789ABC_/Swiftly-Protokoll.txt?x=1")).served);
-        for p in ["/", "/23456789ABC_", "/wrong/Swiftly-Protokoll.txt", "/23456789ABC_/other.txt", "/23456789ABC_/Swiftly-Protokoll.txt/"] {
+        assert!(
+            l.answer(&get("/23456789ABC_/Swiftly-Protokoll.txt?x=1"))
+                .served
+        );
+        for p in [
+            "/",
+            "/23456789ABC_",
+            "/wrong/Swiftly-Protokoll.txt",
+            "/23456789ABC_/other.txt",
+            "/23456789ABC_/Swiftly-Protokoll.txt/",
+        ] {
             let a = l.answer(&get(p));
-            assert_eq!((status(&a).as_str(), a.served), ("HTTP/1.1 404 Not Found", false), "{p}");
+            assert_eq!(
+                (status(&a).as_str(), a.served),
+                ("HTTP/1.1 404 Not Found", false),
+                "{p}"
+            );
         }
     }
 
@@ -163,14 +207,23 @@ mod tests {
             assert!(l.answer(&get("/23456789ABC_/Swiftly-Protokoll.txt")).served);
         }
         assert!(!l.alive());
-        assert_eq!(status(&l.answer(&get("/23456789ABC_/Swiftly-Protokoll.txt"))), "HTTP/1.1 404 Not Found");
+        assert_eq!(
+            status(&l.answer(&get("/23456789ABC_/Swiftly-Protokoll.txt"))),
+            "HTTP/1.1 404 Not Found"
+        );
     }
 
     #[test]
     fn only_get_and_well_formed_requests() {
         let mut l = link();
-        assert_eq!(status(&l.answer(b"POST /x HTTP/1.1\r\n\r\n")), "HTTP/1.1 405 Method Not Allowed");
-        assert_eq!(status(&l.answer(b"GET /x\r\n\r\n")), "HTTP/1.1 400 Bad Request");
+        assert_eq!(
+            status(&l.answer(b"POST /x HTTP/1.1\r\n\r\n")),
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+        assert_eq!(
+            status(&l.answer(b"GET /x\r\n\r\n")),
+            "HTTP/1.1 400 Bad Request"
+        );
         assert_eq!(status(&l.answer(b"")), "HTTP/1.1 400 Bad Request");
         assert_eq!(status(&l.answer(&[0xff, 0xfe])), "HTTP/1.1 400 Bad Request");
         assert_eq!(l.serves, 0);
@@ -192,7 +245,11 @@ mod tests {
             "/../23456789ABC_/Swiftly-Protokoll.txt",
         ] {
             let a = l.answer(&get(p));
-            assert_eq!((status(&a).as_str(), a.served), ("HTTP/1.1 404 Not Found", false), "{p}");
+            assert_eq!(
+                (status(&a).as_str(), a.served),
+                ("HTTP/1.1 404 Not Found", false),
+                "{p}"
+            );
             assert!(!String::from_utf8_lossy(&a.bytes).contains("zeile"), "{p}");
         }
         assert_eq!(l.serves, 0);
@@ -220,7 +277,9 @@ mod tests {
             assert!(!a.served);
             let st = status(&a);
             assert!(
-                st == "HTTP/1.1 400 Bad Request" || st == "HTTP/1.1 404 Not Found" || st == "HTTP/1.1 405 Method Not Allowed",
+                st == "HTTP/1.1 400 Bad Request"
+                    || st == "HTTP/1.1 404 Not Found"
+                    || st == "HTTP/1.1 405 Method Not Allowed",
                 "{st}"
             );
             assert!(a.bytes.len() < 200, "error answers stay small");
@@ -252,7 +311,13 @@ mod tests {
             assert!(l.token().bytes().all(|c| ALPHABET.contains(&c)), "{b}");
         }
         // Every one of the 32 characters is reachable (no bias towards a subset).
-        let seen: std::collections::HashSet<u8> = (0..32u8).map(|b| LogLink::new(&[b; TOKEN_LEN], String::new()).token().as_bytes()[0]).collect();
+        let seen: std::collections::HashSet<u8> = (0..32u8)
+            .map(|b| {
+                LogLink::new(&[b; TOKEN_LEN], String::new())
+                    .token()
+                    .as_bytes()[0]
+            })
+            .collect();
         assert_eq!(seen.len(), 32);
         // Different random bytes give different tokens; short input is padded, never panics.
         let a = LogLink::new(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], String::new());

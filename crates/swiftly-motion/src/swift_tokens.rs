@@ -69,7 +69,10 @@ mod tests {
     fn reads_the_sheet_token_from_the_real_source() {
         let t = motion_token(&token_source(), "sheet").expect("sheet");
         assert!(t.response > 0.0 && t.damping > 0.0);
-        assert_eq!(token_named_in("x(SwiftlyTokens.Motion.sheet)", &token_source()), Some(t));
+        assert_eq!(
+            token_named_in("x(SwiftlyTokens.Motion.sheet)", &token_source()),
+            Some(t)
+        );
         assert_eq!(motion_token(&token_source(), "noSuchToken"), None);
     }
 }

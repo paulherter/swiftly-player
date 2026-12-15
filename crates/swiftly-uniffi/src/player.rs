@@ -14,8 +14,8 @@ use swiftly_jellyfin::{
 };
 use swiftly_model::MediaStream;
 use swiftly_playback::engine::{
-    self as eng, AudioDelivery, CueBody, EngineEvent, EngineState, PictureMode as EngPicture, PipCmd,
-    Route,
+    self as eng, AudioDelivery, CueBody, EngineEvent, EngineState, PictureMode as EngPicture,
+    PipCmd, Route,
 };
 use swiftly_playback::player_state::EngineRequest;
 use swiftly_playback::sections::{Art, Segment};

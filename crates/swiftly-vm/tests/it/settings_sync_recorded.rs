@@ -83,18 +83,27 @@ fn every_good_run_records_its_time_and_a_new_account_starts_blank() {
 
     // A push moves the time on.
     device.set("tonSprache", Value::Str("de".into())).unwrap();
-    assert_eq!(block_on(sync(&server, &device, "user-a").run(2000.0)), SyncRan::Pushed);
+    assert_eq!(
+        block_on(sync(&server, &device, "user-a").run(2000.0)),
+        SyncRan::Pushed
+    );
     assert_eq!(last_synced(&*device), Some(2000.0));
 
     // A second device applies the server's copy and records it too.
     let second = Arc::new(MemoryStore::new());
-    assert_eq!(block_on(sync(&server, &second, "user-a").run(3000.0)), SyncRan::Applied);
+    assert_eq!(
+        block_on(sync(&server, &second, "user-a").run(3000.0)),
+        SyncRan::Applied
+    );
     assert_eq!(last_synced(&*second), Some(3000.0));
 
     // Another account on the same device: the old time is not shown as this account's.
     let before = last_synced(&*device);
     assert!(before.is_some());
     let ran = block_on(sync(&server, &device, "user-b").run(4000.0));
-    assert!(matches!(ran, SyncRan::Nothing | SyncRan::Pushed | SyncRan::Applied));
+    assert!(matches!(
+        ran,
+        SyncRan::Nothing | SyncRan::Pushed | SyncRan::Applied
+    ));
     assert_eq!(last_synced(&*device), Some(4000.0));
 }

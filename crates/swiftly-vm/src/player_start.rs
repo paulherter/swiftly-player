@@ -554,7 +554,9 @@ impl<T: HttpTransport + 'static> Server<T> {
                         return Ok(None);
                     };
                     match self {
-                        Self::Jelly(c) | Self::Engine(c, _) => c.episode_post(&item.id, series).await,
+                        Self::Jelly(c) | Self::Engine(c, _) => {
+                            c.episode_post(&item.id, series).await
+                        }
                         Self::Plex(c) => MediaServer::episode_post(&**c, &item.id, series).await,
                     }
                 })
@@ -995,7 +997,10 @@ mod version_tests {
         assert!(!lists_version(&json!({"MediaSources": []}), "a"));
         assert!(!lists_version(&json!({"MediaSources": "x"}), "a"));
         let odd = json!({"MediaSources": [{"Id": 5}, {"Name": "n"}, {"Id": "A"}]});
-        assert!(lists_version(&odd, "a"), "entries without a text id are skipped");
+        assert!(
+            lists_version(&odd, "a"),
+            "entries without a text id are skipped"
+        );
         assert!(!lists_version(&odd, ""), "an empty id matches nothing");
     }
 }

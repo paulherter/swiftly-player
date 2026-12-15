@@ -861,7 +861,11 @@ impl<E: PlaybackEngine> PlaybackEngine for Outbox<E> {
         SubtitleRoute::Cues
     }
     fn set_fill(&self, on: bool) {
-        self.push(Op::Picture(if on { PictureMode::Fill } else { PictureMode::Original }));
+        self.push(Op::Picture(if on {
+            PictureMode::Fill
+        } else {
+            PictureMode::Original
+        }));
     }
     fn set_picture(&self, mode: PictureMode) {
         self.push(Op::Picture(mode));

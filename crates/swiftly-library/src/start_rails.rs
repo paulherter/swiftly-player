@@ -21,7 +21,9 @@ pub const SMALL_RAIL_ID: &str = "mediathek";
 
 /// A small server: all its distinct titles (from the given lists, in order) and the row title key. `None` when there are
 /// none, or [`SMALL_LIBRARY`] or more.
-pub fn small_library(lists: &[&[swiftly_model::Item]]) -> Option<(Vec<swiftly_model::Item>, &'static str)> {
+pub fn small_library(
+    lists: &[&[swiftly_model::Item]],
+) -> Option<(Vec<swiftly_model::Item>, &'static str)> {
     let mut seen = HashSet::new();
     let mut all: Vec<swiftly_model::Item> = Vec::new();
     for item in lists.iter().flat_map(|l| l.iter()) {
@@ -265,7 +267,10 @@ mod tests {
         let movies = [item("a", "Movie"), item("b", "Movie")];
         let more = [item("b", "Movie"), item("c", "Movie")];
         let (all, key) = small_library(&[&movies, &more]).unwrap();
-        assert_eq!(all.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(
+            all.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
         assert_eq!(key, "Deine Filme");
         let mixed = [item("a", "Movie"), item("s", "Series")];
         assert!(small_library(&[&mixed]).is_none());

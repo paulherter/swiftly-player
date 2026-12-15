@@ -336,7 +336,11 @@ mod tests {
         for raw in ["-//.", "host//./", "https://h/a//..//", "h/./"] {
             let once = normalize_string(raw).expect(raw);
             assert!(!once.ends_with('/'), "{raw}: {once}");
-            assert_eq!(normalize_string(&once).as_deref(), Some(once.as_str()), "{raw}");
+            assert_eq!(
+                normalize_string(&once).as_deref(),
+                Some(once.as_str()),
+                "{raw}"
+            );
         }
     }
 

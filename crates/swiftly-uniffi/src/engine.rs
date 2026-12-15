@@ -1688,7 +1688,11 @@ impl EngineModel {
     /// `GET /playback/bandwidth`: downloads the test bytes and times them.
     pub async fn bandwidth_test(&self) -> Result<EngineBandwidthTest, CoreError> {
         let start = std::time::Instant::now();
-        let bytes = self.client.bandwidth_download().await.map_err(|e| fail(&e))?;
+        let bytes = self
+            .client
+            .bandwidth_download()
+            .await
+            .map_err(|e| fail(&e))?;
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         let bits = u64::try_from(bytes).unwrap_or(u64::MAX).saturating_mul(8);
         // bits per millisecond = kbit/s.
@@ -1711,7 +1715,11 @@ impl EngineModel {
 
     /// `POST /auth/quick-connect`: this device asks for a code. Needs no sign-in.
     pub async fn quick_connect_start(&self) -> Result<EngineQuickConnectStart, CoreError> {
-        let out = self.client.quick_connect_start().await.map_err(|e| fail(&e))?;
+        let out = self
+            .client
+            .quick_connect_start()
+            .await
+            .map_err(|e| fail(&e))?;
         Ok(EngineQuickConnectStart {
             code: out.code,
             secret: out.secret.expose().to_owned(),
@@ -1722,7 +1730,10 @@ impl EngineModel {
 
     /// `POST /auth/quick-connect/poll`: the long poll. `Some` once approved (the token is kept, like `login`);
     /// `None` = the wait ended without an answer, ask again. An unknown or dead code fails with `not_found`.
-    pub async fn quick_connect_poll(&self, secret: String) -> Result<Option<EngineLogin>, CoreError> {
+    pub async fn quick_connect_poll(
+        &self,
+        secret: String,
+    ) -> Result<Option<EngineLogin>, CoreError> {
         let out = self
             .client
             .quick_connect_poll(&secret)
@@ -1735,7 +1746,10 @@ impl EngineModel {
     }
 
     /// `GET /auth/quick-connect/{code}`: what the approving device shows.
-    pub async fn quick_connect_info(&self, code: String) -> Result<EngineQuickConnectInfo, CoreError> {
+    pub async fn quick_connect_info(
+        &self,
+        code: String,
+    ) -> Result<EngineQuickConnectInfo, CoreError> {
         let i = self
             .client
             .quick_connect_info(&code)
@@ -1806,7 +1820,11 @@ mod tests {
                 .iter()
                 .find(|(suffix, ..)| path.ends_with(suffix))
                 .cloned()
-                .unwrap_or(("", 404, r#"{"code":"not_found","message":"no route","requestId":"r"}"#.to_owned()));
+                .unwrap_or((
+                    "",
+                    404,
+                    r#"{"code":"not_found","message":"no route","requestId":"r"}"#.to_owned(),
+                ));
             Ok(NetResponse {
                 status,
                 headers: vec![],
@@ -1852,12 +1870,24 @@ mod tests {
     fn the_decision_is_the_client_crates() {
         let features = vec!["play-plan".to_owned()];
         let engine = Some("swiftly-engine".to_owned());
-        assert!(engine_uses_v1(engine.clone(), features.clone(), EngineCall::PlaybackPlan));
+        assert!(engine_uses_v1(
+            engine.clone(),
+            features.clone(),
+            EngineCall::PlaybackPlan
+        ));
         // Sync needs its feature word; the Engine here does not list it.
-        assert!(!engine_uses_v1(engine.clone(), features.clone(), EngineCall::Sync));
+        assert!(!engine_uses_v1(
+            engine.clone(),
+            features.clone(),
+            EngineCall::Sync
+        ));
         assert!(engine_uses_v1(engine, vec![], EngineCall::Items));
         // No Engine: never v1, whatever the feature list says.
-        assert!(!engine_uses_v1(Some("jellyfin".into()), features.clone(), EngineCall::Items));
+        assert!(!engine_uses_v1(
+            Some("jellyfin".into()),
+            features.clone(),
+            EngineCall::Items
+        ));
         assert!(!engine_uses_v1(None, features, EngineCall::PlaybackPlan));
     }
 
@@ -1872,7 +1902,10 @@ mod tests {
                 swiftly_engine_client::required_feature(method)
             );
         }
-        assert_eq!(engine_required_feature(EngineCall::Sync).as_deref(), Some("sync"));
+        assert_eq!(
+            engine_required_feature(EngineCall::Sync).as_deref(),
+            Some("sync")
+        );
     }
 
     #[test]
@@ -1885,7 +1918,12 @@ mod tests {
         assert!(s.features.iter().any(|f| f == "play-plan"));
         let seen = host.seen.lock().unwrap();
         assert_eq!(seen[0].url, "http://engine.test:18100/swiftly/v1/system");
-        assert!(seen[0].headers.iter().all(|h| !h.name.eq_ignore_ascii_case("authorization")));
+        assert!(
+            seen[0]
+                .headers
+                .iter()
+                .all(|h| !h.name.eq_ignore_ascii_case("authorization"))
+        );
     }
 
     #[test]
@@ -1924,7 +1962,11 @@ mod tests {
 
     #[test]
     fn patch_user_data_goes_out_as_a_patch_with_only_the_set_fields() {
-        let host = Host::new(vec![("/00000000000000000000000000001007", 200, fixture("user-data-patched"))]);
+        let host = Host::new(vec![(
+            "/00000000000000000000000000001007",
+            200,
+            fixture("user-data-patched"),
+        )]);
         let m = model(&host);
         m.set_token(Some("tok".into()));
         let out = run(m.patch_user_data(
@@ -1938,7 +1980,11 @@ mod tests {
         let _ = out;
         let seen = host.seen.lock().unwrap();
         assert!(matches!(seen[0].method, NetMethod::Patch));
-        assert!(seen[0].url.ends_with(&format!("/swiftly/v1/user-data/{MOVIE}")));
+        assert!(
+            seen[0]
+                .url
+                .ends_with(&format!("/swiftly/v1/user-data/{MOVIE}"))
+        );
         let body: serde_json::Value =
             serde_json::from_slice(seen[0].body.as_ref().unwrap()).unwrap();
         // Unset fields go out as null, which the Engine reads as "not set".
@@ -2084,7 +2130,11 @@ mod tests {
         let page = run(m.sync(None, Some(50))).unwrap();
         assert!(!page.cursor.is_empty());
         assert!(!page.changes.is_empty());
-        assert!(page.changes.iter().all(|c| !matches!(c, EngineChange::Unknown)));
+        assert!(
+            page.changes
+                .iter()
+                .all(|c| !matches!(c, EngineChange::Unknown))
+        );
         let seen = host.seen.lock().unwrap();
         assert!(seen[0].url.contains("limit=50") && !seen[0].url.contains("since="));
     }
@@ -2127,10 +2177,26 @@ mod tests {
         let engine = Some("swiftly-engine".to_owned());
         assert!(engine_uses_v1(engine.clone(), vec![], EngineCall::Search));
         assert!(engine_uses_v1(engine.clone(), vec![], EngineCall::Person));
-        assert!(!engine_uses_v1(engine.clone(), vec![], EngineCall::PlaybackProgress));
-        assert!(engine_uses_v1(engine.clone(), vec!["play-plan".into()], EngineCall::PlaybackProgress));
-        assert!(engine_uses_v1(engine.clone(), vec!["quick-connect".into()], EngineCall::QuickConnect));
-        assert!(!engine_uses_v1(engine, vec!["quick-connect".into()], EngineCall::Bandwidth));
+        assert!(!engine_uses_v1(
+            engine.clone(),
+            vec![],
+            EngineCall::PlaybackProgress
+        ));
+        assert!(engine_uses_v1(
+            engine.clone(),
+            vec!["play-plan".into()],
+            EngineCall::PlaybackProgress
+        ));
+        assert!(engine_uses_v1(
+            engine.clone(),
+            vec!["quick-connect".into()],
+            EngineCall::QuickConnect
+        ));
+        assert!(!engine_uses_v1(
+            engine,
+            vec!["quick-connect".into()],
+            EngineCall::Bandwidth
+        ));
         assert_eq!(
             engine_required_feature(EngineCall::Bandwidth).as_deref(),
             Some("bandwidth-test")
@@ -2150,7 +2216,10 @@ mod tests {
         ]);
         let m = model(&host);
         let s = run(m.quick_connect_start()).unwrap();
-        assert_eq!((s.code.as_str(), s.secret.as_str(), s.expires_at), ("123456", "s3cret", 5));
+        assert_eq!(
+            (s.code.as_str(), s.secret.as_str(), s.expires_at),
+            ("123456", "s3cret", 5)
+        );
         assert!(s.qr.starts_with("swiftly://quickconnect"));
         assert_eq!(body_of(&host, 0)["deviceName"], "Test Phone");
         let login = run(m.quick_connect_poll(s.secret)).unwrap().unwrap();
@@ -2169,7 +2238,8 @@ mod tests {
         assert!(run(m.quick_connect_poll("s".into())).unwrap().is_none());
         let host = Host::new(vec![("/auth/quick-connect/poll", 404, fixture("error"))]);
         let m = model(&host);
-        let CoreError::Failed { message } = run(m.quick_connect_poll("s".into())).unwrap_err() else {
+        let CoreError::Failed { message } = run(m.quick_connect_poll("s".into())).unwrap_err()
+        else {
             panic!("wrong error")
         };
         let info = engine_failure_info(message).unwrap();
@@ -2181,7 +2251,8 @@ mod tests {
     fn quick_connect_approve_and_deny_204_404_and_401() {
         for deny in [false, true] {
             let verb = if deny { "deny" } else { "approve" };
-            let path: &'static str = Box::leak(format!("/auth/quick-connect/123456/{verb}").into_boxed_str());
+            let path: &'static str =
+                Box::leak(format!("/auth/quick-connect/123456/{verb}").into_boxed_str());
             let call = |m: &EngineModel, code: &str| {
                 if deny {
                     run(m.quick_connect_deny(code.into()))
@@ -2215,7 +2286,10 @@ mod tests {
             let CoreError::Failed { message } = call(&m, "123456").unwrap_err() else {
                 panic!("wrong error")
             };
-            assert_eq!(engine_failure_info(message).unwrap().kind, EngineFailureKind::NotSignedIn);
+            assert_eq!(
+                engine_failure_info(message).unwrap().kind,
+                EngineFailureKind::NotSignedIn
+            );
             // A 401 from the server keeps its status.
             let route: &'static str = Box::leak(format!("/123456/{verb}").into_boxed_str());
             let host = Host::new(vec![(route, 401, fixture("error"))]);
@@ -2240,16 +2314,34 @@ mod tests {
         ]);
         let m = signed_in(&host);
         let p = run(m.people(MOVIE.into())).unwrap();
-        assert_eq!((p[0].name.as_str(), p[0].role.as_deref()), ("Ada", Some("Eve")));
+        assert_eq!(
+            (p[0].name.as_str(), p[0].role.as_deref()),
+            ("Ada", Some("Eve"))
+        );
         let d = run(m.person(PERSON.into())).unwrap();
         assert_eq!((d.birth_date, d.credits.len()), (Some(7), 1));
         assert_eq!(d.credits[0].id, MOVIE);
         let e = run(m.extras(MOVIE.into())).unwrap();
-        assert_eq!((e[0].kind, e[0].runtime_ms), (EngineExtraKind::Trailer, Some(5)));
+        assert_eq!(
+            (e[0].kind, e[0].runtime_ms),
+            (EngineExtraKind::Trailer, Some(5))
+        );
         let seen = host.seen.lock().unwrap();
-        assert!(seen[0].url.ends_with(&format!("/swiftly/v1/items/{MOVIE}/people")));
-        assert!(seen[1].url.ends_with(&format!("/swiftly/v1/persons/{PERSON}")));
-        assert!(seen[2].url.ends_with(&format!("/swiftly/v1/items/{MOVIE}/extras")));
+        assert!(
+            seen[0]
+                .url
+                .ends_with(&format!("/swiftly/v1/items/{MOVIE}/people"))
+        );
+        assert!(
+            seen[1]
+                .url
+                .ends_with(&format!("/swiftly/v1/persons/{PERSON}"))
+        );
+        assert!(
+            seen[2]
+                .url
+                .ends_with(&format!("/swiftly/v1/items/{MOVIE}/extras"))
+        );
     }
 
     #[test]
@@ -2261,14 +2353,28 @@ mod tests {
         let r = run(m.search("ada".into(), vec!["movie".into()], Some(5))).unwrap();
         assert_eq!((r.movies.len(), r.people[0].name.as_str()), (1, "Ada"));
         let seen = host.seen.lock().unwrap();
-        assert!(seen[0].url.ends_with("/swiftly/v1/search?q=ada&kinds=movie&limit=5"), "{}", seen[0].url);
+        assert!(
+            seen[0]
+                .url
+                .ends_with("/swiftly/v1/search?q=ada&kinds=movie&limit=5"),
+            "{}",
+            seen[0].url
+        );
     }
 
     #[test]
     fn capabilities_and_prepare_answer_their_ids() {
         let host = Host::new(vec![
-            ("/playback/capabilities", 200, r#"{"capabilitiesId":"abc"}"#.to_owned()),
-            ("/playback/prepare", 200, format!(r#"{{"playSessionId":"ps-1","fileId":"{MOVIE}"}}"#)),
+            (
+                "/playback/capabilities",
+                200,
+                r#"{"capabilitiesId":"abc"}"#.to_owned(),
+            ),
+            (
+                "/playback/prepare",
+                200,
+                format!(r#"{{"playSessionId":"ps-1","fileId":"{MOVIE}"}}"#),
+            ),
         ]);
         let m = signed_in(&host);
         let caps = EngineCapabilities {
@@ -2279,7 +2385,10 @@ mod tests {
         assert_eq!(run(m.playback_capabilities(caps)).unwrap(), "abc");
         assert_eq!(body_of(&host, 0)["containers"][0], "mp4");
         let p = run(m.playback_prepare(MOVIE.into(), None)).unwrap();
-        assert_eq!((p.play_session_id.as_str(), p.file_id.as_str()), ("ps-1", MOVIE));
+        assert_eq!(
+            (p.play_session_id.as_str(), p.file_id.as_str()),
+            ("ps-1", MOVIE)
+        );
         assert_eq!(body_of(&host, 1)["itemId"], MOVIE);
     }
 
@@ -2302,10 +2411,19 @@ mod tests {
         .unwrap();
         run(m.playback_stop("ps-1".into(), 99_000)).unwrap();
         let b = body_of(&host, 0);
-        assert_eq!((b["positionMs"].as_i64(), b["paused"].as_bool(), b["audioIndex"].as_i64()), (Some(12_000), Some(true), Some(2)));
+        assert_eq!(
+            (
+                b["positionMs"].as_i64(),
+                b["paused"].as_bool(),
+                b["audioIndex"].as_i64()
+            ),
+            (Some(12_000), Some(true), Some(2))
+        );
         assert_eq!(body_of(&host, 1)["positionMs"], 99_000);
         let seen = host.seen.lock().unwrap();
-        assert!(matches!(seen[0].method, NetMethod::Post) && matches!(seen[1].method, NetMethod::Post));
+        assert!(
+            matches!(seen[0].method, NetMethod::Post) && matches!(seen[1].method, NetMethod::Post)
+        );
     }
 
     #[test]
@@ -2314,18 +2432,30 @@ mod tests {
         let m = signed_in(&host);
         let CoreError::Failed { message } = run(m.playback_progress(
             "gone".into(),
-            EngineProgress { position_ms: 0, paused: false, audio_index: None, subtitle_index: None },
+            EngineProgress {
+                position_ms: 0,
+                paused: false,
+                audio_index: None,
+                subtitle_index: None,
+            },
         ))
         .unwrap_err() else {
             panic!("wrong error")
         };
-        assert_eq!(engine_failure_info(message).unwrap().code.as_deref(), Some("not_found"));
+        assert_eq!(
+            engine_failure_info(message).unwrap().code.as_deref(),
+            Some("not_found")
+        );
     }
 
     #[test]
     fn bandwidth_test_counts_bytes_and_last_reads_the_speed() {
         let host = Host::new(vec![
-            ("/playback/bandwidth/last", 200, r#"{"kbps":42000}"#.to_owned()),
+            (
+                "/playback/bandwidth/last",
+                200,
+                r#"{"kbps":42000}"#.to_owned(),
+            ),
             ("/playback/bandwidth", 200, "x".repeat(2048)),
         ]);
         let m = signed_in(&host);

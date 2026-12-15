@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::future::{join, join3, join4};
 use swiftly_jellyfin::{
-    DiskUse, LOG_LIMIT, ResolutionCounts, ResolutionFilter, ServerCounts, ServerDisk,
-    ServerLoad, ServerLogFile, ServerStream, ServerSystem, ServerTask, TitleAddition,
+    DiskUse, LOG_LIMIT, ResolutionCounts, ResolutionFilter, ServerCounts, ServerDisk, ServerLoad,
+    ServerLogFile, ServerStream, ServerSystem, ServerTask, TitleAddition,
 };
 use swiftly_l10n::{Arg, Translator};
 use swiftly_model::DeliveryMethod;

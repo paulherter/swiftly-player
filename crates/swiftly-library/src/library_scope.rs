@@ -825,8 +825,17 @@ mod tests {
 
     #[test]
     fn sidebar_order_puts_listed_first_new_last_and_marks_hidden() {
-        let v = vec![view("f1", "movies"), view("f2", "movies"), view("s1", "tvshows")];
-        let order = vec!["s1".to_owned(), "gone".to_owned(), "f2".to_owned(), "s1".to_owned()];
+        let v = vec![
+            view("f1", "movies"),
+            view("f2", "movies"),
+            view("s1", "tvshows"),
+        ];
+        let order = vec![
+            "s1".to_owned(),
+            "gone".to_owned(),
+            "f2".to_owned(),
+            "s1".to_owned(),
+        ];
         let got = sidebar_libraries(&v, &order, &["f2".to_owned()]);
         let ids: Vec<_> = got.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(ids, ["s1", "f2", "f1"]);
@@ -842,7 +851,12 @@ mod tests {
 
     #[test]
     fn dragging_a_shown_row_skips_the_hidden_ones() {
-        let v = vec![view("a", "movies"), view("b", "movies"), view("c", "movies"), view("d", "movies")];
+        let v = vec![
+            view("a", "movies"),
+            view("b", "movies"),
+            view("c", "movies"),
+            view("d", "movies"),
+        ];
         let cur = sidebar_libraries(&v, &[], &["b".to_owned()]);
         // shown: a c d; move a to the last shown slot.
         assert_eq!(sidebar_order_moved(&cur, 0, 2), ["b", "c", "d", "a"]);

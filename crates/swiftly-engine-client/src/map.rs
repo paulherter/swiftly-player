@@ -270,7 +270,11 @@ fn sources(files: &[v1::MediaFile]) -> Vec<swiftly_model::MediaSource> {
             };
             swiftly_model::MediaSource {
                 id: Some(f.id.to_string()),
-                name: Some(f.version_label.clone().unwrap_or_else(|| file_stem(&f.name))),
+                name: Some(
+                    f.version_label
+                        .clone()
+                        .unwrap_or_else(|| file_stem(&f.name)),
+                ),
                 // A file is plain to play; what the client's device can do is the play plan's
                 // answer. The Jellyfin route of the Engine states the same three marks.
                 supports_direct_play: Some(true),

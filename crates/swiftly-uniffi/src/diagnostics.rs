@@ -30,7 +30,9 @@ pub struct LogLinkModel {
 
 impl LogLinkModel {
     fn lock(&self) -> std::sync::MutexGuard<'_, log_link::LogLink> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -39,7 +41,9 @@ impl LogLinkModel {
     /// `random`: at least 12 bytes from the system's secure source. `body`: the "Share log" file text.
     #[uniffi::constructor]
     pub fn new(random: Vec<u8>, body: String) -> Arc<Self> {
-        Arc::new(Self { inner: std::sync::Mutex::new(log_link::LogLink::new(&random, body)) })
+        Arc::new(Self {
+            inner: std::sync::Mutex::new(log_link::LogLink::new(&random, body)),
+        })
     }
 
     /// The address for the QR code.
@@ -60,7 +64,10 @@ impl LogLinkModel {
     /// The answer to one request head.
     pub fn answer(&self, request: Vec<u8>) -> LogLinkAnswer {
         let a = self.lock().answer(&request);
-        LogLinkAnswer { bytes: a.bytes, served: a.served }
+        LogLinkAnswer {
+            bytes: a.bytes,
+            served: a.served,
+        }
     }
 
     /// The most bytes of a request head the host should read.
@@ -73,7 +80,13 @@ impl LogLinkModel {
 
 /// The crash report text from its parts (`swiftly_support::crash_report::compose`): redacted and cut.
 #[uniffi::export]
-pub fn crash_report_compose(version_line: String, system: String, unix_seconds: f64, thread: String, stack: String) -> String {
+pub fn crash_report_compose(
+    version_line: String,
+    system: String,
+    unix_seconds: f64,
+    thread: String,
+    stack: String,
+) -> String {
     crash_report::compose(&version_line, &system, unix_seconds, &thread, &stack)
 }
 
@@ -94,17 +107,26 @@ impl CrashNoticeModel {
     /// `file_text`: the content of the pending file, or none.
     #[uniffi::constructor]
     pub fn new(file_text: Option<String>) -> Arc<Self> {
-        Arc::new(Self { inner: std::sync::Mutex::new(crash_report::CrashNotice::found(file_text)) })
+        Arc::new(Self {
+            inner: std::sync::Mutex::new(crash_report::CrashNotice::found(file_text)),
+        })
     }
 
     /// The text to share while the notice is open.
     pub fn report(&self) -> Option<String> {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).report().map(str::to_owned)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .report()
+            .map(str::to_owned)
     }
 
     /// Shared or dismissed: true when the file has to be deleted now.
     pub fn answered(&self) -> bool {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).close()
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close()
     }
 }
 
