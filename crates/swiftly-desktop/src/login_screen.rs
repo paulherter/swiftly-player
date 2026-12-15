@@ -198,13 +198,14 @@ pub(crate) fn code_ring(f: &Fm, code: Node, left: u64) -> Node {
         width: 3.0,
         radius: 22.0,
     });
-    let part = Node::rect(swiftly_render::Color::CLEAR, 22.0).paint(swiftly_ui::Paint::TrimStroke {
-        color: color(color::ACCENT_SELECTION),
-        width: 3.0,
-        radius: 22.0,
-        from: 0.0,
-        to: QuickConnectDeadline::fraction(left),
-    });
+    let part =
+        Node::rect(swiftly_render::Color::CLEAR, 22.0).paint(swiftly_ui::Paint::TrimStroke {
+            color: color(color::ACCENT_SELECTION),
+            width: 3.0,
+            radius: 22.0,
+            from: 0.0,
+            to: QuickConnectDeadline::fraction(left),
+        });
     code.padding(ins(16.0, 16.0, 16.0, 16.0))
         .background(track, Alignment::CENTER)
         .background(part, Alignment::CENTER)
@@ -927,7 +928,12 @@ fn view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>) -> Node {
             &f,
         );
         if v.state.step == swiftly_uniffi::LoginFlowStep::Code {
-            let toast = login_mac::toast(cx, &ctx.icons, swiftly_l10n::tr("Code kopiert"), p.mac.copied);
+            let toast = login_mac::toast(
+                cx,
+                &ctx.icons,
+                swiftly_l10n::tr("Code kopiert"),
+                p.mac.copied,
+            );
             return page.overlay(toast, Alignment::BOTTOM);
         }
         return page;
@@ -1167,7 +1173,11 @@ impl LoginScreen {
             run.found_rx = backend.discover();
             s.flow = Some(Box::new(run));
         }
-        s.found_rx = if s.flow.is_some() { None } else { backend.discover() };
+        s.found_rx = if s.flow.is_some() {
+            None
+        } else {
+            backend.discover()
+        };
         s.p.mac.version.clear();
         s.p.mac.found.clear();
         s.p.mac.users = None;
@@ -1520,12 +1530,12 @@ impl LoginScreen {
     pub fn pending(&self) -> bool {
         self.flow.is_some()
             || self.backend.is_some()
-            && (self.waiting.is_some()
-                || self.p.step == Step::Quick
-                || self.plex_rx.is_some()
-                || self.offered_rx.is_some()
-                || self.users_rx.is_some()
-                || (self.found_rx.is_some() && self.p.step == Step::Address))
+                && (self.waiting.is_some()
+                    || self.p.step == Step::Quick
+                    || self.plex_rx.is_some()
+                    || self.offered_rx.is_some()
+                    || self.users_rx.is_some()
+                    || (self.found_rx.is_some() && self.p.step == Step::Address))
     }
 
     /// The step in front.
@@ -2468,7 +2478,11 @@ impl LoginScreen {
                 return;
             }
             if *a == Action::from("copy") {
-                let code = self.flow.as_ref().and_then(|r| r.state.code.as_ref()).and_then(|c| c.code.clone());
+                let code = self
+                    .flow
+                    .as_ref()
+                    .and_then(|r| r.state.code.as_ref())
+                    .and_then(|c| c.code.clone());
                 if let Some(code) = code {
                     self.copy = Some(code);
                     self.p.mac.copied = true;
@@ -2680,25 +2694,34 @@ impl LoginScreen {
         }
         let mut intents = Vec::new();
         if st.step == swiftly_uniffi::LoginFlowStep::Address {
-            if st.address != r.typed[0] && st.address != self.p.address && self.p.address == r.typed[0] {
+            if st.address != r.typed[0]
+                && st.address != self.p.address
+                && self.p.address == r.typed[0]
+            {
                 self.p.address = st.address.clone();
                 r.typed[0] = st.address.clone();
             } else if self.p.address != r.typed[0] {
                 r.typed[0] = self.p.address.clone();
-                intents.push(swiftly_uniffi::LoginFlowIntent::EditAddress { text: self.p.address.clone() });
+                intents.push(swiftly_uniffi::LoginFlowIntent::EditAddress {
+                    text: self.p.address.clone(),
+                });
             }
         }
         if st.step == swiftly_uniffi::LoginFlowStep::Password {
             if self.p.user != r.typed[1] {
                 r.typed[1] = self.p.user.clone();
-                intents.push(swiftly_uniffi::LoginFlowIntent::EditUser { text: self.p.user.clone() });
+                intents.push(swiftly_uniffi::LoginFlowIntent::EditUser {
+                    text: self.p.user.clone(),
+                });
             } else if st.user != self.p.user && st.user != r.typed[1] {
                 self.p.user = st.user.clone();
                 r.typed[1] = st.user.clone();
             }
             if self.p.password != r.typed[2] {
                 r.typed[2] = self.p.password.clone();
-                intents.push(swiftly_uniffi::LoginFlowIntent::EditPassword { text: self.p.password.clone() });
+                intents.push(swiftly_uniffi::LoginFlowIntent::EditPassword {
+                    text: self.p.password.clone(),
+                });
             }
         } else if !self.p.password.is_empty() {
             self.p.password.clear();
@@ -2720,7 +2743,11 @@ impl LoginScreen {
             for (i, row) in want.iter().enumerate() {
                 if r.typed_headers[i] != *row {
                     r.typed_headers[i] = row.clone();
-                    intents.push(In::EditHeader { index: i as u32, name: row.0.clone(), value: row.1.clone() });
+                    intents.push(In::EditHeader {
+                        index: i as u32,
+                        name: row.0.clone(),
+                        value: row.1.clone(),
+                    });
                 }
             }
         }
@@ -2731,7 +2758,10 @@ impl LoginScreen {
         if let Some(st) = self.book.state_mut(Field::Password) {
             st.editor.set_password(!r.reveal);
         }
-        let view = crate::login_flow::FlowView { state: r.state.clone(), reveal: r.reveal };
+        let view = crate::login_flow::FlowView {
+            state: r.state.clone(),
+            reveal: r.reveal,
+        };
         self.p.flow = Some(Rc::new(view));
     }
 
@@ -2774,10 +2804,23 @@ impl LoginScreen {
     }
 
     fn flow_key_action(&mut self, a: &Action) {
-        let mut keys: Vec<String> = ["connect", "cancel", "switch", "other", "retry", "insecure:allow", "insecure:decline", "otheruser", "signin", "quick", "newcode", "back"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
+        let mut keys: Vec<String> = [
+            "connect",
+            "cancel",
+            "switch",
+            "other",
+            "retry",
+            "insecure:allow",
+            "insecure:decline",
+            "otheruser",
+            "signin",
+            "quick",
+            "newcode",
+            "back",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
         for p in ["kind", "found", "again", "user", "profile", "server"] {
             keys.extend((0..12).map(|i| format!("{p}:{i}")));
         }

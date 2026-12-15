@@ -8,8 +8,8 @@
 
 use crate::forms::{self, Fm};
 use crate::home::{fill_frame, ins, rgba, text};
-use crate::live_tv::LiveTv;
 use crate::hub::{HubSlot, HubSlotExt, remote_node};
+use crate::live_tv::LiveTv;
 use std::rc::Rc;
 use std::sync::Arc;
 use swiftly_design::tokens_generated::color;
@@ -19,9 +19,9 @@ use swiftly_ui::a11y::{A11yNode, Role};
 use swiftly_ui::components::color;
 use swiftly_ui::field::{FieldState, FieldView};
 use swiftly_ui::{Action, Cx, Env, Node, Ui, UiEvent};
+use swiftly_vm::channels_vm::ChannelsIntent;
 use swiftly_vm::channels_vm::{ListView, failure_text};
 use swiftly_vm::guide_vm::{GuideBody, GuideIntent};
-use swiftly_vm::channels_vm::ChannelsIntent;
 
 /// What the page shows: the channel list or the programme grid.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -228,7 +228,12 @@ fn read(tv: &LiveTv, query: &str) -> Snap {
         .mini_list("all")
         .into_iter()
         .map(|c| card_row(c, true))
-        .chain(state.hidden_channels().into_iter().map(|c| card_row(c, false)))
+        .chain(
+            state
+                .hidden_channels()
+                .into_iter()
+                .map(|c| card_row(c, false)),
+        )
         .collect();
     if kind != ListViewKind::Rows {
         return s;
@@ -264,9 +269,15 @@ fn read(tv: &LiveTv, query: &str) -> Snap {
     if !query.trim().is_empty() {
         let hits = state.search_hits().channels;
         let all = std::mem::take(&mut s.rows);
-        s.rows = hits.iter().filter_map(|i| all.get(*i as usize).cloned()).collect();
+        s.rows = hits
+            .iter()
+            .filter_map(|i| all.get(*i as usize).cloned())
+            .collect();
         if s.rows.is_empty() {
-            s.card = Some(tr.t_args("Nichts gefunden für „%@“.", &[swiftly_l10n::Arg::from(query.trim())]));
+            s.card = Some(tr.t_args(
+                "Nichts gefunden für „%@“.",
+                &[swiftly_l10n::Arg::from(query.trim())],
+            ));
             s.view = Some(ListViewKind::EmptyGroup);
             return s;
         }
@@ -276,7 +287,8 @@ fn read(tv: &LiveTv, query: &str) -> Snap {
     let window = guide.window();
     s.now_min = guide.now_line_min();
     s.now_label = guide.now_label();
-    s.window_min = u32::try_from((window.window.end - window.window.origin).max(0) / 60_000).unwrap_or(0);
+    s.window_min =
+        u32::try_from((window.window.end - window.window.origin).max(0) / 60_000).unwrap_or(0);
     s.ruler = guide
         .ruler()
         .into_iter()
@@ -300,14 +312,21 @@ fn read(tv: &LiveTv, query: &str) -> Snap {
                         .enumerate()
                         .map(|(ci, c)| {
                             let d = match &c.kind {
-                                swiftly_livetv::CellKind::Program(_) => guide.cell_detail(ri as u32, ci as u32),
+                                swiftly_livetv::CellKind::Program(_) => {
+                                    guide.cell_detail(ri as u32, ci as u32)
+                                }
                                 _ => None,
                             };
                             Cell {
                                 meta: match &c.kind {
                                     swiftly_livetv::CellKind::Gap => String::new(),
                                     swiftly_livetv::CellKind::Block(v) => {
-                                        format!("{} \u{b7} {} {}", clock(c.start), v.len(), tr.t("Sendungen"))
+                                        format!(
+                                            "{} \u{b7} {} {}",
+                                            clock(c.start),
+                                            v.len(),
+                                            tr.t("Sendungen")
+                                        )
                                     }
                                     // A programme says its span (and, while it airs, what is left) in the core's words.
                                     swiftly_livetv::CellKind::Program(_) => d.as_ref().map_or_else(
@@ -343,7 +362,9 @@ fn read(tv: &LiveTv, query: &str) -> Snap {
                         let end = raw[ci].end;
                         let next = raw
                             .iter()
-                            .find(|n| n.start >= end && !matches!(n.kind, swiftly_livetv::CellKind::Gap))
+                            .find(|n| {
+                                n.start >= end && !matches!(n.kind, swiftly_livetv::CellKind::Gap)
+                            })
                             .map(|n| (n.start, n.title.as_str()));
                         if let Some(info) = cells[ci].detail.as_mut() {
                             info.after = swiftly_vm::live_texts::after_text(&tr, &*zone, next);
@@ -361,15 +382,20 @@ fn read(tv: &LiveTv, query: &str) -> Snap {
         .enumerate()
         .map(|(i, d)| DayItem {
             ms: d.day_start_utc_ms,
-            on: d.day_start_utc_ms <= origin && chips.get(i + 1).is_none_or(|n| origin < n.day_start_utc_ms),
+            on: d.day_start_utc_ms <= origin
+                && chips.get(i + 1).is_none_or(|n| origin < n.day_start_utc_ms),
             label: guide.day_title(d),
         })
         .collect();
     use swiftly_livetv::guide_state::GuideState as G;
     s.guide_line = match guide.state().state {
-        G::Cached { refreshing: true, .. } => Some(tr.t("Wird aktualisiert")),
+        G::Cached {
+            refreshing: true, ..
+        } => Some(tr.t("Wird aktualisiert")),
         G::Offline { .. } => Some(tr.t("Kein Netz")),
-        G::Stale { fetched, .. } => Some(swiftly_vm::live_texts::updated_text(&tr, now_ms, fetched)),
+        G::Stale { fetched, .. } => {
+            Some(swiftly_vm::live_texts::updated_text(&tr, now_ms, fetched))
+        }
         G::Empty => Some(tr.t("Keine Programmdaten")),
         _ => None,
     };
@@ -487,7 +513,9 @@ impl LivePage {
             off_now: self.off_now(),
             mode: self.mode,
             searching: self.searching,
-            field: self.field.view(swiftly_l10n::tr(PLACEHOLDER), false, self.now),
+            field: self
+                .field
+                .view(swiftly_l10n::tr(PLACEHOLDER), false, self.now),
         });
     }
 
@@ -511,7 +539,9 @@ impl LivePage {
     fn search(&mut self) {
         let q = self.field.editor.text().to_owned();
         self.seen = (u64::MAX, u64::MAX, i64::MIN);
-        self.tv.vm().send_channels(ChannelsIntent::Search(q.clone()));
+        self.tv
+            .vm()
+            .send_channels(ChannelsIntent::Search(q.clone()));
         self.tv.vm().send_guide(GuideIntent::Search(q));
     }
 
@@ -527,8 +557,11 @@ impl LivePage {
             self.scrolled = false;
         } else if is("day.open") {
             if let Some(b) = self.ui.frame_of("day.open") {
-                let rows: Vec<(String, String, bool)> =
-                    snap.days.iter().map(|d| (format!("day:{}", d.ms), d.label.clone(), d.on)).collect();
+                let rows: Vec<(String, String, bool)> = snap
+                    .days
+                    .iter()
+                    .map(|d| (format!("day:{}", d.ms), d.label.clone(), d.on))
+                    .collect();
                 self.menu.open_list(&rows, b, 170.0);
             }
         } else if is("info.close") {
@@ -539,7 +572,8 @@ impl LivePage {
             }
         } else if is("info.fav") {
             if let Some((id, _)) = &self.info {
-                self.tv.send_channels(ChannelsIntent::ToggleFavourite(lt_id(id)));
+                self.tv
+                    .send_channels(ChannelsIntent::ToggleFavourite(lt_id(id)));
             }
         } else if is("info.prog") {
             if let Some((id, _)) = self.info.take() {
@@ -585,10 +619,12 @@ impl LivePage {
         }
         for r in snap.edit.iter() {
             if is(&format!("edit.fav:{}", r.id)) {
-                self.tv.send_channels(ChannelsIntent::ToggleFavourite(lt_id(&r.id)));
+                self.tv
+                    .send_channels(ChannelsIntent::ToggleFavourite(lt_id(&r.id)));
             }
             if is(&format!("edit.show:{}", r.id)) {
-                self.tv.send_channels(ChannelsIntent::Hide(lt_id(&r.id), r.visible));
+                self.tv
+                    .send_channels(ChannelsIntent::Hide(lt_id(&r.id), r.visible));
             }
         }
         for r in &snap.rows {
@@ -597,7 +633,8 @@ impl LivePage {
                 self.play = Some(r.id.clone());
             } else if is(&format!("ctx.fav:{}", r.id)) {
                 self.menu.close();
-                self.tv.send_channels(ChannelsIntent::ToggleFavourite(lt_id(&r.id)));
+                self.tv
+                    .send_channels(ChannelsIntent::ToggleFavourite(lt_id(&r.id)));
             } else if is(&format!("ctx.info:{}", r.id)) {
                 self.menu.close();
                 // The programme that airs now, from the grid row of the channel.
@@ -605,7 +642,12 @@ impl LivePage {
                     .grid
                     .iter()
                     .find(|g| g.id == r.id)
-                    .and_then(|g| g.cells.iter().find(|c| c.airing).and_then(|c| c.detail.as_ref()))
+                    .and_then(|g| {
+                        g.cells
+                            .iter()
+                            .find(|c| c.airing)
+                            .and_then(|c| c.detail.as_ref())
+                    })
                     .map(|d| (r.id.clone(), d.start_ms));
             } else if is(&format!("ctx.prog:{}", r.id)) {
                 self.menu.close();
@@ -615,7 +657,8 @@ impl LivePage {
                 self.search();
             } else if is(&format!("ctx.hide:{}", r.id)) {
                 self.menu.close();
-                self.tv.send_channels(ChannelsIntent::Hide(lt_id(&r.id), true));
+                self.tv
+                    .send_channels(ChannelsIntent::Hide(lt_id(&r.id), true));
             }
             if is(&format!("row:{}", r.id)) {
                 self.play = Some(r.id.clone());
@@ -639,7 +682,9 @@ impl LivePage {
 
     fn group(&mut self, id: &str) {
         self.tv.remember_group(id);
-        self.tv.vm().send_channels(ChannelsIntent::Group(id.to_owned()));
+        self.tv
+            .vm()
+            .send_channels(ChannelsIntent::Group(id.to_owned()));
         self.tv.vm().send_guide(GuideIntent::Group(id.to_owned()));
     }
 
@@ -670,27 +715,47 @@ impl LivePage {
     fn open_menu(&mut self, r: &Row, x: f32, y: f32) {
         use swiftly_ui::popover::{MenuEntry, MenuItem};
         let item = |act: &str, label: String, icon: &'static str| {
-            MenuEntry::Item(MenuItem::new(Action::from(format!("{act}:{}", r.id).as_str()), label).icon(icon))
+            MenuEntry::Item(
+                MenuItem::new(Action::from(format!("{act}:{}", r.id).as_str()), label).icon(icon),
+            )
         };
         let mut rows = vec![
             item("ctx.play", swiftly_l10n::t("Einschalten"), "play.fill"),
             item(
                 "ctx.fav",
-                if r.favourite { swiftly_l10n::t("Aus Favoriten") } else { swiftly_l10n::t("Zu Favoriten") },
+                if r.favourite {
+                    swiftly_l10n::t("Aus Favoriten")
+                } else {
+                    swiftly_l10n::t("Zu Favoriten")
+                },
                 if r.favourite { "star.fill" } else { "star" },
             ),
             item(
                 "ctx.prog",
-                swiftly_l10n::t_args("Programm von %@", &[swiftly_l10n::Arg::from(r.name.as_str())]),
+                swiftly_l10n::t_args(
+                    "Programm von %@",
+                    &[swiftly_l10n::Arg::from(r.name.as_str())],
+                ),
                 "calendar-blank",
             ),
             MenuEntry::Separator,
-            item("ctx.hide", swiftly_l10n::t("Sender ausblenden"), "eye-slash"),
+            item(
+                "ctx.hide",
+                swiftly_l10n::t("Sender ausblenden"),
+                "eye-slash",
+            ),
         ];
         if r.now.is_some() {
-            rows.insert(2, item("ctx.info", swiftly_l10n::t("Infos zur Sendung"), "info"));
+            rows.insert(
+                2,
+                item("ctx.info", swiftly_l10n::t("Infos zur Sendung"), "info"),
+            );
         }
-        self.menu.open(rows, swiftly_ui::popover::Anchor::Pointer(swiftly_layout::Point::new(x, y)), 0.0);
+        self.menu.open(
+            rows,
+            swiftly_ui::popover::Anchor::Pointer(swiftly_layout::Point::new(x, y)),
+            0.0,
+        );
     }
 
     /// Starts showing the page.
@@ -766,7 +831,12 @@ impl LivePage {
         self.ui.wheel_scroll(x, y, dx, dy, now)
     }
     /// Arrow, Tab, Enter or Esc.
-    pub fn nav_key(&mut self, key: swiftly_ui::NavKey, down: bool, now: f64) -> swiftly_ui::Outcome {
+    pub fn nav_key(
+        &mut self,
+        key: swiftly_ui::NavKey,
+        down: bool,
+        now: f64,
+    ) -> swiftly_ui::Outcome {
         if self.menu.is_open() {
             match self.menu.key(key, down, now) {
                 crate::desk::PopKey::Pick(a) => self.tapped(&a),
@@ -876,7 +946,13 @@ fn st(size: f32, weight: u16) -> swiftly_design::TextStyle {
 }
 
 /// A group chip of the design (`.chip`, 13 pt side padding): the favourites chip carries a small filled star.
-fn group_chip(cx: &Cx, icons: &swiftly_ui::icons::Icons, label: &str, active: bool, id: &str) -> Node {
+fn group_chip(
+    cx: &Cx,
+    icons: &swiftly_ui::icons::Icons,
+    label: &str,
+    active: bool,
+    id: &str,
+) -> Node {
     let key = format!("group:{id}");
     if id != swiftly_livetv::groups::FAVOURITES {
         return chip(cx, label, active, &key);
@@ -890,8 +966,17 @@ fn group_chip(cx: &Cx, icons: &swiftly_ui::icons::Icons, label: &str, active: bo
         Align::Center,
         Some(6.0),
         vec![
-            icons.node("star.fill", 11.0, false, color(ink)).a11y_hidden(),
-            text(cx, label, st(13.0, 500), ink, Some(1), swiftly_text::Align::Center),
+            icons
+                .node("star.fill", 11.0, false, color(ink))
+                .a11y_hidden(),
+            text(
+                cx,
+                label,
+                st(13.0, 500),
+                ink,
+                Some(1),
+                swiftly_text::Align::Center,
+            ),
         ],
     )
     .padding(ins(0.0, 13.0, 0.0, 13.0))
@@ -908,11 +993,18 @@ fn chip(cx: &Cx, label: &str, active: bool, key: &str) -> Node {
     } else {
         (color(color::SURFACE_CONTROL), color::TEXT_SECONDARY)
     };
-    let n = text(cx, label, st(13.0, 500), ink, Some(1), swiftly_text::Align::Center)
-        .padding(ins(0.0, 13.0, 0.0, 13.0))
-        .frame(None, Some(30.0), Alignment::CENTER)
-        .background(Node::rect(fill, 15.0), Alignment::CENTER)
-        .a11y(A11yNode::new("", Role::Button, label).with_selected(active));
+    let n = text(
+        cx,
+        label,
+        st(13.0, 500),
+        ink,
+        Some(1),
+        swiftly_text::Align::Center,
+    )
+    .padding(ins(0.0, 13.0, 0.0, 13.0))
+    .frame(None, Some(30.0), Alignment::CENTER)
+    .background(Node::rect(fill, 15.0), Alignment::CENTER)
+    .a11y(A11yNode::new("", Role::Button, label).with_selected(active));
     n.key(key).on_tap(Action::from(key))
 }
 
@@ -929,18 +1021,34 @@ fn tile_plate() -> Node {
 }
 
 /// The channel's logo, loaded as the core gave it; the initials tile is only the fallback (no logo, or it failed).
-fn tile(cx: &Cx, hub: Option<&crate::hub::ImageHub>, logo: Option<&swiftly_vm::ImageRef>, r_initials: &str, _hue: u16) -> Node {
+fn tile(
+    cx: &Cx,
+    hub: Option<&crate::hub::ImageHub>,
+    logo: Option<&swiftly_vm::ImageRef>,
+    r_initials: &str,
+    _hue: u16,
+) -> Node {
     let initials = || {
-        text(cx, r_initials, st(10.0, 600), color::TEXT_SECONDARY, Some(1), swiftly_text::Align::Center)
-            .frame(Some(TILE_W), Some(TILE_H), Alignment::CENTER)
-            .background(tile_plate(), Alignment::CENTER)
+        text(
+            cx,
+            r_initials,
+            st(10.0, 600),
+            color::TEXT_SECONDARY,
+            Some(1),
+            swiftly_text::Align::Center,
+        )
+        .frame(Some(TILE_W), Some(TILE_H), Alignment::CENTER)
+        .background(tile_plate(), Alignment::CENTER)
     };
     match (hub, logo) {
         (Some(h), Some(l)) => {
             let slot = h.slot(Some(l), TILE_W, TILE_H, swiftly_images::Priority::Visible);
             tile_plate()
                 .frame(Some(TILE_W), Some(TILE_H), Alignment::CENTER)
-                .overlay(remote_node(slot, TILE_W - 8.0, TILE_H - 8.0, 4.0, initials), Alignment::CENTER)
+                .overlay(
+                    remote_node(slot, TILE_W - 8.0, TILE_H - 8.0, 4.0, initials),
+                    Alignment::CENTER,
+                )
         }
         _ => initials(),
     }
@@ -956,20 +1064,44 @@ fn hsl(h: f32, s: f32, l: f32) -> swiftly_render::Color {
 }
 
 fn note(cx: &Cx, line: &str, action: Option<(&str, &str)>) -> Node {
-    let mut kids = vec![text(cx, line, st(17.0, 600), color::TEXT_PRIMARY, None, swiftly_text::Align::Center)];
+    let mut kids = vec![text(
+        cx,
+        line,
+        st(17.0, 600),
+        color::TEXT_PRIMARY,
+        None,
+        swiftly_text::Align::Center,
+    )];
     if let Some((label, key)) = action {
         kids.push(chip(cx, label, false, key));
     }
-    fill_frame(Node::vstack(Align::Center, Some(12.0), kids), Alignment::CENTER)
+    fill_frame(
+        Node::vstack(Align::Center, Some(12.0), kids),
+        Alignment::CENTER,
+    )
 }
 
 /// The detail sheet of the design (`mac-livetv.html` `detailSheet`): channel and time, title, genre and time text, the
 /// description, the buttons and the core's "Danach" line, centred over a veil; a tap beside it or Esc closes it.
-fn detail_sheet(cx: &Cx, icons: &swiftly_ui::icons::Icons, env: &Env, id: &str, start_ms: i64, s: &Snap) -> Option<Node> {
+fn detail_sheet(
+    cx: &Cx,
+    icons: &swiftly_ui::icons::Icons,
+    env: &Env,
+    id: &str,
+    start_ms: i64,
+    s: &Snap,
+) -> Option<Node> {
     let g = s.grid.iter().find(|g| g.id == id)?;
-    let cell = g.cells.iter().find(|c| c.detail.as_ref().is_some_and(|d| d.start_ms == start_ms))?;
+    let cell = g
+        .cells
+        .iter()
+        .find(|c| c.detail.as_ref().is_some_and(|d| d.start_ms == start_ms))?;
     let d = cell.detail.as_ref()?;
-    let fav = s.rows.iter().find(|r| r.id == id).is_some_and(|r| r.favourite);
+    let fav = s
+        .rows
+        .iter()
+        .find(|r| r.id == id)
+        .is_some_and(|r| r.favourite);
     let day = match s.days.iter().position(|d| d.on) {
         Some(0) => Some(swiftly_l10n::tr("Heute").to_owned()),
         Some(1) => Some(swiftly_l10n::tr("Morgen").to_owned()),
@@ -982,29 +1114,69 @@ fn detail_sheet(cx: &Cx, icons: &swiftly_ui::icons::Icons, env: &Env, id: &str, 
     };
     let meta = d.meta_text.clone();
     let mut col = vec![
-        text(cx, &l1, st(12.0, 600), color::TEXT_TERTIARY, Some(1), swiftly_text::Align::Start),
+        text(
+            cx,
+            &l1,
+            st(12.0, 600),
+            color::TEXT_TERTIARY,
+            Some(1),
+            swiftly_text::Align::Start,
+        ),
         Node::fixed(0.0, 8.0),
-        text(cx, &cell.title, st(22.0, 700), color::TEXT_PRIMARY, Some(2), swiftly_text::Align::Start)
-            .padding(ins(0.0, 0.0, 0.0, 40.0)),
+        text(
+            cx,
+            &cell.title,
+            st(22.0, 700),
+            color::TEXT_PRIMARY,
+            Some(2),
+            swiftly_text::Align::Start,
+        )
+        .padding(ins(0.0, 0.0, 0.0, 40.0)),
         Node::fixed(0.0, 8.0),
-        text(cx, &meta, st(13.0, 400), color::TEXT_SECONDARY, Some(1), swiftly_text::Align::Start),
+        text(
+            cx,
+            &meta,
+            st(13.0, 400),
+            color::TEXT_SECONDARY,
+            Some(1),
+            swiftly_text::Align::Start,
+        ),
     ];
     if let Some(o) = &d.overview {
         col.push(Node::fixed(0.0, 14.0));
-        col.push(text(cx, o, st(15.0, 400), color::TEXT_SECONDARY, Some(6), swiftly_text::Align::Start));
+        col.push(text(
+            cx,
+            o,
+            st(15.0, 400),
+            color::TEXT_SECONDARY,
+            Some(6),
+            swiftly_text::Align::Start,
+        ));
     }
     let play_label = d.tune_label.clone();
     let primary = Node::hstack(
         Align::Center,
         Some(8.0),
         vec![
-            icons.node("play.fill", 17.0, false, color(color::SURFACE_BASE)).a11y_hidden(),
-            text(cx, &play_label, st(17.0, 600), color::SURFACE_BASE, Some(1), swiftly_text::Align::Start),
+            icons
+                .node("play.fill", 17.0, false, color(color::SURFACE_BASE))
+                .a11y_hidden(),
+            text(
+                cx,
+                &play_label,
+                st(17.0, 600),
+                color::SURFACE_BASE,
+                Some(1),
+                swiftly_text::Align::Start,
+            ),
         ],
     )
     .padding(ins(0.0, 24.0, 0.0, 24.0))
     .frame(None, Some(48.0), Alignment::CENTER)
-    .background(Node::rect(color(color::TEXT_PRIMARY), 16.0), Alignment::CENTER)
+    .background(
+        Node::rect(color(color::TEXT_PRIMARY), 16.0),
+        Alignment::CENTER,
+    )
     .a11y(A11yNode::new("", Role::Button, play_label.clone()))
     .key("info.play")
     .on_tap(Action::from("info.play"));
@@ -1013,43 +1185,76 @@ fn detail_sheet(cx: &Cx, icons: &swiftly_ui::icons::Icons, env: &Env, id: &str, 
             .node(name, 18.0, true, color(color::TEXT_PRIMARY))
             .a11y_hidden()
             .frame(Some(40.0), Some(40.0), Alignment::CENTER)
-            .background(Node::rect(color(color::SURFACE_CONTROL), 10.0), Alignment::CENTER)
+            .background(
+                Node::rect(color(color::SURFACE_CONTROL), 10.0),
+                Alignment::CENTER,
+            )
             .a11y(A11yNode::new("", Role::Button, label))
             .tooltip(label.to_owned())
             .key(key)
             .on_tap(Action::from(key))
     };
-    let fav_label = if fav { swiftly_l10n::tr("Aus Favoriten") } else { swiftly_l10n::tr("Zu Favoriten") };
-    let prog_label = swiftly_l10n::t_args("Programm von %@", &[swiftly_l10n::Arg::from(g.name.as_str())]);
+    let fav_label = if fav {
+        swiftly_l10n::tr("Aus Favoriten")
+    } else {
+        swiftly_l10n::tr("Zu Favoriten")
+    };
+    let prog_label = swiftly_l10n::t_args(
+        "Programm von %@",
+        &[swiftly_l10n::Arg::from(g.name.as_str())],
+    );
     col.push(Node::fixed(0.0, 22.0));
     col.push(Node::hstack(
         Align::Center,
         Some(8.0),
         vec![
             primary,
-            square(if fav { "star.fill" } else { "star" }, fav_label, "info.fav"),
+            square(
+                if fav { "star.fill" } else { "star" },
+                fav_label,
+                "info.fav",
+            ),
             square("calendar-blank", &prog_label, "info.prog"),
         ],
     ));
     col.push(Node::fixed(0.0, 22.0));
-    col.push(
-        Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(None, Some(1.0), Alignment::CENTER),
-    );
+    col.push(Node::rect(color(color::BORDER_HAIRLINE), 0.0).frame(
+        None,
+        Some(1.0),
+        Alignment::CENTER,
+    ));
     col.push(Node::fixed(0.0, 16.0));
-    col.push(text(cx, &d.after, st(13.0, 400), color::TEXT_TERTIARY, Some(2), swiftly_text::Align::Start));
+    col.push(text(
+        cx,
+        &d.after,
+        st(13.0, 400),
+        color::TEXT_TERTIARY,
+        Some(2),
+        swiftly_text::Align::Start,
+    ));
     let close = icons
         .node("x", 14.0, true, color(color::TEXT_SECONDARY))
         .a11y_hidden()
         .frame(Some(36.0), Some(36.0), Alignment::CENTER)
-        .a11y(A11yNode::new("", Role::Button, swiftly_l10n::tr("Schließen")))
+        .a11y(A11yNode::new(
+            "",
+            Role::Button,
+            swiftly_l10n::tr("Schließen"),
+        ))
         .tooltip(swiftly_l10n::tr("Schließen"))
         .key("info.close.x")
         .on_tap(Action::from("info.close"));
     let sheet = Node::vstack(Align::Start, Some(0.0), col)
         .padding(ins(24.0, 24.0, 24.0, 24.0))
         .frame(Some(560.0), None, Alignment::TOP_LEADING)
-        .background(Node::rect(color(color::SURFACE_GROUP), 28.0), Alignment::CENTER)
-        .overlay(close.padding(ins(14.0, 0.0, 0.0, 14.0)), Alignment::TOP_TRAILING)
+        .background(
+            Node::rect(color(color::SURFACE_GROUP), 28.0),
+            Alignment::CENTER,
+        )
+        .overlay(
+            close.padding(ins(14.0, 0.0, 0.0, 14.0)),
+            Alignment::TOP_TRAILING,
+        )
         .on_tap(Action::from("info.keep"))
         .appear_from(0.97, 0.0)
         .exit_to(0.97, 0.0)
@@ -1060,7 +1265,10 @@ fn detail_sheet(cx: &Cx, icons: &swiftly_ui::icons::Icons, env: &Env, id: &str, 
     Some(
         Node::zstack(
             Alignment::CENTER,
-            vec![fill_frame(veil, Alignment::CENTER).on_tap(Action::from("info.close")), fill_frame(sheet, Alignment::CENTER)],
+            vec![
+                fill_frame(veil, Alignment::CENTER).on_tap(Action::from("info.close")),
+                fill_frame(sheet, Alignment::CENTER),
+            ],
         )
         .frame(Some(env.size.w), Some(env.size.h), Alignment::CENTER)
         .key("info.panel"),
@@ -1083,7 +1291,13 @@ fn view(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons, hub: &H
     }
 }
 
-fn view_page(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons, hub: &HubSlot) -> Node {
+fn view_page(
+    p: &Parts,
+    env: &Env,
+    cx: &Cx,
+    icons: &swiftly_ui::icons::Icons,
+    hub: &HubSlot,
+) -> Node {
     hub.begin_build();
     let hub = hub.borrow().clone();
     let f: Fm = forms::fm(env);
@@ -1093,11 +1307,21 @@ fn view_page(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons, hu
         return edit_page(cx, &f, icons, s, edge, hub.as_deref());
     }
     // Header: title, search, the two modes.
-    let mut head = vec![text(cx, swiftly_l10n::tr("Live TV"), st(26.0, 700), color::TEXT_PRIMARY, Some(1), swiftly_text::Align::Start)];
+    let mut head = vec![text(
+        cx,
+        swiftly_l10n::tr("Live TV"),
+        st(26.0, 700),
+        color::TEXT_PRIMARY,
+        Some(1),
+        swiftly_text::Align::Start,
+    )];
     head.push(Node::fixed(8.0, 0.0));
     if p.searching {
-        let field = crate::browse::search_field_desktop(cx, icons, &p.field)
-            .frame(Some(300.0), Some(34.0), Alignment::LEADING);
+        let field = crate::browse::search_field_desktop(cx, icons, &p.field).frame(
+            Some(300.0),
+            Some(34.0),
+            Alignment::LEADING,
+        );
         head.push(field);
     } else {
         head.push(
@@ -1111,42 +1335,82 @@ fn view_page(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons, hu
         );
     }
     head.push(Node::spacer());
-    head.push(chip(cx, swiftly_l10n::tr("Sender"), p.mode == Mode::List, "mode:list"));
-    head.push(chip(cx, swiftly_l10n::tr("Programm"), p.mode == Mode::Guide, "mode:guide"));
+    head.push(chip(
+        cx,
+        swiftly_l10n::tr("Sender"),
+        p.mode == Mode::List,
+        "mode:list",
+    ));
+    head.push(chip(
+        cx,
+        swiftly_l10n::tr("Programm"),
+        p.mode == Mode::Guide,
+        "mode:guide",
+    ));
     let head = Node::hstack(Align::Center, Some(8.0), head).padding(ins(46.0, edge, 10.0, edge));
     let chips: Vec<Node> = s
         .groups
         .iter()
         .map(|(id, title)| group_chip(cx, icons, title, *id == s.active, id))
         .collect();
-    let chips = Node::scroll(Axis::Horizontal, None, Node::hstack(Align::Center, Some(8.0), chips))
-        .key("live-chips")
-        .frame(None, Some(34.0), Alignment::LEADING);
+    let chips = Node::scroll(
+        Axis::Horizontal,
+        None,
+        Node::hstack(Align::Center, Some(8.0), chips),
+    )
+    .key("live-chips")
+    .frame(None, Some(34.0), Alignment::LEADING);
     let mut chip_row = vec![chips];
     if p.mode == Mode::Guide && !s.days.is_empty() && s.view == Some(ListViewKind::Rows) {
-        let label = s.days.iter().find(|d| d.on).map_or_else(|| swiftly_l10n::t("Heute"), |d| d.label.clone());
+        let label = s
+            .days
+            .iter()
+            .find(|d| d.on)
+            .map_or_else(|| swiftly_l10n::t("Heute"), |d| d.label.clone());
         let day = Node::hstack(
             Align::Center,
             Some(7.0),
             vec![
-                icons.node("calendar-blank", 14.0, true, color(color::TEXT_SECONDARY)).a11y_hidden(),
-                text(cx, &label, st(13.0, 600), color::TEXT_SECONDARY, Some(1), swiftly_text::Align::Start),
-                icons.node("caret-down", 11.0, true, color(color::TEXT_SECONDARY)).a11y_hidden(),
+                icons
+                    .node("calendar-blank", 14.0, true, color(color::TEXT_SECONDARY))
+                    .a11y_hidden(),
+                text(
+                    cx,
+                    &label,
+                    st(13.0, 600),
+                    color::TEXT_SECONDARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                ),
+                icons
+                    .node("caret-down", 11.0, true, color(color::TEXT_SECONDARY))
+                    .a11y_hidden(),
             ],
         )
         .padding(ins(0.0, 12.0, 0.0, 12.0))
         .frame(None, Some(30.0), Alignment::CENTER)
-        .background(Node::rect(color(color::SURFACE_CONTROL), 15.0), Alignment::CENTER)
+        .background(
+            Node::rect(color(color::SURFACE_CONTROL), 15.0),
+            Alignment::CENTER,
+        )
         .a11y(A11yNode::new("", Role::Button, label.as_str()))
         .key("day.open")
         .on_tap(Action::from("day.open"));
         chip_row.push(Node::spacer());
         chip_row.push(day);
     }
-    let chips = Node::hstack(Align::Center, Some(10.0), chip_row).padding(ins(0.0, edge, 10.0, edge));
+    let chips =
+        Node::hstack(Align::Center, Some(10.0), chip_row).padding(ins(0.0, edge, 10.0, edge));
     let mut col = vec![head, chips];
     let quiet = |line: &str| {
-        text(cx, line, st(13.0, 400), color::TEXT_TERTIARY, Some(1), swiftly_text::Align::Start)
+        text(
+            cx,
+            line,
+            st(13.0, 400),
+            color::TEXT_TERTIARY,
+            Some(1),
+            swiftly_text::Align::Start,
+        )
     };
     let mut lines = Vec::new();
     if let Some(b) = &s.banner {
@@ -1170,13 +1434,19 @@ fn view_page(p: &Parts, env: &Env, cx: &Cx, icons: &swiftly_ui::icons::Icons, hu
         col.push(Node::hstack(Align::Center, Some(10.0), row).padding(ins(0.0, edge, 8.0, edge)));
     }
     let body = match s.view {
-        None | Some(ListViewKind::Loading) => note(cx, swiftly_l10n::tr("Live TV wird geladen"), None),
+        None | Some(ListViewKind::Loading) => {
+            note(cx, swiftly_l10n::tr("Live TV wird geladen"), None)
+        }
         Some(ListViewKind::Failed) => note(
             cx,
             s.card.as_deref().unwrap_or(""),
             Some((swiftly_l10n::tr("Nochmal versuchen"), "retry")),
         ),
-        Some(ListViewKind::NoChannels) => note(cx, swiftly_l10n::tr("Dieser Server hat kein Live TV."), None),
+        Some(ListViewKind::NoChannels) => note(
+            cx,
+            swiftly_l10n::tr("Dieser Server hat kein Live TV."),
+            None,
+        ),
         Some(ListViewKind::AllHidden) => note(
             cx,
             swiftly_l10n::tr("Alle Sender sind ausgeblendet."),
@@ -1209,12 +1479,33 @@ fn list(cx: &Cx, f: &Fm, s: &Snap, edge: f32, hub: Option<&crate::hub::ImageHub>
                 _ => swiftly_l10n::t("Keine Programmdaten"),
             };
             let bar = Node::rect(color(crate::look_glow::accent()), 1.5)
-                .frame(Some(360.0 * r.progress.clamp(0.0, 1.0)), Some(3.0), Alignment::LEADING)
+                .frame(
+                    Some(360.0 * r.progress.clamp(0.0, 1.0)),
+                    Some(3.0),
+                    Alignment::LEADING,
+                )
                 .frame(Some(360.0), Some(3.0), Alignment::LEADING)
-                .background(Node::rect(rgba(color::TEXT_PRIMARY, 0.2), 1.5), Alignment::CENTER);
+                .background(
+                    Node::rect(rgba(color::TEXT_PRIMARY, 0.2), 1.5),
+                    Alignment::CENTER,
+                );
             let mut lines = vec![
-                text(cx, &r.name, st(15.0, 600), color::TEXT_PRIMARY, Some(1), swiftly_text::Align::Start),
-                text(cx, &under, st(13.0, 400), color::TEXT_SECONDARY, Some(1), swiftly_text::Align::Start),
+                text(
+                    cx,
+                    &r.name,
+                    st(15.0, 600),
+                    color::TEXT_PRIMARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                ),
+                text(
+                    cx,
+                    &under,
+                    st(13.0, 400),
+                    color::TEXT_SECONDARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                ),
             ];
             if r.now.is_some() {
                 lines.push(bar);
@@ -1223,8 +1514,15 @@ fn list(cx: &Cx, f: &Fm, s: &Snap, edge: f32, hub: Option<&crate::hub::ImageHub>
                 Align::Center,
                 Some(12.0),
                 vec![
-                    text(cx, &r.number, st(13.0, 500), color::TEXT_TERTIARY, Some(1), swiftly_text::Align::End)
-                        .frame(Some(44.0), None, Alignment::TRAILING),
+                    text(
+                        cx,
+                        &r.number,
+                        st(13.0, 500),
+                        color::TEXT_TERTIARY,
+                        Some(1),
+                        swiftly_text::Align::End,
+                    )
+                    .frame(Some(44.0), None, Alignment::TRAILING),
                     tile(cx, hub, r.logo.as_ref(), &r.initials, r.hue),
                     Node::vstack(Align::Start, Some(3.0), lines),
                 ],
@@ -1237,7 +1535,8 @@ fn list(cx: &Cx, f: &Fm, s: &Snap, edge: f32, hub: Option<&crate::hub::ImageHub>
                 .on_secondary(Action::from(format!("ctx:{}", r.id).as_str()))
         })
         .collect();
-    let col = Node::vstack(Align::Start, Some(0.0), rows).padding(ins(0.0, edge - 10.0, 24.0, edge));
+    let col =
+        Node::vstack(Align::Start, Some(0.0), rows).padding(ins(0.0, edge - 10.0, 24.0, edge));
     Node::scroll(Axis::Vertical, None, col).key("live-scroll")
 }
 
@@ -1254,14 +1553,25 @@ fn grid(
         .ruler
         .iter()
         .map(|(m, label)| {
-            text(cx, label, st(12.0, 500), color::TEXT_TERTIARY, Some(1), swiftly_text::Align::Start)
-                .frame(Some(30.0 * PER_MIN), Some(RULER_H), Alignment::LEADING)
-                .tooltip(label.as_str())
-                .key(format!("ruler:{m}").as_str())
+            text(
+                cx,
+                label,
+                st(12.0, 500),
+                color::TEXT_TERTIARY,
+                Some(1),
+                swiftly_text::Align::Start,
+            )
+            .frame(Some(30.0 * PER_MIN), Some(RULER_H), Alignment::LEADING)
+            .tooltip(label.as_str())
+            .key(format!("ruler:{m}").as_str())
         })
         .collect();
     let mut names = vec![Node::fixed(NAME_W, RULER_H)];
-    let mut lanes = vec![Node::hstack(Align::Center, Some(0.0), ruler).frame(None, Some(RULER_H), Alignment::LEADING)];
+    let mut lanes = vec![Node::hstack(Align::Center, Some(0.0), ruler).frame(
+        None,
+        Some(RULER_H),
+        Alignment::LEADING,
+    )];
     for (ri, g) in s.grid.iter().enumerate() {
         let mut cells = Vec::new();
         let mut at = 0_u32;
@@ -1275,13 +1585,29 @@ fn grid(
             }
             let w = ((b - a) as f32 * PER_MIN - 2.0).max(1.0);
             let (fill, ink, meta_ink) = if c.gap {
-                (rgba(color::SURFACE_BASE, 0.0), color::TEXT_TERTIARY, color::TEXT_TERTIARY)
+                (
+                    rgba(color::SURFACE_BASE, 0.0),
+                    color::TEXT_TERTIARY,
+                    color::TEXT_TERTIARY,
+                )
             } else if c.airing {
-                (color(color::SURFACE_RAISED), color::TEXT_PRIMARY, color::TEXT_SECONDARY)
+                (
+                    color(color::SURFACE_RAISED),
+                    color::TEXT_PRIMARY,
+                    color::TEXT_SECONDARY,
+                )
             } else {
-                (color(color::SURFACE_CONTROL), color::TEXT_PRIMARY, color::TEXT_TERTIARY)
+                (
+                    color(color::SURFACE_CONTROL),
+                    color::TEXT_PRIMARY,
+                    color::TEXT_TERTIARY,
+                )
             };
-            let title = if c.gap { swiftly_l10n::t("Keine Programmdaten") } else { c.title.clone() };
+            let title = if c.gap {
+                swiftly_l10n::t("Keine Programmdaten")
+            } else {
+                c.title.clone()
+            };
             let body = if w < 56.0 {
                 Node::fixed(0.0, 0.0)
             } else {
@@ -1294,7 +1620,14 @@ fn grid(
                     swiftly_text::Align::Start,
                 )];
                 if !c.meta.is_empty() {
-                    lines.push(text(cx, &c.meta, st(12.0, 400), meta_ink, Some(1), swiftly_text::Align::Start));
+                    lines.push(text(
+                        cx,
+                        &c.meta,
+                        st(12.0, 400),
+                        meta_ink,
+                        Some(1),
+                        swiftly_text::Align::Start,
+                    ));
                 }
                 Node::vstack(Align::Start, Some(3.0), lines)
             };
@@ -1312,50 +1645,100 @@ fn grid(
                 .padding(ins(0.0, pad_x, 0.0, pad_x))
                 .frame(Some(w), Some(ROW_H - 4.0), Alignment::LEADING)
                 .background(bg, Alignment::CENTER);
-            let n = n
-                .clipped()
-                .tooltip(c.label.as_str())
-                .a11y(A11yNode::new("", Role::Button, c.label.as_str()));
+            let n = n.clipped().tooltip(c.label.as_str()).a11y(A11yNode::new(
+                "",
+                Role::Button,
+                c.label.as_str(),
+            ));
             cells.push(forms::tappable_kb(n, f, &format!("cell:{ri}:{ci}"), 8.0));
             cells.push(Node::fixed(2.0, 1.0));
             at = b;
         }
         // The same tile as the list (logo, initials as the fallback); the rows carry what the core knows of the channel.
         let known = s.rows.iter().find(|r| r.id == g.id);
-        let initials = known.map_or_else(|| g.name.chars().take(3).collect::<String>(), |r| r.initials.clone());
+        let initials = known.map_or_else(
+            || g.name.chars().take(3).collect::<String>(),
+            |r| r.initials.clone(),
+        );
         let name = Node::hstack(
             Align::Center,
             Some(8.0),
             vec![
-                text(cx, &g.number, st(13.0, 500), color::TEXT_TERTIARY, Some(1), swiftly_text::Align::End)
-                    .frame(Some(26.0), None, Alignment::TRAILING),
-                tile(cx, hub, known.and_then(|r| r.logo.as_ref()), &initials, known.map_or(0, |r| r.hue)),
-                text(cx, &g.name, st(14.0, 600), color::TEXT_PRIMARY, Some(1), swiftly_text::Align::Start)
-                    .frame(Some(NAME_W - 26.0 - TILE_W - 16.0), None, Alignment::LEADING),
+                text(
+                    cx,
+                    &g.number,
+                    st(13.0, 500),
+                    color::TEXT_TERTIARY,
+                    Some(1),
+                    swiftly_text::Align::End,
+                )
+                .frame(Some(26.0), None, Alignment::TRAILING),
+                tile(
+                    cx,
+                    hub,
+                    known.and_then(|r| r.logo.as_ref()),
+                    &initials,
+                    known.map_or(0, |r| r.hue),
+                ),
+                text(
+                    cx,
+                    &g.name,
+                    st(14.0, 600),
+                    color::TEXT_PRIMARY,
+                    Some(1),
+                    swiftly_text::Align::Start,
+                )
+                .frame(
+                    Some(NAME_W - 26.0 - TILE_W - 16.0),
+                    None,
+                    Alignment::LEADING,
+                ),
             ],
         )
         .frame(Some(NAME_W), Some(ROW_H), Alignment::LEADING)
         .a11y(A11yNode::new("", Role::Button, g.name.as_str()));
         names.push(forms::tappable_kb(name, f, &format!("name:{}", g.id), 8.0));
-        lanes.push(Node::hstack(Align::Center, Some(0.0), cells).frame(None, Some(ROW_H), Alignment::LEADING));
+        lanes.push(Node::hstack(Align::Center, Some(0.0), cells).frame(
+            None,
+            Some(ROW_H),
+            Alignment::LEADING,
+        ));
     }
     // The lanes scroll sideways under a fixed name column; the now line crosses all of them.
     let total_h = RULER_H + ROW_H * s.grid.len() as f32;
     let width = PER_MIN * s.window_min as f32;
-    let lanes = Node::vstack(Align::Start, Some(0.0), lanes).frame(Some(width), None, Alignment::TOP_LEADING);
+    let lanes = Node::vstack(Align::Start, Some(0.0), lanes).frame(
+        Some(width),
+        None,
+        Alignment::TOP_LEADING,
+    );
     let now_line = Node::rect(rgba(color::TEXT_PRIMARY, 0.28), 0.0)
         .frame(Some(2.0), Some(total_h), Alignment::TOP_LEADING)
         .padding(ins(0.0, PER_MIN * s.now_min as f32, 0.0, 0.0))
         .frame(Some(width), Some(total_h), Alignment::TOP_LEADING);
     let lanes = lanes.overlay(now_line, Alignment::TOP_LEADING);
     // The now tag (`.nowtag`): an accent pill with the core's clock text, centred on the now line in the ruler.
-    let tag = text(cx, &s.now_label, st(12.0, 600), color::TEXT_ON_ACCENT, Some(1), swiftly_text::Align::Center)
-        .padding(ins(0.0, 7.0, 0.0, 7.0))
-        .frame(None, Some(22.0), Alignment::CENTER)
-        .background(Node::rect(color(color::ACCENT_SELECTION), 11.0), Alignment::CENTER)
-        .padding(ins(5.0, PER_MIN * s.now_min as f32 - 24.0, 0.0, 0.0))
-        .frame(Some(width), Some(RULER_H), Alignment::TOP_LEADING);
-    let lanes = if s.now_label.is_empty() { lanes } else { lanes.overlay(tag, Alignment::TOP_LEADING) };
+    let tag = text(
+        cx,
+        &s.now_label,
+        st(12.0, 600),
+        color::TEXT_ON_ACCENT,
+        Some(1),
+        swiftly_text::Align::Center,
+    )
+    .padding(ins(0.0, 7.0, 0.0, 7.0))
+    .frame(None, Some(22.0), Alignment::CENTER)
+    .background(
+        Node::rect(color(color::ACCENT_SELECTION), 11.0),
+        Alignment::CENTER,
+    )
+    .padding(ins(5.0, PER_MIN * s.now_min as f32 - 24.0, 0.0, 0.0))
+    .frame(Some(width), Some(RULER_H), Alignment::TOP_LEADING);
+    let lanes = if s.now_label.is_empty() {
+        lanes
+    } else {
+        lanes.overlay(tag, Alignment::TOP_LEADING)
+    };
     let side = Node::scroll(Axis::Horizontal, None, lanes).key("live-guide-h");
     let both = Node::hstack(
         Align::Start,
@@ -1372,13 +1755,25 @@ fn grid(
         Align::Center,
         Some(6.0),
         vec![
-            icons.node("caret-left", 11.0, true, color(color::TEXT_SECONDARY)).a11y_hidden(),
-            text(cx, swiftly_l10n::tr("Jetzt"), st(13.0, 500), color::TEXT_SECONDARY, Some(1), swiftly_text::Align::Start),
+            icons
+                .node("caret-left", 11.0, true, color(color::TEXT_SECONDARY))
+                .a11y_hidden(),
+            text(
+                cx,
+                swiftly_l10n::tr("Jetzt"),
+                st(13.0, 500),
+                color::TEXT_SECONDARY,
+                Some(1),
+                swiftly_text::Align::Start,
+            ),
         ],
     )
     .padding(ins(0.0, 13.0, 0.0, 13.0))
     .frame(None, Some(30.0), Alignment::CENTER)
-    .background(Node::rect(color(color::SURFACE_CONTROL), 15.0), Alignment::CENTER)
+    .background(
+        Node::rect(color(color::SURFACE_CONTROL), 15.0),
+        Alignment::CENTER,
+    )
     .a11y(A11yNode::new("", Role::Button, swiftly_l10n::tr("Jetzt")))
     .key("jetzt")
     .on_tap(Action::from("jetzt"))
@@ -1399,7 +1794,14 @@ fn edit_page(
         Align::Center,
         Some(8.0),
         vec![
-            text(cx, &swiftly_l10n::t("Sender bearbeiten"), st(26.0, 700), color::TEXT_PRIMARY, Some(1), swiftly_text::Align::Start),
+            text(
+                cx,
+                &swiftly_l10n::t("Sender bearbeiten"),
+                st(26.0, 700),
+                color::TEXT_PRIMARY,
+                Some(1),
+                swiftly_text::Align::Start,
+            ),
             Node::spacer(),
             chip(cx, swiftly_l10n::tr("Fertig"), false, "edit.done"),
         ],
@@ -1409,35 +1811,65 @@ fn edit_page(
         .edit
         .iter()
         .map(|r| {
-            let name_c = if r.visible { color::TEXT_PRIMARY } else { color::TEXT_TERTIARY };
+            let name_c = if r.visible {
+                color::TEXT_PRIMARY
+            } else {
+                color::TEXT_TERTIARY
+            };
             let star = icons
                 .node(
                     if r.favourite { "star.fill" } else { "star" },
                     18.0,
                     !r.favourite,
-                    if r.favourite { color(crate::look_glow::accent()) } else { color(color::TEXT_SECONDARY) },
+                    if r.favourite {
+                        color(crate::look_glow::accent())
+                    } else {
+                        color(color::TEXT_SECONDARY)
+                    },
                 )
                 .frame(Some(34.0), Some(34.0), Alignment::CENTER)
                 .a11y(A11yNode::new(
                     "",
                     Role::Button,
-                    if r.favourite { swiftly_l10n::t("Aus Favoriten") } else { swiftly_l10n::t("Zu Favoriten") },
+                    if r.favourite {
+                        swiftly_l10n::t("Aus Favoriten")
+                    } else {
+                        swiftly_l10n::t("Zu Favoriten")
+                    },
                 ))
                 .key(format!("edit.fav:{}", r.id).as_str())
                 .on_tap(Action::from(format!("edit.fav:{}", r.id).as_str()));
             let switch = forms::toggle_switch_mac(r.visible)
-                .a11y(A11yNode::new("", Role::Switch, format!("{} {}", r.name, swiftly_l10n::t("Sichtbar"))))
+                .a11y(A11yNode::new(
+                    "",
+                    Role::Switch,
+                    format!("{} {}", r.name, swiftly_l10n::t("Sichtbar")),
+                ))
                 .key(format!("edit.show:{}", r.id).as_str())
                 .on_tap(Action::from(format!("edit.show:{}", r.id).as_str()));
             Node::hstack(
                 Align::Center,
                 Some(12.0),
                 vec![
-                    text(cx, &r.number, st(13.0, 500), color::TEXT_TERTIARY, Some(1), swiftly_text::Align::End)
-                        .frame(Some(44.0), None, Alignment::TRAILING),
+                    text(
+                        cx,
+                        &r.number,
+                        st(13.0, 500),
+                        color::TEXT_TERTIARY,
+                        Some(1),
+                        swiftly_text::Align::End,
+                    )
+                    .frame(Some(44.0), None, Alignment::TRAILING),
                     tile(cx, hub, r.logo.as_ref(), &r.initials, r.hue),
-                    text(cx, &r.name, st(15.0, 600), name_c, Some(1), swiftly_text::Align::Start)
-                        .frame(None, None, Alignment::LEADING),
+                    text(
+                        cx,
+                        &r.name,
+                        st(15.0, 600),
+                        name_c,
+                        Some(1),
+                        swiftly_text::Align::Start,
+                    )
+                    .frame(None, None, Alignment::LEADING),
                     Node::spacer(),
                     star,
                     switch,
@@ -1452,7 +1884,13 @@ fn edit_page(
     let page = Node::vstack(
         Align::Start,
         Some(0.0),
-        vec![head, Node::scroll(Axis::Vertical, None, col).key("live-edit-scroll")],
+        vec![
+            head,
+            Node::scroll(Axis::Vertical, None, col).key("live-edit-scroll"),
+        ],
     );
-    fill_frame(page, Alignment::TOP_LEADING).background(Node::rect(color(color::SURFACE_BASE), 0.0), Alignment::CENTER)
+    fill_frame(page, Alignment::TOP_LEADING).background(
+        Node::rect(color(color::SURFACE_BASE), 0.0),
+        Alignment::CENTER,
+    )
 }

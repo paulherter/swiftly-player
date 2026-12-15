@@ -143,8 +143,8 @@ impl ImageSelection {
     /// nothing else is tried; `None` keeps the poster tile's picture (the caller never guesses a path).
     pub fn collection_landscape(item: &Item, addresses: &ImageAddress, width: i64) -> Option<Url> {
         let mass = ImageMetric::AtMostWide(width);
-        let backdrop = first_tag(&item.backdrop_image_tags)
-            .map(|mark| (ImageKind::Background, mark));
+        let backdrop =
+            first_tag(&item.backdrop_image_tags).map(|mark| (ImageKind::Background, mark));
         let thumb = item
             .image_tags
             .as_ref()
@@ -176,7 +176,13 @@ impl ImageSelection {
         }
         // Only a poster the server is known to have (a tag names it): a head image built from a guess would be a
         // broken picture for a title with no image at all, where the page shows its placeholder instead.
-        Self::portrait_of(item, addresses, width, false, switches::episode_images_in_lists())
+        Self::portrait_of(
+            item,
+            addresses,
+            width,
+            false,
+            switches::episode_images_in_lists(),
+        )
     }
 
     /// The logo of a title; for episodes, the series'. `None` if the server has none.

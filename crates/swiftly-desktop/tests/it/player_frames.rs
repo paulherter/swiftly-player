@@ -409,7 +409,11 @@ fn desktop_escape_order_and_volume_keys() {
     let on_picture = s.volume_wheel_on_picture(1.0, false, now + 50.0);
     assert_eq!(on_picture, cfg!(target_os = "linux"));
     if on_picture {
-        assert!(s.engine_calls().last().is_some_and(|c| c == "volume 100"), "{:?}", s.engine_calls());
+        assert!(
+            s.engine_calls().last().is_some_and(|c| c == "volume 100"),
+            "{:?}",
+            s.engine_calls()
+        );
     }
 }
 

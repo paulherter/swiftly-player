@@ -486,10 +486,18 @@ fn backspace_edits_the_pin_and_a_wrong_pin_keeps_the_page_for_another_try() {
     l.backspace();
     l.type_text("0000");
     run(&mut l, 300.0);
-    assert_eq!(l.plex_step(), PlexStep::Pin, "a wrong PIN stays on the page");
+    assert_eq!(
+        l.plex_step(),
+        PlexStep::Pin,
+        "a wrong PIN stays on the page"
+    );
     l.type_text("1234");
     run(&mut l, 300.0);
-    assert_eq!(l.plex_step(), PlexStep::Servers, "the next try goes through");
+    assert_eq!(
+        l.plex_step(),
+        PlexStep::Servers,
+        "the next try goes through"
+    );
 }
 
 fn share_page(fake: Fake) -> LoginScreen {

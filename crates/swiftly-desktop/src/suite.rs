@@ -828,7 +828,10 @@ impl Suite {
     fn together_front(&self) -> bool {
         self.together_ui.open()
             && (self.player.is_none()
-                || matches!(self.together_ui.mode(), crate::together_ui::Mode::Create { .. }))
+                || matches!(
+                    self.together_ui.mode(),
+                    crate::together_ui::Mode::Create { .. }
+                ))
     }
 
     fn together_line(&self, id: &str) -> String {
@@ -1040,7 +1043,8 @@ impl Suite {
                 == swiftly_rules::tile_target::TileTarget::OpenCollection
             && !t.id.is_empty()
         {
-            let page = PageScreen::collection_live(self.env, self.cx.clone(), &w, &t.id, &t.name, None);
+            let page =
+                PageScreen::collection_live(self.env, self.cx.clone(), &w, &t.id, &t.name, None);
             let rec = Rec::Collection {
                 id: t.id.clone(),
                 name: t.name.clone(),
@@ -1955,11 +1959,9 @@ impl Suite {
 
     /// The wheel over the player's volume control; whether it was used.
     pub fn player_wheel(&mut self, x: f32, y: f32, dy: f32, precise: bool, now: f64) -> bool {
-        self.player
-            .as_mut()
-            .is_some_and(|p| {
-                p.volume_wheel(x, y, dy, precise, now) || p.volume_wheel_on_picture(dy, precise, now)
-            })
+        self.player.as_mut().is_some_and(|p| {
+            p.volume_wheel(x, y, dy, precise, now) || p.volume_wheel_on_picture(dy, precise, now)
+        })
     }
 
     /// The window fullscreen state for the player's button glyph and Esc.
@@ -2202,9 +2204,12 @@ impl Suite {
         }
         // The core decides whether the tab exists: the server offers Live TV AND the setting `liveAktiv` is on.
         let available = matches!(&self.live_avail, Some((_, c)) if c.load(Ordering::SeqCst) == 1);
-        let settings = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
-            std::sync::Arc::<swiftly_settings::JsonFileStore>::clone(&w.core.settings),
-        ));
+        let settings =
+            swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(std::sync::Arc::<
+                swiftly_settings::JsonFileStore,
+            >::clone(
+                &w.core.settings,
+            )));
         let inputs = swiftly_vm::app_tabs::with_live_setting(
             swiftly_vm::app_tabs::TabInputs {
                 live_available: available,
@@ -2213,7 +2218,9 @@ impl Suite {
             },
             &settings,
         );
-        u8::from(swiftly_vm::app_tabs::tabs_for(&inputs).contains(&swiftly_vm::app_tabs::AppTab::LiveTv))
+        u8::from(
+            swiftly_vm::app_tabs::tabs_for(&inputs).contains(&swiftly_vm::app_tabs::AppTab::LiveTv),
+        )
     }
 
     /// Live TV for the signed-in account, built once (the engine starts with it).
@@ -2229,29 +2236,23 @@ impl Suite {
             let settings = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
                 std::sync::Arc::<swiftly_settings::JsonFileStore>::clone(&w.core.settings),
             ));
-            let hidden = settings.get_for_server(
-                &swiftly_settings::keys::LIVE_VERSTECKT,
-                &w.account.base_url,
-            );
+            let hidden = settings
+                .get_for_server(&swiftly_settings::keys::LIVE_VERSTECKT, &w.account.base_url);
             let local = settings.get_for_server(
                 &swiftly_settings::keys::LIVE_FAVORITEN_LOKAL,
                 &w.account.base_url,
             );
             // The stored group (`liveGruppe|<server>`, empty = all) goes to the core before the first load.
-            let group = settings.get_for_server(
-                &swiftly_settings::keys::LIVE_GRUPPE,
-                &w.account.base_url,
-            );
-            let tv = w.core.live_tv(
-                &w.account,
-                Arc::clone(&engines.0),
-                reporter,
-                local,
-                hidden,
-            )?;
+            let group =
+                settings.get_for_server(&swiftly_settings::keys::LIVE_GRUPPE, &w.account.base_url);
+            let tv = w
+                .core
+                .live_tv(&w.account, Arc::clone(&engines.0), reporter, local, hidden)?;
             if !group.is_empty() {
                 tv.vm()
-                    .send_channels(swiftly_vm::channels_vm::ChannelsIntent::Group(group.clone()));
+                    .send_channels(swiftly_vm::channels_vm::ChannelsIntent::Group(
+                        group.clone(),
+                    ));
                 tv.vm()
                     .send_guide(swiftly_vm::guide_vm::GuideIntent::Group(group));
             }
@@ -2344,7 +2345,8 @@ impl Suite {
             && let Some(tv) = &self.live_tv
         {
             self.live_playing = false;
-            tv.vm().send_session(swiftly_vm::live_session_vm::LiveIntent::Stop);
+            tv.vm()
+                .send_session(swiftly_vm::live_session_vm::LiveIntent::Stop);
         }
     }
 
@@ -3148,7 +3150,10 @@ impl Suite {
             "cmd.watchlist" => crate::desk::mine().0 && self.goto_tab(4, now),
             // Live TV: the page of the sidebar (Ctrl+6), only while the server offers it.
             "cmd.live_tv" => {
-                if self.live_row() == 0 || matches!(self.top, Some(Top::Live(_))) || self.player.is_some() {
+                if self.live_row() == 0
+                    || matches!(self.top, Some(Top::Live(_)))
+                    || self.player.is_some()
+                {
                     return false;
                 }
                 let Some(tv) = self.ensure_live_tv() else {
@@ -3830,11 +3835,7 @@ impl Suite {
         if now - *looked >= 1000.0 {
             *looked = now;
             // Once shown it stays until it is closed or the app restarts; it is recorded the moment it appears.
-            if !open
-                && self.home.loaded()
-                && !self.home.support_shown()
-                && card.due(false, wall)
-            {
+            if !open && self.home.loaded() && !self.home.support_shown() && card.due(false, wall) {
                 card.shown(wall);
                 self.home.set_support(Some(0));
             }
@@ -4753,7 +4754,10 @@ impl Suite {
             // The arriving card lies over the player until its first picture is up, then it zooms into it.
             if self.together_ui.receiving()
                 || (self.together_ui.open()
-                    && matches!(self.together_ui.mode(), crate::together_ui::Mode::Create { .. }))
+                    && matches!(
+                        self.together_ui.mode(),
+                        crate::together_ui::Mode::Create { .. }
+                    ))
             {
                 if self.together_ui.receiving() && p.video_frames() > 0 {
                     self.together_ui.receive_picture();
@@ -4770,7 +4774,13 @@ impl Suite {
         let t = crate::stats::span("pages: sync_* + hover");
         self.sync_mine(now);
         let row = self.live_row();
-        crate::desk::set_live_row(if row > 0 && matches!(self.top, Some(Top::Live(_))) && self.player.is_none() { 2 } else { row });
+        crate::desk::set_live_row(
+            if row > 0 && matches!(self.top, Some(Top::Live(_))) && self.player.is_none() {
+                2
+            } else {
+                row
+            },
+        );
         if let Some(Top::Live(p)) = &mut self.top
             && let Some(id) = p.take_play()
         {

@@ -13,8 +13,8 @@ use crate::player_screen::{DynEngine, DynReporter};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use swiftly_cache::{CacheConfig, EntityCache, EpgCache, Scope};
-use swiftly_livetv::favourites::LocalFavourites;
 use swiftly_livetv::LiveTvProvider as _;
+use swiftly_livetv::favourites::LocalFavourites;
 use swiftly_livetv::time::ZoneOffset;
 use swiftly_livetv::{self as lt, UtcMs};
 use swiftly_playback::engine::PlaybackEngine;
@@ -203,7 +203,10 @@ impl LiveTv {
     pub fn remaining_text(&self) -> Option<String> {
         let id = self.vm.session().state().tuned.clone()?;
         let state = self.vm.channels().state();
-        let row = state.rows(0, 400).into_iter().find(|r| r.channel.id == id)?;
+        let row = state
+            .rows(0, 400)
+            .into_iter()
+            .find(|r| r.channel.id == id)?;
         let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
         swiftly_vm::live_texts::remaining_text(&tr, self.now_ms(), row.now?.end)
     }
@@ -214,7 +217,10 @@ impl LiveTv {
     pub fn after_text(&self) -> Option<String> {
         let id = self.vm.session().state().tuned.clone()?;
         let state = self.vm.channels().state();
-        let row = state.rows(0, 400).into_iter().find(|r| r.channel.id == id)?;
+        let row = state
+            .rows(0, 400)
+            .into_iter()
+            .find(|r| r.channel.id == id)?;
         row.now?;
         let tr = swiftly_l10n::Translator::new(swiftly_l10n::current_locale());
         Some(swiftly_vm::live_texts::after_text(
@@ -231,13 +237,23 @@ impl LiveTv {
         let channels = self.vm.channels().state();
         let rows = channels.rows(0, 400);
         let tuned = self.vm.session().state().tuned.clone();
-        let current = tuned.as_ref().and_then(|id| rows.iter().find(|r| r.channel.id == *id));
+        let current = tuned
+            .as_ref()
+            .and_then(|id| rows.iter().find(|r| r.channel.id == *id));
         let remaining = self.remaining_text();
         let (title, meta) = match current {
             Some(r) => {
-                let title = r.now.as_ref().map_or_else(|| r.channel.name.clone(), |n| n.title.clone());
+                let title = r
+                    .now
+                    .as_ref()
+                    .map_or_else(|| r.channel.name.clone(), |n| n.title.clone());
                 let line = format!("{} {}", r.channel.number, r.channel.name);
-                (title, remaining.as_ref().map_or_else(|| line.clone(), |left| format!("{line} \u{b7} {left}")))
+                (
+                    title,
+                    remaining
+                        .as_ref()
+                        .map_or_else(|| line.clone(), |left| format!("{line} \u{b7} {left}")),
+                )
             }
             None => (String::new(), String::new()),
         };
@@ -280,7 +296,10 @@ impl LiveTv {
         use swiftly_vm::channels_vm::Effect;
         for e in effects {
             if let Effect::WakeAt(at) = e {
-                *self.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
+                *self
+                    .wake
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
             }
         }
     }
@@ -289,7 +308,10 @@ impl LiveTv {
     pub fn tick(&self) {
         let now = self.now_ms();
         let due = {
-            let mut w = self.wake.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut w = self
+                .wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match *w {
                 Some(at) if at <= now => w.take().is_some(),
                 _ => false,
@@ -297,7 +319,9 @@ impl LiveTv {
         };
         if due {
             self.tuned();
-            let effects = self.vm.apply_channels(swiftly_vm::channels_vm::ChannelsInput::Clock(now));
+            let effects = self
+                .vm
+                .apply_channels(swiftly_vm::channels_vm::ChannelsInput::Clock(now));
             self.note_effects(effects);
         }
     }
@@ -338,7 +362,10 @@ impl LiveTv {
         self.start_when_loaded();
         let phase = format!("{:?}", self.vm.session().state().phase);
         {
-            let mut last = self.last_phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = self
+                .last_phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if *last != phase {
                 crate::script::trace(&format!("live phase {phase} frames={frames}"));
                 *last = phase;
@@ -359,11 +386,17 @@ impl LiveTv {
 
     /// Tunes `channel` (else the first one) once the channel list has loaded.
     pub fn start_on(&self, channel: Option<String>) {
-        *self.start.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(channel);
+        *self
+            .start
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(channel);
     }
 
     fn start_when_loaded(&self) {
-        let mut slot = self.start.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = self
+            .start
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(want) = slot.as_ref() else { return };
         let order = self.vm.channels().state().zap_order();
         let pick = match want {
@@ -402,8 +435,8 @@ impl Core {
         let scope = Scope::new(&account.base_url, &account.user_id);
         let common = LiveCommon::new(Arc::clone(&host.clock), Some(epg.clone()), scope.clone());
         // A Swiftly Engine account takes Live TV over the Engine's own v1 API.
-        if let Some(client) =
-            swiftly_vm::engine_live_client_for(&self.net, &host, account).map_err(|e| crate::live::say(&e))?
+        if let Some(client) = swiftly_vm::engine_live_client_for(&self.net, &host, account)
+            .map_err(|e| crate::live::say(&e))?
         {
             let Ok(Server::Jellyfin(jelly)) = self.server_for(account) else {
                 return Err("Engine account without a Jellyfin client".into());
@@ -415,7 +448,11 @@ impl Core {
             )
             .to_json();
             let fallback = LiveSource::jellyfin(jelly, profile, bitrate, common.clone());
-            return Ok((Arc::new(LiveSource::engine(client, fallback, common)), epg, scope));
+            return Ok((
+                Arc::new(LiveSource::engine(client, fallback, common)),
+                epg,
+                scope,
+            ));
         }
         let source: LiveSource<AppTransport> = match self.server_for(account) {
             Ok(Server::Plex(plex)) => {
@@ -440,10 +477,18 @@ impl Core {
     ///
     /// # Errors
     /// Text when the account's client cannot be built.
-    pub fn live_available(&self, account: &AccountRef) -> Result<Arc<std::sync::atomic::AtomicU8>, String> {
+    pub fn live_available(
+        &self,
+        account: &AccountRef,
+    ) -> Result<Arc<std::sync::atomic::AtomicU8>, String> {
         let (source, ..) = self.live_source(account)?;
         let store = Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>;
-        Ok(spawn_availability(&source, &self.host(), store, account.base_url.clone()))
+        Ok(spawn_availability(
+            &source,
+            &self.host(),
+            store,
+            account.base_url.clone(),
+        ))
     }
 
     /// Builds Live TV for `account` over `engine` (the libmpv engine of the player screen). `reporter` is the
@@ -464,25 +509,25 @@ impl Core {
         let addresses = self.server_for(account).ok().and_then(|server| {
             let token = server.current_session()?.access_token;
             let base = swiftly_images::Url::parse(&server.base_url()).ok()?;
-            Some(swiftly_images::ImageAddress::new(base, Some(token), server.kind()))
+            Some(swiftly_images::ImageAddress::new(
+                base,
+                Some(token),
+                server.kind(),
+            ))
         });
         let mode = FavouriteMode::for_family(source.family());
         let now = (host.clock.now() * 1000.0) as UtcMs;
         let store = LocalFavourites::from_ids(local_favourites.into_iter().map(lt::ChannelId), now);
         let channels = Arc::new(
-            ChannelsVm::with_hidden(
-                store,
-                mode,
-                hidden.into_iter().map(lt::ChannelId).collect(),
-            )
-            .with_locale(swiftly_l10n::current_locale())
-            .with_provider(
-                Arc::clone(&source),
-                Arc::clone(&host.spawner),
-                Arc::clone(&host.clock),
-            )
-            .with_loading(self.sleeper())
-            .with_cache(epg.clone(), scope.clone()),
+            ChannelsVm::with_hidden(store, mode, hidden.into_iter().map(lt::ChannelId).collect())
+                .with_locale(swiftly_l10n::current_locale())
+                .with_provider(
+                    Arc::clone(&source),
+                    Arc::clone(&host.spawner),
+                    Arc::clone(&host.clock),
+                )
+                .with_loading(self.sleeper())
+                .with_cache(epg.clone(), scope.clone()),
         );
         let dyn_engine = Arc::new(DynEngine(Arc::clone(&engine)));
         let player = Arc::new(PlayerVm::new(
@@ -490,7 +535,12 @@ impl Core {
             Arc::new(DynReporter(reporter)),
             Arc::new(swiftly_vm::LabelWords::new(swiftly_l10n::current_locale())),
             PlayerPrefs::default(),
-            live_spec(String::new(), String::new(), lt::PlayMethod::DirectPlay, Vec::new()),
+            live_spec(
+                String::new(),
+                String::new(),
+                lt::PlayMethod::DirectPlay,
+                Vec::new(),
+            ),
             host.clock.now(),
         ));
         let tune: TuneFor = {
@@ -505,23 +555,33 @@ impl Core {
                     .channel(&h.channel)
                     .map(|c| c.name.clone())
                     .unwrap_or_default();
-                live_spec(h.channel.0.clone(), title, h.method.clone(), h.tracks.clone())
+                live_spec(
+                    h.channel.0.clone(),
+                    title,
+                    h.method.clone(),
+                    h.tracks.clone(),
+                )
             })
         };
         let remember_group: Arc<dyn Fn(&str) + Send + Sync> = {
             let settings = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
-                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>
+                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>,
             ));
             let server = account.base_url.clone();
             Arc::new(move |id: &str| {
                 // The empty value means all channels.
-                let value = if id == "all" { String::new() } else { id.to_owned() };
-                let _ = settings.set_for_server(&swiftly_settings::keys::LIVE_GRUPPE, &server, value);
+                let value = if id == "all" {
+                    String::new()
+                } else {
+                    id.to_owned()
+                };
+                let _ =
+                    settings.set_for_server(&swiftly_settings::keys::LIVE_GRUPPE, &server, value);
             })
         };
         let persist: Arc<dyn Fn(&swiftly_vm::channels_vm::Effect) + Send + Sync> = {
             let settings = swiftly_settings::Settings::new(crate::settings_screen::Mem::shared(
-                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>
+                Arc::clone(&self.settings) as Arc<dyn swiftly_settings::KeyValueStore>,
             ));
             let server = account.base_url.clone();
             Arc::new(move |e: &swiftly_vm::channels_vm::Effect| {
@@ -529,10 +589,18 @@ impl Core {
                 let ids = |v: &[lt::ChannelId]| v.iter().map(|c| c.0.clone()).collect::<Vec<_>>();
                 match e {
                     Effect::SaveHidden(v) => {
-                        let _ = settings.set_for_server(&swiftly_settings::keys::LIVE_VERSTECKT, &server, ids(v));
+                        let _ = settings.set_for_server(
+                            &swiftly_settings::keys::LIVE_VERSTECKT,
+                            &server,
+                            ids(v),
+                        );
                     }
                     Effect::SaveLocalFavourites(v) => {
-                        let _ = settings.set_for_server(&swiftly_settings::keys::LIVE_FAVORITEN_LOKAL, &server, ids(v));
+                        let _ = settings.set_for_server(
+                            &swiftly_settings::keys::LIVE_FAVORITEN_LOKAL,
+                            &server,
+                            ids(v),
+                        );
                     }
                     _ => {}
                 }
@@ -609,10 +677,19 @@ impl Core {
         let key = account.key();
         match self.server_for(account) {
             Ok(Server::Jellyfin(c)) => Ok(Arc::new(swiftly_vm::ClientReporter::new(
-                c, &key, host.spawner, host.clock, pending,
+                c,
+                &key,
+                host.spawner,
+                host.clock,
+                pending,
             ))),
             Ok(Server::Plex(c)) => Ok(Arc::new(swiftly_vm::PlexReporter::new(
-                c, &key, None, host.spawner, host.clock, pending,
+                c,
+                &key,
+                None,
+                host.spawner,
+                host.clock,
+                pending,
             ))),
             Err(e) => Err(crate::live::say(&e)),
         }
@@ -680,7 +757,8 @@ fn spawn_availability(
     host.spawner.spawn(Box::pin(async move {
         // The last known answer stands while the server is unreachable (cold start offline).
         let answer = src.availability().await.map(|a| a.enabled);
-        let offered = swiftly_vm::app_tabs::resolve_live_offer(&SettingsOffer(store), &server, &answer);
+        let offered =
+            swiftly_vm::app_tabs::resolve_live_offer(&SettingsOffer(store), &server, &answer);
         let v = if offered { 1 } else { 2 };
         out.store(v, Ordering::SeqCst);
     }));

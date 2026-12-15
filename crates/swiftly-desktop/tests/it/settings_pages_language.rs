@@ -23,7 +23,7 @@ fn nodes(language: &str, page: &str) -> usize {
 
 #[test]
 fn every_page_has_its_sections_in_every_language() {
-        for page in ["playback", "presentation", "general"] {
+    for page in ["playback", "presentation", "general"] {
         let german = nodes("de", page);
         assert!(german > 8, "{page}: the German page is empty ({german})");
         for language in ["en", "ru"] {
@@ -40,7 +40,7 @@ fn every_page_has_its_sections_in_every_language() {
 /// them in the language of the process.
 #[test]
 fn the_home_rows_are_named_in_the_language_of_the_process() {
-        swiftly_l10n::set_thread_locale(Some(Locale::parse("en")));
+    swiftly_l10n::set_thread_locale(Some(Locale::parse("en")));
     let env = Env::new(Size::new(1280.0, 800.0), 2.0, Idiom::Desktop);
     let mut s = SettingsScreen::new(env, Cx::deterministic(), false);
     let _ = s.frame(0.0);

@@ -298,10 +298,7 @@ fn live_prefs(w: &crate::live::Wiring) -> HomePrefs {
             store.get("naechsteWiederschauen"),
             Some(Value::Bool(true))
         ),
-        one_row: matches!(
-            store.get("weiterschauenEineReihe"),
-            Some(Value::Bool(true))
-        ),
+        one_row: matches!(store.get("weiterschauenEineReihe"), Some(Value::Bool(true))),
         next_up_max_days: match store.get("naechsteMaxTage") {
             Some(Value::Int(d)) => Some(d),
             _ => None,

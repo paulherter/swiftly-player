@@ -228,7 +228,10 @@ impl Prepared {
 }
 
 /// Stops that did not get through are kept in the settings file (`pending.reports`).
-pub(crate) struct SettingsPending(pub(crate) Arc<swiftly_settings::JsonFileStore>, pub(crate) Mutex<()>);
+pub(crate) struct SettingsPending(
+    pub(crate) Arc<swiftly_settings::JsonFileStore>,
+    pub(crate) Mutex<()>,
+);
 
 impl PendingSink for SettingsPending {
     fn record(&self, report: PendingReport) {

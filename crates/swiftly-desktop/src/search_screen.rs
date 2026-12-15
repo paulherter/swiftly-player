@@ -659,7 +659,8 @@ fn tv_keyboard(cx: &Cx, ctx: &Ctx, term: &str) -> Node {
         TV_KEY,
         space_muted,
     );
-    let letter_rows = swiftly_rules::search_keys::letter_rows(swiftly_l10n::current_locale().language());
+    let letter_rows =
+        swiftly_rules::search_keys::letter_rows(swiftly_l10n::current_locale().language());
     let mut rows: Vec<Node> = Vec::new();
     let mut space = Some(space);
     for (i, row) in letter_rows.iter().enumerate() {

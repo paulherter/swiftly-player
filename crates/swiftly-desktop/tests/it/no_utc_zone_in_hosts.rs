@@ -26,7 +26,10 @@ fn scan(dir: &Path, hits: &mut Vec<String>) {
 #[test]
 fn no_host_uses_utc_zone() {
     let mut hits = Vec::new();
-    scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits);
+    scan(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
     assert!(
         hits.is_empty(),
         "utc_zone() in a non-test host, use swiftly_vm::system_zone(): {hits:?}"

@@ -1488,7 +1488,9 @@ fn arabic_hebrew_devanagari_and_thai_draw_real_glyphs() {
         // Two different letters must look different; the same missing-glyph box for both would be identical.
         let differ = fa
             .rgba
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(fb.rgba.as_chunks::<4>().0.iter())
             .skip(fa.w * (fa.h * 6 / 10))
             .filter(|(p, q)| p[..3] != q[..3])

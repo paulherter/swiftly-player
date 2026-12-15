@@ -146,7 +146,13 @@ fn every_playback_switch_flips_without_a_wait() {
         .sections
         .iter()
         .flat_map(|s| s.rows.iter())
-        .filter(|r| r.enabled && matches!(r.control, swiftly_vm::settings_tree::RowControl::Switch { .. }))
+        .filter(|r| {
+            r.enabled
+                && matches!(
+                    r.control,
+                    swiftly_vm::settings_tree::RowControl::Switch { .. }
+                )
+        })
         .map(|r| r.key.clone())
         .collect();
     assert!(

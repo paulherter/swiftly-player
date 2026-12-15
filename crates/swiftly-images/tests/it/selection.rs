@@ -560,14 +560,20 @@ fn episode_image_switch_with_missing_images_never_breaks_the_fallback() {
         // No own Primary tag: the switch changes nothing.
         assert_eq!(on, off, "{json}");
         if let Some(u) = on {
-            assert!(!u.path().contains("/Items/e1/Images/Primary") || !json.contains("SeriesId"), "{json}");
+            assert!(
+                !u.path().contains("/Items/e1/Images/Primary") || !json.contains("SeriesId"),
+                "{json}"
+            );
         }
     }
     // Series poster missing, own image present: on shows the own image, off does not invent a tagged one.
-    let ep = item(r#"{"Id":"e1","Name":"F","Type":"Episode","SeriesId":"s1","ImageTags":{"Primary":"pp"}}"#);
+    let ep = item(
+        r#"{"Id":"e1","Name":"F","Type":"Episode","SeriesId":"s1","ImageTags":{"Primary":"pp"}}"#,
+    );
     let on = ImageSelection::portrait_with_episode_image(&ep, &jellyfin(), 480, true).expect("url");
     assert!(on.path().contains("/Items/e1/Images/Primary"));
-    let off = ImageSelection::portrait_with_episode_image(&ep, &jellyfin(), 480, false).expect("url");
+    let off =
+        ImageSelection::portrait_with_episode_image(&ep, &jellyfin(), 480, false).expect("url");
     assert!(off.path().contains("/Items/s1/Images/Primary"));
 }
 
@@ -575,9 +581,14 @@ fn episode_image_switch_with_missing_images_never_breaks_the_fallback() {
 fn collection_without_images_has_no_landscape_and_with_backdrop_uses_it() {
     let bare = item(r#"{"Id":"c1","Name":"Sammlung","Type":"BoxSet"}"#);
     assert_eq!(ImageSelection::landscape(&bare, &jellyfin(), 600), None);
-    let poster_only = item(r#"{"Id":"c1","Name":"Sammlung","Type":"BoxSet","ImageTags":{"Primary":"pp"}}"#);
-    assert_eq!(ImageSelection::landscape(&poster_only, &jellyfin(), 600), None);
-    let with_back = item(r#"{"Id":"c1","Name":"Sammlung","Type":"BoxSet","BackdropImageTags":["bb"]}"#);
+    let poster_only =
+        item(r#"{"Id":"c1","Name":"Sammlung","Type":"BoxSet","ImageTags":{"Primary":"pp"}}"#);
+    assert_eq!(
+        ImageSelection::landscape(&poster_only, &jellyfin(), 600),
+        None
+    );
+    let with_back =
+        item(r#"{"Id":"c1","Name":"Sammlung","Type":"BoxSet","BackdropImageTags":["bb"]}"#);
     let hit = ImageSelection::landscape(&with_back, &jellyfin(), 600).expect("hit");
     assert!(hit.url.path().contains("/Items/c1/Images/Backdrop"));
 }

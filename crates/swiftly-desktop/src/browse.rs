@@ -456,9 +456,16 @@ pub(crate) fn tile_mark(cx: &Cx, icons: &Icons, tile: &Tile) -> Option<Node> {
         None
     } else {
         tile.badges.iter().find_map(|b| match b {
-            Badge::Unplayed { count } => Some(swiftly_l10n::t_args("%lld offen", &[swiftly_l10n::Arg::Int(i64::from(*count))])),
+            Badge::Unplayed { count } => Some(swiftly_l10n::t_args(
+                "%lld offen",
+                &[swiftly_l10n::Arg::Int(i64::from(*count))],
+            )),
             Badge::Seasons { count: 1 } => Some(swiftly_l10n::tr("1 Staffel").to_owned()),
-            Badge::Seasons { count } => Some(swiftly_l10n::plural("%lld Staffeln", i64::from(*count), &[swiftly_l10n::Arg::Int(i64::from(*count))])),
+            Badge::Seasons { count } => Some(swiftly_l10n::plural(
+                "%lld Staffeln",
+                i64::from(*count),
+                &[swiftly_l10n::Arg::Int(i64::from(*count))],
+            )),
             _ => None,
         })
     };

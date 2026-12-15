@@ -1077,7 +1077,11 @@ fn request_label(p: &SeerrPart) -> String {
     if !p.sheet_open || n == 0 {
         swiftly_l10n::tr("Staffeln w\u{e4}hlen").to_owned()
     } else {
-        swiftly_l10n::plural("%lld Staffeln anfragen", n as i64, &[swiftly_l10n::Arg::Int(n as i64)])
+        swiftly_l10n::plural(
+            "%lld Staffeln anfragen",
+            n as i64,
+            &[swiftly_l10n::Arg::Int(n as i64)],
+        )
     }
 }
 
@@ -3013,7 +3017,11 @@ mod tests {
                 };
                 let mut col = vec![seerr_views::discover_rails(&k, &rails).expect("one rail")];
                 col.push(seerr_views::seerr_card_grid(&k, &tiles, 6, "seerr-0"));
-                Node::scroll(Axis::Vertical, None, Node::vstack(Align::Start, Some(0.0), col))
+                Node::scroll(
+                    Axis::Vertical,
+                    None,
+                    Node::vstack(Align::Start, Some(0.0), col),
+                )
             },
             0u8,
             env,
@@ -3021,8 +3029,14 @@ mod tests {
         );
         let _ = ui.frame(0.0);
         assert!(ui.frame_of("rail-0:0").is_some());
-        assert!(ui.frame_of("rail-0:59").is_none(), "the rail built every tile");
+        assert!(
+            ui.frame_of("rail-0:59").is_none(),
+            "the rail built every tile"
+        );
         assert!(ui.frame_of("seerr-0:0").is_some());
-        assert!(ui.frame_of("seerr-0:59").is_none(), "the grid built every row");
+        assert!(
+            ui.frame_of("seerr-0:59").is_none(),
+            "the grid built every row"
+        );
     }
 }

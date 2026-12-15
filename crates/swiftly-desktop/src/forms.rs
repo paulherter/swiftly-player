@@ -429,7 +429,11 @@ fn row_inner(
         cx,
         title,
         style(f.title.0, if tv { 500 } else { f.title.1 }),
-        if accent { color::ACCENT_SELECTION } else { color::TEXT_PRIMARY },
+        if accent {
+            color::ACCENT_SELECTION
+        } else {
+            color::TEXT_PRIMARY
+        },
         max_lines,
         swiftly_text::Align::Start,
     )];
@@ -466,7 +470,16 @@ fn row_inner(
         Some(gap),
         vec![
             icons
-                .node(symbol, sym, true, color(if accent { color::ACCENT_SELECTION } else { color::TEXT_PRIMARY }))
+                .node(
+                    symbol,
+                    sym,
+                    true,
+                    color(if accent {
+                        color::ACCENT_SELECTION
+                    } else {
+                        color::TEXT_PRIMARY
+                    }),
+                )
                 .frame(
                     Some(if tv { 52.0 } else { sym.max(26.0) }),
                     None,
@@ -963,8 +976,11 @@ pub fn flow_page_mid(
         .overlay(strip, Alignment::TOP)
         .overlay(back_arrow(icons, f), Alignment::TOP_LEADING);
     let page = if glow > 0 {
-        page.background(crate::look_glow::login_node(env.size.w, glow), Alignment::TOP_LEADING)
-            .clipped()
+        page.background(
+            crate::look_glow::login_node(env.size.w, glow),
+            Alignment::TOP_LEADING,
+        )
+        .clipped()
     } else {
         page
     };

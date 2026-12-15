@@ -1115,7 +1115,14 @@ fn bar_capsule(c: &Ctx<'_>, ok: bool) -> Node {
     let mut halves: Vec<Node> = Vec::new();
     if c.p.t.live.is_some() {
         // A channel has no episodes: the same half is the channel list ("Sender").
-        halves.push(capsule_half(c, "list", "channels", swiftly_l10n::tr("Sender"), false, ok));
+        halves.push(capsule_half(
+            c,
+            "list",
+            "channels",
+            swiftly_l10n::tr("Sender"),
+            false,
+            ok,
+        ));
     } else if c.p.episodes || !c.p.chapter_list.rows.is_empty() {
         halves.push(capsule_half(
             c,
@@ -2166,7 +2173,11 @@ fn key_hints(c: &Ctx<'_>) -> Node {
     let kids = if c.p.t.live.is_some() {
         vec![space]
     } else {
-        vec![one("←", format!("{back} s")), space, one("→", format!("{fwd} s"))]
+        vec![
+            one("←", format!("{back} s")),
+            space,
+            one("→", format!("{fwd} s")),
+        ]
     };
     let row = Node::hstack(Align::Center, Some(16.0), kids);
     // Every text keeps its natural width (`fixed_size` above): the row was squeezed to the width of the buttons above
@@ -4313,7 +4324,11 @@ fn channel_box(c: &Ctx<'_>) -> Option<Node> {
         .enumerate()
         .map(|(i, r)| {
             let on = shell.current.as_deref() == Some(r.id.as_str());
-            let tone = if on { color::TEXT_PRIMARY } else { color::TEXT_SECONDARY };
+            let tone = if on {
+                color::TEXT_PRIMARY
+            } else {
+                color::TEXT_SECONDARY
+            };
             let check = if on {
                 c.g.node("check", 13.0, white())
             } else {
@@ -4328,7 +4343,11 @@ fn channel_box(c: &Ctx<'_>) -> Option<Node> {
                 Some(8.0),
                 vec![
                     check,
-                    label(c, &r.number, 13.0, 500, color::TEXT_TERTIARY).frame(Some(34.0), None, Alignment::TRAILING),
+                    label(c, &r.number, 13.0, 500, color::TEXT_TERTIARY).frame(
+                        Some(34.0),
+                        None,
+                        Alignment::TRAILING,
+                    ),
                     Node::vstack(Align::Start, Some(1.0), col),
                 ],
             )
@@ -4339,9 +4358,13 @@ fn channel_box(c: &Ctx<'_>) -> Option<Node> {
                 .on_tap(Action::from(format!("chan:{i}").as_str()))
         })
         .collect();
-    let list = Node::scroll(Axis::Vertical, None, Node::vstack(Align::Start, Some(0.0), rows))
-        .key("chan-list")
-        .frame(Some(w - 16.0), Some(h - 16.0), Alignment::TOP_LEADING);
+    let list = Node::scroll(
+        Axis::Vertical,
+        None,
+        Node::vstack(Align::Start, Some(0.0), rows),
+    )
+    .key("chan-list")
+    .frame(Some(w - 16.0), Some(h - 16.0), Alignment::TOP_LEADING);
     let panel = list
         .padding(ins(8.0, 8.0, 8.0, 8.0))
         .background(bar_glass(16.0), Alignment::CENTER)
@@ -4910,7 +4933,7 @@ impl PlayerScreen {
             click_at: None,
             end_base: None,
             live_note: None,
-        channels_open: false,
+            channels_open: false,
             picked_channel: None,
             live_shell: None,
             prefs: PlayerPrefs::default(),
@@ -6180,7 +6203,11 @@ impl PlayerScreen {
     /// Linux (the old Linux app did this): the wheel anywhere over the picture sets the volume while no layer (menus,
     /// episodes, panels) is open. Elsewhere the wheel keeps to the speaker, as on the Mac. Returns whether it was used.
     pub fn volume_wheel_on_picture(&mut self, dy: f32, precise: bool, now: f64) -> bool {
-        if !cfg!(target_os = "linux") || !self.desk() || dy == 0.0 || self.vm.controls().layer.is_some() {
+        if !cfg!(target_os = "linux")
+            || !self.desk()
+            || dy == 0.0
+            || self.vm.controls().layer.is_some()
+        {
             return false;
         }
         self.wheel_volume_step(dy, precise, now);

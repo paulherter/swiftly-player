@@ -124,10 +124,7 @@ fn quick_connect_skeleton_copy_and_expiry() {
     check("login_mac_quick_copied", &shoot!(l, &mut now, 400.0));
     l.skip_wait(400);
     let _ = l.frame(now + 1000.0);
-    assert_eq!(
-        l.error(),
-        Some("Der Code ist abgelaufen.")
-    );
+    assert_eq!(l.error(), Some("Der Code ist abgelaufen."));
     l.press("password");
     assert_eq!(l.step(), Step::Credentials);
 }

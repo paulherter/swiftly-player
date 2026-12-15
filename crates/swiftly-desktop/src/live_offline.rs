@@ -20,11 +20,17 @@ pub fn offline_spec(item: &DownloadItem, file: &Path, since: f64) -> Result<Play
 }
 
 /// "S1 · E3" in the app language; empty without season and episode.
-pub(crate) fn episode_tag(season: Option<impl Into<i64>>, episode: Option<impl Into<i64>>) -> String {
+pub(crate) fn episode_tag(
+    season: Option<impl Into<i64>>,
+    episode: Option<impl Into<i64>>,
+) -> String {
     match (season, episode) {
         (Some(s), Some(e)) => swiftly_l10n::t_args(
             "S%lld · F%lld",
-            &[swiftly_l10n::Arg::Int(s.into()), swiftly_l10n::Arg::Int(e.into())],
+            &[
+                swiftly_l10n::Arg::Int(s.into()),
+                swiftly_l10n::Arg::Int(e.into()),
+            ],
         ),
         _ => String::new(),
     }

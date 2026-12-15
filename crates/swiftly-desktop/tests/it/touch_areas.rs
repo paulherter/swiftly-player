@@ -106,7 +106,11 @@ fn rigs() -> Vec<(&'static str, Rig)> {
             "settings",
             rig!(
                 // The R5 Server und Abgleich page is short: a window of 300 points is shorter than its rows.
-                SettingsScreen::new(Env::new(Size::new(1280.0, 300.0), 1.0, Idiom::Desktop), cx(), true),
+                SettingsScreen::new(
+                    Env::new(Size::new(1280.0, 300.0), 1.0, Idiom::Desktop),
+                    cx(),
+                    true
+                ),
                 |s: &mut SettingsScreen| s.scroll_offsets()
             ),
         ),
@@ -146,7 +150,14 @@ fn a_vertical_finger_drag_scrolls_every_page() {
         settle(&mut r, &mut now, 600.0);
         let mut moved = false;
         // y 250 as well: the short settings window is lower than 500 points.
-        for (x, y) in [(200.0, 500.0), (640.0, 500.0), (1000.0, 500.0), (200.0, 250.0), (640.0, 250.0), (1000.0, 250.0)] {
+        for (x, y) in [
+            (200.0, 500.0),
+            (640.0, 500.0),
+            (1000.0, 500.0),
+            (200.0, 250.0),
+            (640.0, 250.0),
+            (1000.0, 250.0),
+        ] {
             let (a, b) = drag(&mut r, &mut now, (x, y), (0.0, -120.0));
             moved |= a.iter().zip(&b).any(|(p, q)| (p - q).abs() > 20.0);
             if moved {

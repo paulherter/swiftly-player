@@ -107,7 +107,10 @@ mod tests {
     use super::{first_ui_language, from_variables};
 
     fn multi(names: &[&str]) -> Vec<u16> {
-        let mut v: Vec<u16> = names.iter().flat_map(|n| n.encode_utf16().chain([0])).collect();
+        let mut v: Vec<u16> = names
+            .iter()
+            .flat_map(|n| n.encode_utf16().chain([0]))
+            .collect();
         v.push(0);
         v
     }
@@ -115,14 +118,24 @@ mod tests {
     /// The start text for the Windows UI-language list, as `main` would run it.
     fn windows_start_text(names: &[&str]) -> String {
         let tag = first_ui_language(&multi(names));
-        swiftly_l10n::Translator::new(swiftly_l10n::Locale::for_device(tag.as_deref())).t("Anmelden")
+        swiftly_l10n::Translator::new(swiftly_l10n::Locale::for_device(tag.as_deref()))
+            .t("Anmelden")
     }
 
     #[test]
     fn the_windows_ui_language_list_gives_its_first_name() {
-        assert_eq!(first_ui_language(&multi(&["en-US", "de-DE"])).as_deref(), Some("en-US"));
-        assert_eq!(first_ui_language(&multi(&["de-DE", "en-US"])).as_deref(), Some("de-DE"));
-        assert_eq!(first_ui_language(&multi(&["zh-Hans-CN"])).as_deref(), Some("zh-Hans-CN"));
+        assert_eq!(
+            first_ui_language(&multi(&["en-US", "de-DE"])).as_deref(),
+            Some("en-US")
+        );
+        assert_eq!(
+            first_ui_language(&multi(&["de-DE", "en-US"])).as_deref(),
+            Some("de-DE")
+        );
+        assert_eq!(
+            first_ui_language(&multi(&["zh-Hans-CN"])).as_deref(),
+            Some("zh-Hans-CN")
+        );
         assert_eq!(first_ui_language(&[]), None);
         assert_eq!(first_ui_language(&[0, 0]), None);
     }

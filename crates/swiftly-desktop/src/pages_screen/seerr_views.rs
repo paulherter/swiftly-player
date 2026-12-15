@@ -168,7 +168,11 @@ pub(crate) fn seerr_card_size(k: &Kit) -> Size {
 
 /// Builds tile `i` of `tiles` with key `{prefix}:{i}` from owned parts, for the lazy rows and rails (which build a tile
 /// only when it nears the window, so only those ask for their picture).
-fn card_builder(k: &Kit, tiles: &[SeerrTileCard], prefix: &str) -> impl Fn(usize) -> Node + 'static {
+fn card_builder(
+    k: &Kit,
+    tiles: &[SeerrTileCard],
+    prefix: &str,
+) -> impl Fn(usize) -> Node + 'static {
     let (cx, env, icons, art) = (k.cx.clone(), *k.env, k.icons.clone(), k.art.clone());
     let (tiles, prefix) = (Arc::new(tiles.to_vec()), prefix.to_owned());
     move |i| {
@@ -843,7 +847,10 @@ pub(crate) fn title_page(
         }
         TitleLoad::Offline | TitleLoad::Failed | TitleLoad::Unavailable => {
             let (head, text) = if i.load == TitleLoad::Unavailable {
-                (swiftly_l10n::tr("Seerr ist nicht verbunden").to_owned(), String::new())
+                (
+                    swiftly_l10n::tr("Seerr ist nicht verbunden").to_owned(),
+                    String::new(),
+                )
             } else {
                 (
                     swiftly_l10n::tr("Seerr antwortet gerade nicht").to_owned(),
@@ -1041,7 +1048,11 @@ fn request_row(k: &Kit, r: &SeerrRequestRow, index: usize, admin: bool) -> Node 
         col.push(progress_bar(p, 240.0));
     }
     let detail = if admin {
-        let art = if r.art == "tv" { swiftly_l10n::tr("Serie") } else { swiftly_l10n::tr("Film") };
+        let art = if r.art == "tv" {
+            swiftly_l10n::tr("Serie")
+        } else {
+            swiftly_l10n::tr("Film")
+        };
         let parts: Vec<&str> = [Some(art), r.detail.as_deref(), r.requested_by.as_deref()]
             .into_iter()
             .flatten()
@@ -1079,7 +1090,12 @@ fn request_row(k: &Kit, r: &SeerrRequestRow, index: usize, admin: bool) -> Node 
     ];
     if admin && r.work != RowWork::Working {
         for (on, label, verb, warn) in [
-            (r.can_approve, swiftly_l10n::tr("Freigeben"), "approve", false),
+            (
+                r.can_approve,
+                swiftly_l10n::tr("Freigeben"),
+                "approve",
+                false,
+            ),
             (r.can_decline, swiftly_l10n::tr("Ablehnen"), "decline", true),
             (r.can_retry, swiftly_l10n::tr("Nochmal"), "retry", false),
         ] {
@@ -1449,7 +1465,10 @@ fn arrival_card(
             k.icons
                 .node("x", 16.0, true, color(color::TEXT_SECONDARY))
                 .frame(Some(32.0), Some(32.0), Alignment::CENTER)
-                .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Ausblenden")),
+                .a11y_label(
+                    swiftly_ui::a11y::Role::Button,
+                    swiftly_l10n::tr("Ausblenden"),
+                ),
             &format!("arrival-dismiss:{id}"),
             16.0,
             tv,
@@ -1462,7 +1481,10 @@ fn arrival_card(
     } else {
         let body = arrival_control(body, body_key, 14.0, tv);
         if body_key == "arrival-expand" {
-            body.a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Alle Meldungen anzeigen"))
+            body.a11y_label(
+                swiftly_ui::a11y::Role::Button,
+                swiftly_l10n::tr("Alle Meldungen anzeigen"),
+            )
         } else {
             body
         }
@@ -2197,7 +2219,11 @@ impl AdminUi {
             pane: st.pane.clone(),
             card: st.card.clone(),
             issue,
-            reply: st.reply.view(swiftly_l10n::tr("Antwort schreiben \u{2026}"), false, st.now),
+            reply: st.reply.view(
+                swiftly_l10n::tr("Antwort schreiben \u{2026}"),
+                false,
+                st.now,
+            ),
             reply_state: st.reply_state,
         }
     }
@@ -2506,7 +2532,13 @@ fn decline_sheet(k: &Kit, title: &str) -> Node {
     modal(
         k,
         vec![
-            modal_text(k, swiftly_l10n::tr("Anfrage ablehnen?"), 20.0, 700, color::TEXT_PRIMARY),
+            modal_text(
+                k,
+                swiftly_l10n::tr("Anfrage ablehnen?"),
+                20.0,
+                700,
+                color::TEXT_PRIMARY,
+            ),
             modal_text(k, title, 15.0, 600, color::TEXT_PRIMARY),
             modal_text(
                 k,
@@ -2515,8 +2547,18 @@ fn decline_sheet(k: &Kit, title: &str) -> Node {
                 400,
                 color::TEXT_SECONDARY,
             ),
-            modal_button(k, swiftly_l10n::tr("Ablehnen"), "decline-confirm", color::STATE_WARNING),
-            modal_button(k, swiftly_l10n::tr("Abbrechen"), "sheet-close", color::TEXT_SECONDARY),
+            modal_button(
+                k,
+                swiftly_l10n::tr("Ablehnen"),
+                "decline-confirm",
+                color::STATE_WARNING,
+            ),
+            modal_button(
+                k,
+                swiftly_l10n::tr("Abbrechen"),
+                "sheet-close",
+                color::TEXT_SECONDARY,
+            ),
         ],
     )
 }
@@ -2661,7 +2703,10 @@ fn reply_row(k: &Kit, b: &AdminBody) -> Node {
     )
     .key("reply-send")
     .on_tap(Action::from("reply-send"))
-    .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Senden").to_owned());
+    .a11y_label(
+        swiftly_ui::a11y::Role::Button,
+        swiftly_l10n::tr("Senden").to_owned(),
+    );
     Node::hstack(Align::Center, Some(8.0), vec![field, send])
 }
 
@@ -2686,7 +2731,11 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
         )
         .frame(Some(80.0), Some(120.0), Alignment::CENTER);
     let text_w = CARD_WIDTH - 2.0 * CARD_SIDE - 80.0 - 14.0;
-    let art = if r.art == "tv" { swiftly_l10n::tr("Serie") } else { swiftly_l10n::tr("Film") };
+    let art = if r.art == "tv" {
+        swiftly_l10n::tr("Serie")
+    } else {
+        swiftly_l10n::tr("Film")
+    };
     let kind = [Some(art), r.detail.as_deref()]
         .into_iter()
         .flatten()
@@ -2819,16 +2868,32 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
     };
     let mut verbs = vec![];
     if r.can_approve {
-        verbs.push(verb(swiftly_l10n::tr("Freigeben"), format!("approve:{id}"), true));
+        verbs.push(verb(
+            swiftly_l10n::tr("Freigeben"),
+            format!("approve:{id}"),
+            true,
+        ));
     }
     if r.can_retry {
-        verbs.push(verb(swiftly_l10n::tr("Nochmal"), format!("retry:{id}"), true));
+        verbs.push(verb(
+            swiftly_l10n::tr("Nochmal"),
+            format!("retry:{id}"),
+            true,
+        ));
     }
     if r.can_decline {
-        verbs.push(verb(swiftly_l10n::tr("Ablehnen"), format!("decline:{id}"), false));
+        verbs.push(verb(
+            swiftly_l10n::tr("Ablehnen"),
+            format!("decline:{id}"),
+            false,
+        ));
     }
     if r.can_withdraw {
-        verbs.push(verb(swiftly_l10n::tr("Zur\u{fc}ckziehen"), format!("withdraw:{id}"), false));
+        verbs.push(verb(
+            swiftly_l10n::tr("Zur\u{fc}ckziehen"),
+            format!("withdraw:{id}"),
+            false,
+        ));
     }
     if !verbs.is_empty() {
         kids.push(Node::vstack(Align::Start, Some(10.0), verbs));
@@ -2840,8 +2905,14 @@ fn request_card(k: &Kit, c: &swiftly_vm::SeerrRequestCard, id: i64) -> Node {
 fn request_card_sheet(k: &Kit, card: &CardState, id: i64) -> Node {
     let room = CARD_WIDTH - 2.0 * CARD_SIDE;
     let body = match card {
-        CardState::Loading => modal_text(k, swiftly_l10n::tr("Lade \u{2026}"), 15.0, 400, color::TEXT_TERTIARY)
-            .frame(Some(room), Some(160.0), Alignment::CENTER),
+        CardState::Loading => modal_text(
+            k,
+            swiftly_l10n::tr("Lade \u{2026}"),
+            15.0,
+            400,
+            color::TEXT_TERTIARY,
+        )
+        .frame(Some(room), Some(160.0), Alignment::CENTER),
         // `RequestDetailView`: "Seerr antwortet gerade nicht" over the line that names the request.
         CardState::Failed => Node::vstack(
             Align::Center,
@@ -2878,7 +2949,10 @@ fn request_card_sheet(k: &Kit, card: &CardState, id: i64) -> Node {
         .on_tap(Action::from("sheet-close"))
         .hover_surface(rgba(color::TEXT_PRIMARY, 0.08), 14.0)
         .press_style(PressStyle::Button)
-        .a11y_label(swiftly_ui::a11y::Role::Button, swiftly_l10n::tr("Schlie\u{df}en").to_owned())
+        .a11y_label(
+            swiftly_ui::a11y::Role::Button,
+            swiftly_l10n::tr("Schlie\u{df}en").to_owned(),
+        )
         .padding(ins(12.0, 12.0, 12.0, 12.0));
     let card = Node::zstack(
         Alignment::TOP_TRAILING,
@@ -2917,7 +2991,8 @@ fn modal_button(k: &Kit, label: &str, key: &str, c: swiftly_design::Colour) -> N
 /// The administrator page: the tabs, the queue or the problems, and the pane that lies over them.
 pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
     let edge = k.lk.edge;
-    let mut kids = vec![header(k, swiftly_l10n::tr("Verwaltung"), None).padding(ins(58.0, 0.0, 0.0, 0.0))];
+    let mut kids =
+        vec![header(k, swiftly_l10n::tr("Verwaltung"), None).padding(ins(58.0, 0.0, 0.0, 0.0))];
     if b.tabs.is_empty() {
         kids.push(empty_state(
             k,
@@ -3094,10 +3169,20 @@ pub(crate) fn admin_page(k: &Kit, b: &AdminBody) -> (Node, Option<Node>) {
             }
             let mut verbs = vec![];
             if d.can_resolve {
-                verbs.push(verb_pill(k, swiftly_l10n::tr("Erledigt"), "issue-resolve", false));
+                verbs.push(verb_pill(
+                    k,
+                    swiftly_l10n::tr("Erledigt"),
+                    "issue-resolve",
+                    false,
+                ));
             }
             if d.can_reopen {
-                verbs.push(verb_pill(k, swiftly_l10n::tr("Wieder öffnen"), "issue-reopen", false));
+                verbs.push(verb_pill(
+                    k,
+                    swiftly_l10n::tr("Wieder öffnen"),
+                    "issue-reopen",
+                    false,
+                ));
             }
             if !verbs.is_empty() {
                 sheet.push(Node::hstack(Align::Center, Some(8.0), verbs));

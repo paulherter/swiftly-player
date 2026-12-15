@@ -159,10 +159,14 @@ pub fn resolve(key: &Key, mods: ModifiersState, repeat: bool, ctx: Ctx) -> Optio
         Key::Named(NamedKey::ContextMenu) if !repeat => Some(Action::Player(PlayerKey::Context)),
         Key::Character(c) => match c.to_lowercase().as_str() {
             // Live TV also takes L (channel list), the digits and the separator (a typed channel number); the other players ignore them.
-            m @ ("f" | "t" | "m" | "g" | "h" | "j" | "k" | "l" | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "." | ",") if !repeat => m
-                .chars()
-                .next()
-                .map(|ch| Action::Player(PlayerKey::Char(ch))),
+            m @ ("f" | "t" | "m" | "g" | "h" | "j" | "k" | "l" | "0" | "1" | "2" | "3" | "4"
+            | "5" | "6" | "7" | "8" | "9" | "." | ",")
+                if !repeat =>
+            {
+                m.chars()
+                    .next()
+                    .map(|ch| Action::Player(PlayerKey::Char(ch)))
+            }
             _ => None,
         },
         _ => None,

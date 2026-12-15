@@ -73,13 +73,25 @@ fn header_value_field_takes_a_pointer_tap_and_text() {
     let name = s.top_frame_of("field:hn0").expect("name field");
     let value = s.top_frame_of("field:hv0").expect("value field");
     eprintln!("name {name:?} value {value:?}");
-    assert!(value[2] > 40.0 && value[3] > 20.0, "the value field has a size: {value:?}");
-    assert!(value[0] >= name[0] + name[2] - 1.0, "the value field sits right of the name field: {name:?} {value:?}");
+    assert!(
+        value[2] > 40.0 && value[3] > 20.0,
+        "the value field has a size: {value:?}"
+    );
+    assert!(
+        value[0] >= name[0] + name[2] - 1.0,
+        "the value field sits right of the name field: {name:?} {value:?}"
+    );
     tap(&mut s, &mut now, "field:hn0");
     s.type_text("CF-Access");
     tap(&mut s, &mut now, "field:hv0");
     s.type_text("secret");
     settle(&mut s, &mut now, 100.0);
-    let shown = s.login_shown_text().expect("the value field has the keyboard");
-    assert_eq!(shown.chars().count(), "secret".len(), "the value field has the typed text: {shown:?}");
+    let shown = s
+        .login_shown_text()
+        .expect("the value field has the keyboard");
+    assert_eq!(
+        shown.chars().count(),
+        "secret".len(),
+        "the value field has the typed text: {shown:?}"
+    );
 }

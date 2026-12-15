@@ -57,7 +57,9 @@ fn spawn_worker() -> mpsc::Sender<bool> {
             let conn = match Connection::session() {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("swiftly-desktop: no session bus, the screen may sleep while playing: {e}");
+                    eprintln!(
+                        "swiftly-desktop: no session bus, the screen may sleep while playing: {e}"
+                    );
                     return;
                 }
             };
@@ -93,7 +95,10 @@ fn acquire(conn: &Connection) -> Option<Held> {
         return Some(Held::Portal(path));
     }
     for (path, interface) in [
-        ("/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"),
+        (
+            "/org/freedesktop/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+        ),
         ("/ScreenSaver", "org.freedesktop.ScreenSaver"),
     ] {
         let reply = conn.call_method(
@@ -109,7 +114,9 @@ fn acquire(conn: &Connection) -> Option<Held> {
             return Some(Held::ScreenSaver(cookie));
         }
     }
-    eprintln!("swiftly-desktop: could not inhibit the idle screen (no portal, no ScreenSaver service)");
+    eprintln!(
+        "swiftly-desktop: could not inhibit the idle screen (no portal, no ScreenSaver service)"
+    );
     None
 }
 

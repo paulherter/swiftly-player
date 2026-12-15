@@ -268,16 +268,27 @@ fn no_german_literal_on_an_english_screen() {
         }
     }
     let mut files = Vec::new();
-    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    walk(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
     let mut bad = Vec::new();
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
-        let name = format!("crates/swiftly-desktop/src/{}", path.file_name().unwrap().to_string_lossy());
+        let name = format!(
+            "crates/swiftly-desktop/src/{}",
+            path.file_name().unwrap().to_string_lossy()
+        );
         for f in scan_rust(&text, &name, &known, true) {
             if !allow.allows(&f.key) {
                 bad.push(format!("{}: {:?} ({})", f.file, f.key, f.reason));
             }
         }
     }
-    assert!(bad.is_empty(), "German or untranslated screen texts ({}):\n{}", bad.len(), bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "German or untranslated screen texts ({}):\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }
