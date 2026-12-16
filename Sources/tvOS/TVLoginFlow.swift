@@ -112,7 +112,7 @@ struct TVLoginFlowView: View {
         case .plexProfiles: s.profiles.first?.name
         case .plexServers: s.servers.first?.name
         case .plexPin: "pin"
-        case .welcome: s.found.first?.name ?? s.needsSignIn.first?.user ?? "k:jellyfin"
+        case .welcome: s.found.first?.name ?? s.needsSignIn.first?.user ?? "k:swiftly"
         default: "primary"
         }
         Task { try? await Task.sleep(for: .milliseconds(150)); focused = picks[step] ?? first }
@@ -213,17 +213,22 @@ struct TVLoginFlowView: View {
     }
 
     private var kindTiles: some View {
-        HStack(spacing: SwiftlyTokens.TV.Spacing.tileGap) {
-            ForEach([SwiftlyCore.ServerKind.jellyfin, .plex, .emby], id: \.self) { kind in
-                Button { picks[s.step] = "k:\(kind)"; run.send(.pickKind(kind: kind)) } label: {
-                    TVKindWordmark(kind: kind).frame(width: 400, height: 200)
-                        .overlay(alignment: .topTrailing) { if kind != .jellyfin { AppParts.tvBetaBadge().padding(SwiftlyTokens.TV.Spacing.railTitle) } }
+        // The iPhone's 2x2 grid: Swiftly Engine, Jellyfin / Plex, Emby.
+        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.tileGap) {
+            ForEach([[SwiftlyCore.ServerKind.swiftly, .jellyfin], [.plex, .emby]], id: \.self) { row in
+                HStack(spacing: SwiftlyTokens.TV.Spacing.tileGap) {
+                    ForEach(row, id: \.self) { kind in
+                        Button { picks[s.step] = "k:\(kind)"; run.send(.pickKind(kind: kind)) } label: {
+                            TVKindWordmark(kind: kind).frame(width: 400, height: 200)
+                        }
+                        .buttonStyle(TVKindCardStyle())
+                        .focused($focused, equals: "k:\(kind)")
+                        .accessibilityLabel(Text(verbatim: kind == .swiftly ? "Swiftly Engine" : kind.tvName))
+                    }
                 }
-                .buttonStyle(TVKindCardStyle())
-                .focused($focused, equals: "k:\(kind)")
-                .accessibilityLabel(Text(verbatim: kind == .jellyfin ? "Jellyfin" : "\(kind == .plex ? "Plex" : "Emby") (Beta)"))
             }
         }
+        .focusSection()
     }
 
     /// The Quick Connect code beside "Wer schaut?" and the password: passive, takes no focus, renews itself. Design `qcPanel`:
@@ -514,7 +519,8 @@ struct TVKindWordmark: View {
     let kind: SwiftlyCore.ServerKind
     var body: some View {
         switch kind {
-        case .jellyfin, .swiftly: Image("BrandJellyfin").resizable().scaledToFit().frame(height: 92)
+        case .swiftly: Image("EngineTileMark").resizable().scaledToFit().frame(height: 92)
+        case .jellyfin: Image("BrandJellyfin").resizable().scaledToFit().frame(height: 92)
         case .plex: Image("BrandPlex").resizable().scaledToFit().frame(height: 70)
         case .emby:
             Image("BrandEmbyWord").resizable().scaledToFit().frame(height: 76)
@@ -541,8 +547,8 @@ struct TVKindPlate: View {
 }
 
 private extension SwiftlyCore.ServerKind {
-    /// The product name, never translated.
-    var tvName: String { switch self { case .jellyfin, .swiftly: "Jellyfin"; case .plex: "Plex"; case .emby: "Emby" } }
+    /// The product name, never translated; Plex and Emby carry "(Beta)" as everywhere else (`ServerKind.shownName`).
+    var tvName: String { switch self { case .jellyfin, .swiftly: "Jellyfin"; case .plex: "Plex (Beta)"; case .emby: "Emby (Beta)" } }
 }
 
 
@@ -569,7 +575,7 @@ private struct PinShake: ViewModifier {
     let count: UInt32
     @State private var phase: CGFloat = 0
     func body(content: Content) -> some View {
-        content.offset(x: sin(phase * .pi * 6) * 14 * (1 - phase))
+        content.offset(x: Theme.motionReduced ? 0 : sin(phase * .pi * 6) * 14 * (1 - phase))
             .onChange(of: count) { _, _ in
                 phase = 0
                 withAnimation(SwiftlyMotion.standard) { phase = 1 }
@@ -633,10 +639,5 @@ extension AppParts {
             }
         }
         .appParts()
-    }
-
-    /// "Beta" on the Plex and Emby tiles.
-    static func tvBetaBadge() -> some View {
-        SwiftlyBadge(.tinted, "Beta", device: .tv, tint: Theme.fontQuiet, fill: Theme.raised, uppercase: true).appParts()
     }
 }

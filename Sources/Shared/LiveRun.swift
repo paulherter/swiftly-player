@@ -2274,7 +2274,9 @@ extension LiveRun {
         try? await Task.sleep(for: .seconds(1.5))
         if let film = await model.item(id: titles.first ?? "m0") {
             let probing = ProcessInfo.processInfo.arguments.contains("-SwiftlyOpenFrames")
+            #if canImport(UIKit)
             if probing { OpenFrameProbe.run() }
+            #endif
             showDetail?(film)
             // Mid-opening frames: a zoom shows the page small at the tile, a push shows it half in from the right.
             // Four frames as fast as the shot allows (`-SwiftlyOpenFrames`), else the one at 120 ms.

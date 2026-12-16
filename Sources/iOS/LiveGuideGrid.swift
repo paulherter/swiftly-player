@@ -45,12 +45,15 @@ struct LiveGuideGrid: View {
     /// The scroll view's content insets: the page's header (top) and the notch sides (leading/trailing). Everything that
     /// sticks to the visible edge sticks to the inset edge, not the raw viewport edge. Changes once, after the first layout.
     @State private var inset = EdgeInsets()
+    /// Which stretch of the day (`LiveGuideGeometry.edgeSpan` wide) the visible left edge is in: only tiles near it need to slide their titles.
+    @State private var edge = GuideEdge()
+    /// Where the pinned ruler is drawn (top edge, in the guide's own space): the hard edge rows are cut at once they run under it.
+    @State private var rulerTop: CGFloat = 0
     /// Whether the now line is on screen; the scroll geometry reports only when it flips.
     @State private var nowVisible = true
     /// Rows run under the pinned ruler (the grid is scrolled down); only then the ruler needs a ground of its own.
     @State private var rowsUnder = false
     /// Where the pinned ruler is drawn (top edge, in the guide's own space): the hard edge rows are cut at once they run under it.
-    @State private var rulerTop: CGFloat = 0
     /// Dynamic Type factor of the guide's words. All of them are 12-13 pt type tokens, which `Font.swiftly` scales relative to
     /// `.footnote`; row heights, the ruler and the channel column grow by the same factor so no word clips. The time axis
     /// (`perMinute`) stays: a programme's width is its duration, so a short one wraps or cuts its title instead.
@@ -70,7 +73,7 @@ struct LiveGuideGrid: View {
     private var contentWidth: CGFloat { col + CGFloat(minutes) * LiveGuideSpec.perMinute }
     private var geometry: LiveGuideGeometry {
         LiveGuideGeometry(portrait: portrait, nowX: nowX, contentWidth: contentWidth, leading: inset.leading,
-                          tz: Int64(store.window?.window.tzOffsetMin ?? 0), scale: scale)
+                          tz: Int64(store.window?.window.tzOffsetMin ?? 0), scale: scale, edge: edge)
     }
 
     var body: some View {
@@ -82,17 +85,31 @@ struct LiveGuideGrid: View {
         // "Jetzt" floats at the bottom edge so it never covers the ruler's labels.
         ZStack(alignment: .bottomTrailing) {
             ScrollView([.horizontal, .vertical], showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    Section {
+                // Rows, the channel layer and the ruler are three layers of one content. The rows lazy; the channel column (or the
+                // portrait labels) and the ruler each move by ONE effect for all rows (an effect per row made every sideways step
+                // re-evaluate the whole wide row).
+                ZStack(alignment: .topLeading) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(width: 1, height: geo.ruler)
                         ForEach(0..<store.guideRows.count, id: \.self) { index in
                             LiveGuideChannelLine(row: store.guideRows[index], index: index,
                                              channel: index < store.channelRows.count ? store.channelRows[index] : nil,
                                              geo: geo, store: store, showDetail: showDetail, showChannel: showChannel)
                         }
-                    } header: {
-                        LiveGuideRuler(ticks: store.ruler, nowText: geo.clock(store.window?.window.now ?? 0), geo: geo, covered: rowsUnder)
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(LiveGuideSpec.space)).minY } action: { rulerTop = $0 }
                     }
+                    LiveGuideChannelLayer(store: store, geo: geo, showDetail: showDetail, showChannel: showChannel)
+                    LiveGuideRuler(ticks: store.ruler, nowText: geo.clock(store.window?.window.now ?? 0), geo: geo, covered: rowsUnder)
+                        // Pinned at the top of the visible grid (the scroll view's space starts under the page header): one effect lifts the whole bar
+                        // while rows run under it.
+                        .visualEffect { content, proxy in
+                            content.offset(y: max(0, -proxy.frame(in: .scrollView).minY))
+                        }
+                        // The effect moves the drawing, not the layout frame: the pinned top is the layout top minus the scroll view's
+                        // own reading of it (the same wherever the content is scrolled to).
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.frame(in: .named(LiveGuideSpec.space)).minY - $0.frame(in: .scrollView).minY
+                        } action: { rulerTop = $0 }
+                        .zIndex(2)
                 }
                 .frame(width: contentWidth, alignment: .topLeading)
                 .background { GuideAxisLock() }
@@ -103,6 +120,9 @@ struct LiveGuideGrid: View {
                 inset = new
                 alignToNow()
             }
+            .onScrollGeometryChange(for: Int.self) { [col] scroll in
+                Int(((scroll.contentOffset.x + scroll.contentInsets.leading + col) / LiveGuideGeometry.edgeSpan).rounded(.down))
+            } action: { _, new in if new != edge.bucket { edge.bucket = new } }
             .onScrollGeometryChange(for: Bool.self) { scroll in
                 let left = scroll.contentOffset.x + scroll.contentInsets.leading
                 return nowX >= left && nowX <= left + scroll.containerSize.width - col
@@ -123,7 +143,9 @@ struct LiveGuideGrid: View {
             // the pinned header sits above that inset). At rest (and while pulling to refresh) nothing is cut.
             .clipShape(TopCut(top: rowsUnder ? rulerTop : 0))
             // Portrait: the same side margin as the neighbour pages, so no cell or the "now" pill runs to the screen's edge.
-            .padding(.horizontal, portrait ? Theme.margin(wide: false) : 0)
+            // The margin is a content margin, not padding around the scroll view: cells slide out under the screen's edge
+            // instead of being cut off at a hard line inside it.
+            .contentMargins(.horizontal, portrait ? Theme.margin(wide: false) : 0, for: .scrollContent)
             .padding(.leading, !portrait && wide ? Theme.margin(wide: true) : 0)
             #if DEBUG
             // Proof hook: `-SwiftlyLiveScroll <points>` scrolls the guide down by that much (the glass header and the ruler's ground show).
@@ -172,6 +194,9 @@ struct LiveGuideGeometry: Equatable {
     var tz: Int64
     /// Dynamic Type factor of the guide's words (1 at the default size), see `LiveGuideGrid.scale`.
     var scale: CGFloat = 1
+    /// Where the visible left edge is (see `GuideEdge`); a reference, so a change touches only the parts that read it.
+    var edge = GuideEdge()
+    static let edgeSpan: CGFloat = 600
     var col: CGFloat { Self.column(portrait: portrait, scale: scale) }
     /// How far right of the visible left edge the now line rests: the portrait guide leaves room for the "now" pill inside its side margin.
     var nowLead: CGFloat { portrait ? 56 : SwiftlyTokens.Spacing.guideNowLead }
@@ -277,6 +302,76 @@ private struct LiveGuideRuler: View {
     }
 }
 
+/// The channel column (landscape) or the channel label lines (portrait) of every row, as one layer above the rows. It sticks to the
+/// visible left edge by one effect; each row's cell sits at its row's height.
+private struct LiveGuideChannelLayer: View {
+    let store: LiveStore
+    let geo: LiveGuideGeometry
+    var showDetail: (LiveCellDetail) -> Void
+    var showChannel: (String) -> Void
+
+    var body: some View {
+        let leading = geo.leading, portrait = geo.portrait
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<store.channelRows.count, id: \.self) { index in
+                cell(store.channelRows[index])
+                    .frame(height: geo.rowH + geo.rowGap, alignment: .topLeading)
+            }
+        }
+        .padding(.top, geo.ruler)
+        .visualEffect { content, proxy in
+            content.offset(x: max(0, leading - proxy.frame(in: .scrollView).minX) + (portrait ? Theme.margin(wide: false) : 0))
+        }
+    }
+
+    @ViewBuilder private func cell(_ channel: LiveChannelRow) -> some View {
+        let col = geo.col, leading = geo.leading
+            if geo.portrait {
+                HStack(spacing: SwiftlyTokens.Spacing.sm) {
+                    LiveLogoImage(channel: channel.channel, serverURL: nil, width: 36, height: 20)
+                    Text(channel.channel.name).font(.swiftly(SwiftlyTokens.TypeScale.labelTile)).foregroundStyle(Theme.font)
+                        .lineLimit(1).truncationMode(.tail)
+                    Text(channel.channel.number).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall)).foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
+                        .monospacedDigit().lineLimit(1)
+                }
+                .padding(.trailing, SwiftlyTokens.Spacing.xs)
+                .frame(height: geo.labelH)
+                .modifier(LiveTapButton(dim: true) { showChannel(channel.channel.id) })
+                .swiftlyContextMenu { LiveChannelActions(store: store, row: channel, info: showDetail, program: showChannel) }
+                .zIndex(2)
+                .accessibilityLabel(channel.label)
+            } else {
+                HStack(spacing: SwiftlyTokens.Spacing.xs) {
+                    LiveLogoImage(channel: channel.channel, serverURL: nil, width: 32, height: 24)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(channel.channel.number).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall)).foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
+                            .monospacedDigit().lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        // The column grows only so far with the text size (`guideColumnMaxScale`); a longer name then
+                        // takes a second line, which the scaled row has room for.
+                        Text(channel.channel.name).font(.swiftly(SwiftlyTokens.TypeScale.captionMedium)).foregroundStyle(Theme.font)
+                            .lineLimit(2).minimumScaleFactor(0.8).truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, SwiftlyTokens.Spacing.xs)
+                .frame(width: col, height: geo.rowH)
+                .background(alignment: .leading) { Theme.reason.padding(.leading, -leading) }
+                // The Mac: a click on the channel tunes it, as in every TV guide (Pruefer Mac 103); its programme page is
+                // in the context menu below.
+                .modifier(LiveTapButton(dim: true) {
+                    #if targetEnvironment(macCatalyst)
+                    store.select(channel.channel.id)
+                    #else
+                    showChannel(channel.channel.id)
+                    #endif
+                })
+                .swiftlyContextMenu { LiveChannelActions(store: store, row: channel, info: showDetail, program: showChannel) }
+                .zIndex(2)
+                .accessibilityLabel(channel.label)
+            }
+    }
+}
+
 /// One channel row: its programme tiles, the channel column or label (sticking left) and a piece of the now line.
 private struct LiveGuideChannelLine: View {
     let row: LiveGuideRow
@@ -310,58 +405,6 @@ private struct LiveGuideChannelLine: View {
                     tile(cell, cell: seg.cell, from: seg.from, to: seg.to, first: seg.first)
                         .padding(.leading, max(0, before)).padding(.trailing, LiveGuideSpec.gap)
                         .padding(.top, geo.tileTop)
-                }
-            }
-            if let channel {
-                if geo.portrait {
-                    HStack(spacing: SwiftlyTokens.Spacing.sm) {
-                        LiveLogoImage(channel: channel.channel, serverURL: nil, width: 36, height: 20)
-                        Text(channel.channel.name).font(.swiftly(SwiftlyTokens.TypeScale.labelTile)).foregroundStyle(Theme.font)
-                            .lineLimit(1).truncationMode(.tail)
-                        Text(channel.channel.number).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall)).foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
-                            .monospacedDigit().lineLimit(1)
-                    }
-                    .padding(.trailing, SwiftlyTokens.Spacing.xs)
-                    .frame(height: geo.labelH)
-                    // No ground of its own: the tiles run below the label line, never under it, so the page's glow shows through.
-                    .visualEffect { content, proxy in
-                        content.offset(x: max(0, leading - proxy.frame(in: .scrollView).minX) + Theme.margin(wide: false))
-                    }
-                    .modifier(LiveTapButton(dim: true) { showChannel(channel.channel.id) })
-                    .swiftlyContextMenu { LiveChannelActions(store: store, row: channel, info: showDetail, program: showChannel) }
-                    .zIndex(2)
-                    .accessibilityLabel(channel.label)
-                } else {
-                    HStack(spacing: SwiftlyTokens.Spacing.xs) {
-                        LiveLogoImage(channel: channel.channel, serverURL: nil, width: 32, height: 24)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(channel.channel.number).font(.swiftly(SwiftlyTokens.TypeScale.captionSmall)).foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
-                                .monospacedDigit().lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                            // The column grows only so far with the text size (`guideColumnMaxScale`); a longer name then
-                            // takes a second line, which the scaled row has room for.
-                            Text(channel.channel.name).font(.swiftly(SwiftlyTokens.TypeScale.captionMedium)).foregroundStyle(Theme.font)
-                                .lineLimit(2).minimumScaleFactor(0.8).truncationMode(.tail)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, SwiftlyTokens.Spacing.xs)
-                    .frame(width: col, height: geo.rowH)
-                    .background(alignment: .leading) { Theme.reason.padding(.leading, -leading) }
-                    .visualEffect { content, proxy in
-                        content.offset(x: max(0, leading - proxy.frame(in: .scrollView).minX))
-                    }
-                    // The Mac: a click on the channel tunes it, as in every TV guide (Pruefer Mac 103); its programme page is
-                    // in the context menu below.
-                    .modifier(LiveTapButton(dim: true) {
-                        #if targetEnvironment(macCatalyst)
-                        store.select(channel.channel.id)
-                        #else
-                        showChannel(channel.channel.id)
-                        #endif
-                    })
-                    .swiftlyContextMenu { LiveChannelActions(store: store, row: channel, info: showDetail, program: showChannel) }
-                    .zIndex(2)
-                    .accessibilityLabel(channel.label)
                 }
             }
             // The now line crosses every row (the gap below included), over the tiles.
@@ -411,7 +454,7 @@ private struct LiveGuideChannelLine: View {
             }
         }
         let tileH = geo.tileH, leading = geo.leading, col = geo.col
-        return ZStack(alignment: .topLeading) {
+                return ZStack(alignment: .topLeading) {
             // Three grounds: running, later, and a faint one where the server has no data (a gap is no programme).
             RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
                 .fill(Theme.area.opacity(isGap ? SwiftlyTokens.State.guideGapFillAlpha : cell.airing ? 1 : SwiftlyTokens.State.guideLaterFillAlpha))
@@ -421,7 +464,7 @@ private struct LiveGuideChannelLine: View {
                     .foregroundStyle(titleColor)
                     .lineLimit(1).truncationMode(.tail)
                     .frame(width: narrowBox, height: tileH, alignment: .leading)
-                    .visualEffect { content, proxy in
+                    .stickyNear(geo.edge, x: x, width: width) { content, proxy in
                         // The running tile's title floats from the visible left edge, as long as the tile has room for it.
                         let want = leading + col + 4 - proxy.frame(in: .scrollView).minX
                         return content.offset(x: runningShort ? min(max(0, want), max(0, width - 4 - narrowBox - 4)) : 0)
@@ -441,7 +484,7 @@ private struct LiveGuideChannelLine: View {
                     }
                     Color.clear.frame(width: 0, height: 0)
                 }
-                .visualEffect { content, proxy in
+                .stickyNear(geo.edge, x: x, width: width) { content, proxy in
                     let minX = proxy.frame(in: .scrollView).minX
                     let want = leading + col + 8 - minX
                     let slide = max(0, room - proxy.size.width)
@@ -515,3 +558,29 @@ private struct GuideAxisLock: UIViewRepresentable {
     }
 }
 
+/// The stretch of the day the visible left edge is in. Observed by the title effects only, so crossing into the next stretch
+/// re-evaluates those, not the rows.
+@Observable final class GuideEdge: Equatable {
+    var bucket = 0
+    static func == (a: GuideEdge, b: GuideEdge) -> Bool { a === b }
+}
+
+/// A `visualEffect` only while the tile (content x and width) is near the left edge, so its title may need to slide or fade.
+/// Everything else stands still and costs no effect per scroll step.
+private struct StickyNear<E: VisualEffect>: ViewModifier {
+    let edge: GuideEdge
+    let x: CGFloat
+    let width: CGFloat
+    let effect: @Sendable (EmptyVisualEffect, GeometryProxy) -> E
+    func body(content: Content) -> some View {
+        let lo = CGFloat(edge.bucket) * LiveGuideGeometry.edgeSpan, hi = lo + LiveGuideGeometry.edgeSpan
+        if x - 16 < hi && x + width + 120 > lo { content.visualEffect(effect) } else { content }
+    }
+}
+
+private extension View {
+    func stickyNear<E: VisualEffect>(_ edge: GuideEdge, x: CGFloat, width: CGFloat,
+                                     _ effect: @escaping @Sendable (EmptyVisualEffect, GeometryProxy) -> E) -> some View {
+        modifier(StickyNear(edge: edge, x: x, width: width, effect: effect))
+    }
+}

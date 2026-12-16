@@ -35,7 +35,7 @@ struct ProofRow: View {
     var body: some View {
         // Small quiet badges (the package's tinted badge), as in v1.1.1: stars, age rating, playback mark.
         // While waiting, the playback mark keeps its place, invisible, so nothing moves when it arrives.
-        HStack(spacing: SwiftlyTokens.Spacing.sm) {
+        HStack(spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.sm)) {
             ForEach(facts) { fact in
                 SwiftlyBadge(.tinted, fact.text, icon: fact.glyph, tint: tint(fact.tone))
             }
@@ -57,15 +57,15 @@ struct ProofRow: View {
     private var facts: [SwiftlyFact] {
         let age = sharing.map { Self.ageWords($0) }
         var facts: [SwiftlyFact] = []
-        if let ratingText { facts.append(SwiftlyFact(glyph: Image(icon: "star.fill", size: SwiftlyPartsTheme.factsGlyph), text: ratingText)) }
+        if let ratingText { facts.append(SwiftlyFact(glyph: Image(icon: "star.fill", size: SwiftlyPartsTheme.tvSpaced(SwiftlyPartsTheme.factsGlyph)), text: ratingText)) }
         else if let rating, !waiting {
-            facts.append(SwiftlyFact(glyph: Image(icon: "star.fill", size: SwiftlyPartsTheme.factsGlyph),
+            facts.append(SwiftlyFact(glyph: Image(icon: "star.fill", size: SwiftlyPartsTheme.tvSpaced(SwiftlyPartsTheme.factsGlyph)),
                                      text: SwiftlyCore.ratingText(value: rating, language: AppCore.language)))
         }
         if let age { facts.append(SwiftlyFact(text: age)) }
         if waiting { return facts }
         if let own {
-            facts.append(SwiftlyFact(glyph: Image(icon: own.symbol, size: SwiftlyPartsTheme.factsGlyph), text: own.word, tone: .quiet))
+            facts.append(SwiftlyFact(glyph: Image(icon: own.symbol, size: SwiftlyPartsTheme.tvSpaced(SwiftlyPartsTheme.factsGlyph)), text: own.word, tone: .quiet))
         } else if !directPlayFlag, hint != nil {
             // **The normal case says nothing.** Direct Play used to stand here as a turquoise chip on every title; the
             // chip only speaks when the server has to convert, quietly, with the settings' own word.

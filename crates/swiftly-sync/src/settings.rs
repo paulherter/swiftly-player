@@ -272,6 +272,68 @@ impl SettingsSync {
         out
     }
 
+    /// Suffix of a setting's own change time in the custom prefs (`swiftly.<name>.t`, ms since 1970, text).
+    pub const KEY_TIME_SUFFIX: &'static str = ".t";
+
+    /// The change time of each setting the server holds (seconds since 1970). A document written before per-setting
+    /// times existed has none: those settings are not listed, and nothing here ever overrules a device on them.
+    pub fn key_times(prefs: &BTreeMap<String, String>) -> BTreeMap<String, f64> {
+        Self::ENTRIES
+            .iter()
+            .filter_map(|e| {
+                let text = prefs.get(&format!("{}{}{}", Self::PREFIX, e.name, Self::KEY_TIME_SUFFIX))?;
+                Some((e.name.to_string(), text.parse::<f64>().ok()? / 1000.0))
+            })
+            .collect()
+    }
+
+    /// The settings a push must leave to the server: it holds a different value, written (by its own time) after this
+    /// device last saw the server's copy (`remote_seen`). Without that knowledge, or without the setting's own time,
+    /// the device keeps winning as before.
+    pub fn kept_by_server(
+        local: &BTreeMap<String, Value>,
+        remote: &Remote,
+        times: &BTreeMap<String, f64>,
+        remote_seen: Option<f64>,
+    ) -> Vec<String> {
+        let Some(seen) = remote_seen else {
+            return Vec::new();
+        };
+        local
+            .iter()
+            .filter(|(name, mine)| {
+                remote.values.get(*name).is_some_and(|theirs| theirs != *mine)
+                    && times.get(*name).is_some_and(|t| ms(*t) > ms(seen))
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The change times to write with a push: a setting whose value differs from the server's (or is new there) is
+    /// stamped `stamp`; the others keep the time the server has.
+    pub fn time_fields(
+        values: &BTreeMap<String, Value>,
+        remote: &Remote,
+        times: &BTreeMap<String, f64>,
+        stamp: f64,
+    ) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (name, v) in values {
+            let at = if remote.values.get(name) == Some(v) {
+                times.get(name).copied()
+            } else {
+                Some(stamp)
+            };
+            if let Some(at) = at {
+                out.insert(
+                    format!("{}{name}{}", Self::PREFIX, Self::KEY_TIME_SUFFIX),
+                    ms(at).to_string(),
+                );
+            }
+        }
+        out
+    }
+
     /// Who wins (compared in whole milliseconds).
     pub fn decide(remote: &Remote, local_changed: Option<f64>, other_account: bool) -> Decision {
         let (true, Some(theirs)) = (remote.present(), remote.changed) else {

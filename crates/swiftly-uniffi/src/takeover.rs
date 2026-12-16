@@ -242,6 +242,13 @@ pub enum HandoffEffect {
     ReportCapabilities,
     /// These sessions can be taken over (most recent first); empty clears the badge.
     Offer { session_ids: Vec<String> },
+    /// These sessions were offered by the answer before and are not any more: their playback ended, or the session left
+    /// the server. A host that shows one of them in a player closes it. Only an answer names sessions here, a failed
+    /// poll does not.
+    Ended {
+        /// The sessions that are gone from the offer.
+        session_ids: Vec<String>,
+    },
     /// The last answer is the list for "play on".
     PublishSessions,
     /// Preload the images of these sessions' items.
@@ -362,7 +369,7 @@ impl HandoffFlowModel {
         g.flow = next;
         let mut out = Vec::with_capacity(effects.len());
         for e in effects {
-            out.push(match e {
+            let mapped = match e {
                 FlowEffect::ReportCapabilities
                     if !answered_at.is_some_and(|now| {
                         g.gate
@@ -376,7 +383,19 @@ impl HandoffFlowModel {
                 FlowEffect::Ask => HandoffEffect::Ask,
                 FlowEffect::ReportCapabilities => HandoffEffect::ReportCapabilities,
                 FlowEffect::Offer(list) => {
+                    let gone = if answered_at.is_some() {
+                        let now = ids(&list);
+                        ids(&g.known)
+                            .into_iter()
+                            .filter(|id| !now.contains(id))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     g.known = list.clone();
+                    if !gone.is_empty() {
+                        out.push(HandoffEffect::Ended { session_ids: gone });
+                    }
                     HandoffEffect::Offer {
                         session_ids: ids(&list),
                     }
@@ -403,7 +422,8 @@ impl HandoffFlowModel {
                 },
                 FlowEffect::NoPlan => HandoffEffect::NoPlan,
                 FlowEffect::ShowError(text) => HandoffEffect::ShowError { text },
-            });
+            };
+            out.push(mapped);
         }
         Ok(out)
     }
@@ -461,6 +481,9 @@ pub fn takeover_start_point(
 
 #[cfg(test)]
 mod s_cap1_check;
+
+#[cfg(test)]
+mod s_ended_check;
 
 #[cfg(test)]
 mod tests {

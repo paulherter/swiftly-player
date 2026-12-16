@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.launch
 import de.paulherter.swiftly.shared.Theme
 import kotlinx.coroutines.future.await
 
@@ -104,6 +106,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        // The app is dark everywhere: the gesture line stays light, and the system draws no scrim behind it.
+        if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = false
         val app = application as SwiftlyApplication
         DebugOpen.read(intent)
         // The first download asks for the notification permission (`SwiftlyApplication.messageRightAsk`);
@@ -122,6 +127,10 @@ class MainActivity : ComponentActivity() {
         }
         setInterContent {
             var phase by remember { mutableStateOf<Phase>(when (app.startPhase()) { StartPhase.Main -> Phase.Start; StartPhase.SignInAgain -> Phase.SignInAgain; StartPhase.FirstRun -> Phase.Server }) }
+            // The first sign-in's hand-over: the flow stays drawn over Start while Start builds (see below).
+            var handOverHold by remember { mutableStateOf(false) }
+            var firstStartAlive by remember { mutableStateOf(false) }
+            val handOverScope = androidx.compose.runtime.rememberCoroutineScope()
             // Only after the player, with a short delay, as in `RootView`: the prompt comes when someone
             // has just finished watching, not in the middle of playback.
             androidx.compose.runtime.LaunchedEffect(app.ratingDue.value, app.play.value == null) {
@@ -145,7 +154,8 @@ class MainActivity : ComponentActivity() {
             // Debug builds only: sign in to a test Emby by launch extras (`testServer`, `testUser`, `testPassword`).
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 val address = intent?.getStringExtra("testServer")
-                if (!BuildConfig.DEBUG || address == null || app.sessionAgainFromSet()) return@LaunchedEffect
+                // The benchmark build (frame measurements, never uploaded) signs in by the same extras: an install over a debug build loses the sealed account.
+                if (!(BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "benchmark") || address == null || app.sessionAgainFromSet()) return@LaunchedEffect
                 runCatching {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         val session = if (intent.getStringExtra("testSession") != null || intent.getStringExtra("testSessionB64") != null) {
@@ -227,15 +237,34 @@ class MainActivity : ComponentActivity() {
                     screen.record { this@drawWithContent.drawContent() }
                     drawLayer(screen)
                 }) {
+                // The sign-in pages know the window's width too (iOS sets `wide` at the root): on a tablet their buttons stand under the group.
+                val wide = rememberWide(app)
+                androidx.compose.runtime.CompositionLocalProvider(LocalWide provides wide) {
                 when (val p = phase) {
-                    Phase.Server -> FirstStartFlow(app, connected = { name, version -> phase = Phase.Login(name, version) },
-                        finished = { phase = Phase.Start })
+                    Phase.Server -> Unit  // drawn below, so its hello page stays over Start during the hand-over
                     is Phase.Login -> LoginPage(app, p.serverName, p.version,
                         otherServer = { phase = Phase.Server }) { phase = Phase.Start }
                     Phase.SignInAgain -> SignInAgainStart(app) { kind, address, user -> phase = Phase.SignInKind(kind, address, user) }
                     is Phase.SignInKind -> AddServerFlow(app, p.kind, p.address, presetUser = p.user, back = { phase = Phase.SignInAgain })
                     // Fresh after an account switch: stack, sections and pages belong to the previous account.
                     Phase.Start -> androidx.compose.runtime.key(app.accountSwitch.intValue) { MainScreen(app) }
+                }
+                // **Start is built under the hello page, which leaves only once Start stands** (iOS `RootView` + `AppModel.handOverHold`):
+                // the first sign-in's last page stays over Start for 900 ms, then fades with `standard`, so the first frame seen is a
+                // filled Start, never its skeleton.
+                if (phase == Phase.Server || firstStartAlive) {
+                    val shown by androidx.compose.animation.core.animateFloatAsState(
+                        if (phase == Phase.Server || handOverHold) 1f else 0f,
+                        de.paulherter.swiftly.design.motion(de.paulherter.swiftly.design.SwiftlyMotion.Role.Standard, exit = true), label = "handOver",
+                        finishedListener = { if (it == 0f) firstStartAlive = false })
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown }) {
+                        FirstStartFlow(app, connected = { name, version -> phase = Phase.Login(name, version) },
+                            finished = {
+                                handOverHold = true; firstStartAlive = true; phase = Phase.Start
+                                handOverScope.launch { kotlinx.coroutines.delay(900); handOverHold = false }
+                            })
+                    }
+                }
                 }
                 }
                 // The account switch: freeze frame, flying profile picture, ring, above everything.

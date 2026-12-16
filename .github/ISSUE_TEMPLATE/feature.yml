@@ -1,0 +1,40 @@
+name: Feature request
+description: An idea that would make Swiftly better.
+labels: ["feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/paulherter/swiftly-player/blob/main/ROADMAP.md) first. One request per issue, please. A change that makes the server transcode will not be accepted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Swiftly to do?
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platforms it matters on
+      multiple: true
+      options:
+        - iPhone
+        - iPad
+        - Mac
+        - Apple TV
+        - Android phone or tablet
+        - Android TV
+        - Windows
+        - Linux
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Other apps that do this well
+      description: Optional. A link or a screenshot helps.

@@ -189,3 +189,39 @@ fn without_a_connection_the_downloaded_titles_are_the_first_row() {
         "no download row with a connection"
     );
 }
+
+/// B23 on Android (`Kern.home` reads the legacy answer): without a connection the downloaded titles lead the rows as
+/// "Geladen"; with an empty list there is no such row.
+#[test]
+fn the_legacy_home_answer_leads_with_the_downloaded_titles_offline() {
+    let film = |id: &str| format!(r#"{{"Id":"{id}","Name":"{id}","Type":"Movie"}}"#);
+    let (transport, _) = refused_server();
+    let host = Host {
+        spawner: Arc::new(Pool(
+            futures_executor::ThreadPool::builder().pool_size(1).create().unwrap(),
+        )),
+        clock: Manual::at(1000.0),
+        store: Arc::new(MemoryStore::new()),
+        locale: Locale::parse("de"),
+        device_name: "Test".into(),
+        client_version: "0.0.0".into(),
+        zone: swiftly_vm::utc_zone(),
+        cache: None,
+    };
+    let ask = |downloaded: Vec<String>| -> serde_json::Value {
+        let args = swiftly_vm::LegacyHomeArgs { downloaded, ..swiftly_vm::LegacyHomeArgs::default() };
+        let json = futures_executor::block_on(swiftly_vm::legacy_home_json(&transport, &host, &account("TOKEN-A"), &args)).unwrap();
+        serde_json::from_str(&json).unwrap()
+    };
+    let with = ask(vec![film("d1"), film("d2"), "not json".to_owned()]);
+    assert_eq!(with["gestoert"], true);
+    let first = &with["reihen"][0];
+    assert_eq!(first["kennung"], "downloaded");
+    assert_eq!(first["titelSchluessel"], "Geladen");
+    let ids: Vec<&str> = first["kacheln"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["d1", "d2"]);
+    assert_eq!(with["zustand"], "offline", "the notice stands over the downloaded row");
+
+    let without = ask(Vec::new());
+    assert!(without["reihen"].as_array().unwrap().is_empty());
+}

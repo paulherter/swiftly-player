@@ -45,7 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
@@ -58,24 +58,38 @@ data class Offering(val session: String, val itemID: String, val device: String?
                    val titleLine: String, val spot: Double, val pointText: String,
                    /** For the handover card (`Handoff.kt`): its image and the lines below. */
                    val image: String? = null, val name: String = "", val series: String? = null,
-                   val seasonNr: Int? = null, val episodeNr: Int? = null)
+                   val seasonNr: Int? = null, val episodeNr: Int? = null,
+                   /** The upright cover (the series poster for an episode) for the "läuft auf" player. */
+                   val poster: String? = null)
+
+/** The core's offerings answer as the offers and the live state of each (paused, place, length). */
+fun offeringsParse(answer: String): Pair<List<Offering>, List<RemoteLive>> {
+    val a = JSONArray(answer)
+    val rows = (0 until a.length()).map { a.getJSONObject(it) }
+    val offers = rows.map {
+        Offering(it.getString("id"), it.getString("itemID"), it.fieldText("geraet"), it.getString("art"),
+                it.getString("titelzeile"), it.optDouble("stelle", 0.0), it.optString("stelleText"),
+                it.fieldText("bild"), it.optString("name"), it.fieldText("serie"),
+                if (it.isNull("staffelNr")) null else it.optInt("staffelNr"),
+                if (it.isNull("folgeNr")) null else it.optInt("folgeNr"),
+                it.fieldText("hochkant"))
+    }
+    val live = rows.map { RemoteLive(it.getString("id"), it.optBoolean("pausiert", false), it.optDouble("stelle", 0.0), it.optDouble("laufzeit", 0.0)) }
+    return offers to live
+}
+
+/** The offers without what moves with every poll (place and its text), to tell a changed list from a moved clock. */
+private fun List<Offering>.steady() = map { it.copy(spot = 0.0, pointText = "") }
 
 /** Mirrors `TakeoverModel.inTimesAsk`. Nothing is asked while something plays here. */
 suspend fun SwiftlyApplication.offeringsFetch() {
     if (play.value != null) return
     // Ask about groups on the same tick (`SharedModel.start`); the state arrives via `sharedListen`.
     runCatching { withContext(Dispatchers.IO) { rk.syncPlayOfferingsAsk().await() } }
-    offerings.value = runCatching {
-        JSONArray(withContext(Dispatchers.IO) { rk.takeoverOfferings().await() }).let { a ->
-            (0 until a.length()).map { a.getJSONObject(it) }.map {
-                Offering(it.getString("id"), it.getString("itemID"), it.fieldText("geraet"), it.getString("art"),
-                        it.getString("titelzeile"), it.optDouble("stelle", 0.0), it.optString("stelleText"),
-                        it.fieldText("bild"), it.optString("name"), it.fieldText("serie"),
-                        if (it.isNull("staffelNr")) null else it.optInt("staffelNr"),
-                        if (it.isNull("folgeNr")) null else it.optInt("folgeNr"))
-            }
-        }
-    }.getOrDefault(emptyList())
+    val (offers, live) = runCatching { offeringsParse(withContext(Dispatchers.IO) { rk.takeoverOfferings().await() }) }
+        .getOrDefault(emptyList<Offering>() to emptyList())
+    offerings.value = offers
+    live.firstOrNull()?.let { remoteLive.value = it }
     // The same answer feeds "Übergeben an …"; the core kept it.
     playTargetsTake()
 }
@@ -92,7 +106,8 @@ suspend fun SwiftlyApplication.offeringsFetch() {
  */
 @Composable
 fun TakeoverCharacter(app: SwiftlyApplication) {
-    val offerings = app.offerings.value
+    // On the phone what plays elsewhere is the capsule above the tab bar (`ElsewhereMini`), not this badge: only groups are left here.
+    val offerings = emptyList<Offering>()
     val groups = app.gemeinsam.value.openGroups
     val count = offerings.size + groups.size
     val context = LocalContext.current
@@ -107,8 +122,8 @@ fun TakeoverCharacter(app: SwiftlyApplication) {
         run.launch { hereContinueWatching(app, context, a, center[0], density, calm); takesOver = false }
     }
     AnimatedVisibility(count > 0,
-        enter = fadeIn(tween(220, easing = EaseInOut)) + scaleIn(tween(220, easing = EaseInOut), initialScale = 0.85f),
-        exit = fadeOut(tween(220, easing = EaseInOut)) + scaleOut(tween(220, easing = EaseInOut), targetScale = 0.85f)) {
+        enter = de.paulherter.swiftly.shared.Motion.orFade(calm, fadeIn(tween(220, easing = EaseInOut)) + scaleIn(tween(220, easing = EaseInOut), initialScale = 0.85f)),
+        exit = de.paulherter.swiftly.shared.Motion.orFade(calm, fadeOut(tween(220, easing = EaseInOut)) + scaleOut(tween(220, easing = EaseInOut), targetScale = 0.85f))) {
         val firstOne = offerings.firstOrNull()
         val label = when {
             count > 1 -> translated("Läuft gerade")
@@ -148,10 +163,12 @@ private fun symbolText(art: String): Glyph = takeoverIcon(art)
 suspend fun hereContinueWatching(app: SwiftlyApplication, context: android.content.Context, a: Offering,
                               provenance: androidx.compose.ui.geometry.Offset, density: Float, calm: Boolean) {
     Handoff.receive(app, a, provenance, density, calm)
-    val answer = runCatching {
+    // A cancelled caller is no refusal: the cancellation goes on up instead of reading as "not connected".
+    val answer = try {
         org.json.JSONObject(withContext(Dispatchers.IO) { app.rk.handedOver(a.session, a.itemID, a.spot, Handoff.ownName(app)).await() })
-    }.getOrNull()
+    } catch (e: kotlinx.coroutines.CancellationException) { AppLog.writeOut("[Uebergabe] abgebrochen vom Aufrufer"); throw e } catch (e: Exception) { AppLog.writeOut("[Uebergabe] Antwort fehlt: $e"); null }
     val reason = answer?.optString("grund") ?: "nichtVerbunden"
+    if (reason.isNotEmpty()) AppLog.writeOut("[Uebergabe] Grund: $reason")
     if (reason.isEmpty()) {
         app.offerings.value = emptyList()
         Handoff.prePlayer()
@@ -235,4 +252,18 @@ fun TakeoverStatus(app: SwiftlyApplication) {
             }
         }
     }
+}
+
+/**
+ * The two-second look at the capsule's session: the live state goes in when it changed, the offers only when the list itself
+ * changed (a session came or went), so an open sheet is not touched by a clock that only moved on.
+ */
+suspend fun SwiftlyApplication.offeringsRefresh() {
+    if (play.value != null) return
+    val (offers, live) = runCatching { offeringsParse(withContext(Dispatchers.IO) { rk.takeoverOfferings().await() }) }.getOrNull() ?: return
+    if (offers.steady() != offerings.value.steady()) offerings.value = offers
+    val first = offerings.value.firstOrNull()?.session
+    val state = live.firstOrNull { it.session == first }
+    if (state != null && state != remoteLive.value) remoteLive.value = state
+    remoteAsked.value = null
 }

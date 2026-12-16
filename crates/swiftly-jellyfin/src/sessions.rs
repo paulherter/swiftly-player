@@ -229,6 +229,24 @@ impl<T: swiftly_net::HttpTransport> JellyfinClient<T> {
             .await
     }
 
+    /// `POST Sessions/{id}/Playing/Seek?SeekPositionTicks=…`: moves another session's playback to `seconds`
+    /// (negative and non-finite values count as 0).
+    pub async fn foreign_seek(&self, session: &str, seconds: f64) -> Result<(), ErrorKind> {
+        let ticks = if seconds.is_finite() && seconds > 0.0 {
+            (seconds * TICKS).round() as i64
+        } else {
+            0
+        };
+        let q = Query::new().add("SeekPositionTicks", ticks);
+        let req = self.request(
+            &format!("Sessions/{session}/Playing/Seek"),
+            Method::Post,
+            &q,
+            None,
+        )?;
+        self.expect_success(req).await
+    }
+
     /// `POST Sessions/{id}/Message`: tells the one handing over who takes over (:1174).
     pub async fn handoff_hint(&self, session: &str, device: &str) -> Result<(), ErrorKind> {
         let body =
@@ -460,6 +478,22 @@ mod tests {
             block_on(c.foreign_command(ForeignCommand::Finish, "s1")),
             Err(ErrorKind::Transport(TransportReason::RemoteDeviceSilent))
         );
+    }
+
+    #[test]
+    fn foreign_seek_posts_the_position_in_ticks_and_clamps_bad_values() {
+        let c = client(MockTransport::new().route("/Playing/Seek", 204, ""));
+        block_on(c.foreign_seek("s1", 90.5)).expect("ok");
+        let r = c.transport().last_request().expect("req");
+        assert_eq!(r.method, Method::Post);
+        assert_eq!(r.url.path(), "/Sessions/s1/Playing/Seek");
+        assert_eq!(r.url.query(), Some("SeekPositionTicks=905000000"));
+        block_on(c.foreign_seek("s1", -4.0)).expect("ok");
+        let r = c.transport().last_request().expect("req");
+        assert_eq!(r.url.query(), Some("SeekPositionTicks=0"));
+        block_on(c.foreign_seek("s1", f64::NAN)).expect("ok");
+        let r = c.transport().last_request().expect("req");
+        assert_eq!(r.url.query(), Some("SeekPositionTicks=0"));
     }
 
     // :1174

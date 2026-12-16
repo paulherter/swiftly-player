@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.*
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 

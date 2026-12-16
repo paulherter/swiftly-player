@@ -949,7 +949,8 @@ impl<S: KeyValueStore> Builder<'_, S> {
     fn profile_new(&self, downloads_on: bool) -> Page {
         let i = self.i;
         let c = &i.ctx;
-        let mut sections = vec![self.section(
+        let mut sections = Vec::new();
+        sections.push(self.section(
             "",
             vec![self.row(
                 "konto",
@@ -960,7 +961,27 @@ impl<S: KeyValueStore> Builder<'_, S> {
                     kind: i.kind,
                 }),
             )],
-        )];
+        ));
+        // Live TV takes the Downloads tab's slot on the narrow bar: the list opens from a row right under the account card, on
+        // the phone and in the tablet's profile column alike (the tablet sidebar has no Downloads entry). The running count
+        // stands as badge and line under the title; with nothing loading the value is the stored size.
+        if i.live_tv && self.s.get(&keys::LIVE_AKTIV) && downloads_on {
+            let running = i.downloads_running.filter(|n| *n > 0);
+            let mut r = self.link(PageId::Downloads, "Downloads", None);
+            r.control = RowControl::Link {
+                page: PageId::DownloadsList,
+                value: (running.is_none() && c.stored_downloads > 0).then(|| {
+                    size_text(
+                        c.stored_bytes,
+                        decimal_separator(self.t.locale().language()),
+                    )
+                }),
+                badge: i.downloads_running,
+            };
+            r.key = "downloadsListe".to_owned();
+            r.under = running.map(|n| self.t.plural("%lld laden gerade", n, &[]));
+            sections.push(self.section("", vec![r]));
+        }
         let mut look = self.row("look", "Dein Look", RowControl::LookCard(i.look.clone()));
         look.shows_on = ShowsOn::NOT_TV;
         sections.push(self.section("", vec![look]));
@@ -1713,7 +1734,7 @@ impl<S: KeyValueStore> Builder<'_, S> {
         let c = &self.i.ctx;
         let mut live = self.switch(
             "liveAktiv",
-            "Live TV",
+            "Live TV (Beta)",
             self.i.live_tv && self.s.get(&keys::LIVE_AKTIV),
         );
         if !self.i.live_tv {

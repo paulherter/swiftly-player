@@ -246,17 +246,31 @@ public struct DownloadItem: Codable, Sendable, Equatable, Identifiable {
     /// **Explicitly no substitute for the server** once one is there: plot, cast
     /// and progress are missing. Playing from the download list does not need them.
     public var asItem: Item {
-        Item(id: id, name: title,
+        // **The watch state comes along** (offline, Start and the lists showed no progress): the position
+        // the device remembers, so a tile of the loaded title draws its bar without the server.
+        let share: Double? = {
+            guard let t = pointTicks, t > 0, let r = runtimeTicks, r > 0 else { return nil }
+            return min(Double(t) / Double(r), 1) * 100
+        }()
+        return Item(id: id, name: title,
              type: art == .episode ? "Episode" : "Movie",
              runTimeTicks: runtimeTicks,
              seriesName: series, indexNumber: episode,
-             parentIndexNumber: season, seriesId: seriesIdentifier)
+             parentIndexNumber: season, seriesId: seriesIdentifier,
+             userData: UserItemData(playbackPositionTicks: pointTicks, played: showsWatched, playedPercentage: share))
     }
+
+    /// **Partly watched beats watched.** Jellyfin keeps `Played` on an episode that is rewatched and holds a position again;
+    /// the list then showed the checkmark, not how far. A position means "in progress", whatever `watched` says.
+    public var inProgress: Bool { (pointTicks ?? 0) > 0 }
+
+    /// The checkmark of the list: watched and not in progress again.
+    public var showsWatched: Bool { watched && !inProgress }
 
     /// Where the download list starts playback: the remembered position, otherwise
     /// from the start. Watched items start over, like "Watch again" online.
     public var resumeFrom: Double {
-        guard !watched, let t = pointTicks, t > 0 else { return 0 }
+        guard let t = pointTicks, t > 0 else { return 0 }
         return Double(t) / 10_000_000
     }
 
@@ -558,7 +572,9 @@ public enum DownloadRules {
     /// must not be measured differently in the download list than on the detail
     /// page.
     public static func size(_ bytes: Int64) -> String {
-        bytes.formatted(.byteCount(style: .file).locale(sizeLocale(.current)))
+        // The system formatter spells zero as a word in English ("Zero kB"); the core and the other apps say "0 kB".
+        if bytes <= 0 { return "0 kB" }
+        return bytes.formatted(.byteCount(style: .file).locale(sizeLocale(.current)))
     }
 
     /// **Units stay Latin: "18,6 GB", not "18,6 ГБ".**

@@ -46,6 +46,9 @@ pub struct LegacyHomeArgs {
     pub next_up_max_days: Option<i64>,
     /// Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row (the rule of `HomePrefs::one_row`).
     pub one_row: bool,
+    /// The titles downloaded to this device, newest first, each as the server's own item JSON (bad ones are skipped).
+    /// While the server does not answer they are the first row ("Geladen"), as in `HomeVm::set_downloaded`.
+    pub downloaded: Vec<String>,
 }
 
 /// `TileResponse`.
@@ -304,11 +307,17 @@ async fn home_with(
         ..swiftly_library::home_state::HomePrefs::default()
     }
     .next_up_options(host.clock.now());
-    let (library_state, state) = futures_util::future::join(
-        library_rails,
-        HomeLoader::load_scoped(client, &wish, &scope),
-    )
-    .await;
+    // Both at once; when the server did not answer the main rows, the library rows (one request after another, each waiting
+    // out the timeout) are dropped, so the page can say "no answer" instead of loading on.
+    let (library_state, state) = {
+        let main = HomeLoader::load_scoped(client, &wish, &scope);
+        futures_util::pin_mut!(library_rails, main);
+        match futures_util::future::select(library_rails, main).await {
+            futures_util::future::Either::Left((rows, main)) => (rows, main.await),
+            futures_util::future::Either::Right((state, _)) if state.unanswered => (Vec::new(), state),
+            futures_util::future::Either::Right((state, rows)) => (rows.await, state),
+        }
+    };
 
     let hidden: std::collections::HashSet<String> = args.from.iter().cloned().collect();
     let mut rails: Vec<LegacyRail> = Vec::new();
@@ -406,6 +415,33 @@ async fn home_with(
             jump_art: None,
             jump_sorting: None,
         });
+    }
+    // No connection: the downloaded titles come first, they are the ones that play now (`HomeVm::set_downloaded`).
+    if state.disrupted {
+        let downloaded: Vec<Item> = args
+            .downloaded
+            .iter()
+            .filter_map(|j| serde_json::from_str::<Item>(j).ok())
+            .collect();
+        if !downloaded.is_empty() {
+            rails.insert(
+                0,
+                LegacyRail {
+                    id: crate::home::DOWNLOADED_RAIL.to_owned(),
+                    title_key: Some("Geladen".to_owned()),
+                    name: None,
+                    landscape: false,
+                    tiles: downloaded
+                        .iter()
+                        .map(|i| legacy_tile(i, false, false, addresses, &words, &text))
+                        .collect(),
+                    library: None,
+                    collection: false,
+                    jump_art: None,
+                    jump_sorting: None,
+                },
+            );
+        }
     }
     for rail in &mut rails {
         let keys =

@@ -28,6 +28,14 @@ final class HomeModel {
     private(set) var newSeries: [Item] = []
     /// New anime, split off the new series by the core. Only the Rust core fills it.
     private(set) var newAnime: [Item] = []
+    /// The core's facts line per title id, the words the title's own page opens with (`TileDetails.detailsLine`):
+    /// the TV's Start hero shows them, so the line stands identical before and after a tile is opened.
+    private(set) var factsLines: [String: String] = [:]
+    #if os(tvOS)
+    /// The header facts already known per title id: a fresh core answer (coming back from a detail page) builds new
+    /// stand-ins, and without these the stars, age and description blinked out until the facts were asked again.
+    private var headerDetails: [String: SwiftlyCore.TileDetails] = [:]
+    #endif
     /// The chosen genres as their own rows - only when there are no chips.
     private(set) var genreRails: [GenreRail] = []
     /// The titles on this device while the server does not answer ("Geladen", core rail `downloaded`, B23): the first row.
@@ -577,6 +585,13 @@ extension HomeModel {
     }
 
     #if os(tvOS)
+    /// An episode's series as the stored header facts know it (stars, age rating, year), for the header until the
+    /// series itself is loaded; `nil` when the facts have no entry for it.
+    func seriesFacts(for episode: Item) -> Item? {
+        guard let id = episode.seriesId, let facts = headerDetails[id] else { return nil }
+        return Item(id: id, name: episode.seriesName ?? "", type: "Series").withHeaderFacts(facts)
+    }
+
     /// The header zone of the TV's home page (description, runtime, stars, age rating, remaining time of the
     /// focused title) reads more than a lean tile knows. One request of the core for the ids of every row, once
     /// the rows are up (low priority), puts those single facts on the stand-ins; looks and order stay the core's.
@@ -587,6 +602,8 @@ extension HomeModel {
         let answer = await home.tileDetails(ids: ids)
         guard !answer.isEmpty, applies() else { return }
         let full = Dictionary(answer.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        factsLines.merge(full.mapValues(\.detailsLine)) { _, new in new }
+        headerDetails.merge(full) { _, new in new }
         func upgraded(_ list: [Item]) -> [Item] { list.map { $0.withHeaderFacts(full[$0.id]) } }
         continueWatching = upgraded(continueWatching)
         nextEpisode = upgraded(nextEpisode)
@@ -635,8 +652,21 @@ extension HomeModel {
         var smallTitle: String?
         var smallItems: [Item] = []
         var downloaded: GenreRail?
+        #if os(tvOS)
+        // The facts of the last start, from the core's store, so the header has them in the first frame;
+        // the server's answer replaces them in `enrichForHeader`.
+        if headerDetails.isEmpty {
+            let kept = home.cachedTileDetails()
+            headerDetails = Dictionary(kept.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            factsLines.merge(headerDetails.mapValues(\.detailsLine)) { old, _ in old }
+        }
+        #endif
         for (rail, tiles) in rails {
+            #if os(tvOS)
+            let items = tiles.map { Item(rust: $0).withHeaderFacts(headerDetails[$0.id]) }
+            #else
             let items = tiles.map(Item.init(rust:))
+            #endif
             if let library = HomeRowOrder.library(of: rail.id) {
                 libraries.append(Home.LibraryRail(id: library, name: rail.title, items: items))
                 looks[rail.id] = Dictionary(

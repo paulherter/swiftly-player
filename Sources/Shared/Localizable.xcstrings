@@ -185,6 +185,29 @@
         }
       }
     },
+    "%@ Manchmal ist es nur ein Buchstabe." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Manchmal ist es nur ein Buchstabe."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Sometimes it’s just one letter."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Иногда дело всего в одной букве."
+          }
+        }
+      }
+    },
     "%@ als gesehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -661,6 +684,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Загрузить %@"
+          }
+        }
+      }
+    },
+    "%@ lädt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ lädt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ downloading"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ загружается"
           }
         }
       }
@@ -4098,6 +4144,77 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld · сортировка:"
+          }
+        }
+      }
+    },
+    "%lld-mal gesehen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld-mal gesehen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld-mal gesehen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Watched %lld time"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Watched %lld times"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Просмотрено %lld раз"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Просмотрено %lld раза"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Просмотрено %lld раз"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Просмотрено %lld раза"
+                }
+              }
+            }
           }
         }
       }
@@ -16019,6 +16136,29 @@
         }
       }
     },
+    "Du bist offline. Abspielen geht nur mit geladenen Folgen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du bist offline. Abspielen geht nur mit geladenen Folgen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re offline. Only downloaded episodes can play."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет сети. Воспроизводить можно только загруженные серии."
+          }
+        }
+      }
+    },
     "Du bleibst auch beim anderen angemeldet" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16613,7 +16753,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Тема для тебя ❄️"
+            "value" : "Тема для вас ❄️"
           }
         }
       }
@@ -22287,6 +22427,77 @@
         }
       }
     },
+    "In %lld s" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "In %lld s"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "In %lld s"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "In %lld s"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "In %lld s"
+                }
+              }
+            }
+          }
+        },
+        "ru" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Через %lld с"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Через %lld с"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Через %lld с"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Через %lld с"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "In 4K" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25316,6 +25527,29 @@
         }
       }
     },
+    "Live TV (Beta)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live TV (Beta)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live TV (Beta)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Live TV (бета)"
+          }
+        }
+      }
+    },
     "Live TV braucht Emby Premiere" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27086,6 +27320,29 @@
         }
       }
     },
+    "Mit diesem Filter liegt gerade nichts in der Liste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit diesem Filter liegt gerade nichts in der Liste."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing in the list with this filter right now."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С этим фильтром в списке сейчас ничего нет."
+          }
+        }
+      }
+    },
     "Mit diesem Profil weiter" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28046,6 +28303,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Новое в версии %@"
+          }
+        }
+      }
+    },
+    "Neu laden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neu laden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reload"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Перезагрузить"
           }
         }
       }
@@ -31450,7 +31730,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Северное сияние"
+            "value" : "Полярное сияние"
           }
         }
       }
@@ -34125,21 +34405,69 @@
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server %lld von %lld"
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Server %1$lld von %2$lld"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Server %1$lld von %2$lld"
+                }
+              }
+            }
           }
         },
         "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server %1$lld of %2$lld"
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Server %1$lld of %2$lld"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Server %1$lld of %2$lld"
+                }
+              }
+            }
           }
         },
         "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сервер %1$lld из %2$lld"
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Сервер %1$lld из %2$lld"
+                }
+              },
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Сервер %1$lld из %2$lld"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Сервер %1$lld из %2$lld"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Сервер %1$lld из %2$lld"
+                }
+              }
+            }
           }
         }
       }
@@ -37307,6 +37635,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Смотреть без сети"
+          }
+        }
+      }
+    },
+    "Titel, Serie oder Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Titel, Serie oder Name"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title, show or name"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Название, сериал или имя"
           }
         }
       }
@@ -40958,7 +41309,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ещё"
+            "value" : "Другое"
           }
         }
       }
@@ -42135,6 +42486,29 @@
         }
       }
     },
+    "Wird geladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird geladen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загрузка"
+          }
+        }
+      }
+    },
     "Wird gemeldet …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43111,7 +43485,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zoom fills top and bottom; a border stays on the left and right."
+            "value" : "Zoom fills top and bottom; the sides keep their margin."
           }
         },
         "ru" : {

@@ -21,6 +21,23 @@ pub(crate) struct TitleText {
     translator: Translator,
 }
 
+/// "2 Std. 8 Min." or "94 Min." (`runtime(_:)`), for every page that words a runtime.
+pub(crate) fn runtime_words(translator: &Translator, seconds: f64) -> String {
+    let m = whole(seconds / 60.0);
+    if m >= 60 {
+        translator.t_args("%lld Std. %lld Min.", &[Arg::Int(m / 60), Arg::Int(m % 60)])
+    } else {
+        translator.t_args("%lld Min.", &[Arg::Int(m)])
+    }
+}
+
+/// The runtime as a line, or nothing when it is unknown, zero or under one minute.
+pub(crate) fn runtime_line_words(translator: &Translator, seconds: Option<f64>) -> Option<String> {
+    let seconds = seconds?;
+    swiftly_rules::display_rules::runtime_minutes(Some(seconds))
+        .map(|_| runtime_words(translator, seconds))
+}
+
 impl TitleText {
     pub(crate) fn new(locale: Locale) -> Self {
         Self {
@@ -36,25 +53,24 @@ impl TitleText {
         self.translator.t(key)
     }
 
+    /// A counted phrase in the plural form the language has for `n` ("1 Staffel", "2 Staffeln").
+    pub(crate) fn counted(&self, key: &str, n: i64) -> String {
+        self.translator.plural(key, n, &[])
+    }
+
     pub(crate) fn with(&self, key: &str, args: &[Arg]) -> String {
         self.translator.t_args(key, args)
     }
 
     /// "2 Std. 8 Min." or "94 Min." (`runtime(_:)`).
     pub(crate) fn runtime(&self, seconds: f64) -> String {
-        let m = whole(seconds / 60.0);
-        if m >= 60 {
-            self.with("%lld Std. %lld Min.", &[Arg::Int(m / 60), Arg::Int(m % 60)])
-        } else {
-            self.with("%lld Min.", &[Arg::Int(m)])
-        }
+        runtime_words(&self.translator, seconds)
     }
 
     /// The runtime as a line, or nothing when it is unknown, zero or under one minute
     /// (`swiftly_rules::display_rules::runtime_minutes`). Every runtime on a page goes through here.
     pub(crate) fn runtime_line(&self, seconds: Option<f64>) -> Option<String> {
-        let seconds = seconds?;
-        swiftly_rules::display_rules::runtime_minutes(Some(seconds)).map(|_| self.runtime(seconds))
+        runtime_line_words(&self.translator, seconds)
     }
 
     /// The text of the resume button (`timeText(_:)`).
@@ -76,6 +92,25 @@ impl TitleText {
             self.runtime_line(item.runtime_seconds()).as_deref(),
             item.genres.as_deref().unwrap_or(&[]),
         )
+    }
+
+    /// The facts line of a series: year, seasons and genres (`SeriesVm`'s head line). The seasons word comes from the
+    /// caller: the series page names a single loaded season, a tile only knows the count.
+    pub(crate) fn series_line(&self, year: Option<i64>, seasons: Option<&str>, genres: &[String]) -> String {
+        swiftly_rules::info_line::secondary_line(year, seasons, genres)
+    }
+
+    /// The facts line a title's own page opens with: the series line for a series (the season count from the
+    /// list answer), else year · runtime · genres. Start's hero shows exactly these words, so title and facts stand
+    /// in the same place before and after a tile is opened.
+    pub(crate) fn page_line(&self, item: &Item) -> String {
+        if item.type_.as_deref() == Some("Series") {
+            // Counted, not plain: "1 Staffel", never "1 Staffeln".
+            let seasons = item.child_count.map(|n| self.translator.plural("%lld Staffeln", n, &[]));
+            self.series_line(item.production_year, seasons.as_deref(), item.genres.as_deref().unwrap_or(&[]))
+        } else {
+            self.secondary_line(item)
+        }
     }
 
     /// "Noch 12 Min." or nothing (`Item.remainingTimeText`).
@@ -186,10 +221,25 @@ pub(crate) fn header_image_waiting(
     addresses: &ImageAddress,
     answered: bool,
 ) -> Option<ImageRef> {
-    if !answered && ImageSelection::header(item, addresses, HEADER_WIDTH).is_none() {
+    if !answered && !head_known_while_waiting(item, episode, addresses) {
         return None;
     }
     header_image(item, episode, addresses)
+}
+
+/// Whether the head picture may be named before the title answered: the seed names a head picture (a backdrop or a
+/// thumbnail), or it is a series without one whose next episode is known (the stored shape of an earlier visit) with a
+/// landscape still. That still is what the answered page shows in the head, already landscape, so naming it early
+/// costs nothing and lets the picture load while the page opens; only the poster fallback waits for the answer.
+pub(crate) fn head_known_while_waiting(
+    item: &Item,
+    episode: Option<&Item>,
+    addresses: &ImageAddress,
+) -> bool {
+    ImageSelection::header(item, addresses, HEADER_WIDTH).is_some()
+        || (item.type_.as_deref() == Some("Series")
+            && episode
+                .is_some_and(|e| ImageSelection::landscape(e, addresses, HEADER_WIDTH).is_some()))
 }
 
 /// The BlurHash of the head picture the title would show: its backdrop, else its thumbnail, else its poster. `None`
@@ -429,5 +479,27 @@ mod header_waiting_tests {
         )
         .expect("item");
         assert!(header_image_waiting(&seed, None, &addresses(), false).is_some());
+    }
+
+    /// A series without a backdrop shows its next episode's still once answered; with that episode known from an
+    /// earlier visit, the seed names the same still at once (it is landscape, no poster stands in the head).
+    #[test]
+    fn a_series_seed_without_backdrop_names_the_next_episodes_still() {
+        let seed: Item = serde_json::from_str(
+            r#"{"Id":"s1","Name":"Show","Type":"Series","ImageTags":{"Primary":"p"}}"#,
+        )
+        .expect("item");
+        let next: Item = serde_json::from_str(
+            r#"{"Id":"e1","Name":"One","Type":"Episode","SeriesId":"s1","ImageTags":{"Primary":"pe"}}"#,
+        )
+        .expect("item");
+        let a = addresses();
+        let waiting = header_image_waiting(&seed, Some(&next), &a, false).map(|i| i.address);
+        assert!(waiting.is_some());
+        assert_eq!(
+            waiting,
+            header_image_waiting(&seed, Some(&next), &a, true).map(|i| i.address)
+        );
+        assert!(header_image_waiting(&seed, None, &a, false).is_none());
     }
 }

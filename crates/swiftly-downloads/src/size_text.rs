@@ -2,8 +2,9 @@
 //!
 //! Swift uses `ByteCountFormatStyle(.file)`: thousands steps (not powers of two), like Finder and
 //! the iOS settings. The decimal separator is the only locale-dependent part here; unit names
-//! stay Latin. Foundation's exact digit rules are approximated: at most three significant digits
-//! (two decimals under 10, one under 100, none from 100), none for bytes and KB, trailing zeros
+//! stay Latin. Foundation's digit rules are approximated: none for bytes and KB; MB with one
+//! decimal under 100 and none from 100 ("1,4 MB", "13,6 MB", "136 MB"); from GB at most three
+//! significant digits (two decimals under 10, one under 100, none from 100); trailing zeros
 //! dropped.
 
 /// The locale used for the *size* text: "18,6 GB", not "18,6 ГБ". Russian, Ukrainian and
@@ -38,6 +39,8 @@ pub fn size(bytes: i64, decimal_separator: &str) -> String {
     }
     let decimals = if unit == 0 {
         0
+    } else if unit == 1 {
+        usize::from(value < 99.95)
     } else if value < 9.995 {
         2
     } else if value < 99.95 {
@@ -146,6 +149,8 @@ mod tests {
         assert!(text.to_uppercase().contains("GB"));
         assert_eq!(text, "18.6 GB");
         assert_eq!(size(845_000_000, ","), "845 MB");
+        assert_eq!(size(1_360_000, ","), "1,4 MB");
+        assert_eq!(size(13_600_000, "."), "13.6 MB");
         assert_eq!(size(1_100_000_000, ","), "1,1 GB");
         assert_eq!(size(1_000_000_000, ","), "1 GB");
     }

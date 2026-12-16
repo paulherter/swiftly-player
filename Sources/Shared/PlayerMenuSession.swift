@@ -116,6 +116,10 @@ final class PlayerMenuSession {
 
     func back() { navigator.pop(); model?.back() }
 
+    /// A sheet's own step back inside its root (Apple TV's settings: from the choices back to their row). The screen's Back
+    /// asks it first; `true` means the press was used.
+    @ObservationIgnored var innerBack: (() -> Bool)?
+
     /// Every press of every row.
     func press(_ action: PlayerMenuAction) {
         guard let model else { return }
@@ -451,6 +455,8 @@ extension SubtitleLook {
 @Observable @MainActor
 final class SeasonPicker {
     var seasons: [Item] = []
+    /// Where the season button stands on screen (Apple TV): the season list hangs right under it.
+    var buttonFrame: CGRect = .zero
     var selected: Item?
     var chosen: String?
 

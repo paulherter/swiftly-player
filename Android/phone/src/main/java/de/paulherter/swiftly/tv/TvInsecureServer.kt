@@ -15,7 +15,7 @@ import androidx.compose.ui.window.Dialog
 import de.paulherter.swiftly.InsecureAsk
 import de.paulherter.swiftly.shared.DesignTokens
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 
 /** The TV's dialog of the core's `InsecureServer` question: the first focus sits on the safe choice (cancel); Back cancels. */
 @Composable

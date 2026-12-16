@@ -95,13 +95,13 @@ extension SwiftlyTile where Content == ItemImage {
          title: String, subtitle: String? = nil, progress: Double? = nil, mark: TileMark? = nil,
          watched: Bool = false, state: SwiftlyTileState = .normal, width: CGFloat? = nil, fills: Bool = false,
          subtitleLines: Int = 1, fixedLines: Bool = true, faded: Bool = false, showsCaption: Bool = true, fadesIn: Bool = false,
-         corner: AnyView? = nil, accessibilityLabel: String? = nil, accessibilityValue: String? = nil,
+         corner: AnyView? = nil, leadingCorner: AnyView? = nil, accessibilityLabel: String? = nil, accessibilityValue: String? = nil,
          action: (() -> Void)? = nil, onHoverRest: (() -> Void)? = nil) {
         let edge = SwiftlyTileMetrics.picture(mode, size, width: width)
         self.init(mode: mode, size: size, title: title, subtitle: subtitle, progress: progress,
                   badge: AppTile.badge(mark), state: watched && state == .normal ? .watched : state, width: width,
                   fills: fills, look: AppTile.look, subtitleLines: subtitleLines, fixedLines: fixedLines, faded: faded,
-                  showsCaption: showsCaption, fadesIn: fadesIn, corner: corner, accessibilityLabel: accessibilityLabel,
+                  showsCaption: showsCaption, fadesIn: fadesIn, corner: corner, leadingCorner: leadingCorner, accessibilityLabel: accessibilityLabel,
                   accessibilityValue: accessibilityValue ?? AppTile.condition(mark: mark, progress: progress),
                   action: action, onHoverRest: onHoverRest) {
             ItemImage(url: url, size: fills ? nil : edge, fallback: fallback, symbolText: symbolText, plate: titleOnSurface ? title : nil, blur: blur, slot: slot, mosaic: mosaic)

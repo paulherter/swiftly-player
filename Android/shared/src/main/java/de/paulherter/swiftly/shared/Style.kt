@@ -2,12 +2,19 @@ package de.paulherter.swiftly.shared
 
 import android.content.Context
 import android.provider.Settings
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -98,7 +105,24 @@ object Motion {
      */
     fun reduced(context: Context): Boolean =
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+    /**
+     * **Reduce Motion, one rule for every transition that moves** (Apple: `Theme.motionReduced ? .opacity : movement`): with
+     * the system's "Remove animations" on, a slide or scale becomes a crossfade over `fadeReduced`; otherwise the movement as given.
+     */
+    fun orFade(reduced: Boolean, moving: EnterTransition): EnterTransition = if (reduced) fadeIn(fadeReduced()) else moving
+    fun orFade(reduced: Boolean, moving: ExitTransition): ExitTransition = if (reduced) fadeOut(fadeReduced()) else moving
+    fun orFade(reduced: Boolean, moving: ContentTransform): ContentTransform =
+        if (reduced) fadeIn(fadeReduced()) togetherWith fadeOut(fadeReduced()) else moving
 }
+
+/**
+ * The root of every activity hands the system's Reduce Motion to the design parts (`LocalReduceMotion`), so their menus, sheets
+ * and buttons follow the same rule as the app's own transitions.
+ */
+@Composable
+fun ProvideReduceMotion(content: @Composable () -> Unit) =
+    CompositionLocalProvider(de.paulherter.swiftly.design.LocalReduceMotion provides motionReduced(), content = content)
 
 /**
  * The same, **read once per view instead of once per frame.**
@@ -112,14 +136,8 @@ fun motionReduced(): Boolean {
     return remember(context) { Motion.reduced(context) }
 }
 
-/** The typeface: Inter Variable, bundled (`res/font/inter_variable.ttf`), as on every Apple platform. */
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-val Inter = androidx.compose.ui.text.font.FontFamily(
-    listOf(400, 500, 600, 700, 800).map { w ->
-        androidx.compose.ui.text.font.Font(R.font.inter_variable, androidx.compose.ui.text.font.FontWeight(w),
-            variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
-                androidx.compose.ui.text.font.FontVariation.weight(w)))
-    })
+/** The typeface: Onest, the same variable file the Apple apps load (`SwiftlyType.onest` in :design). */
+val AppFont: androidx.compose.ui.text.font.FontFamily get() = de.paulherter.swiftly.design.SwiftlyType.onest
 
 object Theme {
     /**
@@ -259,12 +277,16 @@ object Theme {
     // MARK: Space (Style.swift, "Maße — iPhone")
 
     /** The page margin, and thus the most common spacing in the app. */
-    val edgeSpacing get() = if (tvMode) 18.dp else DesignTokens.Touch.SPACE_PAGE.dp
+    val edgeSpacing get() = if (tvMode) 18.dp else if (windowWide.value) edgePageWide else DesignTokens.Touch.SPACE_PAGE.dp
+    /** The phone's own page margin, whatever the window's width. */
+    val edgeNarrow get() = if (tvMode) 18.dp else DesignTokens.Touch.SPACE_PAGE.dp
+    /** Whether the window is in the wide layout; set once by the root (the same switch as `LocalWide`). */
+    val windowWide = androidx.compose.runtime.mutableStateOf(false)
     /** The page margin in the wide layout (tablet, unfolded foldable). */
     val edgePageWide = 28.dp
     val tileSpacing = 12.dp
-    /** Row to row on the home page. */
-    val railsSpacing = 40.dp
+    /** Row to row on the home page: the iPhone's `railsSpacing` is the token `space.rail-gap` (36); Android TV keeps its own 40. */
+    val railsSpacing get() = if (tvMode) 40.dp else de.paulherter.swiftly.design.SwiftlyTokens.Spacing.railGap.dp
     /** Row spacing in the grid: library, watchlist, genre, search. */
     val gridRow = 32.dp
     val headerTop get() = if (tvMode) 28.dp else DesignTokens.Touch.SPACE_HEADER_TOP.dp
@@ -286,7 +308,7 @@ object Theme {
     /** One side margin per sheet (`sheetInset`). */
     val sheetInset = 24.dp
     /** Space above a settings group (`groupTop`) and between cards (`cardGap`). */
-    val groupTop = 48.dp
+    val groupTop get() = if (tvMode) 48.dp else 28.dp   // iOS phone: token `space.group-top` (28); the other devices 48
     val cardGap = 32.dp
     // Round 2 system sizes (`Theme` in Sources/Shared/Style.swift).
     /** Icon column, title size, symbol size and vertical padding of a list row. */
@@ -298,8 +320,12 @@ object Theme {
     val rowPadH get() = DesignTokens.Touch.SPACE_ROW_PAD_H.dp
     /** Pulls the first settings group up under the subpage title (`firstGroupTrim`). */
     val firstGroupTrim = 20.dp
-    /** Back arrow inset (`backInset`). */
-    val backInset = 2.dp
+    /**
+     * Where the way back stands on every page (iOS `Theme.backInset`): the 44 dp target 2 dp past the page margin, so its glass
+     * circle sits on the margin, as on the film and series pages. Trailing buttons of a pushed header (the place sheet's X) mirror it.
+     */
+    val backInset get() = if (tvMode) 2.dp else edgeSpacing -
+        ((de.paulherter.swiftly.design.SwiftlyTokens.Size.controlHeight - de.paulherter.swiftly.design.SwiftlyTokens.Size.playerGlass) / 2).dp
     /** Action symbol (heart, bookmark, profile mark) and the gaps in the detail header. */
     val actionSymbol = 22.dp
     val actionGap = 16.dp
@@ -330,11 +356,23 @@ object Theme {
     /** Target width of a grid tile: `tileTarget(wide: false)`. */
     const val tileTarget = 104f
 
-    /** `Theme.rand(wide:)`: 18 narrow, 28 wide. */
-    fun margin(wide: Boolean) = if (wide) edgePageWide else edgeSpacing
+    /** `Theme.railsWidth(wide:)`: a poster in a home row; wide it is the library grid's poster size. */
+    fun railsWidth(wide: Boolean) = if (wide) 172.dp else tileWidth
 
-    /** `Theme.columns(usableNow:wide:)`: tiles stretch, every phone ends up with three. */
-    fun columns(usableNow: Float): Int = maxOf(2, ((usableNow + 12f) / (tileTarget + 12f)).toInt())
+    /** `Theme.rand(wide:)`: 18 narrow, 28 wide. */
+    fun margin(wide: Boolean) = if (wide) edgePageWide else edgeNarrow
+
+    /** Target width of a grid tile in the wide layout: `tileTarget(wide: true)`. */
+    const val tileTargetWide = 160f
+
+    /**
+     * `Theme.columns(usableNow:wide:)`: tiles stretch, every phone ends up with three; wide, a window next to its sidebar that would
+     * fit only two columns takes three when each stays at least 140 dp.
+     */
+    fun columns(usableNow: Float, wide: Boolean = false): Int {
+        val fit = maxOf(2, ((usableNow + 12f) / ((if (wide) tileTargetWide else tileTarget) + 12f)).toInt())
+        return if (wide && fit < 3 && (usableNow - 24f) / 3f >= 140f) 3 else fit
+    }
 
     // MARK: Type (Style.swift, "Schrift — iPhone")
     //
@@ -351,9 +389,9 @@ object Theme {
     /** Phone text style from a `type` token (size, weight, tracking); Android TV keeps its own style. */
     private fun role(tvStyle: TextStyle, size: Float, weight: Int, tracking: Float) =
         if (tvMode) tvStyle
-        else TextStyle(fontFamily = Inter, fontSize = size.sp, fontWeight = FontWeight(weight), letterSpacing = tracking.sp)
+        else TextStyle(fontFamily = AppFont, fontSize = size.sp, fontWeight = FontWeight(weight), letterSpacing = tracking.sp)
     private fun tv(size: Int, weight: FontWeight, tracking: Float = 0f) =
-        TextStyle(fontFamily = Inter, fontSize = size.sp, fontWeight = weight, letterSpacing = tracking.sp)
+        TextStyle(fontFamily = AppFont, fontSize = size.sp, fontWeight = weight, letterSpacing = tracking.sp)
 
     /** Token `title.large`: the title of a root page, also over a hero image. */
     val titleLarge get() = role(tv(34, FontWeight.Bold, -0.7f), DesignTokens.Touch.TEXT_TITLE_LARGE_SIZE,
@@ -384,8 +422,11 @@ object Theme {
     /** Token `label.tile`: title under a poster, value pill, count badge, choice chip. */
     val tile get() = role(tv(13, FontWeight.Medium), DesignTokens.Touch.TEXT_LABEL_TILE_SIZE,
         DesignTokens.Touch.TEXT_LABEL_TILE_WEIGHT, DesignTokens.Touch.TEXT_LABEL_TILE_TRACKING)
+    /** Token `caption.default`: the hint line under a group (iOS `LoadSheet.hint`, 13 regular). */
+    val caption get() = role(tv(13, FontWeight.Normal), DesignTokens.Touch.TEXT_CAPTION_DEFAULT_SIZE,
+        DesignTokens.Touch.TEXT_CAPTION_DEFAULT_WEIGHT, DesignTokens.Touch.TEXT_CAPTION_DEFAULT_TRACKING)
     /** 13 Semibold: the chevron at the right of a row (no token of its own). */
-    val angle = TextStyle(fontFamily = Inter, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    val angle = TextStyle(fontFamily = AppFont, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     /** Token `caption.small`: detail line: year, role, runtime, subtitle. */
     val small get() = role(tv(12, FontWeight.Normal), DesignTokens.Touch.TEXT_CAPTION_SMALL_SIZE,
         DesignTokens.Touch.TEXT_CAPTION_SMALL_WEIGHT, DesignTokens.Touch.TEXT_CAPTION_SMALL_TRACKING)

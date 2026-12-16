@@ -1,6 +1,12 @@
 package de.paulherter.swiftly.tv
 
 import de.paulherter.swiftly.shared.Glyph
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import de.paulherter.swiftly.design.SwiftlyTokens
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.scale
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import android.content.Intent
@@ -35,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -58,7 +65,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
@@ -73,7 +80,12 @@ import androidx.lifecycle.Lifecycle
  * Mirrors tvOS `Region`: navigation at the top, not the bottom. A bar at the bottom edge would
  * be too far from where people look. Watchlist has its own section; there are no downloads on TV.
  */
-enum class TvSection(val title: String) { Start("Start"), Movies("Filme"), Series("Serien"), Watchlist("Merkliste"), Search("Suche"), Live("Live TV") }
+/** tvOS `Region`: the same order (Live TV after Serien) and the same glyphs as the phone's bottom bar. The watchlist is no
+ *  tab but the filled bookmark at the right of the bar. */
+enum class TvSection(val title: String, val glyph: Glyph) {
+    Start("Start", Glyph.TabHome), Movies("Filme", Glyph.TabMovies), Series("Serien", Glyph.TabSeries), Live("Live TV", Glyph.PlayTv),
+    Watchlist("Merkliste", Glyph.BookmarkFilled), Search("Suche", Glyph.TabSearch)
+}
 
 /**
  * What the home screen already knows about a title when it is opened (tvOS passes the same
@@ -249,7 +261,14 @@ fun TvMain(app: SwiftlyApplication) {
         }
     }
 
-    BackHandler(enabled = top.isEmpty() && section != TvSection.Start) { section = TvSection.Start }
+    /** Increments when a page sends the focus up to its own tab (tvOS `HeaderBar.tabFocus`). */
+    var tabFocus by remember { mutableIntStateOf(0) }
+    // Not while the live player is up: it answers Back itself (its sheet, its controls, then leaving).
+    BackHandler(enabled = top.isEmpty() && section != TvSection.Start && !TvLiveHolder.playing) {
+        // Live TV keeps Back while its own page holds the focus: what is open closes first (its own handlers), then the focus
+        // goes up to the "Live TV" tab; the guide is never reset. From the tab bar Back goes to Start as everywhere.
+        if (section == TvSection.Live && TvLiveHolder.pageHasFocus) tabFocus++ else section = TvSection.Start
+    }
     BackHandler(enabled = top.isNotEmpty(), onBack = back)
 
     // The backdrop belongs to the stack, not to a page. On tvOS both pages hold the same URL when
@@ -348,7 +367,7 @@ fun TvMain(app: SwiftlyApplication) {
                         if (!focusManager.moveFocus(FocusDirection.Down)) runCatching { content.requestFocus() }
                         true
                     }) {
-                HeaderBar(app, section, { section = it }, app.offerings.value) { open(Destination("profil", translated("Profil"), "Profil")) }
+                HeaderBar(app, section, { section = it }, app.offerings.value, tabFocus) { open(Destination("profil", translated("Profil"), "Profil")) }
             }
         }
         TvLiveOverlay()
@@ -408,7 +427,12 @@ private fun TvTakeoverStatus(app: SwiftlyApplication) {
     }
     BackHandler(enabled = opened != null) { toward() }
     val firstOne = remember(w) { FocusRequester() }
-    LaunchedEffect(w) { delay(TvTheme.focusDeadline); runCatching { firstOne.requestFocus() } }
+    var inside by remember(w) { mutableStateOf(false) }
+    // Ask until the focus is inside: over the player, the closing settings sheet can still hold it for a moment.
+    LaunchedEffect(w) {
+        delay(TvTheme.focusDeadline)
+        repeat(12) { if (inside) return@LaunchedEffect; runCatching { firstOne.requestFocus() }; delay(80) }
+    }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = on.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.72f)))
         val frameRect = remember { arrayOf(androidx.compose.ui.geometry.Rect.Zero) }
@@ -555,45 +579,72 @@ private fun TvSubpage(app: SwiftlyApplication, target: Destination, open: (Desti
  * `offerings`: "Continue here" (`Uebernahmeabzeichen`), left of the profile picture, only when
  * something is playing on another device.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSection) -> Unit,
-                       offerings: List<Offering>, profile: () -> Unit) {
+                       offerings: List<Offering>, tabFocus: Int, profile: () -> Unit) {
+    val tabTargets = remember { HashMap<TvSection, FocusRequester>() }
+    LaunchedEffect(tabFocus) { if (tabFocus > 0) runCatching { tabTargets[active]?.requestFocus() } }
     Row(Modifier.fillMaxWidth().padding(horizontal = TvTheme.edgePage).padding(top = TvTheme.edgeTop).height(TvTheme.stripHeight).focusGroup(),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGap)) {
-            // Switched off in Appearance, the watchlist has no tab.
-            TvSection.entries.filter { (it != TvSection.Watchlist || app.settings.watchlist) && (it != TvSection.Live || TvLiveHolder.tabOn) }
-                .forEach { b -> PageTab(translated(b.title), b == active) { select(b) } }
+        // Focus entering the tabs lands on the open tab, never on the nearest one (tvOS `.defaultFocus($atTab, section)`).
+        Row(Modifier.focusProperties { enter = { tabTargets[active] ?: FocusRequester.Default } }.focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGap)) {
+            // The watchlist is no tab: it is the filled bookmark at the right, as on the iPhone (tvOS `HeaderBar`).
+            TvSection.entries.filter { it != TvSection.Watchlist && (it != TvSection.Live || TvLiveHolder.tabOn) }
+                .forEach { b -> PageTab(translated(b.title), b.glyph, b == active, tabTargets.getOrPut(b) { FocusRequester() }) { select(b) } }
         }
         Spacer(Modifier.weight(1f))
-        // One badge for "Continue here" and open groups together.
-        val groups = app.gemeinsam.value.openGroups
-        if (offerings.isNotEmpty() || groups.isNotEmpty()) {
-            TvTakeoverBadge(app, offerings, groups)
-            Spacer(Modifier.width(12.dp))
-        }
-        // "Support Swiftly", left of the profile, as on the phone's home page.
-        TvSupportHeart(app)
-        Spacer(Modifier.width(12.dp))
-        // A 30 dp profile circle (tvOS 60 pt), the small step of the focus ladder. The ring is the accent,
-        // drawn outside the image (`ProfileStyle` on tvOS: 4 pt, 8 pt out). The account switch flies here;
-        // while the new image is on its way, none is shown.
-        val transition = de.paulherter.swiftly.AccountSwitchTransition.transition
-        val density = LocalDensity.current.density
-        FocusArea(magnifier = TvTheme.focusMagnifierSmall, perform = profile) { focus ->
-            Box(Modifier.size(TvSpec.headerProfileImage)
-                    .drawBehind {
-                        if (focus) drawCircle(Theme.accent, radius = size.minDimension / 2 + (TvSpec.headerProfileRingGap + TvSpec.headerProfileRingWidth / 2).toPx(), style = Stroke(TvSpec.headerProfileRingWidth.toPx()))
-                    }
-                    .onGloballyPositioned {
-                        de.paulherter.swiftly.AccountSwitchTransition.targetReport(it.boundsInRoot(),
-                            it.findRootCoordinates().size.width.toFloat(), margin = TvSpec.accountSwitchTargetMargin * density)
-                    }
-                    .graphicsLayer { alpha = if (transition != null && !transition.replaced) 0f else 1f }) {
-                SubcomposeAsyncImage(model = app.rk.userImage(160), contentDescription = translated("Profil"),
-                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape).background(Theme.raised),
-                    error = { AccountCircle(app.username(), null, TvSpec.headerProfileImage) })
+        // Badge, bookmark and profile picture belong together: their own tighter gap, and a soft dark veil behind them so
+        // they read on a bright cover (a radial fade far wider than the group, no edge anywhere).
+        Row(Modifier.drawBehind {
+                val r = 240.dp.toPx()
+                // tvOS: an elliptical gradient 960 x 560 pt (480 x 280 dp) centred on the group.
+                scale(scaleX = 1f, scaleY = 140f / 240f, pivot = center) {
+                    drawCircle(Brush.radialGradient(0f to Color.Black.copy(alpha = 0.40f), 0.25f to Color.Black.copy(alpha = 0.30f),
+                        0.5f to Color.Black.copy(alpha = 0.16f), 0.75f to Color.Black.copy(alpha = 0.06f), 1f to Color.Transparent,
+                        center = center, radius = r), radius = r, center = center)
+                }
+            }, horizontalArrangement = Arrangement.spacedBy(TvTheme.headerGroupGap), verticalAlignment = Alignment.CenterVertically) {
+            // One badge for "Continue here" and open groups together.
+            val groups = app.gemeinsam.value.openGroups
+            if (offerings.isNotEmpty() || groups.isNotEmpty()) TvTakeoverBadge(app, offerings, groups)
+            // No heart in the bar: the TV shows no support entry here (tvOS E:5, E:153); it lives in the settings.
+            if (app.settings.watchlist) WatchlistSymbol(active == TvSection.Watchlist) { select(TvSection.Watchlist) }
+            // The profile circle as tall as the tabs. The ring is the accent, drawn outside the image (`ProfileStyle` on
+            // tvOS). The account switch flies here; while the new image is on its way, none is shown.
+            val transition = de.paulherter.swiftly.AccountSwitchTransition.transition
+            val density = LocalDensity.current.density
+            FocusArea(magnifier = TvTheme.focusMagnifierSmall, perform = profile) { focus ->
+                Box(Modifier.size(TvTheme.tabHeight)
+                        .drawBehind {
+                            if (focus) drawCircle(Theme.accent, radius = size.minDimension / 2 + (TvSpec.headerProfileRingGap + TvSpec.headerProfileRingWidth / 2).toPx(), style = Stroke(TvSpec.headerProfileRingWidth.toPx()))
+                        }
+                        .onGloballyPositioned {
+                            de.paulherter.swiftly.AccountSwitchTransition.targetReport(it.boundsInRoot(),
+                                it.findRootCoordinates().size.width.toFloat(), margin = TvSpec.accountSwitchTargetMargin * density)
+                        }
+                        .graphicsLayer { alpha = if (transition != null && !transition.replaced) 0f else 1f }) {
+                    SubcomposeAsyncImage(model = app.rk.userImage(160), contentDescription = translated("Profil"),
+                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape).background(Theme.raised),
+                        error = { AccountCircle(app.username(), null, TvTheme.tabHeight) })
+                }
             }
+        }
+    }
+}
+
+/** tvOS `WatchlistGlyph` + `SymbolStyle`: only the filled bookmark, no surface at rest; accent while the watchlist is open,
+ *  a white circle with the dark symbol in focus. Colour switches at once, only the size glides (focus rule 1). */
+@Composable
+private fun WatchlistSymbol(open: Boolean, perform: () -> Unit) {
+    val label = translated("Merkliste")
+    FocusArea(Modifier.semantics { contentDescription = label; selected = open }, magnifier = TvTheme.focusMagnifierSmall,
+              perform = perform) { focus ->
+        Box(Modifier.size(TvTheme.tabHeight).background(if (focus) Color.White else Color.Transparent, CircleShape),
+            contentAlignment = Alignment.Center) {
+            Symbol(Glyph.BookmarkFilled, TvTheme.tabGlyph, filled = true,
+                   color = if (focus) Theme.reason else if (open) Theme.accent else Theme.font)
         }
     }
 }
@@ -673,27 +724,21 @@ private fun TvTakeoverBadge(app: SwiftlyApplication, offerings: List<Offering>, 
 }
 
 /**
- * Mirrors `TabStyle`: **focus is the white pill with dark text**, the same jump as every other control; the click
- * switches, so the open tab keeps its own mark, the accent line. The tab frame is `size.tab-height` (34 dp), the pill
- * `size.tab-pill-height` (28 dp) centred in it, the line `size.tab-underline-height` (2 dp) below the pill, as wide as the
- * label. **The line shows only while the tab is NOT focused**: a focused tab has the pill and no line.
+ * Mirrors `SwiftlyTopTabTV` + `TVTabGlyph`: **the iPad sidebar row at the TV size**, glyph and name. Three states:
+ * resting (quiet name, outline glyph, no surface), open (white name, filled glyph in the accent, the selected surface) and
+ * focused (white surface, dark glyph and name, the lift). Surface and colour switch at once; only the scale glides.
  */
 @Composable
-private fun PageTab(text: String, selected: Boolean, perform: () -> Unit) {
-    FocusArea(magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
-        Box(Modifier.height(TvTheme.tabHeight), contentAlignment = Alignment.Center) {
-            Box(Modifier.height(TvTheme.tabPillHeight).clip(CircleShape).background(if (focus) Color.White else Color.Transparent),
-                contentAlignment = Alignment.Center) {
-                Text(text, style = TvTheme.button, maxLines = 1, modifier = Modifier.padding(horizontal = TvTheme.tabPadding),
-                     color = if (focus) Theme.reason else if (selected) Theme.font else Theme.fontQuiet)
-            }
-            // `matchParentSize`: a `fillMaxWidth` line inside a wrapping Box took the whole rest of the bar, so the open
-            // tab stretched over the others and pushed them and the profile off the screen. The parent is as wide as the
-            // pill (label + padding on both sides), so the line gets the label's width.
-            if (selected && !focus) Box(Modifier.matchParentSize().padding(horizontal = TvTheme.tabPadding)) {
-                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 1.dp).fillMaxWidth()
-                    .height(TvTheme.tabUnderlineHeight).clip(CircleShape).background(Theme.accent))
-            }
+private fun PageTab(text: String, glyph: Glyph, selected: Boolean, target: FocusRequester, perform: () -> Unit) {
+    FocusArea(Modifier.focusRequester(target).semantics { this.selected = selected }, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
+        val shape = smoothRoundedShape(TvTheme.tabCorner)
+        val ink = if (focus) Theme.reason else if (selected) Theme.font else Theme.fontQuiet
+        Row(Modifier.height(TvTheme.tabHeight).clip(shape)
+                .background(if (focus) Color.White else if (selected) SwiftlyTokens.Colors.surfaceSelected.color else Color.Transparent)
+                .padding(horizontal = TvTheme.tabPadding),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGlyphGap)) {
+            Symbol(glyph, TvTheme.tabGlyph, filled = selected, color = if (selected && !focus) Theme.accent else ink)
+            Text(text, style = TvTheme.tabLabel, maxLines = 1, color = ink)
         }
     }
 }
@@ -708,7 +753,9 @@ private fun PageTab(text: String, selected: Boolean, perform: () -> Unit) {
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun TvPanel(app: SwiftlyApplication) {
+fun TvPanel(app: SwiftlyApplication,
+            /** The dark over what lies below: 55 % over pages, 72 % over the player (tvOS: the watch-together card over the picture). */
+            scrim: Float = 0.55f) {
     val w = app.sheet.value
     LaunchedEffect(w == null) { if (w == null) { delay(TvTheme.focusDeadline); FocusRemember.reclaim() } }
     if (w == null) return
@@ -734,13 +781,19 @@ fun TvPanel(app: SwiftlyApplication) {
     val firstOne = remember(w) { FocusRequester() }
     // Focus starts on the selected entry (the running season of ten), the first one otherwise.
     val startRow = remember(w) { w.entries.indexOfFirst { it.value == w.selected }.coerceAtLeast(0) }
-    LaunchedEffect(w) { delay(TvTheme.focusDeadline); runCatching { firstOne.requestFocus() } }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) {
+    var inside by remember(w) { mutableStateOf(false) }
+    // Ask until the focus is inside: over the player, the closing settings sheet can still hold it for a moment.
+    LaunchedEffect(w) {
+        delay(TvTheme.focusDeadline)
+        repeat(12) { if (inside) return@LaunchedEffect; runCatching { firstOne.requestFocus() }; delay(80) }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrim))) {
         CompositionLocalProvider(LocalWithinPanel provides true) {
             Column(Modifier.align(Alignment.CenterEnd).padding(end = TvTheme.edgePage).width(310.dp)
                     .clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.area)
                     // Hairline instead of a shadow, like the iPhone sheets (Apple TV menu panel).
                     .border(0.5.dp, Theme.margin, smoothRoundedShape(TvTheme.cornerArea)).padding(10.dp)
+                    .onFocusChanged { inside = it.hasFocus }
                     .focusProperties { exit = { if (sharing[0]) FocusRequester.Default else FocusRequester.Cancel } }.focusGroup()) {
                 // Without a title, no header row: the title menu of movies and series has none on tvOS.
                 if (w.title.isNotEmpty()) Text(w.title, style = TvTheme.categoryLarge, color = Theme.font, maxLines = 2,

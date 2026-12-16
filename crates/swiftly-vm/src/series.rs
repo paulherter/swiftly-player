@@ -75,7 +75,7 @@ pub struct SeriesSpec {
 pub struct SeasonRow {
     /// Season id.
     pub id: String,
-    /// Name as the server gives it ("Staffel 2", "Specials").
+    /// "Staffel N" for a numbered season; the server's name for specials and unnumbered seasons.
     pub name: String,
     /// Season number, if any.
     pub number: Option<i64>,
@@ -1070,17 +1070,24 @@ impl<T: HttpTransport + 'static> Inner<T> {
         if let Some(year) = self.series.production_year.or(live.fresh_year) {
             parts.push(year.to_string());
         }
-        // Not `childCount` once the seasons are loaded: it means different things per query.
-        if live.seasons.len() == 1 {
-            parts.push(live.seasons[0].name.clone());
-        } else if let Some(count) = if live.seasons.is_empty() {
+        // Not `childCount` once the seasons are loaded: it means different things per query. One season is "1 Staffel"
+        // like any count, not the season's own name: the line is the one Start showed, and the name made it change
+        // under the eye after the page opened.
+        if let Some(count) = if live.seasons.is_empty() {
             self.series.child_count
         } else {
             i64::try_from(live.seasons.len()).ok()
         } {
             parts.push(self.text_plural("%lld Staffeln", count));
         }
-        if let Some(genres) = self.series.genres.as_ref().filter(|g| !g.is_empty()) {
+        // A list entry (a home tile) often comes without genres; the fresh series has them.
+        let genres = self
+            .series
+            .genres
+            .as_ref()
+            .filter(|g| !g.is_empty())
+            .or_else(|| live.fresh.as_ref().and_then(|f| f.genres.as_ref()).filter(|g| !g.is_empty()));
+        if let Some(genres) = genres {
             parts.push(
                 genres
                     .iter()
@@ -1091,6 +1098,16 @@ impl<T: HttpTransport + 'static> Inner<T> {
             );
         }
         parts.join(" · ")
+    }
+
+    /// "Staffel N" for every numbered season, the server's name only for specials and unnumbered ones. Jellyfin passes
+    /// TMDB's season titles ("Only Murders in London" for season 6), which read as another show; the play button already
+    /// says "S6", so the picker says "Staffel 6" on every platform.
+    fn season_name(&self, server_name: &str, number: Option<i64>) -> String {
+        match number {
+            Some(n) if n > 0 => self.text_plural("Staffel %lld", n),
+            _ => server_name.to_string(),
+        }
     }
 
     fn text_plural(&self, key: &str, n: i64) -> String {
@@ -1205,7 +1222,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 .iter()
                 .map(|s| SeasonRow {
                     id: s.id.clone(),
-                    name: s.name.clone(),
+                    name: self.season_name(&s.name, s.index_number),
                     number: s.index_number,
                 })
                 .collect(),

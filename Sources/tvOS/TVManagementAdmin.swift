@@ -43,7 +43,7 @@ struct TVAdminIssues: View {
                                 Text(verbatim: "\(pill.title) \(pill.count)").font(Theme.body)
                                     .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                             }
-                            .buttonStyle(.tvChip(selected: pill.selected))
+                            .buttonStyle(HubTabStyle(selected: pill.selected))
                         }
                     }
                     .focusSection()
@@ -58,7 +58,7 @@ struct TVAdminIssues: View {
                             openId = row.id
                             Task { await flow.openIssue(row.id) }
                         } label: { IssueEntryView(row: row) }
-                            .buttonStyle(SwiftlyListRowTV())
+                            .buttonStyle(HubRowStyle())
                     }
                 }
                 .padding(.bottom, SwiftlyTokens.TV.Spacing.page)
@@ -122,7 +122,7 @@ struct TVAdminIssues: View {
                 Button(action: send) {
                     Text("Senden").font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                 }
-                .buttonStyle(.tvChip(selected: false))
+                .buttonStyle(HubTabStyle(selected: false))
                 .accessibilityIdentifier("issue-reply-send")
                 .transition(.opacity)
             }
@@ -147,7 +147,7 @@ struct TVAdminIssues: View {
         Button(action: action) {
             Text(title).font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
         }
-        .buttonStyle(.tvChip(selected: false))
+        .buttonStyle(HubTabStyle(selected: false))
         .focused($focusedVerb, equals: index)
     }
 
@@ -242,7 +242,7 @@ struct TVServerAdmin: View {
                 Button { admin?.send(.retry) } label: {
                     Text("Nochmal").font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                 }
-                .buttonStyle(.tvChip(selected: false))
+                .buttonStyle(HubTabStyle(selected: false))
             }
             .frame(maxWidth: .infinity).padding(.top, 120)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
         case .notAllowed(let hint):
@@ -340,14 +340,14 @@ struct TVServerAdmin: View {
                     Button { admin?.send(.cancel) } label: {
                         Text("Abbrechen").font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     }
-                    .buttonStyle(.tvChip(selected: false))
+                    .buttonStyle(HubTabStyle(selected: false))
                     .focused($cancelFocused)
                     Button {
                         if case .stopStream = ask { admin?.send(.confirm(message: streamMessage)) } else { admin?.send(.confirm(message: nil)) }
                     } label: {
                         Text(verbatim: action).font(Theme.body).padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     }
-                    .buttonStyle(.tvChip(selected: false))
+                    .buttonStyle(HubTabStyle(selected: false))
                 }
                 .focusSection()
             }
@@ -381,7 +381,7 @@ private struct TVServerEntry: View {
             .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(SwiftlyListRowTV())
+        .buttonStyle(HubRowStyle())
     }
 }
 

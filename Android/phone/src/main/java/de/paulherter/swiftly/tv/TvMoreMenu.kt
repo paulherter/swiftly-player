@@ -13,8 +13,8 @@ import de.paulherter.swiftly.shared.Texts
 /**
  * **The "..." panel of a film or a series, from the core's list** (`DetailVm::more_menu`, what Apple TV draws): the entries,
  * their order and their words ("Abspielen auf <Gerät>" first, one for each device in reach) all come from the core, so the
- * next change there reaches the TV at once. As on Apple TV (`TVRowActions`), "Shuffle" and "Watch together" are not in the
- * panel: the row has a button of their own for each, so nothing is offered twice.
+ * next change there reaches the TV at once. As on Apple TV, the row holds only Play, Merkliste, Gesehen and Mehr; "Von vorn",
+ * "Shuffle" and "Gemeinsam schauen" are entries of this panel.
  */
 internal class TvMore(val choices: List<Choice>, val icons: Map<String, Glyph>)
 
@@ -22,6 +22,8 @@ internal const val TV_MORE_FROM_START = "vonvorn"
 internal const val TV_MORE_RESET = "zuruecksetzen"
 internal const val TV_MORE_NEXT = "naechste"
 internal const val TV_MORE_METADATA = "metadaten"
+internal const val TV_MORE_SHUFFLE = "zufall"
+internal const val TV_MORE_TOGETHER = "gemeinsam"
 
 internal fun tvMore(app: SwiftlyApplication, series: Boolean, planKnown: Boolean, begun: Boolean, together: Boolean): TvMore {
     val devices = app.playTargets.value.map { PlayOnDevice(it.deviceID, it.name) }
@@ -36,7 +38,9 @@ internal fun tvMore(app: SwiftlyApplication, series: Boolean, planKnown: Boolean
             is MenuKind.ResetProgress -> TV_MORE_RESET to Glyph.ResetCircle
             is MenuKind.NextEpisode -> TV_MORE_NEXT to Glyph.Skip
             is MenuKind.RefreshMetadata -> TV_MORE_METADATA to Glyph.Reload
-            // The row's own buttons (Shuffle, Together) and what the TV does not offer (Trailer).
+            is MenuKind.Shuffle -> TV_MORE_SHUFFLE to Glyph.Shuffle
+            is MenuKind.Together -> TV_MORE_TOGETHER to Glyph.Cluster
+            // What the TV does not offer (Trailer).
             else -> continue
         }
         choices.add(Choice(id, e.text)); icons[id] = glyph

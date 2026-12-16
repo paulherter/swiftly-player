@@ -1,5 +1,7 @@
 package de.paulherter.swiftly
 
+import androidx.compose.ui.text.font.FontWeight
+import de.paulherter.swiftly.design.SwiftlyType
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -40,7 +42,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONObject
 import kotlin.math.PI
@@ -206,7 +208,8 @@ private fun PreviewText(facts: SubtitleFacts, colour: Color, points: Float, bott
         val maxWidth = constraints.maxWidth
         val sizePx = with(density) { points.dp.toPx() }
         val style = remember(sizePx, density) {
-            TextStyle(fontSize = with(density) { points.dp.toSp() }, color = Color.White, textAlign = TextAlign.Center)
+            TextStyle(fontFamily = SwiftlyType.onest, fontWeight = FontWeight.SemiBold, fontSize = with(density) { points.dp.toSp() },
+                      color = Color.White, textAlign = TextAlign.Center)
         }
         val padH = if (facts.background) sizePx / 4 else 0f
         val padV = if (facts.background) sizePx / 8 else 0f

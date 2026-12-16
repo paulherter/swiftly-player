@@ -18,26 +18,45 @@ struct RootView: View {
     /// and not in every view.
     @Environment(\.horizontalSizeClass) private var widthClass
 
-    private var wide: Bool { widthClass == .regular && Theme.roomy && !openedUpright }
+    private var wide: Bool { widthClass == .regular && Theme.roomy }
 
-    /// Duo opened and held upright: the phone layout with the bar at the bottom.
-    /// Landscape (and the closed Duo) keeps the bar on the right.
-    private var openedUpright: Bool {
-        Theme.innerDisplay && windowHeightValue > windowWidthValue && windowWidthValue > 0
-    }
     @State private var windowHeightValue: CGFloat = 0
+    #if targetEnvironment(macCatalyst)
+    /// **The Mac keeps what the window's size means, not the size.** A window drag reports a new width every few points; a
+    /// root that held them re-evaluated its whole body each time. Only the two answers the root needs are kept
+    /// (upright or sideways, broad enough for the wide header), so a drag invalidates the root when one of them flips.
+    private struct WindowShape: Equatable { var portrait = false; var broad = false }
+    @State private var windowShape = WindowShape()
+    #endif
+    private var windowPortraitNow: Bool {
+        #if targetEnvironment(macCatalyst)
+        windowShape.portrait
+        #else
+        windowHeightValue > windowWidthValue
+        #endif
+    }
+    private var windowBroadNow: Bool {
+        #if targetEnvironment(macCatalyst)
+        windowShape.broad
+        #else
+        windowWidthValue >= Theme.landscapeHeaderOffWidth
+        #endif
+    }
+    /// Width the system keeps at the right edge (the Duo's status column), measured.
+    @State private var trailingInset: CGFloat = 0
 
     /// Measured window width. The size class alone says nothing about whether
     /// a button row fits side by side.
     @State private var windowWidthValue: CGFloat = 0
-    /// Duo: width the system keeps free at the right edge for its status column.
-    @State private var trailingInset: CGFloat = 0
-
 
     /// The app shares the screen: iPadOS' traffic lights then lie on our top
     /// left corner. See `WindowButtons`.
     private var inWindow: Bool {
+        #if targetEnvironment(macCatalyst)
+        false   // the Mac's traffic lights sit in the window's own title bar (`WindowButtons.inWindow`)
+        #else
         WindowButtons.inWindow(windowWidthValue: windowWidthValue)
+        #endif
     }
 
     /// Which of the three roots stands (the cross-fade's key; names and versions inside a phase do not count).
@@ -70,6 +89,9 @@ struct RootView: View {
                     .zIndex(1)
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .modifier(MacScale())
+        #endif
         .swiftlyAnimation(SwiftlyMotion.standard, value: phaseStage)
         .swiftlyAnimation(SwiftlyMotion.standard, value: model.handOverHold)
         // **Once at the root, not on every tile.** A setting decides which tile
@@ -146,25 +168,32 @@ struct RootView: View {
         // There is no light theme: the design is built for dark.
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
+        #if targetEnvironment(macCatalyst)
+        .onGeometryChange(for: WindowShape.self) {
+            WindowShape(portrait: $0.size.height > $0.size.width, broad: $0.size.width >= Theme.landscapeHeaderOffWidth)
+        } action: { windowShape = $0 }
+        #else
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { new in
             windowWidthValue = new
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { new in
             windowHeightValue = new
         }
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { new in
-            trailingInset = new
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveMeasure") { print("[LiveMeasure] root trailingInset \(new) upright \(openedUpright) wide \(wide) class \(String(describing: widthClass)) roomy \(Theme.roomy) idiom \(UIDevice.current.userInterfaceIdiom.rawValue)") }
-            #endif
-        }
+        #endif
+        .environment(\.screenTopGap, windowWidthValue >= 0 ? Theme.outerScreenTopGap : 0)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { trailingInset = $0 }
         .environment(\.wide, wide)
-        // The Duo's status column only exists on an upright phone; a notched iPhone held sideways has the same 62 pt
-        // trailing inset (the notch side) and must keep the page, not get the symbol bar in it.
-        .environment(\.duoColumn, trailingInset > 40 && !openedUpright && windowHeightValue > windowWidthValue)
-        .environment(\.broad, wide && windowWidthValue >= Theme.landscapeHeaderOffWidth)
+        // The status column only exists on the closed Duo (an upright phone); a notched iPhone held sideways has the same
+        // trailing inset (the notch side) and must keep the page, not get the bar in it.
+        #if os(iOS)
+        // The rails run under the status column: closed, they fade out on the veil; open (inner display), they run on to the edge.
+        .environment(\.swiftlyRailTrailingRoom, (!wide && trailingInset > 40 && windowPortraitNow) || (wide && Theme.innerDisplay) ? trailingInset : 0)
+        .environment(\.swiftlyRailTrailingFade, false)
+        #endif
+        .environment(\.statusColumn, !wide && trailingInset > 40 && windowPortraitNow ? trailingInset : 0)
+        .environment(\.broad, wide && windowBroadNow)
         .environment(\.windowButtons, inWindow)
-        .environment(\.windowPortrait, windowHeightValue > windowWidthValue)
+        .environment(\.windowPortrait, windowPortraitNow)
     }
 }
 
@@ -369,3 +398,69 @@ struct LoginView: View {
 
 // MARK: - Bibliotheken
 
+
+#if targetEnvironment(macCatalyst)
+/// **The Mac's own size step between "Scale to iPad" (77 %) and "Optimize for Mac" (100 %).** 77 % is a bit too
+/// small, 100 % too big. The app is laid out in a window `1 / factor` larger and drawn
+/// `factor` smaller, so everything (type, tiles, bars) follows by one number. The window's own safe area (the title bar)
+/// is handed on in the scaled measure.
+struct MacScale: ViewModifier {
+    static let factor: CGFloat = 0.88
+    @State private var inset = EdgeInsets()
+    /// Where the window's content starts on screen: negative in full screen, where the hidden title bar's strip lies above the
+    /// visible edge and the page would be cut off there.
+    @State private var up: CGFloat = 0
+    func body(content: Content) -> some View {
+        let f = Self.factor
+        ZStack {
+            // Measured where the safe area still applies; the scaled copy below ignores it.
+            Color.clear.onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { inset = $0 }
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { up = $0 }
+            MacTopRoom.Probe().allowsHitTesting(false)
+            GeometryReader { geo in
+                content
+                    .environment(\.swiftlyGlobalScale, f)
+                    .safeAreaPadding(EdgeInsets(top: inset.top / f, leading: inset.leading / f,
+                                                bottom: inset.bottom / f, trailing: inset.trailing / f))
+                    // Full screen: the system hides the title bar's strip and reports no room for it; the same 32 pt stay free on top
+                    // so the search row and the sidebar stand where they do in the window. A real margin, since the
+                    // pages place their top rows by their own safe-area rules.
+                    .frame(width: geo.size.width / f, height: geo.size.height / f)
+                    .scaleEffect(f, anchor: .topLeading)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    // **Dragging the window's edge is not an animation.** UIKit runs each size step of a Mac window inside an
+                    // animation block, so every size-bound part of the page animated toward each new size. The new size is taken at once.
+                    .transaction(value: geo.size) { $0.disablesAnimations = true }
+            }
+            .ignoresSafeArea()
+        }
+    }
+}
+#endif
+
+#if targetEnvironment(macCatalyst)
+/// **Full screen keeps the title bar's room**. In the window UIKit reports 32 pt of safe area on
+/// top (the hidden title bar) and every page's header takes it; in full screen the window starts below the notch and UIKit
+/// reports none, so the header stood at the very edge. The root controller gets the same 32 pt as additional safe area:
+/// the pages' backgrounds still run to the top, only what respects the safe area (search row, sidebar rows, headers) moves.
+enum MacTopRoom {
+    /// The additional room is whatever the system's own top inset lacks to 32 pt, recomputed whenever the safe area changes,
+    /// so system plus additional stays 32 pt through the full-screen transition and the header never jumps.
+    @MainActor static func apply(_ window: UIWindow?) {
+        guard let window, let root = window.rootViewController else { return }
+        let want = max(0, 32 - window.safeAreaInsets.top)
+        if root.additionalSafeAreaInsets.top != want { root.additionalSafeAreaInsets.top = want }
+    }
+
+    /// A view with no picture that hears every safe-area change of its window and keeps the room right.
+    struct Probe: UIViewRepresentable {
+        final class Hear: UIView {
+            override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); MacTopRoom.apply(window) }
+            override func didMoveToWindow() { super.didMoveToWindow(); MacTopRoom.apply(window) }
+            override func layoutSubviews() { super.layoutSubviews(); MacTopRoom.apply(window) }
+        }
+        func makeUIView(context: Context) -> Hear { let v = Hear(); v.isUserInteractionEnabled = false; return v }
+        func updateUIView(_ view: Hear, context: Context) {}
+    }
+}
+#endif

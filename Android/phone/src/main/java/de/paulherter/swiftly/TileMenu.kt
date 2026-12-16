@@ -53,7 +53,7 @@ import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,8 +78,10 @@ data class TileMenuRequest(
     val row: String?,
     /** The tile is in "Continue watching". */
     val continueWatching: Boolean = false,
-    /** Where the title was left (seconds); the core's `begun` rule picks "Fortsetzen" over "Abspielen" from it. */
+    /** Where the title was left (seconds); with [runtimeSeconds] the core's resume point picks "Fortsetzen" over "Abspielen" (iOS `item.resumeFrom`). */
     val resumeSeconds: Double? = null,
+    /** The title's runtime (seconds): within a minute of the end there is nothing to resume. */
+    val runtimeSeconds: Double? = null,
     /** Where the tile is (root coordinates); the preview lifts off from there. */
     val provenance: Rect = Rect.Zero,
     /**
@@ -91,6 +93,14 @@ data class TileMenuRequest(
     val inPlayer: Boolean = false,
     /** After a change to the watch state, so the page catches up. */
     val afterwards: (() -> Unit)? = null,
+    /**
+     * The caller knows the tile's watch state (`watched`, `started`): the menu then offers only the entry that has an effect, as iOS
+     * `TileMenu.entries` does. A caller that does not know keeps both entries.
+     */
+    val watchKnown: Boolean = false,
+    val watched: Boolean = false,
+    /** Playback was started (a bar on the tile): "unwatched" then also applies. */
+    val started: Boolean = false,
 ) {
     /** Movies, series and episodes. Collections, people and folders have nothing to play or mark. */
     val carries: Boolean get() = type in setOf("Movie", "Series", "Episode")
@@ -217,12 +227,22 @@ fun TileMenuStatus(app: SwiftlyApplication, wish: TileMenuRequest?, open: (Desti
  */
 internal fun tileMenuEntries(app: SwiftlyApplication, w: TileMenuRequest): List<Triple<String, String, Glyph>> = buildList {
     val isSeries = w.type == "Series"
-    if (!w.inPlayer) add(Triple("abspielen", if (!isSeries && KernRules.begun(w.resumeSeconds)) translated("Fortsetzen") else translated("Abspielen"), Glyph.Play))
+    if (!w.inPlayer) add(Triple("abspielen", if (!isSeries && KernRules.resumeFrom(w.resumeSeconds, w.runtimeSeconds) != null) translated("Fortsetzen") else translated("Abspielen"), Glyph.Play))
     if (w.continueWatching) add(Triple("uebersicht", translated("Zur Übersicht"), Glyph.Info))
-    // Both entries always, not just the matching one: an episode that was only skipped through counts
-    // as started, and "unwatched" removes it from "Continue watching".
-    add(Triple("gesehen", translated("Als gesehen markieren"), Glyph.CheckmarkCircle))
-    add(Triple("ungesehen", translated("Als ungesehen markieren"), Glyph.Auge))
+    // **Only the entry that has an effect**, except for series (partly watched) and started titles: an episode that was only
+    // skipped through counts as started, and "unwatched" takes it out of "Continue watching" (iOS `TileMenu.entries`).
+    // A caller that does not know the state keeps both entries.
+    // iOS reads `resumeFrom` of the tile's item, which a tile of a list does not carry: a tile with a bar offers "Als gesehen markieren" only
+    // (the checker saw the same on the iPhone for a title seen to 25 percent), so the resume position does not make it "begun" here.
+    val begun = w.started
+    if (!w.watchKnown || isSeries || !w.watched) add(Triple("gesehen", translated("Als gesehen markieren"), Glyph.CheckmarkCircle))
+    if (!w.watchKnown || isSeries || w.watched || begun) add(Triple("ungesehen", translated("Als ungesehen markieren"), Glyph.Auge))
+    // The watchlist from the tile, as on the page's button row (iOS: "Merken", or "Gemerkt" to take it off); not for episodes.
+    if (!w.inPlayer && w.type != "Episode" && app.settings.watchlist) {
+        // iOS reads the item's own state; here the page's copy, else the stored one the page would open with.
+        val on = (app.titleCache[w.id] ?: titleSeed(app, w.id))?.remembered ?: false
+        add(Triple("merken", translated(if (on) "Gemerkt" else "Merken"), if (on) Glyph.BookmarkFilled else Glyph.Bookmark))
+    }
     if (!isSeries && !w.inPlayer && !app.isTv && app.settings.downloadButtonShow && app.downloads.entries(w.id) == null)
         add(Triple("laden", translated("Laden"), Glyph.LoadCircle))
     // "Abspielen auf …": the TVs in reach, for something that can start right away.
@@ -276,6 +296,14 @@ internal fun tileMenuAct(app: SwiftlyApplication, w: TileMenuRequest, was: Strin
                     app.continueHidden.value -= w.id
                     app.message.value = errorString(app, Exception(reason))
                 } else { app.watchStateChanged.intValue++; afterwards?.invoke() }
+            }
+            "merken" -> {
+                // The page's own toggle: ask the title for its state, then flip it.
+                val now = runCatching { titleRead(withContext(Dispatchers.IO) { app.rk.title(w.id).await() }).remembered }.getOrNull()
+                if (now == null) { app.message.value = translated("Die Fassungen konnten nicht geladen werden. Probier es gleich nochmal."); return@launch }
+                val reason = withContext(Dispatchers.IO) { app.rk.remember(w.id, !now).await() }
+                if (reason.isNotEmpty()) app.message.value = errorString(app, Exception(reason))
+                else { app.titleCache[w.id]?.let { app.titleCache[w.id] = it.copy(remembered = !now) }; app.watchStateChanged.intValue++; afterwards?.invoke() }
             }
             "laden" -> app.downloadsCreate(listOf(w.id), w.name)
             "gemeinsam" -> sharedCreateOpen(app, w.id, w.name)

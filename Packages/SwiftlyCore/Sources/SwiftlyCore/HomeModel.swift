@@ -32,6 +32,8 @@ public final class HomeModel {
 
     /// The details of many titles with one request (the TV header's marks); a title the server does not answer for is missing.
     public func tileDetails(ids: [String]) async -> [TileDetails] { (try? await vm.tileDetailsMany(ids: ids)) ?? [] }
+    /// What `tileDetails(ids:)` answered on the last start, from the core's store: the header's facts for frame 1.
+    public func cachedTileDetails() -> [TileDetails] { vm.cachedTileDetails() }
 
     /// The chosen libraries and collections as rows (`startBibliotheken`); call before `load`.
     public func setStartLibraries(_ choice: [HomeLibraryChoice]) { vm.setStartLibraries(choice: choice) }

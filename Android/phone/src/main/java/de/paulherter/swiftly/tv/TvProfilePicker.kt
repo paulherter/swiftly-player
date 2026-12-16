@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.offset
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.Text
@@ -41,8 +39,9 @@ import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.AccountSwitchTransition
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Theme
+import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -110,7 +109,7 @@ object ProfilePickerRule {
 @Composable
 internal fun AskAtLaunchRow(app: SwiftlyApplication) {
     var asks by remember { mutableStateOf(ProfilePickerRule.asks(app)) }
-    TvToggleRow(translated("Beim Start fragen, wer schaut"), asks) {
+    TvToggleRow(translated("Beim Start fragen, wer schaut"), asks, Glyph.Cluster) {
         asks = !asks; ProfilePickerRule.set(app, asks)
     }
 }
@@ -130,6 +129,7 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
     var asks by remember { mutableStateOf(ProfilePickerRule.asks(app)) }
     var lastAvatar by remember { mutableStateOf(accounts.firstOrNull { it.active }?.id ?: accounts.firstOrNull()?.id ?: "") }
     val requesters = remember { accounts.associate { it.id to FocusRequester() } }
+    val askSwitch = remember { FocusRequester() }
     val density = LocalDensity.current.density
     val calm = motionReduced()
     val waits = AccountSwitchTransition.waits
@@ -165,6 +165,9 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
                             // Focus never leaves the picker: nothing above the avatars, nothing beyond the ends.
                             Box(Modifier.focusRequester(requesters.getValue(a.id)).focusProperties {
                                 up = FocusRequester.Cancel
+                                // Down reaches "Immer fragen" in the bottom-left corner from every avatar (it lies outside the
+                                // avatar's column, so the geometric search found nothing below).
+                                down = askSwitch
                                 if (index == 0) left = FocusRequester.Cancel
                                 if (index == count - 1) right = FocusRequester.Cancel
                             }) {
@@ -179,20 +182,12 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
                                         }
                                         AccountSwitchTransition.start(app, a.id, a.name, a.image, frameRect[0], Theme.reason, density, calm)
                                     }) { focus ->
-                                    // Dim and ring answer with the focus curve, like `ProfilePickerStyle` on tvOS; the ring
-                                    // stands outside the image (gap, then the stroke) and is not clipped with it.
+                                    // Dim answers with the focus curve, like `ProfilePickerStyle` on tvOS. No ring: the image only
+                                    // grows (`SwiftlySwitcher(.screen)`: nobody is "on" a profile yet).
                                     val dimAlpha by animateFloatAsState(
                                         if (waits) TvSpec.pickerDimWaitingOpacity else if (focus) 0f else TvSpec.pickerDimIdleOpacity,
                                         tvTween(TvSpec.focusMs), label = "abdunkeln")
-                                    val ringAlpha by animateFloatAsState(if (focus && !waits) 1f else 0f,
-                                        tvTween(TvSpec.focusMs), label = "ring")
                                     Box(Modifier.size(size).onGloballyPositioned { frameRect[0] = it.boundsInRoot() }
-                                            .drawWithContent {
-                                                drawContent()
-                                                if (ringAlpha > 0f) drawCircle(Color.White, alpha = ringAlpha,
-                                                    radius = this.size.minDimension / 2 + (TvSpec.pickerRingGap + TvSpec.pickerRingWidth / 2).toPx(),
-                                                    style = Stroke(TvSpec.pickerRingWidth.toPx()))
-                                            }
                                             .semantics {
                                                 contentDescription = "${a.name}, ${a.server}. " + translated("Mit diesem Profil weiter")
                                             }) {
@@ -229,7 +224,7 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
         Row(Modifier.align(Alignment.BottomStart).padding(start = TvTheme.edgePage, bottom = TvTheme.edgeTop).then(entrance(count + 1)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             // Up from the switch: back to the avatar we left, not to whichever lies geometrically above.
-            Box(Modifier.focusProperties {
+            Box(Modifier.focusRequester(askSwitch).focusProperties {
                 up = requesters[lastAvatar] ?: FocusRequester.Default
                 down = FocusRequester.Cancel; left = FocusRequester.Cancel; right = FocusRequester.Cancel
             }) {

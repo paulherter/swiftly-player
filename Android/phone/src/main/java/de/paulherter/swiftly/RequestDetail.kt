@@ -34,8 +34,14 @@ import de.paulherter.swiftly.shared.PrimaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
+import androidx.compose.foundation.layout.Box
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyNoticeLine
+import de.paulherter.swiftly.design.parts.SwiftlyRow
+import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.design.parts.SwiftlySettingGroup
 
 /**
  * **One request opened** (Sources/Shared/RequestDetailView.swift): poster and state on top, the core's card of label/value rows (who asked,
@@ -70,24 +76,13 @@ fun RequestDetailPage(app: SwiftlyApplication, target: Destination, back: () -> 
                         row.badge.progress?.let { ProgressBar(it.toDouble(), Modifier.padding(top = 4.dp), round = true) }
                     }
                 }
-                if (d.rows.isNotEmpty()) Column(Modifier.padding(top = 18.dp).padding(horizontal = Theme.edgeSpacing).fillMaxWidth()
-                        .clip(smoothRoundedShape(16.dp)).background(Theme.area)) {
-                    d.rows.forEachIndexed { n, r ->
-                        if (n > 0) Spacer(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Theme.line))
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(r.label, style = Theme.body, color = Theme.fontQuiet)
-                            Text(r.value, style = Theme.body, color = Theme.font, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
-                        }
-                    }
+                if (d.rows.isNotEmpty()) SwiftlySettingGroup(look = AppRow.look) {
+                    d.rows.forEach { r -> SwiftlyRow(SwiftlyRowMode.Value, r.label, value = r.value, look = AppRow.look) }
                 }
                 Verbs(row, model, ask = { declineOpen = true }, back = back)
                 if (declineOpen) DeclineDialog(row.title, close = { declineOpen = false }) { model.decline() }
             }
-            model.settled -> Column(Modifier.fillMaxWidth().padding(top = 80.dp).padding(horizontal = Theme.edgeSpacing), horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(translated("Seerr antwortet gerade nicht"), style = Theme.listTitle, color = Theme.font)
-                Text(translated("Diese Anfrage lässt sich gerade nicht lesen."), style = Theme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center)
-            }
+            model.settled -> SeerrOffline(translated("Diese Anfrage lässt sich gerade nicht lesen.")) { model.load() }
             else -> Spacer(Modifier.height(400.dp))
         }
     }
@@ -96,12 +91,12 @@ fun RequestDetailPage(app: SwiftlyApplication, target: Destination, back: () -> 
 @Composable
 private fun Verbs(row: SeerrRequestRow, model: RequestDetailModel, ask: () -> Unit, back: () -> Unit) {
     val w = adminWords()
-    Column(Modifier.padding(top = 18.dp).padding(horizontal = Theme.edgeSpacing), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (row.work == RowWork.WORKING) Text(row.workText.orEmpty(), style = Theme.small, color = Theme.accent)
-        if (row.canApprove) PrimaryButton(w.approve, modifier = Modifier.semantics { contentDescription = "detail-approve" }) { model.approve() }
-        if (row.canRetry) PrimaryButton(w.retry) { model.retry() }
-        if (row.canDecline) SecondaryButton(Glyph.Cross, w.decline, accent = false, perform = ask)
-        if (row.canWithdraw) SecondaryButton(Glyph.Cross, w.withdraw, accent = false) { model.withdraw(back) }
+    Column(Modifier.padding(top = 18.dp).padding(horizontal = Theme.edgeSpacing), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+        if (row.work == RowWork.WORKING) SwiftlyNoticeLine(row.workText.orEmpty())
+        if (row.canApprove) Box(Modifier.semantics { contentDescription = "detail-approve" }) { LoginDock.Primary(w.approve) { model.approve() } }
+        if (row.canRetry) LoginDock.Primary(w.retry) { model.retry() }
+        if (row.canDecline) LoginDock.Secondary(w.decline, Glyph.Cross, onClick = ask)
+        if (row.canWithdraw) LoginDock.Secondary(w.withdraw, Glyph.Cross) { model.withdraw(back) }
     }
 }
 

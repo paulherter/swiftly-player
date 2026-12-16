@@ -1,6 +1,7 @@
 package de.paulherter.swiftly.shared
 
 import androidx.compose.animation.core.animateFloatAsState
+import de.paulherter.swiftly.design.smoothRoundedShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource

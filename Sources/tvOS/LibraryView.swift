@@ -109,7 +109,8 @@ struct LibraryView: View {
         ZStack {
             if state.loads, !listChoice {
                 // No spinner: the grid already has its shape and is cross-faded once the titles arrive.
-                SwiftlySkeletonPosterGrid()
+                // No grey grid while loading: the titles fade in when they are there.
+                Color.clear
                     .padding(.horizontal, Theme.edgePage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.top, Theme.gridTop)
@@ -127,15 +128,13 @@ struct LibraryView: View {
 
                         if choice == .collections {
                             // The list is already in memory: "Collections" only appears in the panel if there are any.
-                            collectionGrid.focusSection()
+                            collectionGrid
                         } else if choice == .playlists {
-                            playlistGrid.focusSection()
+                            playlistGrid
                         } else if state.items.isEmpty {
                             empty
                         } else {
-                            // Own focus section: down from any capsule reaches the grid, not only from the one above a tile.
                             lattice
-                                .focusSection()
                                 .opacity(switchedOver ? 0.4 : 1)
                                 .animation(Theme.reveal, value: switchedOver)
                             // **A failed "load more" is not an end** (as on iPhone): without this the
@@ -244,7 +243,7 @@ struct LibraryView: View {
         // area (80 pt sideways, 60 pt up). Measured in the simulator, both were off by exactly
         // the safe margin.
         .panel(under: openPanel?.firer) {
-            TVActionPanel(actions: panelContent.actions,
+            ActionPanel(actions: panelContent.actions,
                            opened: panelBinding,
                            selected: panelContent.selected,
                            category: panelCategory,
@@ -723,4 +722,66 @@ struct LibraryView: View {
 
 // MARK: - Collections
 
+/// A collection opened from a section; `art` says whether its movies or its series are
+/// meant. `nil`: everything in it. Same path as on the iPhone (`CollectionDetailPage.swift`, not in the TV target).
+struct CollectionRoute: Hashable {
+    let collection: Item
+    let art: String?
+}
 
+/// Fallback poster of a collection without its own image: a mosaic of the posters of
+/// its first titles, in the same 2:3 format and corners as any poster. Same rule as on the
+/// iPhone: one title fills the field, two sit side by side, from three a 2x2 mosaic.
+///
+/// Gaps are twice as wide as on the iPhone (2 to 4), like every measure on the TV; the
+/// posters load at half tile size.
+///
+/// The size is fixed, that of the poster tile. A `GeometryReader` per cell used to
+/// re-measure on every pass for a value that never changes.
+struct CollectionMosaic: View {
+    let model: AppModel
+    let collection: ItemCollection
+    let art: String
+    var width: CGFloat = Theme.posterWidth
+    var height: CGFloat = Theme.posterHeight
+
+    @State private var title: [Item] = []
+
+    private static let seam: CGFloat = 4
+
+    private var rails: [[Item]] {
+        title.isEmpty ? [] : (title.count > 2 ? [Array(title.prefix(2)), Array(title[2...].prefix(2))]
+                                               : [title])
+    }
+
+    var body: some View {
+        let slot = rails.isEmpty ? [[]] : rails
+        let rowHeightValue = (height - CGFloat(slot.count - 1) * Self.seam) / CGFloat(slot.count)
+        VStack(spacing: Self.seam) {
+            ForEach(Array(slot.enumerated()), id: \.offset) { _, stack in
+                row(stack, width: width, height: rowHeightValue)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+        .task(id: collection.id) {
+            let found = await model.collectionPosters(collection, art: art)
+            withAnimation(Theme.reveal) { title = Array((found ?? []).prefix(4)) }
+        }
+    }
+
+    private func row(_ stack: [Item], width: CGFloat, height: CGFloat) -> some View {
+        let fieldWidth = stack.isEmpty ? width
+            : (width - CGFloat(stack.count - 1) * Self.seam) / CGFloat(stack.count)
+        return HStack(spacing: Self.seam) {
+            if stack.isEmpty {
+                Picture(url: nil, width: fieldWidth, height: height, corner: 0)
+            } else {
+                ForEach(stack) { entryRecord in
+                    Picture(url: model.imageURL(for: entryRecord, maxHeight: 300, portrait: true),
+                         width: fieldWidth, height: height, corner: 0)
+                }
+            }
+        }
+    }
+}

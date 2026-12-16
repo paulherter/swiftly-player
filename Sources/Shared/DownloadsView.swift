@@ -173,8 +173,9 @@ struct DownloadRow: View {
     @Binding var selected: Bool
     /// What a tap on a finished row does. `nil` for a group - it navigates on
     /// instead of starting.
+    /// The id the title page zooms out of (this row's picture): the series' id for a group, else the entry's.
+    var zoomID: String?
     var start: (() -> Void)?
-
     private var management: DownloadManager { model.downloads }
     /// The entry with the running state. **Read only here**, so a progress report
     /// redraws this one row and not the list.
@@ -219,6 +220,14 @@ struct DownloadRow: View {
         group == nil && entries.state == .loads && !management.noNetwork
     }
 
+    /// How far into a finished download the viewer got; `nil` when unwatched, watched to the end or no runtime is known.
+    private var watchedShare: Double? {
+        let e = now
+        guard group == nil, e.state == .done, e.inProgress, let point = e.pointTicks,
+              let runtime = e.runtimeTicks, runtime > 0 else { return nil }
+        return min(Double(point) / Double(runtime), 1)
+    }
+
     private func share(_ loaded: Int64) -> Double? {
         now.bytes > 0 ? Double(loaded) / Double(now.bytes) : now.share
     }
@@ -245,7 +254,7 @@ struct DownloadRow: View {
                 NetworkImage(url: imageAddressValue, symbolText: landscape ? "tv" : "film")
                     .frame(width: landscape ? Theme.episodeWidth : 64, height: landscape ? Theme.episodeHeight : 96)
                     .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.thumb, style: .continuous))
-                    .watchedCheckmark(group == nil && entries.watched)
+                    .watchedCheckmark(group == nil && entries.showsWatched)
             },
             trailing: {
                 if group != nil {
@@ -284,9 +293,10 @@ struct DownloadRow: View {
                 // episode list. Two measures for the same role were the bug.
                 .frame(width: landscape ? Theme.episodeWidth : 64, height: landscape ? Theme.episodeHeight : 96)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
+                .swiftlyZoomSource(id: zoomID ?? entries.id)
                 // **Watched as in the episode list** - also offline: the state is in the
                 // entry. Only on the individual row; a series row stands for many episodes.
-                .watchedCheckmark(group == nil && entries.watched)
+                .watchedCheckmark(group == nil && entries.showsWatched)
 
             VStack(alignment: .leading, spacing: SwiftlyTokens.Spacing.xs) {
                 // A row carries semibold, not medium - medium belongs to the title under a
@@ -305,6 +315,12 @@ struct DownloadRow: View {
                     .lineLimit(1)
                 if let share = share(loaded), entries.state == .loads || entries.state == .halted {
                     AppParts.bar(share, round: true)
+                        .padding(.top, SwiftlyTokens.Spacing.xs)
+                }
+                // **A partly watched download shows how far, as everywhere** (it said "gesehen"): the position the core
+                // keeps for it (`postPlayback`, `follow`), the same line the server's "Weiterschauen" draws.
+                if let seen = watchedShare {
+                    AppParts.bar(seen, round: true)
                         .padding(.top, SwiftlyTokens.Spacing.xs)
                 }
             }
@@ -460,7 +476,8 @@ struct DownloadsView: View {
     @State private var edit = false
     @State private var selected: Set<String> = []
     @State private var deleteSheet = false
-    @State private var openSeries: DownloadSeriesRoute?
+    /// The real title page of a tapped row, pushed like every title page and zooming out of the row's picture.
+    @State private var openItem: Item?
 
     private var management: DownloadManager { model.downloads }
 
@@ -478,9 +495,14 @@ struct DownloadsView: View {
             // **One list, two frames**: a tab (Live TV off) is a ``TabPage`` with the storage bar under the title,
             // from the profile a ``Subpage`` with edit on the right.
             if subpage {
-                Subpage(title: String(localized: "Downloads"), back: { back() }) { editButton } content: {
-                    list.contentMargins(.bottom, edit ? 84 : 24, for: .scrollContent)
-                }
+                // **The settings pages' frame**: arrow left, title in the middle, the edit button where those pages have the X
+                // the page's own colour on top.
+                list.contentMargins(.bottom, edit ? 84 : 24, for: .scrollContent)
+                    .fadingUnderSubpageHeader(title: String(localized: "Downloads"), back: { back() }) { editButton }
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .background(SwipeBack())
+                    #endif
             } else {
                 TabPage(Text("Downloads"), model: model, bottom: edit ? 84 : nil) {
                     editButton
@@ -509,9 +531,16 @@ struct DownloadsView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { if edit { deleteBar } }
-        .navigationDestination(item: $openSeries) { route in
-            DownloadSeriesView(model: model, route: route)
+        #if os(iOS)
+        // **Over the sheet, not inside it** (the page inside the profile sheet animated badly): the title page is
+        // the same full-screen cover every section opens, zooming out of the row's picture; back returns to this list.
+        .titleCover(model: model, item: $openItem)
+        #else
+        .navigationDestination(item: $openItem) { item in
+            TitlePage(model: model, item: item)
+                .swiftlyZoomDestination(id: item.id)
         }
+        #endif
         #if os(iOS)
         .playerCover(item: $play) { wish in
             PlayerScreen(model: model, item: wish.item,
@@ -599,7 +628,8 @@ struct DownloadsView: View {
         case let .single(p):
             DownloadRow(model: model, entries: p, edit: edit,
                           selected: binding(for: [p.id]),
-                          start: p.state == .done ? { playItem(p) } : nil)
+                          zoomID: p.id,
+                          start: p.state == .done ? { openItem = p.asItem } : nil)
         case let .series(id, title, episodes):
             // **One row in both modes, no swap.** There used to be a `NavigationLink`
             // outside and a second row in edit mode - two different views to SwiftUI, so
@@ -608,7 +638,8 @@ struct DownloadsView: View {
             DownloadRow(model: model, entries: episodes[0],
                           group: (title, episodes), edit: edit,
                           selected: binding(for: episodes.map(\.id)),
-                          start: { openSeries = DownloadSeriesRoute(seriesIdentifier: id, title: title) })
+                          zoomID: id,
+                          start: { openItem = Item(id: id, name: title, type: "Series") })
         }
     }
 

@@ -37,13 +37,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -186,6 +188,8 @@ object TvTheme {
     val infoSecondRow = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     /** Info-row chip text: 24 pt / 500. */
     val mark = Theme.small.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    /** The header's facts line ("2015 · Drama"): tvOS `markFont`, labelTile 13 at the TV step (26 pt), regular. */
+    val facts = Theme.small.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, letterSpacing = 0.11.sp)
     /** Row and group headings: 44 pt bold on tvOS 1.1. */
     val rail = Theme.rail.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.264).sp)
     val section = rail
@@ -203,13 +207,19 @@ object TvTheme {
     val captionTop = 9.dp
     val captionLine = 17.dp
     val captionDrop = TvSpec.tileCaptionDrop
-    /** Design tab: 68 high, 28 padding. */
-    val tabHeight = tvDp(DesignTokens.Tv.SIZE_TAB_HEIGHT)
-    val tabPadding = tvDp(DesignTokens.Tv.SPACE_TAB_PAD_H)
-    /** The white focus pill behind a tab label, centred in the tab frame; the open tab's accent line sits right below it. */
-    val tabPillHeight = tvDp(DesignTokens.Tv.SIZE_TAB_PILL_HEIGHT)
-    val tabUnderlineHeight = tvDp(DesignTokens.Tv.SIZE_TAB_UNDERLINE_HEIGHT)
-    val tabGap = tvDp(DesignTokens.Tv.SPACE_TAB_GAP)
+    /** The top tab (tvOS `SwiftlyTopTabTV`, the iPad sidebar row at the TV size; tvOS pt / 2): 66 high, `Spacing.md` x 2
+     *  padding, radius `Radius.small` x 2, 8 between tabs. The profile circle and the bookmark are as tall as a tab. */
+    val tabHeight = tvDp(66f)
+    val tabPadding = tvDp(24f)
+    val tabCorner = tvDp(16f)
+    val tabGap = tvDp(8f)
+    /** The tab's glyph (`Theme.tabGlyph` 30 pt) and its gap to the name (the sidebar row's `Spacing.md` x 2). */
+    val tabGlyph = tvDp(30f)
+    val tabGlyphGap = tvDp(24f)
+    /** The tab's name: the sidebar name (16 / medium / 20) at the TV type step. */
+    val tabLabel = Theme.listTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp, letterSpacing = 0.sp)
+    /** Badge, bookmark and profile on the right: their own tighter gap (`TV.Spacing.md`). */
+    val headerGroupGap = tvDp(24f)
     /** The card of a settings group (the token colour, not the phone's `Theme.groupsArea`). */
     val groupsArea = Color(DesignTokens.Palette.SURFACE_GROUP)
     /** `border.edge`: the 1 dp edge of a floating panel or menu. */
@@ -302,12 +312,10 @@ fun <T> tvTween(ms: Int, easing: androidx.compose.animation.core.Easing = TvSpec
     if (motionReduced()) tween(TvSpec.reducedMs, easing = androidx.compose.animation.core.LinearEasing)
     else tween(ms, easing = easing)
 
-/** The calm surface of a focused row, eased in and out with the focus curve (tvOS: `.animation(Theme.focusAnimation, value: focus)`). */
-@Composable
+/** The calm surface of a focused row. **Switches at once, never fades** (TV focus rule 1: a cross-faded fill read as
+ *  "kurz schwarz und dann wieder hell"); only `FocusArea`'s scale glides. tvOS: `SwiftlyRowTVStyle`. */
 fun tvFocusSurface(focus: Boolean): Color =
-    androidx.compose.animation.animateColorAsState(
-        if (focus) TvTheme.focusArea else TvTheme.focusArea.copy(alpha = 0f),
-        tvTween(TvSpec.focusMs), label = "focusSurface").value
+    if (focus) TvTheme.focusArea else Color.Transparent
 
 private fun outlinePath(o: androidx.compose.ui.graphics.Outline): Path = when (o) {
     is androidx.compose.ui.graphics.Outline.Generic -> o.path
@@ -375,7 +383,12 @@ fun FocusArea(modifier: Modifier = Modifier, magnifier: Float = TvTheme.focusMag
                  /** Corner of the lift shadow's shape: tile 9 dp, button 8 dp, capsule/circle 100 dp. */
                  liftCorner: Dp = TvTheme.cornerTile,
                  perform: () -> Unit, content: @Composable BoxScope.(focus: Boolean) -> Unit) {
+    var focusNow by remember { mutableStateOf(false) }
+    // **The look of focus** follows focus, except while the layer or sheet this stands in fades out (`LocalFocusHold`): then it stays
+    // as it was, so the pill leaves with its content and not one frame before it.
+    val hold = de.paulherter.swiftly.design.LocalFocusHold.current
     var focus by remember { mutableStateOf(false) }
+    LaunchedEffect(hold) { if (!hold) focus = focusNow }
     // **"Reduce motion" applies here too**: focus stays visible, only the curve becomes short and
     // linear, as on the phone (`Theme.focusAnimation` on tvOS).
     val calm = motionReduced()
@@ -389,7 +402,7 @@ fun FocusArea(modifier: Modifier = Modifier, magnifier: Float = TvTheme.focusMag
     Box(modifier
             .focusProperties { if (locked) canFocus = false }
             .focusRequester(ownFocus)
-            .onFocusChanged { if (focus != it.isFocused) { focus = it.isFocused; focusChanged(it.isFocused) } }
+            .onFocusChanged { if (focusNow != it.isFocused) { focusNow = it.isFocused; if (!hold) focus = it.isFocused; focusChanged(it.isFocused) } }
             .graphicsLayer {
                 scaleX = mass; scaleY = mass
                 if (focus && lift) {
@@ -542,7 +555,9 @@ fun TvButton(text: String?, symbol: Glyph? = null, modifier: Modifier = Modifier
             role = Role.Button
             active?.let { selected = it }
             if (text == null) description?.let { contentDescription = it }
-        }, magnifier = TvTheme.focusMagnifier, focusChanged = focusChanged, lengthy = lengthy, lift = true, liftCorner = TvTheme.corner,
+        }, magnifier = TvTheme.focusMagnifier, focusChanged = focusChanged, lengthy = lengthy, lift = true,
+        // A symbol alone is a circle (tvOS `SwiftlyButton` `.icon(size: .large)`): the lift follows the shape.
+        liftCorner = if (text == null) height / 2 else TvTheme.corner,
         perform = { if (released) perform() }) { focus ->
         // The active watchlist button stays white (its filled symbol says it); Direct Play is the only colored mark.
         val color = if (!released) Theme.fontVeryQuiet else if (focus) Theme.reason else if (quiet) Theme.accent else Theme.font
@@ -550,8 +565,8 @@ fun TvButton(text: String?, symbol: Glyph? = null, modifier: Modifier = Modifier
         // carries the same .10 fill as the labelled buttons.
         val bare = text == null && height < TvTheme.buttonHeight
         Row(Modifier.height(height).then(if (text == null) Modifier.width(height) else if (wide) Modifier.fillMaxWidth() else Modifier)
-                .clip(smoothRoundedShape(TvTheme.corner))
-                .background(if (!released) Theme.area else if (focus) Color.White else if (bare || quiet) Color.Transparent else Color.White.copy(alpha = 0.10f))
+                .clip(if (text == null) CircleShape else smoothRoundedShape(TvTheme.corner))
+                .background(if (!released) Theme.area else if (focus) Color.White else if (bare || quiet) Color.White.copy(alpha = 0f) else Color.White.copy(alpha = 0.10f))
                 .padding(horizontal = if (text == null) 0.dp else 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
@@ -706,32 +721,29 @@ private fun TvFieldCore(value: String, change: (String) -> Unit, placeholder: St
 }
 
 /**
- * Mirrors `ChipStyle`.
- *
- * **The selected chip carries the accent as its surface, a deliberate exception.** `erhoeht` against
- * `area` is #303030 against #262626: visible at a desk, not from three meters. A brightness step
- * does not survive distance, a color change does, and distance is the reason TV may deviate.
- * `reason` on `accent` gives 10.8:1.
- *
- * It used to be **filled white with dark text**, character for character the primary button, and
- * the library page shows several chips; only one filled surface per page is allowed.
- *
- * Focus is unaffected: on the selected chip the **light** accent replaces the veil, so it also
- * brightens instead of staying put. The border is gone: a surface says "can be pressed", focus says
- * the rest. **One weight**: 13 Medium, selected like at rest.
+ * Mirrors `.tvChip(selected:)` (`SwiftlyChipStyle` on the TV device): the selected chip is a step up the surface ladder,
+ * focus the white surface with dark text, the size the only thing that glides. **One weight**: 13 Medium in every state.
  */
 @Composable
-fun TvChip(text: String, an: Boolean, modifier: Modifier = Modifier, perform: () -> Unit) {
+fun TvChip(text: String, an: Boolean, modifier: Modifier = Modifier,
+           /** A symbol before the word (the guide's day chip: the calendar). */ leading: Glyph? = null,
+           /** A symbol after the word (the day chip's chevron: it opens a box). */ trailing: Glyph? = null,
+           perform: () -> Unit) {
     FocusArea(modifier, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
-        Box(Modifier.heightIn(min = TvTheme.chipHeight).clip(CircleShape)
+        // tvOS `.tvChip(selected:)`: focus is the white surface with dark text, the selected chip one step up the surface
+        // ladder (a lighter grey, never the accent), at rest the translucent surface; the text is primary in both.
+        val ink = if (focus) Theme.reason else Theme.font
+        Row(Modifier.heightIn(min = TvTheme.chipHeight).clip(CircleShape)
                 .background(when {
-                    an -> if (focus) Theme.accentLight else Theme.accent
-                    focus -> TvTheme.focusArea
-                    else -> Theme.area
+                    focus -> de.paulherter.swiftly.design.SwiftlyTokens.Colors.stateFocusFill.color
+                    an -> de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfacePressed.color
+                    else -> de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfaceTranslucent.color
                 })
                 .padding(horizontal = 11.dp),
-            contentAlignment = Alignment.Center) {
-            Text(text, style = TvTheme.tile, color = if (an) Theme.reason else Theme.fontQuiet, maxLines = 1)
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            leading?.let { Symbol(it, 11.dp, color = ink, strength = Strength.Medium) }
+            Text(text, style = TvTheme.tile, color = ink, maxLines = 1)
+            trailing?.let { Symbol(it, 9.dp, color = ink, strength = Strength.Semibold) }
         }
     }
 }
@@ -766,6 +778,27 @@ fun TvCapsule(text: String, modifier: Modifier = Modifier,
             symbol?.let { Symbol(it, 11.dp, color = quiet, strength = Strength.Medium) }
             Text(text, style = TvTheme.button.copy(fontSize = 13.sp), color = ink, maxLines = 1)
             if (symbol == null) Symbol(arrow, 11.dp, color = quiet, strength = Strength.Semibold)
+        }
+    }
+}
+
+/**
+ * **The season title is the season button** (tvOS `AppParts.seasonTitle`): "Staffel 1 ⌄" in labelButton 15/600, white at rest
+ * like the iPad's open tab, a white plate with dark ink on focus (rounded like Play beside it). The quiet button's padding (12)
+ * hangs out to the left, so the word starts on the rail headings' line. [canFocus] false keeps it out of the focus path.
+ */
+@Composable
+fun TvSeasonTitle(text: String, modifier: Modifier = Modifier, active: Boolean = false, canFocus: Boolean = true, perform: () -> Unit) {
+    FocusArea(modifier.offset(x = (-12).dp).focusProperties { this.canFocus = canFocus }
+                  .semantics { contentDescription = translated("Staffel wählen, %s", text) },
+              magnifier = TvTheme.focusMagnifier, lift = true, liftCorner = TvTheme.corner, perform = perform) { focus0 ->
+        val focus = focus0 || active
+        val ink = if (focus) Theme.reason else Theme.font
+        Row(Modifier.height(TvTheme.chipHeight).clip(smoothRoundedShape(TvTheme.corner))
+                .background(if (focus) Color.White else Color.White.copy(alpha = 0f)).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(text, style = TvTheme.button.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.14.sp), color = ink, maxLines = 1)
+            Symbol(Glyph.AngleDown, 11.dp, color = ink, strength = Strength.Semibold)
         }
     }
 }
@@ -851,7 +884,9 @@ fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean =
               * **A replacement for the image** (`TileContent.substitute`), only on a collection without its
               * own poster (`Sammlungsmosaik`). `null` everywhere else, and the image is shown as usual.
               */
-             substitute: (@Composable () -> Unit)? = null, perform: () -> Unit) {
+             substitute: (@Composable () -> Unit)? = null,
+             /** A mark at the picture's top left (`SwiftlyTile(leadingCorner:)`): part of the picture, so it grows and moves with focus. */
+             leadingCorner: (@Composable BoxScope.() -> Unit)? = null, perform: () -> Unit) {
     val width = if (landscape) TvTheme.landscapeWidth else TvTheme.posterWidth
     // **The tile speaks as a whole**: title plus progress or badge, not just the title from the image
     // (the info below the image is visible, but TalkBack would not reach it otherwise).
@@ -897,6 +932,7 @@ fun TvTile(image: String?, title: String, subline: String?, landscape: Boolean =
                 // Mirrors `Kachelplakette` in `Sources/tvOS/TVComponents.swift`: check mark, "N open" or "N seasons".
                 // Also shown over a missing poster, as on tvOS.
                 mark?.let { TvTileBadge(it, markCount, Modifier.align(Alignment.TopEnd)) }
+                leadingCorner?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }
             }
         }
         // **Only the focused tile's title is white and semibold**; the others step back to fontQuiet (watched titles
@@ -935,6 +971,26 @@ fun TvTileBadge(mark: String, figure: Int, modifier: Modifier = Modifier) {
                 .padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
             Text(wording, style = TvTheme.badge.copy(letterSpacing = 0.25.sp), color = Theme.font, maxLines = 1)
         }
+    }
+}
+
+/**
+ * **"Läuft" on the running episode's picture** (tvOS `RunningMark`, the iPad's mark at the TV's factor, here in dp = iPad pt):
+ * play glyph 9 and "Läuft" 11/700 in #111111 on the accent capsule, 20 high, padding 8, gap 4, 10 from the corner. A soft shadow
+ * (black 55 %, radius 8, y 2) lifts it off a bright still.
+ */
+@Composable
+fun TvRunningMark() {
+    val type = de.paulherter.swiftly.design.SwiftlyPending.playerTileNow
+    val ink = de.paulherter.swiftly.design.SwiftlyPending.playerTileNowInk.color
+    Row(Modifier.padding(10.dp).height(20.dp)
+            .shadow(8.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.55f), spotColor = Color.Black.copy(alpha = 0.55f))
+            .background(Theme.accent, CircleShape).padding(horizontal = 8.dp)
+            .clearAndSetSemantics {},
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Symbol(Glyph.Play, 9.dp, color = ink, strength = Strength.Bold)
+        Text(translated("Läuft"), color = ink, maxLines = 1,
+             style = TvTheme.small.copy(fontSize = type.size.sp, fontWeight = FontWeight.Bold, lineHeight = type.lineHeight.sp, letterSpacing = 0.sp))
     }
 }
 

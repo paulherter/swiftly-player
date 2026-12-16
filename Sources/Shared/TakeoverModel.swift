@@ -24,13 +24,18 @@ final class TakeoverModel {
     /// The core's polling and hand-over flow (nil while not polling).
     private var flow: SwiftlyCore.HandoffFlowModel?
     /// The last sessions answer, decoded, by id: the core names sessions by id only.
-    private var answered: [String: RemoteSession] = [:]
-    private var lastAnswer: [RemoteSession] = []
+    @ObservationIgnored private var answered: [String: RemoteSession] = [:]
+    @ObservationIgnored private var lastAnswer: [RemoteSession] = []
     /// The session being taken over (its id is looked up in the fresh answer).
     private var adopting: RemoteSession?
     #if DEBUG
     private var liveTapped = false
     #endif
+
+    /// The sessions the core named as ended in the last answer that named any (their playback ended or they left the
+    /// server), and how often that happened: a screen that shows one of them closes when the count changes.
+    private(set) var ended: Set<String> = []
+    private(set) var endedCount = 0
 
     /// The first of them, for when there is only one.
     var offering: RemoteSession? { offerings.first }
@@ -194,7 +199,10 @@ final class TakeoverModel {
         case .reportCapabilities:
             try? await model.remoteServer?.reportCapabilities()
         case .offer(let ids):
-            offerings = ids.compactMap { answered[$0] }
+            // Only a different answer is set: every assignment wakes each reader, and the 5 s poll gave the same list again
+            // and again; on the TV each such redraw rebuilt an open long-press menu (it flickered).
+            let fresh = ids.compactMap { answered[$0] }
+            if fresh != offerings { offerings = fresh }
             #if DEBUG
             // Live runs (`-SwiftlyLiveTakeover`): tap the badge once, as soon as something is offered.
             if !offerings.isEmpty, !liveTapped, ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveTakeover") {
@@ -202,6 +210,9 @@ final class TakeoverModel {
                 tapped = true
             }
             #endif
+        case .ended(let ids):
+            ended = Set(ids)
+            endedCount += 1
         case .publishSessions:
             if let user = model.session?.userID { PlayOutputs.shared.take(lastAnswer, user: user) }
         case .preload:

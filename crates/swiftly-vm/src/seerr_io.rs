@@ -14,7 +14,7 @@ use swiftly_seerr::types::{RequestRow, TitleCard};
 use swiftly_seerr::{AskError, CookieJar, SeerrClient};
 
 use crate::seerr_lists::{
-    HubCounts, LibraryHit, RailId, RequestPill, SeerrDiscoverRails, SeerrDiscoverVm, SeerrHomeInfo,
+    LibraryHit, RailId, RequestPill, SeerrDiscoverRails, SeerrDiscoverVm, SeerrHomeInfo,
     SeerrHomeVm, SeerrHubInfo, SeerrHubVm, SeerrRequestsInfo, SeerrSearchInfo, SeerrSearchVm,
     TitleCache, request_status,
 };
@@ -191,9 +191,10 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
                 i64::try_from(n).unwrap_or(0)
             })
         };
+        // A count the account may not read is a real zero; a count that got no answer is `None` and keeps its last value.
         let issues = async {
             if !(perms.can_create_issues() || perms.can_view_issues()) {
-                return None;
+                return Some(0);
             }
             let q = swiftly_seerr::issues::IssueQuery {
                 filter: swiftly_seerr::issues::IssueFilter::Open,
@@ -205,13 +206,13 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
         };
         let pending = async {
             if !perms.can_manage_requests() {
-                return None;
+                return Some(0);
             }
             c.request_count().await.ok().map(|n| n.pending)
         };
         let open_issues = async {
             if !perms.can_manage_issues() {
-                return None;
+                return Some(0);
             }
             c.issue_count().await.ok().map(|n| n.open)
         };
@@ -220,12 +221,7 @@ impl<T: HttpTransport, J: CookieJar> SeerrHub<T, J> {
             futures_util::future::join(pending, open_issues),
         )
         .await;
-        lock(&self.vm).counts_loaded(HubCounts {
-            my_running: a.unwrap_or(0),
-            my_issues: b.unwrap_or(0),
-            pending: p.unwrap_or(0),
-            issues_open: i.unwrap_or(0),
-        });
+        lock(&self.vm).counts_answered(a, b, p, i);
     }
 
     /// Reads the titles of these requests that the cache does not know yet.

@@ -290,7 +290,7 @@ extension ImageTone {
     /// along a smootherstep curve exactly to `reason`, with control rows dense over
     /// the fade, blended in a perceptually uniform color space.
     static func network(_ tones: [Double], height: Double, colorHeight: Double, since: Double,
-                     runOut: Double, classic: Bool = false) -> MeshGradient {
+                     runOut: Double, classic: Bool = false, fuller: Bool = false) -> MeshGradient {
         // `classic`: the title page's colour as it stood in version 1.1.1 (the core's `mood_mesh_classic`).
         #if SWIFTLY_MUSIC
         // Music has no classic title page; its core does not carry `mood_mesh_classic`.
@@ -302,7 +302,19 @@ extension ImageTone {
         #endif
         return MeshGradient(width: Int(mesh.columns), height: Int(mesh.rows),
                             points: mesh.points.map { [$0.x, $0.y] },
-                            colors: mesh.points.map { Color(.sRGB, red: $0.red, green: $0.green, blue: $0.blue) },
+                            colors: mesh.points.map { p in
+                                guard fuller else { return Color(.sRGB, red: p.red, green: p.green, blue: p.blue) }
+                                // The TV's fuller colour, in the points themselves rather than a second
+                                // full-screen layer: saturation × 1.15, and the upper part screened once more at 22 %,
+                                // fading out by 60 % of the height so the page still ends dark.
+                                let lum = 0.2126 * p.red + 0.7152 * p.green + 0.0722 * p.blue
+                                let lift = 0.22 * max(0, min(1, (0.6 - Double(p.y)) / 0.35))
+                                func one(_ c: Double) -> Double {
+                                    let s = max(0, min(1, lum + 1.15 * (c - lum)))
+                                    return s + lift * (1 - (1 - s) * (1 - s) - s)
+                                }
+                                return Color(.sRGB, red: one(p.red), green: one(p.green), blue: one(p.blue))
+                            },
                             background: Theme.reason, smoothsColors: true, colorSpace: .perceptual)
     }
 

@@ -86,6 +86,12 @@ struct SeriesDetailView: View {
             moreOpen = true
         }
         .task {
+            // Proof hook: `-SwiftlyLiveOpenSeasons` opens the season list once the page has settled.
+            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveOpenSeasons") else { return }
+            try? await Task.sleep(for: .seconds(4))
+            seasonListOpen = true
+        }
+        .task {
             // Proof hook (Werkzeuge/load-sheet-ride-run.sh): `-SwiftlyLiveOpenLoad <ms>` opens the season download sheet <ms>
             // after the page appears, so a slow fixture delivers the episode counts while the sheet is already open.
             let args = ProcessInfo.processInfo.arguments
@@ -446,6 +452,13 @@ struct SeriesDetailView: View {
 #if !os(tvOS)
     private func episodeRow(_ row: EpisodeRow) -> some View {
         let episode = page?.episodeItem(row.id) ?? Item(id: row.id, name: row.title, type: "Episode")
+        // **Offline, only the loaded episodes play** (the others said „konnte nicht geladen werden“): the rest
+        // recedes like a missing one and has no tap, so nothing opens into an error.
+        if model.downloads.noNetwork, model.downloads.entries(for: row.id)?.state != .done {
+            return AnyView(EpisodesRow(model: model, episode: episode, ongoing: false, look: RustEpisodeLook(row: row))
+                .opacity(0.45)
+                .allowsHitTesting(false))
+        }
         if row.missing {
             // No swipe, no menu, no tap: the server has no file for it.
             return AnyView(EpisodesRow(model: model, episode: episode, ongoing: false, look: RustEpisodeLook(row: row)))
@@ -465,6 +478,14 @@ struct SeriesDetailView: View {
         // A plain stack: a LazyVStack here (nested in the page's VStack) built only the first row on the phone. Each row
         // still decodes only itself (`episodeItem`), once per list change.
         return VStack(spacing: 0) {
+            if model.downloads.noNetwork {
+                Text("Du bist offline. Abspielen geht nur mit geladenen Folgen.")
+                    .growing(13)
+                    .foregroundStyle(Theme.fontQuiet)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Theme.margin(wide: wide))
+                    .padding(.bottom, SwiftlyTokens.Spacing.sm)
+            }
             // iPad (element-18 `.lok-eps`): the same rows in two columns, 32 apart; the phone keeps one. A plain grid, not a
             // lazy one, for the reason above.
             if wide {
@@ -877,6 +898,18 @@ struct EpisodesRow: View {
         return Picture(url: address, width: width, height: height, corner: Theme.cornerTile,
                        progress: share, blur: look?.blur)
             .watchedCheckmark(watched)
+            // **Downloaded: a small round arrow in the picture's corner**, so the list
+            // shows which episodes are on the device. The same row serves the series page and the page opened from Downloads.
+            .overlay(alignment: .bottomTrailing) {
+                if loaded?.state == .done {
+                    Image(icon: "arrow.down.circle.fill", size: 16)
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.5), radius: 2)
+                        // lint-components: allow lint debt after beta 3, replace with token/component (Design-Arbeit NACH-REDESIGN.md)
+                        .padding(6)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 
 

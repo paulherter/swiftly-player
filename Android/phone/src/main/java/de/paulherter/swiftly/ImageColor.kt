@@ -1,8 +1,10 @@
 package de.paulherter.swiftly
 
+import androidx.compose.ui.graphics.graphicsLayer
 import de.paulherter.swiftly.rustcore.imageToneColor
 import de.paulherter.swiftly.rustcore.imageTonePoints
 import de.paulherter.swiftly.rustcore.imageTones
+import de.paulherter.swiftly.rustcore.moodMeshClassic
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -34,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -88,11 +91,17 @@ object ImageTone {
     }
 
     private suspend fun calculate(context: Context, image: String): List<Double> {
+        // Decoded at about 4x the counting size by power-of-two sampling only (INEXACT: no filtered scale in the decoder), then
+        // brought to 48 px on the long side with a tent filter over every source pixel, like `CGImageSourceCreateThumbnailAtIndex`
+        // (ImageTone.swift:122-127, max pixel size 48). A plain 48 px decode sampled every second or third pixel: on a picture
+        // whose hues are nearly even (the Live TV fixture logos) the strongest bin flipped, and the Live TV glow came out green
+        // where the iPhone's is red-brown (round 7, cell 12).
         val bitMap = runCatching {
             (SingletonImageLoader.get(context).execute(
-                // Own cache key: otherwise this 48 px image would replace the large backdrop of the same
+                // Own cache key: otherwise this small image would replace the large backdrop of the same
                                 // URL in the cache, and the next backdrop would have to reload.
-                ImageRequest.Builder(context).data(image).size(48).allowHardware(false).memoryCacheKey("$image#bildton").build()
+                ImageRequest.Builder(context).data(image).size(TONE_SIZE * 4).precision(coil3.size.Precision.INEXACT)
+                    .allowHardware(false).memoryCacheKey("$image#bildton").build()
             ) as? SuccessResult)?.image?.toBitmap()
         }.getOrNull() ?: return emptyList()
         return withContext(Dispatchers.Default) {
@@ -101,14 +110,58 @@ object ImageTone {
             if (width <= 0 || height <= 0) return@withContext emptyList()
             val points = IntArray(width * height)
             bitMap.getPixels(points, 0, width, 0, 0, width, height)
-            val rgba = ByteArray(points.size * 4)
-            for (i in points.indices) {
-                val p = points[i]
-                rgba[i * 4] = (p shr 16).toByte(); rgba[i * 4 + 1] = (p shr 8).toByte()
-                rgba[i * 4 + 2] = p.toByte(); rgba[i * 4 + 3] = (p ushr 24).toByte()
-            }
-            imageTones(rgba).toList()
+            tentRgba(points, width, height, TONE_SIZE)
         }
+    }
+
+    /** Counting size of the long side (iOS `kCGImageSourceThumbnailMaxPixelSize: 48`). */
+    private const val TONE_SIZE = 48
+
+    /**
+     * [points] (ARGB) premultiplied like iOS (`premultipliedLast`, ImageTone.swift:136-140) and scaled so the long side is at
+     * most [max], each output pixel a tent-weighted mean of the source pixels under it; then the core's hues.
+     */
+    private fun tentRgba(points: IntArray, width: Int, height: Int, max: Int): List<Double> {
+        val scale = maxOf(1.0, maxOf(width, height) / max.toDouble())
+        val tw = maxOf(1, Math.round(width / scale).toInt())
+        val th = maxOf(1, Math.round(height / scale).toInt())
+        val src = FloatArray(width * height * 4)
+        for (i in points.indices) {
+            val p = points[i]
+            val a = (p ushr 24) / 255f
+            src[i * 4] = ((p shr 16) and 0xFF) * a; src[i * 4 + 1] = ((p shr 8) and 0xFF) * a
+            src[i * 4 + 2] = (p and 0xFF) * a; src[i * 4 + 3] = a * 255f
+        }
+        // One axis at a time: a tent as wide as the step, so every source pixel counts (a sampled scale skips pixels).
+        fun pass(input: FloatArray, inW: Int, inH: Int, outW: Int, outH: Int, horizontal: Boolean): FloatArray {
+            val inLen = if (horizontal) inW else inH
+            val outLen = if (horizontal) outW else outH
+            val step = inLen / outLen.toDouble()
+            val support = maxOf(1.0, step)
+            val out = FloatArray(outW * outH * 4)
+            for (o in 0 until outLen) {
+                val centre = (o + 0.5) * step
+                val from = maxOf(0, kotlin.math.floor(centre - support).toInt())
+                val to = minOf(inLen - 1, kotlin.math.ceil(centre + support).toInt())
+                val weights = DoubleArray(to - from + 1) { maxOf(0.0, 1.0 - kotlin.math.abs(from + it + 0.5 - centre) / support) }
+                val sum = weights.sum().takeIf { it > 0 } ?: 1.0
+                val lines = if (horizontal) outH else outW
+                for (line in 0 until lines) {
+                    val target = (if (horizontal) line * outW + o else o * outW + line) * 4
+                    for (k in weights.indices) {
+                        val w = (weights[k] / sum).toFloat()
+                        if (w == 0f) continue
+                        val source = (if (horizontal) line * inW + from + k else (from + k) * inW + line) * 4
+                        for (c in 0 until 4) out[target + c] += input[source + c] * w
+                    }
+                }
+            }
+            return out
+        }
+        val wide = pass(src, width, height, tw, height, horizontal = true)
+        val done = pass(wide, tw, height, tw, th, horizontal = false)
+        val rgba = ByteArray(done.size) { Math.round(done[it].coerceIn(0f, 255f)).toByte() }
+        return imageTones(rgba).toList()
     }
 }
 
@@ -127,6 +180,41 @@ class ImageColorArea(val image: ImageBitmap, val columns: Int, val rows: Int) {
             if (points.size != columns * rows) return null
             val bitMap = Bitmap.createBitmap(points.toIntArray(), columns, rows, Bitmap.Config.ARGB_8888)
             return ImageColorArea(bitMap.asImageBitmap(), columns, rows)
+        }
+
+        /**
+         * The title page's colour as iOS draws it (`MoodReason.network(..., classic: true)` -> the core's `mood_mesh_classic`):
+         * the mesh's irregular control rows (dense over the fade) resampled to [rows] even rows with a cubic through the
+         * control rows, one column per mesh column. `AvComputation.points` is the other pages' mixed surface: lighter and
+         * more saturated far from the picture, which kept the film page reddish while scrolling.
+         */
+        fun classicMesh(tones: List<Double>, rows: Int, height: Double, colorHeight: Double, since: Double, runOut: Double): ImageColorArea? {
+            if (tones.isEmpty()) return null
+            val mesh = runCatching { moodMeshClassic(tones, height, colorHeight, since, runOut) }.getOrNull() ?: return null
+            val cols = mesh.columns.toInt(); val n = mesh.rows.toInt()
+            if (cols < 2 || n < 2 || mesh.points.size != cols * n) return null
+            val ys = DoubleArray(n) { mesh.points[it * cols].y.toDouble() * height }
+            fun channel(c: Int, r: Int, k: Int): Double = mesh.points[r * cols + c].let { when (k) { 0 -> it.red; 1 -> it.green; else -> it.blue } }
+            val out = IntArray(cols * rows)
+            for (z in 0 until rows) {
+                val y = height * z / (rows - 1)
+                var i = ys.indexOfLast { it <= y }.coerceIn(0, n - 2)
+                val h = (ys[i + 1] - ys[i]).coerceAtLeast(1e-6)
+                val t = ((y - ys[i]) / h).coerceIn(0.0, 1.0)
+                val h00 = 2 * t * t * t - 3 * t * t + 1; val h10 = t * t * t - 2 * t * t + t
+                val h01 = -2 * t * t * t + 3 * t * t; val h11 = t * t * t - t * t
+                for (c in 0 until cols) {
+                    val rgb = IntArray(3) { k ->
+                        val p0 = channel(c, i, k); val p1 = channel(c, i + 1, k)
+                        // Tangents from the neighbouring control rows, per unit of y, scaled to this segment.
+                        val m0 = if (i > 0) (p1 - channel(c, i - 1, k)) / (ys[i + 1] - ys[i - 1]) * h else p1 - p0
+                        val m1 = if (i + 2 < n) (channel(c, i + 2, k) - p0) / (ys[i + 2] - ys[i]) * h else p1 - p0
+                        (((h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1).coerceIn(0.0, 1.0)) * 255.0).roundToInt()
+                    }
+                    out[z * cols + c] = (0xFF shl 24) or (rgb[0] shl 16) or (rgb[1] shl 8) or rgb[2]
+                }
+            }
+            return ImageColorArea(Bitmap.createBitmap(out, cols, rows, Bitmap.Config.ARGB_8888).asImageBitmap(), cols, rows)
         }
     }
 
@@ -207,12 +295,11 @@ object Mood {
     const val ColorHeight = 900.0
     /** Long, so no edge shows while scrolling. */
     const val RunOut = 1300.0
-    /** One row every ~17 dp: dense enough for the fade-out, small enough for any page. */
-    private const val Columns = 8
     private const val ROW_COUNT = 96
 
+    /** The film and series pages use the classic colour on iOS (`classic: true`), see [ImageColorArea.classicMesh]. */
     fun area(tones: List<Double>, since: Double): ImageColorArea? =
-        ImageColorArea.from(tones, Columns, ROW_COUNT, since + RunOut, since + ColorHeight, since, RunOut)
+        ImageColorArea.classicMesh(tones, ROW_COUNT, since + RunOut, since + ColorHeight, since, RunOut)
 }
 
 /**
@@ -254,32 +341,29 @@ fun Modifier.moodReason(state: AvState, since: Dp): Modifier = composed {
  * The header image's fade-out in the page color (`HeroRunOut(image:)`): same steps as the gray
  * fade-out, but in the mesh; opaque at the bottom, so exactly the ground below. `since`: header
  * image height.
+ *
+ * The mesh and its mask live in the modifier's own offscreen layer (so `DstIn` masks only the mesh, not the gray gradient below).
+ * A `saveLayer` inside the draw block drew a one-pixel dark row along the layer's top edge whenever the page was scaled by the
+ * zoom (the layer's edge pixel was resampled with the mask's empty first row); a graphics layer is composited as a texture and
+ * has no such edge.
  */
 fun Modifier.heroRunOutColor(state: AvState, since: Dp, height: Dp): Modifier = composed {
     val tones = state.tones
     val area = remember(tones, since) { Mood.area(tones, since.value.toDouble()) }
-    drawWithContent {
+    Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
         val f = area ?: return@drawWithContent
         val total = (since.value + Mood.RunOut.toFloat()) * density
         val top = -(since - height).toPx()
         val d = state.coverage.value
         // First put the mesh in place, then mask it with the fade-out steps.
-        drawIntoLayer {
-            f.draw(this, size.width, total, top = top, coverage = d)
-            Noise.draw(this, size.width, size.height, coverage = d)
-            drawRect(Brush.verticalGradient(*HeroLevels.map { (status, a) -> status to Color.Black.copy(alpha = a) }.toTypedArray()),
-                     blendMode = BlendMode.DstIn)
-        }
+        f.draw(this, size.width, total, top = top, coverage = d)
+        Noise.draw(this, size.width, size.height, coverage = d)
+        drawRect(Brush.verticalGradient(*HeroLevels.map { (status, a) -> status to Color.Black.copy(alpha = a) }.toTypedArray()),
+                 blendMode = BlendMode.DstIn)
     }
 }
 
 /** The steps of `HeroRunOut`: position and alpha, transparent at the top, opaque at the bottom. */
 val HeroLevels = listOf(0f to 0f, 0.32f to 0.28f, 0.56f to 0.58f, 0.78f to 0.85f, 1f to 1f)
 
-/** Its own layer so `DstIn` masks only the mesh, not the gray gradient below. */
-private inline fun DrawScope.drawIntoLayer(crossinline draw: DrawScope.() -> Unit) {
-    drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, size), androidx.compose.ui.graphics.Paint())
-    draw()
-    drawContext.canvas.restore()
-}

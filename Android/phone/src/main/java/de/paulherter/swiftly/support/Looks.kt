@@ -3,6 +3,7 @@ package de.paulherter.swiftly.support
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import de.paulherter.swiftly.BuildConfig
 import de.paulherter.swiftly.KernRules
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Theme
@@ -152,7 +153,10 @@ class Looks(private val app: SwiftlyApplication) {
             run("choose", next)
         } else {
             if (!previewing.value) run("begin")
-            run("tryOn", next)
+            // A look being tried shows in its own colour: from "Dynamisch" (or the default) the preview starts in "Farbe".
+            val shownSelection = JSONObject(next)
+            if (!shownSelection.has("glow") || shownSelection.optString("glow") == "off") shownSelection.put("glow", "soft")
+            run("tryOn", shownSelection.toString())
         }
     }
 
@@ -216,7 +220,32 @@ class Looks(private val app: SwiftlyApplication) {
 
     // MARK: Season, gift
 
-    private fun now() = System.currentTimeMillis()
+    private fun now(): Long {
+        if (!winterNow.value) return System.currentTimeMillis()
+        val day = java.util.Calendar.getInstance()
+        day.set(day.get(java.util.Calendar.YEAR), java.util.Calendar.DECEMBER, 24, 12, 0, 0)
+        return day.timeInMillis
+    }
+
+    /**
+     * A build installed straight onto a device (debug, or not from the store): it may show the test rows below.
+     * Builds that come from the store never do.
+     */
+    val testBuild: Boolean by lazy {
+        BuildConfig.DEBUG || runCatching {
+            val installer = if (android.os.Build.VERSION.SDK_INT >= 30) app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName
+            else @Suppress("DEPRECATION") app.packageManager.getInstallerPackageName(app.packageName)
+            installer != "com.android.vending"
+        }.getOrDefault(false)
+    }
+
+    /** "Winter jetzt" (test builds): the clock of the looks stands on 24 December. */
+    val winterNow = mutableStateOf(testBuild && app.store.rememberValue(WINTER_NOW) == "1")
+
+    fun setWinterNow(on: Boolean) {
+        winterNow.value = on
+        app.store.remember(WINTER_NOW, if (on) "1" else "0")
+    }
 
     /** Whether a gift can be picked up now. */
     fun giftAvailable(lookID: String): Boolean = KernRules.looksGiftAvailable(lookID, JSONArray(owned.value.toList()).toString(), now())
@@ -249,7 +278,7 @@ class Looks(private val app: SwiftlyApplication) {
     /** Whether today lies in the look's window (`LookSeason.isActive`), the last day included. */
     fun seasonActive(look: LookInfo): Boolean {
         val s = look.season ?: return false
-        val c = java.util.Calendar.getInstance()
+        val c = java.util.Calendar.getInstance().also { it.timeInMillis = now() }
         val today = (c.get(java.util.Calendar.MONTH) + 1) * 100 + c.get(java.util.Calendar.DAY_OF_MONTH)
         val from = s.fromMonth * 100 + s.fromDay
         val to = s.toMonth * 100 + s.toDay
@@ -292,6 +321,7 @@ class Looks(private val app: SwiftlyApplication) {
     companion object {
         /** `LookStorageKey` and `WhatsNew.lastSeenKey` in the package. Never change. */
         const val SELECTION = "look.selection"
+        const val WINTER_NOW = "look.test.winter"
         const val OWNED = "look.owned"
         const val OFFERED = "look.gift.offered"
         const val EFFECTS = "look.effects"

@@ -53,13 +53,17 @@ import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.pressRow
 import de.paulherter.swiftly.pressText
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.PrimaryButton
+import de.paulherter.swiftly.AppLogin
+import de.paulherter.swiftly.design.parts.SwiftlyButton
+import de.paulherter.swiftly.design.parts.SwiftlyButtonMode
+import de.paulherter.swiftly.design.parts.SwiftlyButtonStyle
+import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
 import de.paulherter.swiftly.shared.SecondaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import android.os.Handler
 import android.os.Looper
@@ -150,13 +154,14 @@ fun GrowSheetBody(app: SwiftlyApplication, close: () -> Unit) {
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 10.dp),
                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton(label, released = chosen != null && !buying && activity != null, lockedArea = Theme.raised) {
-                    val id = chosen ?: return@PrimaryButton
+                SwiftlyButton(label, SwiftlyButtonStyle(SwiftlyButtonMode.Primary, look = AppLogin.buttons.copy(lockedFill = Theme.raised)),
+                              onClick = onBuy@{
+                    val id = chosen ?: return@onBuy
                     buying = true
                     activity?.let { support.channel.buy(it, id) }
                     // The sheet stays up; a purchase that was cancelled lets the person choose again.
                     buying = false
-                }
+                }, modifier = Modifier.fillMaxWidth(), enabled = chosen != null && !buying && activity != null)
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically) {
                     LegalLink(translated("Nutzungsbedingungen")) { uri.openUri(TERMS_URL) }
@@ -171,16 +176,13 @@ fun GrowSheetBody(app: SwiftlyApplication, close: () -> Unit) {
     }
 }
 
-/** Play delivered no prices: say so (`SupportGrowSheet`'s card), nothing fake, and let the person ask again. */
+/** Play delivered no prices: say so (`SwiftlyPlanCard.Problem`), nothing fake, and let the person ask again. */
 @Composable
 private fun PricesUnavailableCard(onRetry: () -> Unit) {
-    Column(Modifier.padding(horizontal = 16.dp).padding(top = 18.dp).fillMaxWidth()
-               .clip(smoothRoundedShape(Theme.cornerField)).background(Theme.raised).padding(14.dp),
-           verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(translated("Preise sind gerade nicht verfügbar"), style = giftFont(15f, FontWeight.SemiBold), color = Theme.font)
-        Text(translated("Google Play hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe auf deinem Konto eingeschränkt sind. Nichts geht verloren, und Swiftly läuft wie immer."),
-             style = giftFont(13f), color = Theme.fontQuiet)
-        LegalLink(translated("Google Play erneut fragen"), onRetry)
+    Box(Modifier.padding(horizontal = 16.dp).padding(top = 18.dp)) {
+        SwiftlyPlanCard.Problem(translated("Preise sind gerade nicht verfügbar"),
+            translated("Google Play hat nicht geantwortet. Das passiert ohne Internet oder wenn Käufe auf deinem Konto eingeschränkt sind. Nichts geht verloren, und Swiftly läuft wie immer."),
+            AppLook.glyph(Glyph.WlanDisruption), translated("Google Play erneut fragen"), translated("Google Play erneut fragen"), AppLook.colors, onRetry)
     }
 }
 
@@ -192,58 +194,17 @@ internal fun LegalLink(text: String, action: () -> Unit) {
     }
 }
 
-/**
- * One plan (`PlanTile`): label, price, terms, a badge on the edge, the indicator top right.
- * Choosing is state, hence the accent ring and the check that pops in.
- */
+/** One plan (`SwiftlyPlanCard.Plan`): label, price, terms, a badge, the indicator top right; choosing is state. */
 @Composable
 private fun PlanTile(badge: String?, title: String, price: String, detail: String, chosen: Boolean,
                      modifier: Modifier, choose: () -> Unit) {
-    val shape = smoothRoundedShape(Theme.cornerField)
-    val calm = motionReduced()
-    val pop = remember { Animatable(if (chosen) 1f else 0.4f) }
-    LaunchedEffect(chosen) {
-        if (!chosen) pop.snapTo(0.4f)
-        else if (calm) pop.snapTo(1f)
-        else pop.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 273f))
-    }
-    Box(modifier.fillMaxWidth().fillMaxHeight()) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight().clip(shape).background(Theme.groupsArea)
-                .border(2.dp, if (chosen) Theme.accent else Color.Transparent, shape)
-                .pressRow(choose).semantics(mergeDescendants = true) { role = Role.RadioButton; selected = chosen }
-                .padding(14.dp).heightIn(min = 84.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, style = giftFont(13f, FontWeight.Medium), color = Theme.fontQuiet, maxLines = 1)
-                if (badge != null) Text(badge, style = giftFont(13f, FontWeight.Medium), color = Theme.accent, maxLines = 1)
-            }
-            Text(price, style = giftFont(22f, FontWeight.Bold).copy(letterSpacing = (-0.22).sp, fontFeatureSettings = "tnum"),
-                 color = Theme.font, modifier = Modifier.padding(top = 8.dp))
-            Text(detail, style = giftFont(12f), color = Theme.fontVeryQuiet, modifier = Modifier.padding(top = 1.dp))
-        }
-        Box(Modifier.align(Alignment.TopEnd).padding(12.dp).size(20.dp), contentAlignment = Alignment.Center) {
-            if (chosen) {
-                Box(Modifier.size(20.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value }.background(Theme.accent, CircleShape),
-                    contentAlignment = Alignment.Center) {
-                    Symbol(Glyph.Checkmark, 12.dp, color = Theme.onAccent, strength = Strength.Bold)
-                }
-            } else {
-                Box(Modifier.size(20.dp).border(1.5.dp, Theme.font.copy(alpha = 0.25f), CircleShape))
-            }
-        }
-    }
+    SwiftlyPlanCard.Plan(title, detail, price, chosen, AppLook.glyph(Glyph.Checkmark, Strength.Bold), AppLook.colors, choose, modifier, badge = badge)
 }
 
-/** One tip as a chip; chosen means the accent ring, like the plans. A tip bought before reads "Danke". */
+/** One tip as a chip (`SwiftlyPlanCard.Tip`); a tip bought before reads "Danke". */
 @Composable
 private fun TipChip(price: String, chosen: Boolean, owned: Boolean, modifier: Modifier, choose: () -> Unit) {
-    Box(modifier.heightIn(min = 40.dp).clip(CircleShape).background(Theme.area)
-            .border(2.dp, if (chosen) Theme.accent else Color.Transparent, CircleShape)
-            .then(if (owned) Modifier else Modifier.pressRow(choose))
-            .semantics(mergeDescendants = true) { role = Role.RadioButton; selected = chosen },
-        contentAlignment = Alignment.Center) {
-        Text(if (owned) translated("Danke") else price, style = giftFont(13f, FontWeight.SemiBold).copy(fontFeatureSettings = "tnum"),
-             color = if (chosen) Theme.font else Theme.font.copy(alpha = 0.88f), maxLines = 1)
-    }
+    SwiftlyPlanCard.Tip(if (owned) translated("Danke") else price, translated("Einfach Danke ☕"), chosen, AppLook.colors, { if (!owned) choose() }, modifier)
 }
 
 // MARK: - Thanks
@@ -283,8 +244,8 @@ fun GrowThanksBody(app: SwiftlyApplication, close: () -> Unit, home: () -> Unit)
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 12.dp),
                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!tipOnly) PrimaryButton(translated("Zeig mir meine Startseite")) { close(); home() }
-            if (tipOnly) PrimaryButton(translated("Fertig"), action = close) else SecondaryButton(translated("Fertig"), action = close)
+            if (!tipOnly) GiftButton(translated("Zeig mir meine Startseite"), primary = true) { close(); home() }
+            GiftButton(translated("Fertig"), primary = tipOnly, action = close)
         }
     }
 }

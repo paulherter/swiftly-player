@@ -17,7 +17,7 @@ Every file plays as Direct Play or Direct Stream, never transcoded.
 </p>
 
 <p>
-<sub><a href="https://testflight.apple.com/join/BKtrBmbz">TestFlight beta</a> · <a href="#android">Android</a> · <a href="#windows">Windows</a> · <a href="#linux">Linux</a> · <a href="https://discord.gg/MeGwfv3UwN">Discord</a></sub>
+<sub><a href="https://testflight.apple.com/join/BKtrBmbz">TestFlight beta</a> · <a href="https://play.google.com/apps/testing/de.paulherter.swiftly">Android beta</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="#android">Android</a> · <a href="#windows">Windows</a> · <a href="#linux">Linux</a> · <a href="https://discord.gg/MeGwfv3UwN">Discord</a></sub>
 </p>
 
 </div>
@@ -61,36 +61,29 @@ from one device to the next.
 
 <br>
 
-## What is new in 1.1.0
+## What is new: the 1.2.0 beta
 
-- **New design, one look on every device.** Home, film pages, player and
-  settings look the same on iPhone, iPad, Mac, Apple TV, Android, Android TV,
-  Linux and Windows, sized for each screen.
-- **Plex and Emby (beta).** Sign in to a Plex or Emby server the same way as to
-  Jellyfin, on all eight platforms. Plex uses a short code or a QR code, Emby
-  the usual login.
-- **One player engine per system.** Apple devices play with AetherEngine,
-  Android with Media3 and its own FFmpeg audio decoder, Windows and Linux with
-  libmpv. [Players](Documentation/Players.md) lists what each one is and which
-  licenses apply.
-- **Pick the version.** If a title exists in several versions, Play asks which
-  one, on every platform. The next episode keeps your choice.
-- **Subtitle look.** One simple page for font, size, colours and background,
-  with a live preview, on every platform.
-- **Android TV matches Apple TV**, screen by screen: row layout, detail pages,
-  search, profile and player.
-- **Search on Apple TV and Android TV.**
-- **Voice search on Apple TV.** The microphone key next to the keyboard opens dictation.
-- **Android TV settings** sit in separate boxes with titles; account switches fade instead of jumping.
-- **Faster Android start.** The home screen loads its rows once at launch and
-  reloads on return only when the data is older than 30 seconds.
-- **Trailers** try every available source in order before giving up.
-- **Continue on this device** checks the playback plan first and only then
-  stops the other device.
-- **What's new moved to the website.** Every version has its own page at
-  [swiftlyplayer.com/whats-new](https://swiftlyplayer.com/whats-new/).
-- **New website.** [swiftlyplayer.com](https://swiftlyplayer.com) has
-  downloads for every platform, the looks and a blog.
+Version 1.2.0 is in beta. The new design arrives device by device: each finished
+platform goes out as a beta first, and the stores follow together.
+
+| Platform | 1.2.0 beta |
+|---|---|
+| iPhone, iPad | in beta on [TestFlight](https://testflight.apple.com/join/BKtrBmbz) |
+| Mac | built, in testing; joins the next beta |
+| Android, Android TV | the [Google Play beta](https://play.google.com/apps/testing/de.paulherter.swiftly) is open; the new design follows |
+| Apple TV, Windows, Linux | follow once their new design is done |
+
+- **New design.** One quiet glass style for buttons, menus and sheets, a new tab
+  bar, detail pages that open with a zoom from the cover, and simpler settings.
+- **Rebuilt player menus** (Settings, Subtitles and Audio, Episodes and Chapters)
+  and a tidier control bar. On the iPhone, swiping seeks from where you are.
+- **Sort libraries ascending or descending**; the choice stays after a restart.
+- **Offline:** without a connection, Start shows your downloads first.
+- **Settings** for hiding the Next Episode button, switching Live TV off, and
+  resetting the Home layout or the subtitle look.
+
+The full list is in the [changelog](CHANGELOG.md); everything planned and done
+is in the [roadmap](ROADMAP.md). Version 1.1.1 is the current release in the stores.
 
 <br>
 
@@ -381,9 +374,12 @@ it into a platform, and say how you tested it.
 [CONTRIBUTING.md](CONTRIBUTING.md) has the layout of the repository and the
 rules for changes.
 
-Pull requests are merged as they are, so your commits and your name stay in the
-history. `main` always has the code of the newest beta: every TestFlight build
-lands here as its own commit, tagged `vX.Y.Z-beta.N`.
+Pull requests are merged on GitHub as they are, so your commits and your name stay
+in the history, and we answer within a few days. `main` always has the code of
+the newest beta: every beta lands here as its own commit, tagged `vX.Y.Z-beta.N`
+and listed as a pre-release. Please also read the
+[Code of Conduct](CODE_OF_CONDUCT.md); security problems go to the address in
+[SECURITY.md](SECURITY.md), not to a public issue.
 
 <br>
 
@@ -415,8 +411,9 @@ without touching code. See [CONTRIBUTING.md](CONTRIBUTING.md#translations).
 
 ## Reporting bugs
 
-The Discord is the fastest way: **https://discord.gg/MeGwfv3UwN**, with
-channels for bug reports, feature requests and a beta chat.
+Open an [issue](https://github.com/paulherter/swiftly-player/issues/new/choose)
+(bug or feature form), or ask on the Discord: **https://discord.gg/MeGwfv3UwN**,
+with channels for bug reports, feature requests and a beta chat.
 
 On a beta build, reports against the changes named in the release notes are
 worth the most, because they trace to a specific change. The single most useful

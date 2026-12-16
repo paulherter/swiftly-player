@@ -89,6 +89,8 @@ struct TitleMark: View {
         case column
         /// A title slot of fixed height: one line of text, the logo never taller.
         case compartment(height: CGFloat)
+        /// A title slot that grows by one line for a long name (TV detail page); the logo keeps the slot's height.
+        case wrapping(height: CGFloat)
 
         var isPage: Bool { if case .page = self { true } else { false } }
     }
@@ -150,6 +152,9 @@ struct TitleMark: View {
         case .compartment(let height):
             content
                 .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
+        case .wrapping(let height):
+            content
+                .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
         }
     }
 
@@ -161,7 +166,7 @@ struct TitleMark: View {
         switch slot {
         case .page: break
         case .column: maxWidth *= 0.7
-        case .compartment(let height): max = Double(height)
+        case .compartment(let height), .wrapping(let height): max = Double(height)
         }
         let g = TitleMarksMetric.size(pagesRatio: mark.measurement.pagesRatio,
                                         density: mark.measurement.density,
@@ -209,6 +214,9 @@ struct TitleMark: View {
                 // A long title ends in "…" instead of pushing the page (shrinking to half broke the type ladder).
                 .truncationMode(.tail)
                 .frame(height: height, alignment: .leading)
+        case .wrapping:
+            // Two lines, then "…": a title is never cut to one line.
+            t.lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

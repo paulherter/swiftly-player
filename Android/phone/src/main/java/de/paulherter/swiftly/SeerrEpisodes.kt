@@ -21,7 +21,7 @@ import de.paulherter.swiftly.rustcore.SeerrSeasonRowInfo
 import de.paulherter.swiftly.rustcore.SeerrTitleInfo
 import de.paulherter.swiftly.rustcore.SeerrTitleScreen
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 
 /**
@@ -42,12 +42,15 @@ fun seerrEpisodeSeasons(screen: SeerrTitleScreen?, info: SeerrTitleInfo, picked:
 /** "N. Name" as every host writes the row's title. */
 fun seerrEpisodeTitle(e: SeerrEpisodeInfo) = "${e.number}. ${e.title}"
 
-/** Phone: "Folgen", the season chips (only when there is more than one season), then a row per episode. */
+/**
+ * Phone: "Folgen", the season chips (only when there is more than one season), then a row per episode. [chrome] off where the page
+ * has its own season tab (the series page's "Staffel N" menu), so the rows stand alone (iOS `SeerrEpisodes(chrome:)`).
+ */
 @Composable
-fun SeerrEpisodesBlock(episodes: SeerrEpisodeSeasons, pick: (Long) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = Theme.railsSpacing)) {
-        Text(translated("Folgen"), style = Theme.section, color = Theme.font, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
-        if (episodes.seasons.size > 1) Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()).padding(horizontal = Theme.edgeSpacing),
+fun SeerrEpisodesBlock(episodes: SeerrEpisodeSeasons, chrome: Boolean = true, pick: (Long) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = if (chrome) Theme.railsSpacing else 0.dp)) {
+        if (chrome) Text(translated("Folgen"), style = Theme.section, color = Theme.font, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+        if (chrome && episodes.seasons.size > 1) Row(Modifier.padding(top = 10.dp).horizontalScroll(rememberScrollState()).padding(horizontal = Theme.edgeSpacing),
                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             episodes.seasons.forEach { s ->
                 val on = s.number == episodes.current.number
@@ -57,22 +60,18 @@ fun SeerrEpisodesBlock(episodes: SeerrEpisodeSeasons, pick: (Long) -> Unit) {
                          .tapOn { pick(s.number) }.heightIn(min = 34.dp).padding(horizontal = 14.dp).wrapContentHeight(Alignment.CenterVertically))
             }
         }
-        Spacer(Modifier.height(6.dp))
+        if (chrome) Spacer(Modifier.height(6.dp))
         episodes.current.episodeList.forEach { e -> SeerrEpisodeRow(e) }
     }
 }
 
+/** One episode of a Seerr title: the library series page's own row layout (iOS `EpisodesRowsLayout`), same still, type and spacing; no story. */
 @Composable
 private fun SeerrEpisodeRow(e: SeerrEpisodeInfo) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    EpisodesRowsLayout(Modifier, seerrEpisodeTitle(e), e.meta.ifEmpty { null }, Theme.font) {
         // The still keeps its final size: a quiet field while it loads or when TMDB has none.
-        Box(Modifier.size(128.dp, 72.dp).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
+        Box(Modifier.size(Theme.episodeWidth, Theme.episodeHeight).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
             e.still?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(seerrEpisodeTitle(e), style = Theme.listTitle, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (e.meta.isNotEmpty()) Text(e.meta, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
-            e.overview?.let { Text(it, style = Theme.small, color = Theme.fontQuiet, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
     }
 }

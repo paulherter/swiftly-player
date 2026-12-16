@@ -329,6 +329,17 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         Ok(list)
     }
 
+    /// Every library the server lists as `(id, name, collection type)`, switched off or not: what the libraries
+    /// settings page offers a switch for (`SettingsFacts::libraries`). The type is empty when the server gives none.
+    pub async fn library_views(&self) -> Result<Vec<(String, String, String)>, ErrorKind> {
+        Ok(self
+            .view_list()
+            .await?
+            .into_iter()
+            .map(|v| (v.id, v.name, v.collection_type.unwrap_or_default()))
+            .collect())
+    }
+
     /// The libraries that are switched off; the next menu and page ask only the others.
     pub fn set_libraries_off(&self, off: Vec<String>) {
         self.locked(|s| s.off = off);
@@ -553,8 +564,9 @@ impl<T: HttpTransport + 'static> LegacySection<T> {
         })
     }
 
-    /// The list a section page reads: all libraries, one library, or none (collections, playlists).
-    async fn section_source(
+    /// Where the grid of `art` reads its titles for the page's choice (`all`, a library id); `None` for
+    /// collections and playlists, which are cards, not a grid, and for "all" without any library.
+    pub async fn section_source(
         &self,
         art: &str,
         choice: &str,

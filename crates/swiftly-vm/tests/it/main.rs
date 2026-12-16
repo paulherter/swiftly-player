@@ -121,6 +121,7 @@ mod u4_1_seerr_other_profile;
 mod u4_2_switch_pushes_old_values;
 mod u4_4_change_during_push;
 mod u4_6_change_before_switch;
+mod sync_per_setting_time;
 mod u4_8_profile_libraries;
 mod u4_class_profile_values;
 mod u4_h1_android_hidden_libraries_key;

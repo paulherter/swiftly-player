@@ -1014,3 +1014,25 @@ fn personal_rows_stay_with_few_titles_and_on_a_small_server() {
     until(vm, "ready", common::ready);
     assert_eq!(continue_ids(vm), ["r1", "e1"]);
 }
+
+#[test]
+fn the_header_facts_of_the_last_start_are_there_before_the_server_answers() {
+    let store = Arc::new(MemoryStore::new());
+    let first = rig(Net::new(true), store.clone(), "de", Some("TOKEN-A"));
+    first.vm.send(HomeIntent::Load);
+    until(&first.vm, "first ready", common::ready);
+    let ids = continue_ids(&first.vm);
+    assert!(!ids.is_empty());
+    let asked = futures_executor::block_on(first.vm.tile_details_many(&ids));
+    assert!(!asked.is_empty());
+    // The episode "e1" brings its series "s1" along: the header shows the series' facts for an episode.
+    assert!(ids.iter().any(|i| i == "e1"));
+    let series = asked.iter().find(|d| d.id == "s1").expect("the episode's series is in the answer");
+    assert_eq!(series.year, Some(2022));
+
+    // Next launch, the server not answering yet: the facts come from the store.
+    let second = rig(Net::new(false), store, "de", Some("TOKEN-A"));
+    second.vm.send(HomeIntent::Load);
+    until(&second.vm, "preview", |vm| vm.status().preview);
+    assert_eq!(second.vm.cached_tile_details(), asked);
+}

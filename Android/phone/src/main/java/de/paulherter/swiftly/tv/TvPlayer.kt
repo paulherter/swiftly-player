@@ -80,6 +80,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -113,7 +116,8 @@ import de.paulherter.swiftly.episodesRead
 import de.paulherter.swiftly.episodesPreload
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
+import de.paulherter.swiftly.design.SwiftlyFadeLayer
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.KernRules
 import de.paulherter.swiftly.measureControlsTop
@@ -239,6 +243,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     var openLayer by remember { mutableStateOf<String?>(null) }
     // The core's menus (box in the capsule's place, and the season box under the "Staffel N" pill of the Folgen panel).
     val menuSession = remember { de.paulherter.swiftly.PlayerMenuSession() }
+    /** The watch-together card was opened from the settings sheet (its close hands the focus back to that button). */
+    val togetherOpen = remember { booleanArrayOf(false) }
     // The season list is a second box that hangs from the Folgen panel; it has its own session, so opening it does not swap the Folgen box out.
     val seasonSession = remember { de.paulherter.swiftly.PlayerMenuSession() }
     var seasonList by remember { mutableStateOf<List<Season>>(emptyList()) }
@@ -405,11 +411,17 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     }
 
     // **No controls before the first frame, only the loader** (tvOS: `firstImagePresent`).
-    val controlsTarget = visible && mediaWork.imageFree && !layerOpen
-    val coverage by animateFloatAsState(
+    // Under the full-screen sheets (Untertitel & Ton, Einstellungen) the controls yield (tvOS `controlsPresent`): the sheet carries
+    // its own title, and bar, title and meta line showed through its glass.
+    val sheetOpen = menuSession.isOpen && (menuSession.kind == de.paulherter.swiftly.MenuKind.Tracks || menuSession.kind == de.paulherter.swiftly.MenuKind.Settings)
+    val controlsTarget = visible && mediaWork.imageFree && !layerOpen && !sheetOpen
+    // Reduce Motion: the controls leave by the same short crossfade in which the sheet arrives (never a cut with an empty frame).
+    val reducedMotion = de.paulherter.swiftly.shared.motionReduced()
+    val coverage by de.paulherter.swiftly.design.animateAlphaAsState(
         if (controlsTarget) 1f else 0f,
-        if (controlsTarget) tween(180, easing = Motion.soft) else tween(340, easing = Motion.soft),
-        label = "steuerung")
+        if (reducedMotion) de.paulherter.swiftly.shared.Motion.fadeReduced()
+        else if (controlsTarget) tween(180, easing = Motion.soft) else tween(340, easing = Motion.soft),
+        reducedMotion, "steuerung")
     // The captions stand above the bar while the controls show (the core's rule, as on the phone).
     val barTop = remember { de.paulherter.swiftly.ControlsTop() }
     de.paulherter.swiftly.SubtitleClearanceEffect(mediaWork.player, controlsTarget, barTop)
@@ -418,9 +430,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     // **Also in the frame after closing:** `coverage` is still 0 there and the fade-in only starts.
     // Without `controlsTarget` the controls dropped out for that one frame, the focused button went with
     // them, and focus landed on the bar instead of the button.
-    val itemWitnessPresent = coverage > 0.01f || layerOpen || controlsTarget
+    val itemWitnessPresent = coverage > 0.01f || layerOpen || controlsTarget || sheetOpen
     val titleTarget = controlsTarget || folgenShown
-    val titleCoverage by animateFloatAsState(if (titleTarget) 1f else 0f, tween(200), label = "titel")
+    val titleCoverage by de.paulherter.swiftly.design.animateAlphaAsState(if (titleTarget) 1f else 0f,
+        if (reducedMotion) de.paulherter.swiftly.shared.Motion.fadeReduced() else tween(200), reducedMotion, "titel")
 
     fun toTop() {
         val alreadyPresent = coverage > 0.01f
@@ -428,16 +441,32 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         if (alreadyPresent) runCatching { barFirst.requestFocus() } else topRequest[0] = true
     }
 
+    // The subtitle search closes into the "Untertitel & Ton" sheet (not into the controls): its glass waits for the sheet.
+    var searchHandover by remember { mutableStateOf(false) }
+    // The picture under the subtitle search's glass: taken when it opens.
+    var searchPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     fun unfoldLayer(which: String) {
+        searchHandover = false
         AppLog.writeOut("[Ebene] auf $which")
+        if (which == "suche") mediaWork.player.snapshot { b -> searchPicture = b?.asImageBitmap() }
         layersOutput[0] = false
         seasonChosen = null
         openLayer = which
         touched++
     }
+    // **Back from the subtitle search**: one level up, into "Untertitel & Ton" with the focus on its "Untertitel suchen" tool.
+    fun searchBack() {
+        searchHandover = true
+        AppLog.writeOut("[Ebene] suche zurück")
+        layersOutput[0] = true
+        openLayer = null
+        menuSession.tvTool = 2
+        menuSession.open(de.paulherter.swiftly.MenuKind.Tracks)
+    }
     // **Back to the button that opened the layer**: focus first, then the layer goes.
     fun layerClose() {
         val was = openLayer ?: return
+        searchHandover = false
         AppLog.writeOut("[Ebene] zu $was")
         layersOutput[0] = true
         seasonChosen = null
@@ -500,6 +529,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             seasonSession.isOpen -> seasonSession.backOrClose()
             menuSession.isOpen -> menuSession.backOrClose()
             // The layer lies on top, so it answers first; a stale marker must not swallow the press.
+            // The subtitle search is a page of "Untertitel & Ton": Back returns to that sheet, on its tool.
+            openLayer == "suche" -> { if (seekTarget != null) markDiscard(); searchBack() }
             openLayer != null -> { if (seekTarget != null) markDiscard(); layerClose() }
             // One press clears marker and bar together, otherwise Back seems dead until the bar times out.
             seekTarget != null -> {
@@ -539,13 +570,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
             Key.MediaRewind -> scrub(-mediaWork.backS)
             Key.MediaFastForward -> scrub(mediaWork.preS)
             Key.MediaNext -> if (mediaWork.hasNext) run.launch { mediaWork.nextEpisode() }
-            // **Up goes straight to the icons**, also on the first press while the controls are still hidden.
-            // If the pill sits above the bar, it comes in between.
-            Key.DirectionUp -> if (visible && offeringPresent) runCatching { offeringFocus.requestFocus() } else toTop()
+            // **Up reaches the offer pill above the bar** when there is one; otherwise it only brings the controls.
+            Key.DirectionUp -> if (visible && offeringPresent) runCatching { offeringFocus.requestFocus() } else showItem()
             Key.Menu -> if (mediaWork.imageFree && e.nativeKeyEvent.repeatCount == 0) { showItem(); menuSession.open(de.paulherter.swiftly.MenuKind.Settings) }
-            // **Down toggles time left** (mirrors `TimeBar.onMoveCommand`): "-12:34" or "Ends at 22:41".
-            // Without controls, Down first brings them up, like every direction on tvOS.
-            Key.DirectionDown -> if (controlsTarget) { asEndSet(!asEnd); showItem() } else showItem()
+            // **Down goes to the pill row under the bar**, also on the first press while the controls are still hidden (tvOS:
+            // the row lies under the bar; remaining time or end is the shared setting, not a remote gesture).
+            Key.DirectionDown -> toTop()
             else -> return false
         }
         return true
@@ -602,8 +632,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         }
 
         // **With the card up, the scrim dims the picture** as with open controls, and the card sits in front.
-        val cardScrim by animateFloatAsState(if (episodesCardPresent && mediaWork.cardsSwitch == null) 1f else 0f,
-            if (episodesCardPresent) tween(180, easing = Motion.soft) else tween(340, easing = Motion.soft), label = "kartenschleier")
+        val cardScrim by de.paulherter.swiftly.design.animateAlphaAsState(if (episodesCardPresent && mediaWork.cardsSwitch == null) 1f else 0f,
+            if (reducedMotion) de.paulherter.swiftly.shared.Motion.fadeReduced()
+            else if (episodesCardPresent) tween(180, easing = Motion.soft) else tween(340, easing = Motion.soft), reducedMotion, "kartenschleier")
         if (cardScrim > 0.01f && !itemWitnessPresent) Box(Modifier.fillMaxSize().graphicsLayer { alpha = cardScrim }.background(PlayerScrim))
         if (!mediaWork.inGroup && (mediaWork.plan?.nextEpisode != null || mediaWork.cardsSwitch != null)) {
             val m = mediaWork.cardsMetrics
@@ -633,8 +664,13 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         de.paulherter.swiftly.CaptionHost(mediaWork.player, captionArea)
         if (itemWitnessPresent) {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = coverage }
-                    .padding(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.edgeTop, bottom = TvPlayerMetric.bottom)) {
+                    .padding(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.edgeTop, bottom = TvPlayerPillMetric.bottom)) {
                 val seeks = seekTarget != null
+                // **The pill row makes way by a fade, never a cut** (seeking, a menu opening): it was `alpha(0f)` in one frame, three
+                // frames before the sheet's own fade began, the brightest element of the picture gone at once.
+                val pillsAway = seeks || menuSession.isOpen
+                val pillsCoverage by de.paulherter.swiftly.design.animateAlphaAsState(if (pillsAway) 0f else 1f,
+                    if (reducedMotion) de.paulherter.swiftly.shared.Motion.fadeReduced() else tween(140, easing = Motion.soft), reducedMotion, "pillenreihe")
                 // Room on the left for the title (drawn by `stehender Title`) and the meta line below.
                 Row(Modifier.fillMaxWidth().align(Alignment.TopStart), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TvPlayerMetric.titleSpacing)) {
@@ -650,30 +686,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                             }
                         }
                     }
-                    Spacer(Modifier.width(24.dp))
-                    // Audio & subtitles, episodes (series only), settings. They make way while seeking.
-                    Row(Modifier.alpha(if (seeks) 0f else 1f)
-                            .onPreviewKeyEvent { e ->
-                                if (e.type == KeyEventType.KeyDown) showItem()
-                                when (e.key) {
-                                    Key.DirectionDown -> { if (e.type == KeyEventType.KeyDown) runCatching { remoteHandset.requestFocus() }; true }
-                                    Key.DirectionUp -> true
-                                    else -> false
-                                }
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(TvPlayerMetric.buttonSpacing)) {
-                        TvBarCapsule(hasEpisodes || mediaWork.chapterCount > 0, folgenShown, menuSession, buttonEpisodes, buttonTracks, buttonSettings,
-                            folgen = { menuSession.open(de.paulherter.swiftly.MenuKind.Folgen) },
-                            modifier = Modifier.alpha(if (menuSession.isOpen) 0f else 1f))
-                        LaunchedEffect(Unit) {
-                            if (topRequest[0]) {
-                                topRequest[0] = false
-                                repeat(5) { if (runCatching { barFirst.requestFocus() }.isSuccess) return@LaunchedEffect; delay(TvTheme.focusDeadline) }
-                            }
-                        }
-                    }
                 }
-                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().measureControlsTop(barTop)
+                // Title top left, bar and the pill row at the bottom, nothing between (tvOS `itemWitness`).
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().measureControlsTop(barTop)
                         .semantics(mergeDescendants = true) {
                             contentDescription = translated("Abspielstelle")
                             // With chapter: "12:00 / 45:00, chapter name"; the name comes from the server, untranslated.
@@ -682,15 +698,49 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                         }) {
                     TvTimeBar(app, { mediaWork.position }, mediaWork.duration, seekTarget, mediaWork.running, asEnd, mediaWork.chapterCount) { mediaWork.trickplayImage(it) }
                 }
+                // **The row of labelled pills under the bar** (tvOS `buttonRow`): Folgen (a series or a film with chapters),
+                // Untertitel & Ton, Einstellungen, from the left. No X: Back closes. They make way while seeking; under an open
+                // sheet they stay attached (invisible) so the button that opened it takes the focus back on close.
+                val showsFolgen = hasEpisodes || mediaWork.chapterCount > 0
+                // Focus has moved into the sheet the moment it opens: the white focus pill stays as it was while the row fades (`LocalFocusHold`).
+                CompositionLocalProvider(de.paulherter.swiftly.design.LocalFocusHold provides menuSession.isOpen) {
+                TvPlayerPills(listOfNotNull(
+                        if (showsFolgen) TvPill(Glyph.Pile, translated(if (hasEpisodes) "Folgen" else "Kapitel"), buttonEpisodes) {
+                            menuSession.open(de.paulherter.swiftly.MenuKind.Folgen) } else null,
+                        TvPill(Glyph.Subtitle, translated("Untertitel & Ton"), buttonTracks) { menuSession.open(de.paulherter.swiftly.MenuKind.Tracks) },
+                        TvPill(Glyph.SliderControl, translated("Einstellungen"), buttonSettings) { menuSession.open(de.paulherter.swiftly.MenuKind.Settings) }),
+                    Modifier.padding(top = TvPlayerPillMetric.top).graphicsLayer { alpha = pillsCoverage }
+                        .onPreviewKeyEvent { e ->
+                            if (e.type == KeyEventType.KeyDown) showItem()
+                            when (e.key) {
+                                Key.DirectionUp -> { if (e.type == KeyEventType.KeyDown) runCatching { remoteHandset.requestFocus() }; true }
+                                Key.DirectionDown -> true
+                                else -> false
+                            }
+                        })
+                }
+                LaunchedEffect(Unit) {
+                    if (topRequest[0]) {
+                        topRequest[0] = false
+                        repeat(5) { if (runCatching { barFirst.requestFocus() }.isSuccess) return@LaunchedEffect; delay(TvTheme.focusDeadline) }
+                    }
+                }
+                }
             }
         }
 
         // **The offer button**, right above the bar, in the same place with and without controls.
         // Not while the card is there.
-        AnimatedVisibility(visible = offeringPresent && mediaWork.overlay != CoreWords.Einblendung.CARD && mediaWork.cardsSwitch == null, modifier = Modifier.align(Alignment.BottomEnd),
-            enter = fadeIn(tween(180, easing = Motion.soft)),
-            exit = fadeOut(tween(340, easing = Motion.soft))) {
-            Box(Modifier.padding(end = TvTheme.edgePage, bottom = TvPlayerMetric.bottom + TvPlayerMetric.bar + TvPlayerMetric.overBar)
+        val offerShown = offeringPresent && mediaWork.overlay != CoreWords.Einblendung.CARD && mediaWork.cardsSwitch == null
+        // Reduce Motion: the plain `AnimatedVisibility` takes the system's zero duration scale and cuts; the fade layer does not.
+        val offerHost: @Composable (@Composable () -> Unit) -> Unit = { body ->
+            if (reducedMotion) SwiftlyFadeLayer(offerShown, Modifier.align(Alignment.BottomEnd), de.paulherter.swiftly.shared.Motion.fadeReduced()) { body() }
+            else AnimatedVisibility(visible = offerShown, modifier = Modifier.align(Alignment.BottomEnd),
+                enter = fadeIn(tween(180, easing = Motion.soft)), exit = fadeOut(tween(340, easing = Motion.soft))) { body() }
+        }
+        offerHost {
+            Box(Modifier.padding(end = TvTheme.edgePage, bottom = TvPlayerPillMetric.bottom + TvPlayerPillMetric.height + TvPlayerPillMetric.top +
+                    TvPlayerMetric.bar + TvPlayerMetric.overBar)
                     .onFocusChanged { pillHasFocus = it.hasFocus }
                     .onPreviewKeyEvent { e ->
                         val bearing = e.key == Key.DirectionUp || e.key == Key.DirectionDown || e.key == Key.DirectionLeft || e.key == Key.DirectionRight
@@ -702,7 +752,6 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                             AppLog.writeOut("Angebot: Richtungstaste holt die Steuerung")
                             showItem()
                         } else when (e.key) {
-                            Key.DirectionUp -> runCatching { barFirst.requestFocus() }
                             Key.DirectionDown -> runCatching { remoteHandset.requestFocus() }
                             else -> {}
                         }
@@ -724,11 +773,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         val event = if (mediaWork.inGroup) app.gemeinsam.value.event else null
         val rememberedEvent = remember { arrayOfNulls<SharedEvent>(1) }
         event?.let { rememberedEvent[0] = it }
-        AnimatedVisibility(event != null, Modifier.align(Alignment.TopCenter)
-                .padding(top = TvTheme.edgeTop + TvPlayerMetric.button + 8.dp),
-            enter = fadeIn(tween(180, easing = Motion.soft)), exit = fadeOut(tween(340, easing = Motion.soft))) {
+        val eventBody: @Composable () -> Unit = {
             rememberedEvent[0]?.let { e -> androidx.compose.runtime.key(e.id) { GroupsEvent(e, style = TvTheme.body, symbolText = 20.dp, height = 56.dp) } }
         }
+        val eventSpot = Modifier.align(Alignment.TopCenter).padding(top = TvTheme.edgeTop + TvPlayerMetric.button + 8.dp)
+        if (reducedMotion) SwiftlyFadeLayer(event != null, eventSpot, de.paulherter.swiftly.shared.Motion.fadeReduced()) { eventBody() }
+        else AnimatedVisibility(event != null, eventSpot, enter = fadeIn(tween(180, easing = Motion.soft)), exit = fadeOut(tween(340, easing = Motion.soft))) { eventBody() }
         // A group message (`SyncPlayError`) shown where the player's own messages appear.
         val sharedError = app.sharedError.value
         LaunchedEffect(sharedError) { sharedError?.let { mediaWork.hint = it; app.sharedError.value = null } }
@@ -755,8 +805,17 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
 
         // **The menus**: the core builds every level; the box takes the capsule's place (the season box hangs under the pill).
         TvPlayerMenuLayer(menuSession, { de.paulherter.swiftly.playerMenus(app, mediaWork, menuSession, emptyList(), seasonList, seasonShown) },
-            press = { a -> de.paulherter.swiftly.playerMenuPress(app, mediaWork, menuSession, run, close, emptyList(), { seasonChosen = it },
-                { unfoldLayer("suche") }, {}, a) })
+            snapshot = { mediaWork.player.snapshot(it) },
+            press = { a ->
+                // **"Gemeinsam schauen" from the player** (tvOS `.startTogether`): the menu closes and the create card lies over
+                // the player; the player takes no focus meanwhile (the panel holds it and answers Back).
+                if (a is de.paulherter.swiftly.rustcore.PlayerMenuAction.StartTogether) {
+                    togetherOpen[0] = true
+                    menuSession.close()
+                    mediaWork.plan?.let { p -> tvCreateOpen(app, p.itemId, p.headerLine?.takeIf { it.isNotEmpty() } ?: p.title) }
+                } else de.paulherter.swiftly.playerMenuPress(app, mediaWork, menuSession, run, close, emptyList(), { seasonChosen = it },
+                    { unfoldLayer("suche") }, {}, a)
+            })
         TvPlayerMenuLayer(seasonSession, { de.paulherter.swiftly.playerMenus(app, mediaWork, seasonSession, emptyList(), seasonList, seasonShown) },
             press = { a -> de.paulherter.swiftly.playerMenuPress(app, mediaWork, seasonSession, run, close, emptyList(), { seasonChosen = it },
                 { unfoldLayer("suche") }, {}, a) })
@@ -779,8 +838,13 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 // composition (`kind` null): its focused row disappearing used to drop focus to the idle surface, so the
                 // next Left + OK did nothing.
                 if (k == null) lastKind[0] = null
-                if (target != null) { showItem(); focusPut(target) }
+                // The watch-together card over the player holds the focus while it is open; it returns to the button below.
+                if (target != null && app.sheet.value == null) { showItem(); focusPut(target) }
             }
+        }
+        // The card closed: the focus goes back to the Einstellungen button it came from.
+        LaunchedEffect(app.sheet.value == null) {
+            if (app.sheet.value == null && togetherOpen[0]) { togetherOpen[0] = false; delay(TvTheme.focusDeadline); showItem(); focusPut(buttonSettings) }
         }
 
         // **The layers**: full screen over the picture, closed focus group: focus stays inside until
@@ -788,9 +852,11 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         var lastLayer by remember { mutableStateOf("folgen") }
         LaunchedEffect(openLayer, folgenShown) { if (openLayer != null) lastLayer = openLayer!! else if (folgenShown) lastLayer = "folgen" }
         // The Folgen box opens and closes with the motion of the other menu boxes; the search layer keeps its plain fade.
-        AnimatedVisibility(visible = layerOpen,
-                enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f), animationSpec = menuOpenSpring),
-                exit = fadeOut(tween(140, easing = menuCloseCurve)) + scaleOut(targetScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f), animationSpec = tween(140, easing = menuCloseCurve))) {
+        // **The search glass is the card, the sheet crossfades over it.** Back from the subtitle search hands over to "Untertitel & Ton"
+        // (a sheet drawn above this host): the glass stays fully up until the sheet is in, then goes. Fading it out at once showed the
+        // film at full brightness for two frames (the sheet starts at alpha 0, one frame after it is mounted).
+        LaunchedEffect(layerOpen) { if (layerOpen) searchHandover = false }
+        val layerBody: @Composable () -> Unit = {
             @OptIn(ExperimentalComposeUiApi::class)
             Box(Modifier.fillMaxSize()
                     // **Open for a panel above** (tile menu of an episode): otherwise `Cancel` would lock its
@@ -802,9 +868,12 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 // **No blur:** VLC draws into a `SurfaceView`, which the system composites separately, so a
                 // `RenderEffect` does not reach it (same as on the phone, `Ebenengrund` in PlayerPage.kt).
                 // Substitute: pure black, 80 %.
-                if (!folgenShown || openLayer != null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
-                when (openLayer ?: if (folgenShown) "folgen" else lastLayer) {
-                    "suche" -> TvSearchLayer(mediaWork) { layerClose() }
+                val shownLayer = openLayer ?: if (folgenShown) "folgen" else lastLayer
+                // The subtitle search brings the sheets' own full-screen glass; the Folgen layer has its own, and when it is closing no scrim may
+                // appear (it came in at full strength the frame the layer started to fade: the whole picture dipped, measured r4-c0).
+                if (openLayer != null && shownLayer != "suche") Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
+                when (shownLayer) {
+                    "suche" -> TvSearchLayer(mediaWork, searchPicture) { layerClose() }
                     "folgen" -> plan?.takeIf { hasEpisodes || mediaWork.chapterCount > 0 }?.let { p ->
                         val chapterList = remember(mediaWork.chapterCount) { de.paulherter.swiftly.chapterListRead(app.rk.chapterList(mediaWork.position)) }
                         TvEpisodesLayer(app, p, hasEpisodes, title, seasonSession, seasonChosen, { l, sel -> seasonList = l; seasonShown = sel },
@@ -817,6 +886,15 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                 }
             }
         }
+        // While the layer fades out its rows keep their focus look (`LocalFocusHold`): focus is already back on the button, and the
+        // white row ("Deutsch") went out in one frame while the list was still fully there.
+        val heldLayerBody: @Composable () -> Unit = { CompositionLocalProvider(de.paulherter.swiftly.design.LocalFocusHold provides !layerOpen) { layerBody() } }
+        if (reducedMotion) SwiftlyFadeLayer(layerOpen, Modifier.fillMaxSize(), de.paulherter.swiftly.shared.Motion.fadeReduced(),
+                instantIn = openLayer == "suche", holdMs = if (searchHandover) 200 else 0) { heldLayerBody() }
+        else AnimatedVisibility(visible = layerOpen,
+                enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f), animationSpec = menuOpenSpring),
+                exit = if (searchHandover) fadeOut(tween(40, delayMillis = 450))
+                       else fadeOut(tween(140, easing = menuCloseCurve)) + scaleOut(targetScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f), animationSpec = tween(140, easing = menuCloseCurve))) { heldLayerBody() }
 
         // **The title top left, one layer above everything**; it stays when the episode layer is open.
         if (titleCoverage > 0.01f) {
@@ -824,7 +902,6 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     .padding(horizontal = TvTheme.edgePage).padding(top = TvTheme.edgeTop)) {
                 Text(title, style = TvPlayerMetric.title, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
                      modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(24.dp + 56.dp * (if (hasEpisodes || mediaWork.chapterCount > 0) 3 else 2) + 8.dp))
             }
         }
     }
@@ -884,7 +961,8 @@ private fun TvLoader(size: androidx.compose.ui.unit.Dp) {
 private fun TvOfferingPill(text: String, share: Double?, seconds: Int?, running: Boolean, length: Double,
                             modifier: Modifier = Modifier, perform: () -> Unit) {
     val fillContent = de.paulherter.swiftly.continuousFill(share, running, length)
-    val form = smoothRoundedShape(TvTheme.corner)
+    // A capsule like tvOS `PillsStyle` and the neighbour pills (`TvPlayerPill`), not a rounded rectangle.
+    val form = androidx.compose.foundation.shape.CircleShape
     FocusArea(modifier = modifier.semantics(mergeDescendants = true) {
         if (seconds != null) stateDescription = translated("Startet in %lld Sekunden", seconds)
     }, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
@@ -1107,7 +1185,11 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     var episodes by remember(seriesIdentifier) { mutableStateOf(selected?.let { de.paulherter.swiftly.playerStrip(app.episodesCache[it]) }.orEmpty()) }
     val run = rememberCoroutineScope()
     val reveal = remember { Animatable(1f) }
-    val strip = rememberLazyListState(episodes.indexOfFirst { it.id == runningId }.coerceAtLeast(0))
+    // tvOS `EpisodesStrip.approach`: the row starts at its first episode unless the running one lies beyond the tiles shown.
+    val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val shown = ((screenWidth - TvTheme.edgePage * 2 + TvTheme.tileSpacing) / (TvTheme.landscapeWidth + TvTheme.tileSpacing)).toInt()
+    fun approach(list: List<de.paulherter.swiftly.Episode>): Int = list.indexOfFirst { it.id == runningId }.let { if (it < shown) 0 else it }
+    val strip = rememberLazyListState(approach(episodes))
     val running = remember { FocusRequester() }
     val pill = remember { FocusRequester() }
     val focusLaid = remember { booleanArrayOf(false) }
@@ -1148,7 +1230,7 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
         if (tab != de.paulherter.swiftly.FolgenTab.Episodes || episodes.isEmpty() || focusLaid[0] || pillFocus[0]) return@LaunchedEffect
         focusLaid[0] = true
         val i = episodes.indexOfFirst { it.id == runningId }
-        if (i >= 0 && strip.layoutInfo.visibleItemsInfo.none { it.index == i }) strip.scrollToItem(i)
+        if (i >= 0 && strip.layoutInfo.visibleItemsInfo.none { it.index == i }) strip.scrollToItem(approach(episodes))
         focusPut(running)
     }
     // Without episodes the pill keeps focus, otherwise it would stay on the invisible button behind it.
@@ -1170,7 +1252,7 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
                 val f = if (remembered != null) remembered else episodesRead(withContext(Dispatchers.IO) { app.rk.playerEpisodes(seriesIdentifier, s.id).await() })
                 if (selected == s.id) episodes = f
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            strip.scrollToItem(episodes.indexOfFirst { it.id == runningId }.coerceAtLeast(0))
+            strip.scrollToItem(approach(episodes))
             reveal.animateTo(1f, tween(250, easing = EaseOut))
             // Fresh from the server in case the cache was old.
             if (remembered != null) try {
@@ -1189,18 +1271,19 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
         else if (!session.isOpen && session.kind == null && seasonMenuWas[0]) { seasonMenuWas[0] = false; focusPut(pill) }
     }
 
-    // **The Folgen box** (tvOS `TVFolgenBox`): the dark menu box top right, as wide as the other player boxes' family but wider for
-    // the stills; its first row is the season button, then the vertical list. The season list is a second box (`TvPlayerMenuLayer`).
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.align(Alignment.TopEnd).padding(top = TvTheme.edgeTop - 6.dp, end = TvTheme.edgePage).width(TvFolgenMetric.width)
-                .clip(smoothRoundedShape(TvFolgenMetric.radius)).background(Theme.raised)
-                .border(BorderStroke(1.dp, TvTheme.edge), smoothRoundedShape(TvFolgenMetric.radius))
-                .padding(TvFolgenMetric.boxPad)) {
-            if (!hasEpisodes) Text(translated("Kapitel"), style = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = Theme.font,
-                    modifier = Modifier.height(TvFolgenMetric.row).wrapContentHeight(Alignment.CenterVertically).padding(horizontal = 12.dp))
-            else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    // **The Folgen sheet** (tvOS `TVFolgenBox(sheet: true)`): the page title right above what it names, the season button under
+    // it, then the series page's tile row (`EpisodesStrip(running:)`) with "Läuft" on the running episode's picture, centred in
+    // the height. Chapters (a film's, or the Kapitel tab) keep their list. The season list opens under its button.
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f))) {
+        Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(translated(if (hasEpisodes) "Folgen" else "Kapitel"), style = TvTheme.titleLarge, color = Theme.font,
+                 modifier = Modifier.padding(start = TvTheme.edgePage))
+            // The button's label on the title's and the tiles' edge: its inset hangs out to the left.
+            if (hasEpisodes) Row(Modifier.padding(start = TvTheme.edgePage - 12.dp)
+                    .onGloballyPositioned { c -> val r = c.boundsInRoot(); TvFolgenAnchor.under.value = androidx.compose.ui.geometry.Offset(r.left, r.bottom) },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (tab == de.paulherter.swiftly.FolgenTab.Episodes) {
-                    if (seasons.isNotEmpty()) FolgenTabButton(seasons.firstOrNull { it.id == selected }?.name ?: translated("Staffel"), true, true,
+                    if (seasons.isNotEmpty()) FolgenTabButton(seasons.firstOrNull { it.id == selected }?.name ?: translated("Staffel"), true, seasons.size > 1,
                             Modifier.focusRequester(pill), focusChanged = { pillFocus[0] = it }) {
                         AppLog.writeOut("[Ebene] Staffel-Knopf")
                         session.open(de.paulherter.swiftly.MenuKind.Seasons)
@@ -1213,38 +1296,45 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
                         Modifier.focusRequester(chapterTab)) { tab = de.paulherter.swiftly.FolgenTab.Chapters }
             }
             if (tab == de.paulherter.swiftly.FolgenTab.Chapters) {
-                val now = chapters.rows.indexOfFirst { it.current }.coerceAtLeast(0)
-                LazyColumn(Modifier.heightIn(max = TvFolgenMetric.listMax), state = rememberLazyListState(now)) {
-                    itemsIndexed(chapters.rows, key = { _, c -> c.index }) { i, c ->
-                        val bitmap = preview(c.start)
-                        FolgenRow(if (i == now) Modifier.focusRequester(chapterFocus) else Modifier, { jump(c.start) }, bitmap, null,
-                                  c.heading(chapters.numberTitle), if (c.current) "${translated("Läuft")} · ${c.startText}" else c.startText,
-                                  false, c.current, null, null)
+                Column(Modifier.padding(start = TvTheme.edgePage - 6.dp).width(TvFolgenMetric.width)) {
+                    val now = chapters.rows.indexOfFirst { it.current }.coerceAtLeast(0)
+                    LazyColumn(Modifier.heightIn(max = TvFolgenMetric.listMax), state = rememberLazyListState(now)) {
+                        itemsIndexed(chapters.rows, key = { _, c -> c.index }) { i, c ->
+                            val bitmap = preview(c.start)
+                            FolgenRow(if (i == now) Modifier.focusRequester(chapterFocus) else Modifier, { jump(c.start) }, bitmap, null,
+                                      c.heading(chapters.numberTitle), if (c.current) "${translated("Läuft")} · ${c.startText}" else c.startText,
+                                      false, c.current, null, null)
+                        }
                     }
                 }
             } else if (episodes.isNotEmpty()) {
-                LazyColumn(Modifier.heightIn(max = TvFolgenMetric.listMax).graphicsLayer { alpha = reveal.value }, state = strip) {
-                    itemsIndexed(episodes, key = { _, f -> f.id }) { i, f ->
-                        // Long OK or the menu key: the tile menu, in the player only with the watch state
-                        // (`TileMenuRequest.inPlayer`); the row itself already starts the episode.
-                        val menu = de.paulherter.swiftly.LocalTileMenu.current
-                        val lengthy: (() -> Unit)? = menu?.let { m -> {
-                            m(de.paulherter.swiftly.TileMenuRequest(f.id, f.name.ifEmpty { f.title }, "Episode",
-                                f.image, true, f.subline, inPlayer = true,
-                                afterwards = { run.launch { episodesRefresh() } }))
-                        } }
-                        val title = f.number?.let { "${translated("F%d", it)} · ${f.name}" } ?: f.name
-                        val subline = buildList {
-                            f.runtimeMin?.let { add(translated("%lld Min", it)) }
-                            f.remainingTime?.let { add(it) }
-                        }.joinToString(" · ").ifEmpty { null }
-                        FolgenRow(if (f.id == runningId) Modifier.focusRequester(running) else Modifier, { start(f) }, null, f.image,
-                                  title, subline, f.watched, f.id == runningId, if (f.watched) null else f.progress, lengthy)
+                // The series page's row: same tiles, gap and margins; the running episode stands in view and takes the focus.
+                CompositionLocalProvider(LocalBringIntoViewSpec provides TvStaticRail) {
+                    LazyRow(state = strip, modifier = Modifier.graphicsLayer { alpha = reveal.value }.focusProperties { up = pill }.focusGroup(),
+                            contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.titleSpacing, bottom = TvTheme.railsPadding),
+                            horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
+                        items(episodes, key = { it.id }) { f ->
+                            // Long OK or the menu key: the tile menu, in the player only with the watch state
+                            // (`TileMenuRequest.inPlayer`); the tile itself starts the episode.
+                            val menu = de.paulherter.swiftly.LocalTileMenu.current
+                            val lengthy: (() -> Unit)? = menu?.let { m -> {
+                                m(de.paulherter.swiftly.TileMenuRequest(f.id, f.name.ifEmpty { f.title }, "Episode",
+                                    f.image, true, f.subline, inPlayer = true,
+                                    afterwards = { run.launch { episodesRefresh() } }))
+                            } }
+                            TvEpisodesTile(f, if (f.id == runningId) Modifier.focusRequester(running) else Modifier,
+                                           lengthy = if (f.missing) null else lengthy, running = f.id == runningId) { if (!f.missing) start(f) }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/** Where the season list opens: under the season button of the Folgen sheet (root coordinates, set while the sheet is shown). */
+internal object TvFolgenAnchor {
+    val under = androidx.compose.runtime.mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
 }
 
 /** Sizes of the Folgen box (tvOS `TVFolgenMetric`, 860 pt halved); the season box hangs from it (`TvPlayerMenuLayer`). */
@@ -1265,12 +1355,12 @@ internal object TvFolgenMetric {
 private fun FolgenTabButton(text: String, on: Boolean, chevron: Boolean, modifier: Modifier = Modifier, focusChanged: (Boolean) -> Unit = {}, perform: () -> Unit) {
     FocusArea(modifier.semantics { selected = on }, magnifier = 1f, focusChanged = focusChanged, perform = perform) { lit ->
         val ink = if (lit) Theme.reason else if (on) Theme.font else Theme.fontVeryQuiet
-        Column(Modifier.clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) Color.White else Color.Transparent).padding(horizontal = 12.dp, vertical = 4.dp)) {
-            Row(Modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(text, style = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
-                if (chevron) Symbol(Glyph.AngleDown, 10.dp, color = ink, strength = Strength.Semibold)
-            }
-            Box(Modifier.height(2.dp).fillMaxWidth().background(if (on) ink else Color.Transparent, CircleShape))
+        // The open tab in full white, the other quiet; no line under it (tvOS `tabButton`).
+        Row(Modifier.clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) Color.White else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 4.dp).height(26.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(text, style = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
+            if (chevron) Symbol(Glyph.AngleDown, 10.dp, color = ink, strength = Strength.Semibold)
         }
     }
 }
@@ -1303,25 +1393,46 @@ private fun FolgenRow(modifier: Modifier, perform: () -> Unit, bitmap: android.g
 }
 
 /** `scrim` on tvOS 1.1: one gradient, .65 > 0 at .32 > 0 at .62 > .8. */
-private val PlayerScrim = androidx.compose.ui.graphics.Brush.verticalGradient(
+internal val PlayerScrim = androidx.compose.ui.graphics.Brush.verticalGradient(
     0.00f to Color.Black.copy(alpha = 0.65f), 0.32f to Color.Transparent, 0.62f to Color.Transparent, 1.00f to Color.Black.copy(alpha = 0.8f))
 
 /** The core's subtitle search in place of the layer (opened by the menu's "Untertitel suchen …"). */
 @Composable
-private fun TvSearchLayer(mediaWork: PlayItem, close: () -> Unit) {
+private fun TvSearchLayer(mediaWork: PlayItem, picture: androidx.compose.ui.graphics.ImageBitmap?, close: () -> Unit) {
     val vm = remember { mediaWork.subtitleSearchVm() } ?: return
+    // The page of "Untertitel & Ton" on the same full-screen glass, its head where the sheet's head stands.
+    if (picture != null) de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true)
+    else Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
     TvSubtitleSearch(vm) { index -> mediaWork.subtitleAdded(index); close() }
 }
 
-/** The core's `SubtitleSearchPart` drawn as it is, in the focusable rows of the TV layers. */
+/** Sizes of the subtitle search page (tvOS sheet: title-safe 60 pt, sides 80 pt, header 80 pt + 32 pt gap; halved). */
+private object TvSearchMetric {
+    val top = 30.dp
+    val side = 40.dp
+    val header = 40.dp
+    val headerGap = 16.dp
+    /** One list in the middle, wide enough for the file names of the results. */
+    val list = 640.dp
+}
+
+/** The core's `SubtitleSearchPart` drawn as it is: the sheet's head top left, one list in the middle below it. */
 @Composable
 private fun TvSubtitleSearch(vm: SubtitleSearchVm, added: (Long?) -> Unit) {
     val part = rememberSubtitleSearch(vm, added)
     val first = remember { FocusRequester() }
     val list = rememberLazyListState()
     LaunchedEffect(Unit) { focusPut(first) }
-    ColumnsRail(1) {
-        SelectionColumn(part.title, list) {
+    Column(Modifier.fillMaxSize().padding(top = TvSearchMetric.top, start = TvSearchMetric.side, end = TvSearchMetric.side)) {
+        Box(Modifier.fillMaxWidth().height(TvSearchMetric.header), contentAlignment = Alignment.CenterStart) {
+            Text(part.title, style = de.paulherter.swiftly.design.parts.partFont(de.paulherter.swiftly.design.SwiftlyPending.playerSheetTitle),
+                 color = Theme.font, maxLines = 1, modifier = Modifier.semantics { heading() })
+        }
+        Spacer(Modifier.height(TvSearchMetric.headerGap))
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+          CompositionLocalProvider(LocalColumnsWidth provides TvSearchMetric.list) {
+            LazyColumn(Modifier.width(TvSearchMetric.list).fillMaxHeight().focusGroup(), state = list,
+                       contentPadding = PaddingValues(bottom = TvSearchMetric.top)) {
             itemsIndexed(part.languages, key = { _, l -> "l${l.value}" }) { i, l ->
                 LayersRow(l.label, l.selected, if (i == 0) Modifier.focusRequester(first) else Modifier) { vm.send(SubtitleSearchIntent.Search(l.value)) }
             }
@@ -1338,6 +1449,8 @@ private fun TvSubtitleSearch(vm: SubtitleSearchVm, added: (Long?) -> Unit) {
                          modifier = Modifier.padding(horizontal = TvPlayerMetric.inset, vertical = 12.dp))
                 }
             }
+            }
+          }
         }
     }
 }

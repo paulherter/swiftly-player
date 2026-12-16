@@ -86,24 +86,9 @@ struct MainView: View {
     @State private var tileRequest = TileRequest.shared
 
     @Environment(\.wide) private var wide
-    @Environment(\.duoColumn) private var duoColumn
+    @Environment(\.statusColumn) private var statusColumn
     /// iPad with the sidebar on the left: titles open beside it, not as a cover over it.
-    private var padSidebar: Bool { wide && !Theme.innerDisplay && !duoColumn }
-
-    /// The symbol bar of the Duo, see ``Sidebar``.
-    private var rightBar: some View {
-        Sidebar(selected: Binding(
-                    get: { section },
-                    set: { new in
-                        if new == section { if profileBranch != nil { closeProfileBranch() } else { retap() } }
-                        section = new
-                    }),
-                inProfile: inProfile,
-                name: model.session?.userName ?? "?",
-                image: model.userImageURL(),
-                onRight: true) { toProfile() }
-            .ignoresSafeArea(.keyboard)
-    }
+    private var padSidebar: Bool { wide }
 
     /// Stop it over there, continue here at the same position.
     ///
@@ -223,6 +208,25 @@ struct MainView: View {
     }
 
 
+    /// **The sidebar** (iPad and the Duo's inner display, on the left).
+    private func sidebar() -> some View {
+        // **Not `$section`.** A tap on the already open section writes the same
+        // value; only a custom binding sees it and can close the profile.
+        Sidebar(selected: Binding(
+                         get: { section },
+                         set: { new in
+                             if new == section { if profileBranch != nil { closeProfileBranch() } else { retap() } }
+                             section = new
+                         }),
+                     inProfile: inProfile,
+                     name: model.session?.userName ?? "?",
+                     image: model.userImageURL(),
+                     model: model,
+                     openTitle: { openTitle($0, from: $1) }) { toProfile() }
+        // The bar stays fixed; only the content next to it yields to the keyboard.
+        .ignoresSafeArea(.keyboard)
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             Theme.reason.ignoresSafeArea()
@@ -232,24 +236,8 @@ struct MainView: View {
             // `Seitenleiste` next to it got the default ("off") and dropped the wide
             // Downloads tab even when it was enabled in settings. Now it wraps both.
             HStack(spacing: 0) {
-                if wide && !Theme.innerDisplay && !duoColumn {
-                    // **Not `$section`.** A tap on the already open section writes the same
-                    // value; only a custom binding sees it and can close the profile.
-                    Sidebar(selected: Binding(
-                                     get: { section },
-                                     set: { new in
-                                         if new == section { if profileBranch != nil { closeProfileBranch() } else { retap() } }
-                                         section = new
-                                     }),
-                                 inProfile: inProfile,
-                                 name: model.session?.userName ?? "?",
-                                 image: model.userImageURL(),
-                                 model: model,
-                                 openTitle: { openTitle($0, from: $1) }) { toProfile() }
-                    // The bar stays fixed; only the content next to it yields to the
-                    // keyboard.
-                    .ignoresSafeArea(.keyboard)
-                }
+                // iPad and the Duo's inner display: the sidebar on the left, the same component with the same values.
+                if wide { sidebar() }
 
                 ZStack {
                     ForEach(Region.allCases) { b in
@@ -314,17 +302,22 @@ struct MainView: View {
                     if !shown, section == .watchlist { section = .start }
                 }
 
-
-                // **Duo landscape: the bar stands right of the content**, symbols only.
-                if wide && Theme.innerDisplay && !duoColumn { rightBar }
             }
-            // **Duo upright: the system keeps a status column at the right edge and the
-            // bar stands in it**, below the clock, instead of at the bottom.
-            .overlay(alignment: .trailing) {
-                if duoColumn {
-                    rightBar
+            // **The closed Duo: the tab bar stands in the status column as a vertical bar**, right edge, top to bottom.
+            .overlay {
+                // The overlay of a view inside the safe area lies inside it: the frame is laid out first, then pushed over
+                // the whole screen, so the bar stands exactly on the status column at the screen's edge.
+                if statusColumn > 0 {
+                    DuoBar(selected: Binding(
+                               get: { section },
+                               set: { new in
+                                   if new == section { if profileBranch != nil { closeProfileBranch() } else { retap() } }
+                                   section = new
+                               }),
+                           inProfile: inProfile)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                         .ignoresSafeArea()
+                        .ignoresSafeArea(.keyboard)
                 }
             }
             // While a card of `SharedFlows` is up, the pages are gone for VoiceOver and the test runner (the same
@@ -543,6 +536,8 @@ struct MainView: View {
             case "presentation": await settingsPage(PresentationRoute())
             case "tiles": await settingsPage(TilesRoute())
             case "downloads": await settingsPage(DownloadSettingsRoute())
+            // The profile's own "Downloads" row: the profile, then that row's page.
+            case "profiledownloads": await settingsPage(DownloadsListRoute())
             case "server": await settingsPage(ServerSyncRoute())
             // Where a user finds it: the iPad and the Mac show Downloads as a sidebar tab (a root page with search and veil); only
             // the phone pushes the list. Pushing it onto Start's stack on a wide screen showed a page no user ever sees (prüfer 14.12.).
@@ -1682,6 +1677,8 @@ struct SeasonTarget: View {
 
     @State private var series: Item?
     @State private var slow = false
+    /// The waiting page does not scroll; the header reads a fixed zero.
+    @State private var waitingScroll = ScrollDistance()
     @Environment(\.dismiss) private var dismiss
 
     /// **What is prefetched is there immediately**, so the empty page never
@@ -1693,6 +1690,10 @@ struct SeasonTarget: View {
     @MainActor init(model: AppModel, episode: Item) {
         self.model = model
         self.episode = episode
+        #if DEBUG
+        // Proof hook: with `-SwiftlyEpisodeHang` the cache is skipped too, so the waiting page shows on a warm run.
+        if ProcessInfo.processInfo.arguments.contains("-SwiftlyEpisodeHang") { _series = State(initialValue: nil); return }
+        #endif
         _series = State(initialValue: SeriesCache.shared.series(for: episode, with: model))
     }
     /// **Fetch the season fresh, don't trust the tile's.**
@@ -1720,14 +1721,15 @@ struct SeasonTarget: View {
                     DisturbHint(model: model, retry: { Task { await seriesFetch() } },
                                  spacingTop: 120)
                         .frame(maxHeight: .infinity, alignment: .top)
-                    SwiftlyBackButton(perform: { dismiss() })
+                    DetailHeaderReader(title: "", distance: waitingScroll, back: { dismiss() })
                 }
             } else {
                 // **Never a black page** (Emil pass 11.12.: the episode page stood black, no picture, no ring, twice). The page
                 // usually arrives by itself, so the first 0.4 s stay quiet; after that the shared "one moment" page with a way back.
                 ZStack(alignment: .topLeading) {
                     if slow { SwiftlyStatusPage(.loading, title: Text("Wird geladen")) }
-                    SwiftlyBackButton(perform: { dismiss() })
+                    // The page frame's own header, so the way back stands where it stands on the loaded page.
+                    DetailHeaderReader(title: "", distance: waitingScroll, back: { dismiss() })
                 }
                 .task { try? await Task.sleep(for: .milliseconds(400)); slow = true }
             }
@@ -1925,6 +1927,7 @@ struct SidebarCover: Equatable {
 /// over the sidebar's (the stack does not clip it) and is the zoom source, so the page grows out of it and shrinks back.
 private struct SidebarCoverStandIn: View {
     let cover: SidebarCover
+    @Environment(\.swiftlyGlobalScale) private var scale
     var body: some View {
         GeometryReader { room in
             let origin = room.frame(in: .global).origin
@@ -1932,7 +1935,8 @@ private struct SidebarCoverStandIn: View {
                 .frame(width: SwiftlyLibraryRow<EmptyView>.posterSize.width, height: SwiftlyLibraryRow<EmptyView>.posterSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: SwiftlyTokens.Radius.small, style: .continuous))
                 .swiftlyZoomSource(id: cover.item.id, row: SidebarTitle.row)
-                .offset(x: cover.frame.minX - origin.x, y: cover.frame.minY - origin.y)
+                // Both are on-screen (global) positions; the offset is in the scaled picture's own units (`MacScale`).
+                .offset(x: (cover.frame.minX - origin.x) / scale, y: (cover.frame.minY - origin.y) / scale)
         }
         #if os(iOS)
         .background(SidebarZoomUnclip())

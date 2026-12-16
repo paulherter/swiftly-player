@@ -358,6 +358,10 @@ enum Phase {
 
 /// How long the server may take to answer a favourite change before it counts as refused.
 pub const FAVOURITE_DEADLINE_MS: i64 = 15_000;
+/// How long after the earliest end of a shown program the host wakes the list, so the answer to "what is on now" is asked
+/// for right when the program ends instead of at the next 60 s tick (a program that started before the one that ended is
+/// then found at once).
+const EXPIRY_SLACK_MS: i64 = 500;
 
 /// A favourite change sent to the server and not answered yet. A channel with none is synced:
 /// the server's own flag is the truth. One request per channel is in flight; toggles that come
@@ -440,6 +444,8 @@ pub struct ChannelsState {
     now_next: BTreeMap<ChannelId, NowNext>,
     /// Channels whose `now_next` came from the shelf fetch and so has no known `next`.
     shelf_only: BTreeSet<ChannelId>,
+    /// The end time of the program the host was last asked to wake the list for.
+    expiry_armed: Option<UtcMs>,
     group: String,
     favourites_first: bool,
     query: String,
@@ -573,6 +579,7 @@ impl ChannelsState {
             channels: Vec::new(),
             now_next: BTreeMap::new(),
             shelf_only: BTreeSet::new(),
+            expiry_armed: None,
             group: groups::ALL.to_owned(),
             favourites_first: true,
             query: String::new(),
@@ -967,6 +974,22 @@ impl ChannelsState {
         Some(Effect::FetchNowNext(ids))
     }
 
+    /// Asks the host to wake the list when the next running program ends (once per end time).
+    fn expiry_wake(&mut self) -> Option<Effect> {
+        let at = self.at;
+        let end = self
+            .now_next
+            .values()
+            .filter_map(|nn| nn.now.as_ref().map(|p| p.end))
+            .filter(|end| *end > at)
+            .min()?;
+        if self.expiry_armed == Some(end) {
+            return None;
+        }
+        self.expiry_armed = Some(end);
+        Some(Effect::WakeAt(end + EXPIRY_SLACK_MS))
+    }
+
     /// One shelf refresh when any shown program has ended.
     fn shelf_to_fetch(&mut self) -> Option<Effect> {
         let at = self.at;
@@ -1258,7 +1281,7 @@ impl ChannelsState {
                     self.shelf_only.remove(&nn.channel);
                     self.now_next.insert(nn.channel.clone(), nn);
                 }
-                Vec::new()
+                self.expiry_wake().into_iter().collect()
             }
             ChannelsInput::OnNow(list) => {
                 self.fetching.shelf = false;
@@ -1276,7 +1299,7 @@ impl ChannelsState {
                     }
                     self.now_next.insert(nn.channel.clone(), nn);
                 }
-                Vec::new()
+                self.expiry_wake().into_iter().collect()
             }
             ChannelsInput::NowNextFailed => {
                 self.fetching = Fetching::default();
@@ -1291,6 +1314,7 @@ impl ChannelsState {
                 out.extend(self.entry_effects(number_entry::Event::Tick(now)));
                 out.extend(self.shelf_to_fetch());
                 out.extend(self.rows_to_fetch());
+                out.extend(self.expiry_wake());
                 out
             }
             ChannelsInput::FavouriteConfirmed(id, r) => self.favourite_answer(&id, Some(r), true),

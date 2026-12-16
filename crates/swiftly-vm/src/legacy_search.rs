@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use swiftly_l10n::Arg;
 use swiftly_library::ListRules;
 use swiftly_model::{Item, ItemKind};
 use swiftly_net::{ErrorKind, HttpTransport};
@@ -44,7 +43,7 @@ fn hit_info(item: &Item, words: &Words, text: &TitleText) -> String {
     if let Some(count) = item.child_count
         && item.kind() == ItemKind::Series
     {
-        parts.push(text.with("%lld Staffeln", &[Arg::Int(count)]));
+        parts.push(text.counted("%lld Staffeln", count));
     }
     if item.kind() != ItemKind::Series
         && let Some(line) = text.runtime_line(item.runtime_seconds())
@@ -221,4 +220,27 @@ pub fn search_screen_state(
         disrupted,
         waited,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swiftly_l10n::Locale;
+
+    fn series(count: i64) -> Item {
+        Item {
+            type_: Some("Series".into()),
+            production_year: Some(2024),
+            child_count: Some(count),
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn the_hit_line_counts_seasons_in_the_right_plural_form() {
+        let locale = Locale::parse("de");
+        let (words, text) = (Words::new(locale.clone()), TitleText::new(locale));
+        assert!(hit_info(&series(1), &words, &text).ends_with("2024 · 1 Staffel"));
+        assert!(hit_info(&series(2), &words, &text).ends_with("2024 · 2 Staffeln"));
+    }
 }

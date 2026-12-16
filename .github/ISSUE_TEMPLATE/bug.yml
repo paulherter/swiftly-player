@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please check the [roadmap](https://github.com/paulherter/swiftly-player/blob/main/ROADMAP.md) first: the bug may be listed and fixed in the next beta.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - iPhone
+        - iPad
+        - Mac
+        - Apple TV
+        - Android phone or tablet
+        - Android TV
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Settings or Profile, About. For a beta, include the beta number.
+      placeholder: "1.2.0 beta 2"
+    validations:
+      required: true
+  - type: dropdown
+    id: server
+    attributes:
+      label: Server
+      options: [Jellyfin, Plex, Emby, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The steps you took, in order.
+    validations:
+      required: true
+  - type: textarea
+    id: transcode
+    attributes:
+      label: If the server transcoded
+      description: Container, video codec, audio codec and subtitle format of the file, and what the server dashboard says.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log or screenshot
+      description: Profile, then Share log, is the most useful attachment. Remove anything private first.

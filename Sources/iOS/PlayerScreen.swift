@@ -844,7 +844,7 @@ struct PlayerScreen: View {
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
                         OfferingPill(offering: shownOffering,
-                                      fillContent: skipClockRuns ? fillClock : nil,
+                                      fillContent: layer.skipShare != nil ? fillClock : nil, // no fill without automatic skipping (core rule)
                                       rest: layer.skipShare.map { Int(((1 - $0) * OfferingLayer.buttonDuration).rounded(.up)) },
                                       action: offeringRun)
                             // VoiceOver: a two-finger scrub (Z) dismisses.
@@ -1371,6 +1371,9 @@ struct PlayerScreen: View {
 
     /// Everything the player does on close; a method so the long view chain above stays cheap to type-check.
     private func closePlayer() {
+        #if targetEnvironment(macCatalyst)
+        MacFullScreen.playerClosed()
+        #endif
         hideClock.mark += 1
         jumpDisplayTask?.cancel()
         airplayTask?.cancel()
@@ -2652,19 +2655,6 @@ struct PlayerScreen: View {
         return done
     }
 
-    /// A skip offer that waits for the user (no automatic skipping): its pill still runs as the display time, 0 to 1 over the
-    /// time the button shows by itself (`OfferingLayer.buttonDuration`). Only a picture, it presses nothing.
-    private var skipWaits: Bool {
-        if case .skip = offering { return layer.skipShare == nil }
-        return false
-    }
-
-    /// The pill carries a clock: the automatic countdown, or the display time of a waiting offer.
-    private var skipClockRuns: Bool {
-        if case .skip = shownOffering { return true }
-        return false
-    }
-
     /// **The episode change** (v2 "Übergang"): with the switch the old picture shrinks to 94 % and dims; once the new episode's first
     /// frame is up it grows back and comes in from a 4 pt blur, 0.45 s. Not for the card's own zoom (it has its motion), not in
     /// live, no motion under Reduce Motion.
@@ -2712,7 +2702,7 @@ struct PlayerScreen: View {
             #endif
         }
         // The card's countdown, or the skip button's with automatic skipping.
-        fillClock.set(share: countdownShare ?? layer.skipShare ?? (skipWaits ? 0 : nil), running: OfferingLayer.clocksRun(playing: running && imageFree && !atPush, menuOpen: pictureCovered),
+        fillClock.set(share: countdownShare ?? layer.skipShare, running: OfferingLayer.clocksRun(playing: running && imageFree && !atPush, menuOpen: pictureCovered),
                              length: countdownShare != nil ? layer.countdownLength : OfferingLayer.buttonDuration)
     }
 

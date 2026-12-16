@@ -201,12 +201,28 @@ const EXTRA_CHANNELS: [(u32, &str); 12] = [
     (118, "n-tv"),
 ];
 
-/// The channels of this run: the six, plus the extra twelve with `SWIFTLY_FIXTURE_LIVETV_MORE`.
+/// `SWIFTLY_FIXTURE_LIVETV_MANY=N`: N more channels (numbers 1000..1000+N, "Kanal 1000" ...) with a full guide each, to measure the
+/// Apple TV's guide at a real provider's size (hundreds of channels). Default: none.
+fn many() -> &'static [(u32, &'static str)] {
+    static M: OnceLock<Vec<(u32, &'static str)>> = OnceLock::new();
+    M.get_or_init(|| {
+        let n: u32 = std::env::var("SWIFTLY_FIXTURE_LIVETV_MANY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        (0..n)
+            .map(|i| (1000 + i, &*Box::leak(format!("Kanal {}", 1000 + i).into_boxed_str())))
+            .collect()
+    })
+}
+
+/// The channels of this run: the six, plus the extra twelve with `SWIFTLY_FIXTURE_LIVETV_MORE`, plus `many()`.
 fn channels() -> Vec<(u32, &'static str)> {
     let mut v = CHANNELS.to_vec();
     if std::env::var_os("SWIFTLY_FIXTURE_LIVETV_MORE").is_some() {
         v.extend(EXTRA_CHANNELS);
     }
+    v.extend(many().iter().copied());
     v
 }
 
@@ -220,6 +236,7 @@ fn channel_name(num: u32) -> &'static str {
     CHANNELS
         .iter()
         .chain(EXTRA_CHANNELS.iter())
+        .chain(many().iter())
         .find(|(n, _)| *n == num)
         .map_or("", |(_, name)| name)
 }
@@ -295,10 +312,13 @@ fn guide() -> &'static [Prog] {
         };
         let plain = [101_u32, 102, 103, 105]
             .into_iter()
-            .chain(EXTRA_CHANNELS.iter().map(|(n, _)| *n));
+            .chain(EXTRA_CHANNELS.iter().map(|(n, _)| *n))
+            .chain(many().iter().map(|(n, _)| *n));
         for ch in plain {
             let show = kind_of(ch).0;
-            for k in -12_i64..=(7 * 48) {
+            // The many-channel run keeps two days of guide per channel (the guide stays a few 100 000 programmes).
+            let last_slot = if ch >= 1000 { 2 * 48 } else { 7 * 48 };
+            for k in -12_i64..=last_slot {
                 let slot = a + k * 1800;
                 let n = k + 13;
                 let m = k.rem_euclid(4);

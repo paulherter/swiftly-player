@@ -244,6 +244,26 @@ class AndroidSettingsStore(
         "liveGruppe" to Kind.TEXT,
         "liveMinZellenMinuten" to Kind.INT,
         "liveSortierung" to Kind.TEXT,
+        // Desktop and music keys of the registry: Android only stores them, so the core reads every key it knows.
+        "oberflaecheGroesse" to Kind.INT,
+        "seitenleisteBibliotheken" to Kind.LIST,
+        "droppedneedleServer" to Kind.DATA,
+        "appearance.cover_tint" to Kind.BOOL,
+        "offline.wifi_only" to Kind.BOOL,
+        "playback.crossfade_s" to Kind.INT,
+        "playback.eq_custom" to Kind.TEXT,
+        "playback.eq_preset" to Kind.TEXT,
+        "playback.loudness_levelling" to Kind.BOOL,
+        "playback.lyrics" to Kind.BOOL,
+        "playback.lyrics_online" to Kind.BOOL,
+        "playback.scrobble" to Kind.BOOL,
+        "quality.cellular_kbps" to Kind.INT,
+        "quality.wifi_kbps" to Kind.INT,
+        "smart.budget_gb" to Kind.INT,
+        "smart.favourites" to Kind.BOOL,
+        "smart.frequent" to Kind.BOOL,
+        "smart.new" to Kind.BOOL,
+        "smart.recent" to Kind.BOOL,
         )
     }
 }

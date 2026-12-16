@@ -193,6 +193,8 @@ pub struct LiveTv {
     locale: Locale,
     kv: Arc<dyn KeyValueStore>,
     server: String,
+    /// Where the remembered "Live TV offered" answer lives: the right is the user's, not the server's (`live_offer_scope`).
+    offer_scope: String,
     /// Resolves the images the server names (channel logos) into complete addresses.
     images: Option<swiftly_images::ImageAddress>,
     /// The queue the live player reports through (`Start`/`Progress` with the stream id).
@@ -293,6 +295,7 @@ impl LiveTv {
             locale: Locale::parse(locale),
             kv,
             server: account.base_url.clone(),
+            offer_scope: tabs::live_offer_scope(&account.base_url, &account.user_id),
             images: swiftly_images::Url::parse(&account.base_url)
                 .ok()
                 .map(|base| {
@@ -340,7 +343,7 @@ impl LiveTv {
         let answer = self.source.availability().await;
         let offered = tabs::resolve_live_offer(
             &HostOfferStore(self.kv.as_ref()),
-            &self.server,
+            &self.offer_scope,
             &answer.as_ref().map(|a| a.enabled).map_err(Clone::clone),
         );
         Ok(match answer {
@@ -1331,6 +1334,14 @@ pub struct LiveChannelsVm {
     core: Arc<ChannelsCore>,
 }
 
+#[cfg(test)]
+impl LiveChannelsVm {
+    /// The server's channel list arrived (tests only: the real list comes from the provider).
+    pub(crate) fn loaded_for_test(&self, channels: Vec<lt::Channel>) {
+        self.core.feed(ChannelsInput::Loaded(channels));
+    }
+}
+
 #[uniffi::export]
 impl LiveChannelsVm {
     pub fn version(&self) -> u64 {
@@ -2313,6 +2324,18 @@ impl LiveTvVm {
                 .core
                 .router
                 .set(Arc::new(move |e| f.route_effects(e)));
+        }
+        // The channel watched last survives the process in the session store; the channel list only learns of tunes made
+        // while it lives. Hand it the stored one, so the guide opens on that channel after a restart too.
+        let stored_last = KvSessionStore {
+            kv: Arc::clone(&tv.kv),
+            server: tv.server.clone(),
+        }
+        .last()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get("last").and_then(|id| id.as_str()).map(str::to_owned));
+        if let Some(id) = stored_last {
+            channels.core.feed(ChannelsInput::Tuned(lt::ChannelId(id)));
         }
         let guide_object = {
             let (send, activate) = (facade.clone(), facade.clone());

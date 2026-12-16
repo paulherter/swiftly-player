@@ -17,8 +17,8 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundRectPath
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundRectPath
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.future.await
@@ -41,6 +41,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.*
+import de.paulherter.swiftly.design.SwiftlyTokens
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -216,72 +217,66 @@ private fun LoadContent(app: SwiftlyApplication, original: List<DownloadItem>, i
     /** The size with "≈" when estimated. */
     fun sizeText(b: Long) = (if (converted) "≈ " else "") + size(b)
     @Composable fun audioRow() {
-        Row(Modifier.fillMaxWidth().heightIn(min = Theme.primaryHeight), verticalAlignment = Alignment.CenterVertically) {
-            Text(translated("Ton"), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.weight(1f))
-            AudioBadge(audio, offer.options) { audioChosen = it }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
+        SheetPickRow(Glyph.Speaker, translated("Ton")) { AudioBadge(audio, offer.options) { audioChosen = it } }
     }
     @Composable fun qualityRow() {
-        Row(Modifier.fillMaxWidth().heightIn(min = Theme.primaryHeight), verticalAlignment = Alignment.CenterVertically) {
-            Text(translated("Qualität"), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.weight(1f))
+        SheetPickRow(Glyph.Funkeln, translated("Qualität")) {
             QualityBadge(choice, offered, true,
                                size = { q -> original.sumOf { KernRules.downloadEstimated(q, it.bytes, it.runtimeTicks ?: 0L) } }) { choice = it }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
     }
     val load = { v.insert(newOne, images) }
-    Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 4.dp, bottom = 16.dp)) {
+    Column(Modifier.padding(top = 4.dp, bottom = 16.dp)) {
         when {
             !slot.getBoolean("reicht") -> {
-                SheetRow(translated("Diese Datei"), sizeText(bytes))
+                SheetRow(Glyph.Drive, translated("Diese Datei"), sizeText(bytes))
                 // The obvious way out is a smaller version; if that is enough, the sheet switches.
                 if (selectionShow) qualityRow()
                 if (audioSelect) audioRow()
-                SheetRow(translated("Frei auf dem Gerät"), size(free), cautionary = true)
+                SheetRow(Glyph.Drive, translated("Frei auf dem Gerät"), size(free), cautionary = true)
                 if (slot.getBoolean("reichtNachAufraeumen")) {
-                    SheetRow(translated("Gesehene Titel"), size(slot.getLong("entbehrlichBytes")))
+                    SheetRow(Glyph.CheckmarkCircle, translated("Gesehene Titel"), size(slot.getLong("entbehrlichBytes")))
                     ButtonRail {
-                        PlayButton(Glyph.Papierkorb, translated("Gesehene entfernen und laden"), true, main = true) {
+                        LoadButton(translated("Gesehene entfernen und laden"), true) {
                             close()
                             val distance = slot.getJSONArray("entbehrlich").let { a -> (0 until a.length()).map { a.getString(it) } }
                             v.remove(distance)
                             load()
                         }
-                        PlayButton(Glyph.Cross, translated("Abbrechen"), true, main = false, perform = close)
+                        LoadButton(translated("Abbrechen"), false, perform = close)
                     }
                 } else {
                     SheetHint(translated("Auch nach dem Entfernen der gesehenen Titel reicht der Platz nicht. In den Einstellungen unter Offline steht, was belegt ist."))
-                    ButtonRail { PlayButton(Glyph.Checkmark, translated("Verstanden"), true, main = false, perform = close) }
+                    ButtonRail { LoadButton(translated("Verstanden"), false, perform = close) }
                 }
             }
             !v.mayLoad() -> {
-                SheetRow(translated("Größe"), sizeText(bytes))
-                SheetRow(translated("Kein WLAN"), translated("Mobilfunk"), cautionary = true)
+                SheetRow(Glyph.Drive, translated("Größe"), sizeText(bytes))
+                SheetRow(Glyph.WlanFrom, translated("Kein WLAN"), translated("Mobilfunk"), cautionary = true)
                 ButtonRail {
-                    PlayButton(Glyph.Clock, translated("In die Warteschlange"), true, main = true) { close(); load() }
-                    PlayButton(Glyph.BarReception, translated("Jetzt über Mobilfunk laden"), true, main = false) {
+                    LoadButton(translated("In die Warteschlange"), true) { close(); load() }
+                    LoadButton(translated("Jetzt über Mobilfunk laden"), false) {
                         close(); app.settings.onlyOverWLAN = false; load()
                     }
                 }
                 SheetHint(translated("Der Download startet von selbst, sobald WLAN da ist."))
             }
             else -> {
-                SheetRow(translated("Größe"), sizeText(bytes))
+                SheetRow(Glyph.Drive, translated("Größe"), sizeText(bytes))
                 if (selectionShow) qualityRow()
                 else {
                     // If the series comes converted from the choice, the tier is shown first.
                     val q = newOne.firstOrNull()?.takeIf { it.converted }?.let { KernRules.downloadBadge(it.quality.orEmpty()) }
                     val c = newOne.singleOrNull()?.container?.uppercase()
-                    listOfNotNull(q, c).takeIf { it.isNotEmpty() }?.let { SheetRow(translated("Qualität"), it.joinToString(" · ")) }
+                    listOfNotNull(q, c).takeIf { it.isNotEmpty() }?.let { SheetRow(Glyph.Funkeln, translated("Qualität"), it.joinToString(" · ")) }
                 }
                 // A series brings the language along from its selection; a film chooses here.
                 if (audioSelect) audioRow()
                 else newOne.firstOrNull()?.takeIf { it.audioIndex != null }?.audioLanguage?.let {
-                    SheetRow(translated("Ton"), downloadLanguageName(it, java.util.Locale.getDefault().toLanguageTag()))
+                    SheetRow(Glyph.Speaker, translated("Ton"), downloadLanguageName(it, java.util.Locale.getDefault().toLanguageTag()))
                 }
-                SheetRow(translated("Danach frei"), size(slot.getLong("freiDanach")))
-                ButtonRail { PlayButton(Glyph.ArrowDown, translated("Laden"), true, main = true) { close(); load() } }
+                SheetRow(Glyph.Drive, translated("Danach frei"), size(slot.getLong("freiDanach")))
+                ButtonRail { LoadButton(translated("Laden"), true) { close(); load() } }
                 if (recomputed) SheetHint(translated("Der Server wandelt die Datei beim Laden um. Die Größe ist geschätzt."))
                 else if (converted) SheetHint(translated("Der Server legt die Datei beim Laden mit nur einer Tonspur an. Die Größe ist geschätzt, Untertitel kommen als eigene Dateien mit."))
                 else SheetHint(translated("Swiftly lädt die Originaldatei, in derselben Qualität wie beim Streamen."))
@@ -290,26 +285,52 @@ private fun LoadContent(app: SwiftlyApplication, original: List<DownloadItem>, i
     }
 }
 
+/** `LoadSheet.detail`: the symbol, the label (15) and the value on the right, 52 high, the sheet's hairline over it edge to edge. */
 @Composable
-private fun SheetRow(title: String, value: String, cautionary: Boolean = false) {
-    // `heightIn(min=)`, not `height()`: with large system fonts the rows grow instead of hitting a
-    // fixed height.
-    Row(Modifier.fillMaxWidth().heightIn(min = Theme.primaryHeight), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.weight(1f))
-        Text(value, style = Theme.body.copy(fontFeatureSettings = "tnum"),
-             color = if (cautionary) Theme.warning else Theme.font)
+private fun SheetRow(glyph: Glyph, title: String, value: String, cautionary: Boolean = false) {
+    Box(Modifier.fillMaxWidth()) {
+        de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = Theme.edgeSpacing).padding(vertical = SwiftlyTokens.Spacing.md.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+            val ink = if (cautionary) Theme.warning else Theme.font
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) { Symbol(glyph, Theme.rowTitleSize.value.dp, color = ink) }
+            Text(title, style = Theme.body, color = ink, modifier = Modifier.weight(1f))
+            Text(value, style = Theme.body.copy(fontFeatureSettings = "tnum"), color = Theme.font)
+        }
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
+}
+
+/** The quality and sound rows: the same line with the choice on the right (`qualityRow`, `audioRow`). */
+@Composable
+private fun SheetPickRow(glyph: Glyph, title: String, pick: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth()) {
+        de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = Theme.edgeSpacing).padding(vertical = SwiftlyTokens.Spacing.xs.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) { Symbol(glyph, Theme.rowTitleSize.value.dp, color = Theme.font) }
+            Text(title, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
+            pick()
+        }
+    }
 }
 
 @Composable
 private fun ButtonRail(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.md.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), content = content)
+}
+
+/** `LoadSheet.button`: the primary (filled) or secondary button, text only. */
+@Composable
+private fun LoadButton(text: String, main: Boolean, perform: () -> Unit) {
+    de.paulherter.swiftly.design.parts.SwiftlyButton(text, de.paulherter.swiftly.design.parts.SwiftlyButtonStyle(
+        if (main) de.paulherter.swiftly.design.parts.SwiftlyButtonMode.Primary else de.paulherter.swiftly.design.parts.SwiftlyButtonMode.Secondary,
+        look = AppLogin.buttons), perform, Modifier.fillMaxWidth())
 }
 
 @Composable
 private fun SheetHint(text: String) {
-    Text(text, style = Theme.small.copy(lineHeight = 18.sp), color = Theme.fontVeryQuiet, modifier = Modifier.padding(top = 12.dp))
+    Text(text, style = Theme.caption, color = Theme.fontQuiet,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.sm.dp))
 }
 
 private data class DownloadGroup(val id: String, val title: String, val bytes: Long, val seriesIdentifier: String?, val episodes: List<String>)
@@ -392,14 +413,18 @@ private fun OrphanRow(title: String, explain: String, button: String, onClick: (
     Row(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = Theme.titleLarge.copy(fontSize = 16.sp), color = Theme.font)
-            Text(explain, color = Theme.fontQuiet, fontSize = 13.sp)
+            Text(explain, style = Theme.small, color = Theme.fontQuiet)
         }
-        TextButton(onClick = onClick) { Text(button) }
+        TextButton(onClick = onClick) { Text(button, style = Theme.listTitle, color = Theme.accent) }
     }
 }
 
+/**
+ * The download list. A tab (`back == null`) is a `TabPage` with the storage bar under the title; pushed from the profile (`back` set, Live TV took the
+ * tab's slot) it is a `Subpage` with edit on the right (iOS `DownloadsView(subpage:)`).
+ */
 @Composable
-fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
+fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: (() -> Unit)? = null) {
     val v = app.downloads
     val all = v.entries.value
     val orphans = v.orphans.value
@@ -427,22 +452,14 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
             dismissButton = { TextButton(onClick = { confirmUnknown = false }) { Text(translated("Abbrechen")) } })
     }
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
-    HeaderAndContent(header = {
-        RootHeader({ offset }) {
-            // Centered, not at the top: without a line under the title, the top looks off. No usage under
-            // the title: the same information is at the storage bar, and a page title with a sub-line
-            // would look different from every other root page.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(translated("Downloads"), style = Theme.titleLarge, color = Theme.font, modifier = Modifier.weight(1f))
-                HeaderTargets(app, open) {
-                    if (all.isNotEmpty()) EditButton(edit) { edit = it; if (!it) selected = emptySet() }
-                }
-            }
-            if (all.isNotEmpty()) Box(Modifier.padding(top = 12.dp)) { CacheBar(all.sumOf { it.bytes }, remember(all) { v.free() }) }
-        }
-    }) { headerDp ->
+    val editTrailing: @Composable () -> Unit = { if (all.isNotEmpty()) EditButton(edit) { edit = it; if (!it) selected = emptySet() } }
+    // No usage under the title: the same information is at the storage bar.
+    val cacheBelow: @Composable (Float) -> Unit = { if (all.isNotEmpty()) Box(Modifier.padding(top = 12.dp)) { CacheBar(all.sumOf { it.bytes }, remember(all) { v.free() }) } }
+    val body: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { headerDp ->
+        // The empty state lives inside the page body, under the header: as a sibling above the whole page it caught the touches meant for the profile picture.
+        Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().areaContent(), state = list,
-                   contentPadding = PaddingValues(top = headerDp, bottom = if (edit) 84.dp else 24.dp)) {
+                   contentPadding = PaddingValues(top = headerDp, bottom = if (edit) 84.dp else if (back != null) 24.dp else LocalTabRoom.current + 12.dp)) {
             orphanItems(orphans, offerAgain = { v.offerAgain() }, removeUnknown = { confirmUnknown = true })
             if (ongoing.isNotEmpty()) {
                 item(key = "kopf-laufend") {
@@ -480,8 +497,11 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                 }
             }
         }
+        DownloadsEmptyState(all.isEmpty(), orphans)
+        }
     }
-    DownloadsEmptyState(all.isEmpty(), orphans)
+    if (back == null) TabPage(app, translated("Downloads"), { offset }, open, trailing = editTrailing, below = cacheBelow, content = body)
+    else Subpage(PushedTitle(translated("Downloads"), back), { offset }, right = editTrailing, below = cacheBelow, content = body)
     if (edit) {
         DeleteBar(app, selected, Modifier.align(Alignment.BottomCenter)) {
             v.remove(selected)
@@ -500,7 +520,7 @@ fun DownloadsPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
 internal fun EditButton(edit: Boolean, setDown: (Boolean) -> Unit) {
     Box(Modifier.size(44.dp).tapOn { setDown(!edit) }, contentAlignment = Alignment.Center) {
         Symbol(if (edit) Glyph.Cross else Glyph.Pencil, 17.dp,
-               color = if (edit) Theme.accent else Theme.font, strength = Strength.Semibold,
+               color = if (edit) Theme.accent else Theme.font, strength = Strength.Semibold, filled = !edit,
                description = translated("Bearbeiten"))
     }
 }
@@ -754,16 +774,33 @@ fun DownloadSeriesPage(app: SwiftlyApplication, target: Destination, back: () ->
     }
 }
 
+/** The settings page "Downloads" (iOS `SettingsView(page: .downloads)`): the "Offline" group on a page of its own. */
+@Composable
+fun DownloadSettingsPage(app: SwiftlyApplication, back: () -> Unit, open: ((Destination) -> Unit)? = null) =
+    SettingPage(translated("Downloads"), back, trimFirstGroup = true) {
+        // The switch lives on the profile's "Funktionen"; this page keeps what only makes sense while Downloads are on
+        // (core `settings_vm.rs` "Offline" section, iOS `SettingsView` page .downloads), then the version line (SettingsView.swift:120).
+        OfflineGroup(app, open, withSwitch = false)
+        // The engine that really plays here (Media3), as on the server page: iOS names its own (AetherEngine) the same way.
+        de.paulherter.swiftly.support.VersionLine(app, SwiftlyApplication.VersionRow,
+             Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 26.dp))
+    }
+
+/** What the profile row "Downloads" shows at its right end: the size of what is stored (iOS `DownloadRules.allocation(entries).bytes`). */
+@Composable
+fun downloadsStoredSize(app: SwiftlyApplication): String = size(app.downloads.entries.value.sumOf { it.bytes })
+
 /**
  * Mirrors the "Offline" group in `SettingsView`: off until someone wants it. Turning it off
  * with titles on the device asks instead of silently deleting.
  */
 @Composable
-fun OfflineGroup(app: SwiftlyApplication) {
+fun OfflineGroup(app: SwiftlyApplication, open: ((Destination) -> Unit)? = null, withSwitch: Boolean = true) {
     val e = app.settings
     val v = app.downloads
+    if (!withSwitch && !e.downloadsAn) return
     SettingGroup(translated("Offline")) {
-        ChoiceRow(Glyph.LoadCircle, translated("Downloads"), translated("Titel offline schauen"), e.downloadsAn) { an ->
+        if (withSwitch) ChoiceRow(Glyph.LoadCircle, translated("Downloads"), translated("Titel offline schauen"), e.downloadsAn) { an ->
             val count = v.entries.value.size
             if (!an && count > 0) {
                 app.sheet.value = SheetRequest(translated("%lld Titel bleiben auf dem Gerät", count),
@@ -775,18 +812,20 @@ fun OfflineGroup(app: SwiftlyApplication) {
             } else e.downloadsAn = an
         }
         if (e.downloadsAn) {
-            SeparatorLine()
+            if (withSwitch) SeparatorLine()
             ChoiceRow(Glyph.Wlan, translated("Nur über WLAN"), translated("Downloads warten auf WLAN"), e.onlyOverWLAN) {
                 e.onlyOverWLAN = it
                 v.tick()
             }
             SeparatorLine()
-            ChoiceRow(Glyph.Pile, translated("Nächste Folge vorab laden"), translated("Lädt die nächste, löscht die gesehene"), e.loadNextEpisode) {
+            // iOS `naechsteFolgeLaden` -> "play.square.stack" -> icon.queue (IconMap.swift:126).
+            ChoiceRow(Glyph.Queue, translated("Nächste Folge vorab laden"), translated("Lädt die nächste, löscht die gesehene"), e.loadNextEpisode) {
                 e.loadNextEpisode = it
                 v.tick()
             }
             SeparatorLine()
             val done = v.entries.value.filter { it.state == "fertig" }
+            // An info row as on iOS (`coreRow` .value, no chevron): the number is in the row, not behind it.
             ValueRow(Glyph.Drive, translated("Speicher"), translated("%lld Titel auf diesem Gerät", done.size),
                       value = size(done.sumOf { it.bytes }))
         }

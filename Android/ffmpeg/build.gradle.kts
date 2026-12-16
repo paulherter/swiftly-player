@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "androidx.media3.decoder.ffmpeg"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig { minSdk = 28 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -31,8 +31,10 @@ val requiredFfmpegLibs = listOf("libffmpegJNI.so", "libavcodec.so", "libavutil.s
 val requiredFfmpegAbis = listOf("arm64-v8a", "armeabi-v7a")
 val checkFfmpegLibs by tasks.registering {
     val root = layout.projectDirectory.dir("src/main/jniLibs")
+    // Local copies: a task action that reads the script's own vals captures the script object, which the configuration cache cannot store.
+    val libs = requiredFfmpegLibs; val abis = requiredFfmpegAbis
     doLast {
-        val missing = requiredFfmpegAbis.flatMap { abi -> requiredFfmpegLibs.map { "$abi/$it" } }
+        val missing = abis.flatMap { abi -> libs.map { "$abi/$it" } }
             .filter { !root.file(it).asFile.isFile }
         if (missing.isNotEmpty()) throw GradleException(
             "FFmpeg audio libraries missing in ${root.asFile}: ${missing.joinToString()}. " +

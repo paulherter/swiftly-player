@@ -61,7 +61,9 @@ final class SharedModel {
 
     private var page: SyncPlayPage? { controller?.page }
 
-    var mayCreate: Bool { page?.mayCreate ?? false }
+    /// May start a group. **A stored copy, set only when it changes**: the offerings ask every 5 s sets the whole page
+    /// anew, and every reader of the page (the tile menu among them) was rebuilt with it; an open tile menu flickered.
+    private(set) var mayCreate = false
     var mayJoin: Bool { page?.mayJoin ?? false }
     /// Groups on the server that you are not in.
     var offerings: [SharedGroup] { page?.groups ?? [] }
@@ -236,6 +238,8 @@ final class SharedModel {
     private func refreshBadgeGroups(_ page: SyncPlayPage?) {
         let new = page.map { $0.current == nil && $0.mayJoin ? $0.groups : [] } ?? []
         if new != badgeGroups { badgeGroups = new }
+        let create = page?.mayCreate ?? false
+        if create != mayCreate { mayCreate = create }
     }
 
     /// What the page's counters mean for the sheets and the strip.

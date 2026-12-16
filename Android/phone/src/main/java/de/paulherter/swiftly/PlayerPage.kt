@@ -30,6 +30,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -47,7 +48,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.zIndex
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.flow.first
 import android.content.Context
 import android.content.ContextWrapper
@@ -76,6 +77,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
@@ -135,8 +137,28 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.motionReduced
+import de.paulherter.swiftly.design.animateAlphaAsState
+import de.paulherter.swiftly.design.SwiftlyFadeLayer
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerSkipPill
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerNextCard
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerSheetBar
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerSheetTabs
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerSheetTab
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerSheetDrop
+import de.paulherter.swiftly.design.parts.SwiftlyTile
+import de.paulherter.swiftly.design.parts.SwiftlyTileMode
+import de.paulherter.swiftly.design.parts.SwiftlyTileSize
+import de.paulherter.swiftly.design.parts.SwiftlyTileMetrics
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerFullMenu
+import de.paulherter.swiftly.design.parts.SwiftlyMenuNavigator
+import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuLook
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.SwiftlyTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -696,6 +718,8 @@ class PlayItem(
                 // a started title; `Stopped` reports nothing, the end goes through `playbackEnd`.
                 // Whoever resumes by hand takes focus back (after a permanent loss).
                 PlayerEngine.Event.Playing -> {
+                    // Played again after the end stayed open (Play restarted it, or a step back went on from there).
+                    if (FilmEnd.playingClears(end[0], endShown)) { endShown = false; end[0] = false }
                     running = true; focusFetch(); app.rk.runStateReported(true, pointNow()); delayCatchUp()
                     // Back from idle: the loop wakes at once and the media service returns (the core stopped it).
                     tickPace = 250L; tickWake.trySend(Unit)
@@ -1007,6 +1031,9 @@ class PlayItem(
         }
         if (!handIn(target.name, close)) finish(close)
     }
+
+    /** The end of the file was reported and the player stands there (see the tick); playing again takes it back. */
+    var endShown by mutableStateOf(false); private set
 
     fun finish(close: () -> Unit) {
         val spot = endPoint()
@@ -1561,6 +1588,9 @@ class PlayItem(
         val z = if (duration > 0) target.coerceIn(0.0, duration) else target.coerceAtLeast(0.0)
         nowOrAfter("Sprung") { player.time = (z * 1000).toLong() }
         position = z
+        // A seek into the last seconds is a seek to the end: the end-of-file event that follows is the end, not a dropped stream.
+        // The tick never records a point this close to the end, so without this the stale earlier point makes the end look dead.
+        if (duration > 0 && z >= duration - STREAM_END_MARGIN) lastGoodPoint = z
         // Immediately with the target position, queued and not awaited; also "seek to" from the dashboard.
         // The core holds the target until VLC is there, and the offer follows it at once.
         val answer = JSONObject(app.rk.jumpReported(z))
@@ -1606,6 +1636,14 @@ class PlayItem(
      * start position is not set yet) and not in a group.
      */
     fun resume() {
+        // At the end of the film Play starts it over (iOS `CorePlaybackBackend.resume`: `if ended { reload(at: 0) }`); Media3 stands
+        // in STATE_ENDED there and a plain play() does nothing.
+        FilmEnd.playFrom(end[0])?.let { start ->
+            AppLog.writeOut("[Player] Ende: Play spielt von vorn")
+            jumpReally(start)
+            nowOrAfter("Weiter") { player.play() }
+            return
+        }
         if (imageFree && !restoring) {
             val target = app.rk.resumeTarget(pointNow(), inGroup || sharedAn)
             if (target >= 0) jumpReally(target)
@@ -1660,7 +1698,7 @@ class PlayItem(
         AppLog.writeOut("[Player] Halten: aus, zurueck auf ${tempo}x")
     }
 
-    private companion object { const val HOLD_RATE = 2f }
+    private companion object { const val HOLD_RATE = 2f; const val STREAM_END_MARGIN = 10.0 }
 
     fun imageFillingSet(new: Boolean) {
         fillFrame = new
@@ -2069,7 +2107,10 @@ class PlayItem(
                 if (cardBefore) AppLog.writeOut("[Karte] Countdown abgelaufen")
                 nextEpisode(fromCard = cardBefore)
             }
-            else if (end[0] && !hasNext) { finish(close); break }
+            // **The end of a film stays in the player** (iOS: `.ended` is not a reason to close): paused at the end with the play
+            // button, the way out is the X. Nothing is reported here: the session stays the core's until the close reports it
+            // (iOS reports only in `reportStopped` on close), so Play and a step back still run through the core.
+            else if (FilmEnd.standsAtEnd(end[0], hasNext, endShown)) endShown = true
         }
     }
 }
@@ -2090,7 +2131,7 @@ class PlayItem(
  * - The position is read **before** pausing: VLC resets its clock on pause.
  */
 @Composable
-fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean, imageImage: () -> Boolean, close: () -> Unit) {
+fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest?, smallWindow: Boolean, imageImage: () -> Boolean, live: LiveStore? = null, close: () -> Unit) {
     val context = LocalContext.current
     val run = rememberCoroutineScope()
     val jerk = rememberJerk()
@@ -2098,7 +2139,17 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     // frame (mirrors `PlayerFrame` on iOS). Set here, the player rotated to landscape only after opening,
     // rotated back once more on close, and the bars flashed on teardown.
 
-    val mediaWork = remember { PlayItem(app, context, run, jerk).also { w -> w.seed = (wish.head ?: app.rk.playSeed(wish.id).takeIf { it.isNotEmpty() })?.let { playSeedRead(it) } } }
+    val mediaWork = remember { PlayItem(app, context, run, jerk).also { w -> w.seed = wish?.let { (it.head ?: app.rk.playSeed(it.id).takeIf { s -> s.isNotEmpty() })?.let { j -> playSeedRead(j) } } } }
+    // Live mode: the picture is the live store's engine, the menus and the words are the live session's; everything that belongs to a
+    // title (seeking, chapters, next episode, progress, segments, preview) stays unused and the title's own engine is never started.
+    val isLive = live != null
+    var liveFrameSeen by remember { mutableStateOf(false) }
+    val liveStandsUp = live != null && live.phase is de.paulherter.swiftly.rustcore.LivePhase.Playing
+    LaunchedEffect(liveStandsUp, live?.waitingForPicture) { liveFrameSeen = liveStandsUp && (liveFrameSeen || live?.waitingForPicture == false) }
+    val pictureUp = if (live != null) liveStandsUp && (liveFrameSeen || !live.waitingForPicture) else mediaWork.imageFree
+    val running = if (live != null) liveStandsUp else mediaWork.running
+    val liveRow = live?.tunedId?.let { live.row(it) }
+    val leave: () -> Unit = if (live != null) ({ live.stop(); close() }) else ({ mediaWork.finish(close) })
     LaunchedEffect(Unit) { app.playTargetsRefresh() }
     // **Re-attach the video surface** if Android tore it down on moving to the background; otherwise
     // audio kept playing and the picture stayed black until restart.
@@ -2106,8 +2157,16 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     val captionArea = remember { arrayOfNulls<android.widget.FrameLayout>(1) }
     @Suppress("DEPRECATION")
     val lifeRun = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    val smallWindowNow by rememberUpdatedState(smallWindow)
     DisposableEffect(lifeRun) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (live != null) {
+                // The session runs while the screen is in front or in the small window; it holds when the screen is gone.
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_START) { live.visible(true); live.background(false) }
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && !smallWindowNow) { live.visible(false); live.background(true) }
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_START && !live.engine.isAttached()) area[0]?.let { live.attach(it) }
+                return@LifecycleEventObserver
+            }
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) mediaWork.backgroundReport()
             if (event == androidx.lifecycle.Lifecycle.Event.ON_START && !mediaWork.player.isAttached()) {
                 area[0]?.let { mediaWork.player.attach(it) }
@@ -2139,21 +2198,21 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     val margin = playerEdge(portrait)
 
     DisposableEffect(mediaWork) {
-        mediaWork.installEventListener()
-        onDispose { mediaWork.cleanUp() }
+        if (!isLive) mediaWork.installEventListener()
+        onDispose { if (live != null) { live.detach(); mediaWork.session.release() } else mediaWork.cleanUp() }
     }
 
     DisposableEffect(mediaWork.session) {
-        mediaWork.installSession()
-        onDispose { mediaWork.sessionCleanUp() }
+        if (!isLive) mediaWork.installSession()
+        onDispose { if (!isLive) mediaWork.sessionCleanUp() }
     }
     // Title, series, episode, length and the still image; the image follows, the rest is there at once.
-    LaunchedEffect(mediaWork.plan, mediaWork.duration > 0) { mediaWork.metaDataUpdate() }
+    LaunchedEffect(mediaWork.plan, mediaWork.duration > 0) { if (!isLive) mediaWork.metaDataUpdate() }
 
     // Tech overlay: the fixed lines once per title, the counted ones every two seconds: fast enough to
     // watch a stutter, slow enough to read the numbers. Runs only while visible: a forgotten counter
     // would itself be the load it measures.
-    LaunchedEffect(app.settings.techBadge, mediaWork.plan) { mediaWork.techBadgeTick(app.settings.techBadge) }
+    LaunchedEffect(app.settings.techBadge, mediaWork.plan) { if (!isLive) mediaWork.techBadgeTick(app.settings.techBadge) }
 
     // Preload the series and the current season as soon as the player shows an episode, so the episode
     // layer is ready on first open (mirrors `EpisodesLayer.preload` on iOS).
@@ -2166,7 +2225,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     val layerClose: () -> Unit = { openLayer = null; visible = true; touched++ }
 
     BackHandler(enabled = openLayer != null) { layerClose() }
-    BackHandler(enabled = openLayer == null) { mediaWork.finish(close) }
+    BackHandler(enabled = openLayer == null) { leave() }
     // The core's menus (box under the bar's buttons, and the season button of the Folgen panel).
     val menuSession = remember { PlayerMenuSession() }
     var seasonList by remember { mutableStateOf<List<Season>>(emptyList()) }
@@ -2175,13 +2234,13 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     BackHandler(enabled = menuSession.kind != null) { menuSession.close() }
 
     // Open, then the tick.
-    LaunchedEffect(wish) { mediaWork.openAndTick(wish, close) }
+    LaunchedEffect(wish) { if (wish != null) mediaWork.openAndTick(wish, close) }
     // **Display rate to the film, at most 60 Hz** (`PlayerEngine.displayRateKeep`). Once a second: cheap when
     // nothing changed, and it catches a rebuilt surface (small window, episode change).
     LaunchedEffect(wish) {
-        while (true) {
+        while (!isLive) {
             delay(1000)
-            if (mediaWork.playerFree && mediaWork.imageFree) mediaWork.player.displayRateKeep(
+            if (mediaWork.playerFree && pictureUp) mediaWork.player.displayRateKeep(
                 if (android.os.Build.VERSION.SDK_INT >= 30) runCatching { context.display }.getOrNull() else null)
         }
     }
@@ -2189,7 +2248,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     val sheetOpen = app.sheet.value != null
     // The overlay follows the intended controls (mirrors `onChange(of: controlsVisible)` on iOS): on
     // open it is already "on", and its first hide does not dismiss "skip recap".
-    LaunchedEffect(visible) { mediaWork.controlsChanged(visible) }
+    LaunchedEffect(visible) { if (!isLive) mediaWork.controlsChanged(visible) }
     // Take nothing away while paused, not while seeking, and not while a layer is open (iOS `!layerOpen`).
     // TalkBack: the controls stay (iOS `!voiceOverAn`).
     val assistive = remember(context) {
@@ -2197,8 +2256,14 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
             ?.isTouchExplorationEnabled == true
     }
     LaunchedEffect(mediaWork.sleepFired) { if (mediaWork.sleepFired > 0) visible = true }
-    LaunchedEffect(visible, mediaWork.running, mediaWork.atPush, sheetOpen, touched, openLayer, menuSession.kind) {
-        if (!assistive && visible && mediaWork.running && !mediaWork.atPush && !sheetOpen && openLayer == null && menuSession.kind == null) { delay(4000); visible = false }
+    // **The end of a film brings the controls up by itself** (iOS: the controls hide only while running, so at the end the big Play
+    // and "0:12 / -0:00" stand there); the 4 s hide below never runs then, since nothing plays.
+    LaunchedEffect(mediaWork.endShown) { if (mediaWork.endShown) visible = true }
+    // A box hanging from a button ("Übergeben an …") keeps the controls it hangs from, like the system menu on iOS
+    // (set from inside the player's menu host below).
+    var boxOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(visible, running, mediaWork.atPush, sheetOpen, touched, openLayer, menuSession.kind, boxOpen) {
+        if (!assistive && visible && running && !mediaWork.atPush && !sheetOpen && openLayer == null && menuSession.kind == null && !boxOpen) { delay(4000); visible = false }
     }
     HintTimer(mediaWork.hint, mediaWork.hintStays || mediaWork.chainHeld) { mediaWork.hint = null }
     LaunchedEffect(leap) { if (leap != null) { delay(700); leap = null } }
@@ -2221,29 +2286,33 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     // picture up, not in the small window), `controlsPresent` (plus no layer open) and the standing title
     // (controls or episode layer). No controls before the first frame; otherwise they lay over the
     // loading screen, and the title bobbed up and down on an episode change.
-    val layerOpen = openLayer != null
+    // A menu of the bar covers the screen like a layer: the controls and the title give way (iOS sheet), the season box does not count.
+    val layerOpen = openLayer != null || (menuSession.isOpen && menuSession.kind != MenuKind.Seasons)
     mediaWork.smallWindow = smallWindow
     val shown = controlsUpFor(visible, mediaWork.chainHeld)
-    val scrimPresent = shown && mediaWork.imageFree && !smallWindow
+    val scrimPresent = shown && pictureUp && !smallWindow
     val controlsPresent = scrimPresent && !layerOpen
     // **The top bar (title, meta line, capsule, X) is one thing from the first frame to playback** (mirrors `topBarPresent`):
     // everything in it is known before the stream answers, so it is up over the start veil and simply stays when the
     // picture arrives. Only the centre and the footer wait for the picture (`controlsPresent`).
-    val topBarPresent = shown && !smallWindow && !layerOpen && (mediaWork.imageFree || mediaWork.cardsSwitch == null)
-    val titlePresent = (topBarPresent || openLayer == "folgen") && !smallWindow
-    val topBarCoverage by animateFloatAsState(if (topBarPresent) 1f else 0f, fadeCurve(topBarPresent, layerOpen), label = "kopfleiste")
-    val scrimCoverage by animateFloatAsState(if (scrimPresent) 1f else 0f, fadeCurve(scrimPresent, false), label = "schleier")
-    val controlsCoverage by animateFloatAsState(if (controlsPresent) 1f else 0f, fadeCurve(controlsPresent, layerOpen), label = "steuerung")
+    val topBarPresent = shown && !smallWindow && !layerOpen && (pictureUp || mediaWork.cardsSwitch == null)
+    val titlePresent = topBarPresent && !smallWindow
+    // Reduce Motion: the system's zero duration scale would turn every one of these fades into a cut (the controls came back in one
+    // frame when a layer closed); they crossfade over `Motion.fadeReduced` at full duration scale (tvOS `controlsFade`).
+    val reducedMotion = motionReduced()
+    val topBarCoverage by animateAlphaAsState(if (topBarPresent) 1f else 0f, if (reducedMotion) Motion.fadeReduced() else fadeCurve(topBarPresent, layerOpen), reducedMotion, "kopfleiste")
+    val scrimCoverage by animateAlphaAsState(if (scrimPresent) 1f else 0f, if (reducedMotion) Motion.fadeReduced() else fadeCurve(scrimPresent, false), reducedMotion, "schleier")
+    val controlsCoverage by animateAlphaAsState(if (controlsPresent) 1f else 0f, if (reducedMotion) Motion.fadeReduced() else fadeCurve(controlsPresent, layerOpen), reducedMotion, "steuerung")
     // The captions stand above the bar while the controls show (the core's rule; Apple lifts them the same way).
     val barTop = remember { ControlsTop() }
-    SubtitleClearanceEffect(mediaWork.player, controlsPresent, barTop)
-    val titleCoverage by animateFloatAsState(if (titlePresent) 1f else 0f, fadeCurve(titlePresent, layerOpen), label = "titel")
+    if (!isLive) SubtitleClearanceEffect(mediaWork.player, controlsPresent, barTop)
+    val titleCoverage by animateAlphaAsState(if (titlePresent) 1f else 0f, if (reducedMotion) Motion.fadeReduced() else fadeCurve(titlePresent, layerOpen), reducedMotion, "titel")
 
     // **The overlay at the bottom right** (mirrors `offeringPresent`/`cardPresent`/`buttonPresent` on iOS): skip shows for
     // the first six seconds of the section, afterwards only with the controls; the "next episode" card
     // with controls closed. While they are open it waits (gone, countdown pauses) and the normal button
     // shows there.
-    val offeringPresent = mediaWork.offeringArt != CoreWords.Angebot.NOBODY && mediaWork.offerText.isNotEmpty() && mediaWork.imageFree && openLayer == null
+    val offeringPresent = mediaWork.offeringArt != CoreWords.Angebot.NOBODY && mediaWork.offerText.isNotEmpty() && pictureUp && openLayer == null
         && !sheetOpen && !smallWindow && !mediaWork.switches && !mediaWork.atPush
         && (mediaWork.overlay != CoreWords.Einblendung.NOTHING || (controlsPresent && mediaWork.offeringArt == CoreWords.Angebot.NEXT && !app.settings.hideNextButton))
     val cardPresent = mediaWork.cardsSwitch != null || (offeringPresent && mediaWork.overlay == CoreWords.Einblendung.CARD)
@@ -2255,6 +2324,12 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                                                          else "[Karte] geht (abgesagt oder Steuerung)")
     }
 
+    // The hand-over answer: a failure shows the core's sentence for a moment; a sent channel just clears.
+    if (live != null) when (val h = live.handoff) {
+        is de.paulherter.swiftly.rustcore.LiveHandoffPart.Failed -> LaunchedEffect(h) { mediaWork.hint = h.reason; live.dismissHandoff() }
+        is de.paulherter.swiftly.rustcore.LiveHandoffPart.Sent -> LaunchedEffect(h) { live.dismissHandoff() }
+        else -> {}
+    }
     val plan = mediaWork.plan
     // **The top bar reads the stored copy until the plan lands** (same rule, `playSeed`), so title, meta and the Folgen icon are
     // there from the first frame and nothing in the top band moves when the plan arrives.
@@ -2264,25 +2339,61 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
     // since chapters are a property of the file and no page knows them; an episode has the Folgen slot anyway.
     val hasFolgenSlot = hasEpisodes || mediaWork.chapterCount > 0 || (head != null && !mediaWork.chaptersKnown)
     // "Übergeben an …": the TVs in reach, not in a group and not in the small window.
-    val handOver = if (!mediaWork.inGroup && !smallWindow) app.playTargets.value else emptyList()
-    val title = head?.headerLine?.takeIf { it.isNotEmpty() } ?: head?.title.orEmpty()
-    val meta = head?.let {
-        if (it.episode && it.seasonNr != null && it.episodeNr != null) translated("S%lld · F%lld", it.seasonNr, it.episodeNr)
+    val handOver = if (!mediaWork.inGroup && !smallWindow && (live == null || live.handoff !is de.paulherter.swiftly.rustcore.LiveHandoffPart.Unavailable)) {
+        app.playTargets.value.ifEmpty { if (BuildConfig.DEBUG) DebugPlay.targets.map { PlayOutputChoice("debug-$it", it) } else emptyList() }
+    } else emptyList()
+    val title = if (liveRow != null) liveRow.now?.title ?: liveRow.channel.name else head?.headerLine?.takeIf { it.isNotEmpty() } ?: head?.title.orEmpty()
+    // Live: the channel and the time left (iOS `metaText`).
+    val meta = if (liveRow != null) listOfNotNull(liveRow.channel.number + " " + liveRow.channel.name, liveRow.remainingText).joinToString(" · ")
+    else head?.let {
+        // An episode reads "S1 · F3 · Episode name" (iOS PlayerScreen.swift:1882 `pillText` = `metaText` + " · " + `item.name`).
+        if (it.episode && it.seasonNr != null && it.episodeNr != null)
+            listOf(translated("S%lld · F%lld", it.seasonNr, it.episodeNr), it.title).filter { s -> s.isNotEmpty() }.joinToString(" · ")
         else if (it.episode) it.subtitle.takeIf { u -> u.isNotEmpty() }
-        else it.secondaryLine?.takeIf { n -> n.isNotEmpty() }
+        // A film shows only its title (year, runtime and genre belong to the title page), like iOS `metaText`.
+        else null
     }
     // iOS `unten = -10`: the bar's hit area reaches slightly into the safe area, so the visible bar
     // sits just above the gesture bar.
     val footBottom = (margin.bottom + PlayerMetric.bottom).coerceAtLeast(0.dp)
 
+    var handOverAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    // The host of the small boxes (hand over) that hang from a button of the player.
+    // The picture under the glass: taken when a menu opens, dropped once it has faded out.
+    var glassPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    // The video's live copy for the small glass on it (buttons, pills, the hand-over box), which blurs it as the iPhone blurs the
+    // live picture: taken while the controls or a menu show, about thirty times a second while it plays, four while it stands.
+    val livePicture = remember { mutableStateOf<de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture?>(null) }
+    val pictureWanted = visible || menuSession.isOpen
+    val veilTop = with(LocalDensity.current) { 200.dp.toPx() }
+    val veilBottom = with(LocalDensity.current) { 260.dp.toPx() }
+    LaunchedEffect(pictureWanted) {
+        if (!pictureWanted) return@LaunchedEffect
+        while (true) {
+            val engine = live?.engine ?: mediaWork.player
+            // The glass reads the picture with the veil on it, as the iPhone's blur reads what lies under the button.
+            livePicture.value = engine.glassCopy()?.let { c ->
+                de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture(c.image, c.area) { drawPlayerVeil(maxOf(scrimCoverage, cardScrim).coerceIn(0f, 1f), veilTop, veilBottom) }
+            }
+            delay(if (engine.isPlaying) 33 else 250)
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerBackdrop provides glassPicture,
+        de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerPicture provides livePicture,
+    ) {
+    de.paulherter.swiftly.design.parts.SwiftlyMenuHost(Modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(factory = { ctx -> android.widget.FrameLayout(ctx).also { area[0] = it; mediaWork.videoArea = it; mediaWork.player.attach(it) } },
+        AndroidView(factory = { ctx -> android.widget.FrameLayout(ctx).also {
+                        area[0] = it
+                        if (live != null) live.attach(it) else { mediaWork.videoArea = it; mediaWork.player.attach(it) }
+                    } },
                     modifier = Modifier.fillMaxSize())
 
         // **Hold on the picture** (iOS `holdFast`): about half a second without moving plays at 2x until the finger leaves;
         // the chosen speed is never touched (`PlayItem.holdStart`). Blocked while anything covers the picture.
-        val holdWhy = if (layerOpen || menuSession.isOpen || screenLocked || smallWindow || sheetOpen || !mediaWork.running)
-            "layer=$layerOpen menu=${menuSession.isOpen} lock=$screenLocked small=$smallWindow sheet=$sheetOpen running=${mediaWork.running}" else null
+        val holdWhy = if (layerOpen || menuSession.isOpen || screenLocked || smallWindow || sheetOpen || !running)
+            "layer=$layerOpen menu=${menuSession.isOpen} lock=$screenLocked small=$smallWindow sheet=$sheetOpen running=${running}" else null
         val holdWhyNow by rememberUpdatedState(holdWhy)
         // The hold ends with whatever takes the picture away from the finger: a layer or menu, the lock, a pause, a small window, another title.
         LaunchedEffect(holdWhy) { if (holdWhy != null) mediaWork.holdEnd() }
@@ -2293,13 +2404,29 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
             onDispose { lifeRun.removeObserver(leave); mediaWork.holdEnd() }
         }
 
+        val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
         // **Tap areas**, above the picture, below the controls. Mirrors `tapAreas` + `tippen(bearing:)`:
         // **the first tap toggles at once, nothing is reverted.** A second one on the same side within
         // 260 ms seeks and leaves the controls as the first one set them.
-        Box(Modifier.fillMaxSize()
+        // Live: a tap shows or hides the controls; swipe up = the next channel, down = the previous (the core zaps and debounces).
+        if (live != null) {
+            var zapDrag by remember { mutableFloatStateOf(0f) }
+            Box(Modifier.fillMaxSize()
+                .pointerInput(Unit) { detectTapGestures { visible = !visible; touched++ } }
+                .pointerInput(layerOpen, smallWindow) {
+                    if (layerOpen || smallWindow) return@pointerInput
+                    detectVerticalDragGestures(onDragEnd = {
+                        if (zapDrag < -60f) live.zap(false) else if (zapDrag > 60f) live.zap(true)
+                        zapDrag = 0f
+                    }, onDragCancel = { zapDrag = 0f }) { _, amount -> zapDrag += amount }
+                })
+        }
+        if (!isLive) Box(Modifier.fillMaxSize()
             // Any touch: someone is there, the core's chain of automatic episodes starts again.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); mediaWork.present() } } }
-            .pointerInput(Unit) {
+            // Keyed on the window's focus: a system prompt over the player takes the finger's lift away from this window, and a hold
+            // that waits for it would block every later tap. A focus change restarts the detector, which also ends a running hold.
+            .pointerInput(windowFocused) {
                 var lastOne = 0L
                 var lastPage = 0
                 // A running seek chain waits longer for the next tap (iOS `chainTap` 0.5 s, `doubleTap` 0.26 s).
@@ -2406,17 +2533,30 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
             }) {
             // Where the pause button sits, a tap pauses even when it is hidden. Lies under the controls: when
             // visible, the real button catches the tap.
-            if (mediaWork.imageFree && !smallWindow) Box(Modifier.align(Alignment.Center).size(108.dp, 132.dp).onTap { if (!mediaWork.justHeld()) mediaWork.toggle() })
+            if (pictureUp && !smallWindow) Box(Modifier.align(Alignment.Center).size(108.dp, 132.dp).onTap {
+                // Pausing or resuming from the hidden button also brings the controls back (iOS `togglePlaying`: `controlsVisible = true`, `hideMove()`).
+                if (!mediaWork.justHeld()) { mediaWork.toggle(); visible = true; touched++ }
+            })
         }
 
         // **Start veil**: black until VLC has the first frame. Closing works earlier through the real top bar, which is
         // up over this veil (`topBarPresent`); the veil carries no buttons of its own (mirrors `startScrim`). Fades with 0.3 s easeOut, like `firstImagePresent` on iOS.
         // If the card zooms into the picture it covers the change, so no loading screen on top.
-        AnimatedVisibility(!mediaWork.imageFree && mediaWork.cardsSwitch == null, enter = EnterTransition.None, exit = fadeOut(tween(300, easing = EaseOut))) {
+        AnimatedVisibility(!pictureUp && mediaWork.cardsSwitch == null, enter = EnterTransition.None, exit = fadeOut(tween(300, easing = EaseOut))) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 val h = mediaWork.hint
                 // **The start failed**: "Das startet nicht" with a way out (`startScrim` on iOS); the top bar's X stays up too.
-                if (mediaWork.startVeil == PlayerStartVeil.FAILED) {
+                val liveFailure = (live?.phase as? de.paulherter.swiftly.rustcore.LivePhase.Failed)?.failure
+                if (live != null && liveFailure != null) {
+                    // The tune failed: the core's words and a retry (iOS `liveFailure`); a busy tuner offers to end the other stream.
+                    val text = live.failureText(liveFailure)
+                    val other = live.busy?.candidates?.firstOrNull()
+                    EmptyState(Glyph.Warning, text.text, text.detail.orEmpty(),
+                        primaryButton = translated("Erneut versuchen") to { live.retry() },
+                        quietButton = translated("Schließen") to leave,
+                        secondQuietButton = if (liveFailure is de.paulherter.swiftly.rustcore.LiveTuneFailure.TunerBusy && liveFailure.canEnd && other != null)
+                            translated("Anderen Stream beenden") to { live.endOtherSession(other.sessionId) } else null)
+                } else if (mediaWork.startVeil == PlayerStartVeil.FAILED) {
                     val failure = remember { playerStartFailure() }
                     EmptyState(Glyph.Warning, translated(failure.header), translated(failure.text),
                         primaryButton = translated(failure.primary) to { mediaWork.startAgain() },
@@ -2429,7 +2569,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
 
         // **Connection lost** (mirrors `connectionHint` on iOS): not an error but an intermediate state,
         // so quiet and without a button. It disappears by itself when the stream runs again.
-        AnimatedVisibility(mediaWork.restoring && mediaWork.imageFree && !smallWindow, Modifier.align(Alignment.Center),
+        AnimatedVisibility(mediaWork.restoring && pictureUp && !smallWindow, Modifier.align(Alignment.Center),
                            enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
             Column(Modifier.clip(smoothRoundedShape(Theme.corner)).background(Color.Black.copy(alpha = 0.7f))
                     .padding(horizontal = 22.dp, vertical = 18.dp).clearAndSetSemantics {},
@@ -2442,26 +2582,26 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
 
         // `Playerschleier`: flat, pure black at 42 % (`Theme.reason` lifted HDR video on iOS). **While the next
         // episode's card is up it dims the picture** as with open controls, and the card lies in front.
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = maxOf(scrimCoverage, cardScrim).coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.42f)))
+        // The veil as iOS `PlayerScrim` draws it: the flat picture tone plus a band at the top (200) and one at the bottom (260).
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = maxOf(scrimCoverage, cardScrim).coerceIn(0f, 1f) }
+            .drawBehind { drawPlayerVeil(1f, 200.dp.toPx(), 260.dp.toPx()) })
         // **The captions above the veil, below the buttons** (r12-r8; `SubtitleOverlay` sits above `scrim` on Apple): inside the video frame they lay
         // under the 42 % veil and came out grey (brightest pixel 148 of 255).
-        CaptionHost(mediaWork.player, captionArea)
+        if (!isLive) CaptionHost(mediaWork.player, captionArea)
 
         // **The next episode's card** (variant C): in the tree as long as a next episode exists, so entering
         // and leaving springs start from the current state. Fully inside the safe area, narrower on narrow
         // devices (`EpisodeCard.width`); tap starts, the X or a swipe cancels.
         if (!mediaWork.inGroup && !smallWindow && (mediaWork.plan?.nextEpisode != null || mediaWork.cardsSwitch != null)) {
-            val m = mediaWork.cardsMetrics
-            val large = settingsConfig.smallestScreenWidthDp >= 600
             val edgePage = margin.page
             val edgeBottom = margin.bottom
-            EpisodeCard(mediaWork, cardPresent, card = { w, h, d ->
+            // iOS `EpisodeCardView.card`: the glass card (the part's own size) on the right margin of the controls, `playerBottom` above the bottom.
+            EpisodeCard(mediaWork, cardPresent, parts = true, card = { w, h, d ->
                 val safeWidth = w / d - edgePage.value * 2
-                val width = legacyEpisodeCardWidth(safeWidth.toDouble(), large, false).toFloat()
-                val height = width * 9f / 16f
-                val bottom = edgeBottom.value + m.bottomSpacing
+                val width = minOf(SwiftlyPending.playerNextWidth, safeWidth * 0.6f)
+                val height = SwiftlyPlayerNextCard.height
                 val x = w / d - edgePage.value - PlayerMetric.page.value - width
-                val y = h / d - bottom - m.rows - height
+                val y = h / d - edgeBottom.value - SwiftlyPending.playerBottom - height
                 androidx.compose.ui.geometry.Rect(x * d, y * d, (x + width) * d, (y + height) * d)
             }) { jerk(Jerk.Lightweight); mediaWork.offeringClose() }
         }
@@ -2476,7 +2616,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                 if (reduced) snap() else fadeCurve(controlsPresent, layerOpen), label = "technikschild")
             val distance = with(LocalDensity.current) { (PlayerMetric.button + Theme.tileSpacing).toPx() }
             Box(Modifier.fillMaxSize()
-                    .padding(start = margin.page + PlayerMetric.page, top = margin.top + PlayerMetric.top + PlayerMetric.button + Theme.tileSpacing)
+                    .padding(start = margin.page + headSide(margin), top = margin.top + headTop(margin) + PlayerMetric.button + Theme.tileSpacing)
                     .offset { IntOffset(0, -(up * distance).roundToInt()) }) {
                 TechBadge(mediaWork.techFixed, mediaWork.techLive, { mediaWork.position }, mediaWork.duration,
                               app.settings.techBadgeMeasure, far = false, hint = mediaWork.firstFrameHint)
@@ -2499,14 +2639,17 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         Box(Modifier.fillMaxSize()) {
             // **Center of the screen, not of the safe area**: in landscape there is more room below than above.
             // While seeking only the bar counts; the center gives way.
-            CenterControls(mediaWork.running, mediaWork.backS, mediaWork.preS, tickBack, tickPre, narrow, iconsPresent,
-                Modifier.align(Alignment.Center).graphicsLayer { alpha = if (mediaWork.atPush) 0f else controlsCoverage.coerceIn(0f, 1f) },
+            // The part has no "enabled": hidden, it is not composed, so it takes no tap (iOS: hittable as long as visible).
+            val centerShown by remember { derivedStateOf { controlsCoverage > 0.002f && !mediaWork.atPush } }
+            if (centerShown && !isLive) PlayerTransport(mediaWork, narrow, tickBack, tickPre, waiting = false,
+                modifier = Modifier.align(Alignment.Center).graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) },
                 back = { scrub(-1) }, toggle = { mediaWork.toggle() }, forward = { scrub(1) })
 
             Column(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page, top = margin.top, bottom = footBottom)) {
                 // **Header:** title placeholder (`stateTitle` is shown above it), quietly the meta line below;
                 // only icons on the right, which give way while seeking. The title stays.
-                Row(Modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).padding(top = PlayerMetric.top)
+                // The header stands on the menus' grid (iOS `PlayerMetric.headTop`/`headLeading`), so a menu's X lies on this X.
+                Row(Modifier.fillMaxWidth().padding(horizontal = headSide(margin)).padding(top = headTop(margin))
                         .graphicsLayer { alpha = topBarCoverage.coerceIn(0f, 1f) },
                     verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2518,26 +2661,42 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                             if (group != null) Box(Modifier.weight(1f, fill = false)) {
                                 GroupsRow(group.name, app.gemeinsam.value.withWhom, metaStyle.fontSize)
                             }
-                            else meta?.let { Text(it, style = metaStyle, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            else meta?.let { Text(it, style = metaStyle, color = de.paulherter.swiftly.design.SwiftlyPending.playerTitleSub.color.copy(alpha = de.paulherter.swiftly.design.SwiftlyPending.playerTitleSub.alpha), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                               modifier = Modifier.weight(1f, fill = false)) }
                             if (plan != null && !plan.lossless) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Symbol(Glyph.Warning, 12.dp, color = Theme.warning)
-                                Text(plan.method, style = metaStyle, color = Theme.warning, maxLines = 1)
+                                Text(plan.method, style = warningStyle, color = Theme.warning, maxLines = 1)
                             }
                         }
                     }
                     Spacer(Modifier.width(12.dp))
-                    BarCapsule(hasFolgenSlot, openLayer == "folgen", handOver.isNotEmpty(), menuSession, topIcons,
-                               folgen = { menuSession.close(); unfoldLayer("folgen") }, close = { mediaWork.finish(close) },
-                               modifier = Modifier.graphicsLayer { alpha = if (mediaWork.atPush) 0f else 1f })
+                    val topShown by remember { derivedStateOf { topBarCoverage > 0.002f && !mediaWork.atPush } }
+                    if (topShown) PlayerBarTop(handOver = { handOverAt = it }, close = leave)
+                    else Spacer(Modifier.width(playerBarTopWidth()))
                 }
                 PlayerHintLine(mediaWork.hint) { controlsCoverage.coerceIn(0f, 1f) }
                 Spacer(Modifier.weight(1f))
                 // **The bar across the full width**, time on the left, remaining time on the right (mirrors `footer`).
-                Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop).padding(horizontal = PlayerMetric.page)
-                        .graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) }) {
-                    TimeRow(app, barPosition, mediaWork.duration, mediaWork.atPush, active, mediaWork.plan?.marks.orEmpty(), mediaWork.chapterCount, { mediaWork.trickplayImage(it) },
-                              { mediaWork.atPush = it; touched++ }) { mediaWork.vault(it) }
+                val footShown by remember { derivedStateOf { controlsCoverage > 0.002f } }
+                Column(Modifier.fillMaxWidth().graphicsLayer { alpha = controlsCoverage.coerceIn(0f, 1f) }) {
+                    // The timeline first, the pills under it (iOS `footer`: `titleFooter`, then `buttonRow`).
+                    if (isLive) Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop)) {
+                        // Live: no timeline to grab; the programme's range, how far it is and the time left (the core's channel row).
+                        if (footShown) LiveTimeRow(liveRow)
+                    } else Box(Modifier.fillMaxWidth().height(PlayerMetric.bar).measureControlsTop(barTop).padding(horizontal = PlayerMetric.page)) {
+                        if (footShown) PlayerTimeStrip(app, barPosition, mediaWork.duration, mediaWork.plan?.marks.orEmpty(), mediaWork.chapterCount,
+                            preview = { mediaWork.trickplayImage(it) }, shove = { mediaWork.atPush = it; touched++ }, jump = { mediaWork.vault(it) })
+                    }
+                    // `rowTop` 2, the pill row, `rowBottom` 4 (iOS `Playermass.rowTop`/`rowBottom`, phone).
+                    Box(Modifier.fillMaxWidth().height(PlayerMetric.rowBlock).padding(horizontal = PlayerMetric.page)
+                            .padding(top = PlayerMetric.rowTop, bottom = PlayerMetric.rowBottom)) {
+                        // The pill's word is the core's (`playerListLabel`): "Kapitel" for a film, "Folgen" for an episode (iOS PlayerScreen.swift:1734).
+                        if (footShown && !mediaWork.atPush) PlayerBarRow(isLive || hasFolgenSlot,
+                            listSymbol = if (isLive) "list.bullet" else "rectangle.stack.fill",
+                            listLabel = de.paulherter.swiftly.rustcore.playerListLabel(isLive, hasEpisodes),
+                            folgen = { menuSession.close(); unfoldLayer("folgen") },
+                            tracks = { menuSession.open(MenuKind.Tracks) }, settings = { menuSession.open(MenuKind.Settings) })
+                    }
                 }
             }
         }
@@ -2548,17 +2707,21 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         // layer open. Cancel with Back (iOS: two-finger swipe); no X of its own, as on iOS.
         // Back cancels the overlay: the card or the skip button without controls.
         BackHandler(enabled = mediaWork.overlay != CoreWords.Einblendung.NOTHING && offeringPresent && !controlsPresent && mediaWork.cardsSwitch == null) { mediaWork.offeringClose() }
-        Box(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page, bottom = footBottom + PlayerMetric.bar + PlayerMetric.overBar)
+        // The fixed slot at the right end of the pill row; on a narrow window the row has no room beside its three pills, so the
+        // pill sits above the timeline there (iOS: `mass.rowBlock + mass.bar + mass.overBar` or `mass.rowBottom`).
+        Box(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page,
+                bottom = footBottom + (if (narrow) PlayerMetric.rowBlock + PlayerMetric.bar + PlayerMetric.overBar else PlayerMetric.rowBottom))
                 .padding(horizontal = PlayerMetric.page),
             contentAlignment = Alignment.BottomEnd) {
             // The button, but not while the card is there. Fades in and out softly.
             AnimatedVisibility(visible = buttonPresent, enter = fadeIn(fadeUp), exit = fadeOut(fadeTo)) {
                 val skipShare = mediaWork.buttonCountdown
-                OfferingPill(mediaWork.offeringArt, mediaWork.offerText, skipShare,
-                    skipShare?.let { kotlin.math.ceil((1 - it) * SKIP_BUTTON_SECONDS).toInt() }, mediaWork,
-                    length = SKIP_BUTTON_SECONDS) {
-                    mediaWork.offeringRun()
-                }
+                val seconds = skipShare?.let { kotlin.math.ceil((1 - it) * SKIP_BUTTON_SECONDS).toInt() }
+                // The fill runs only with automatic skipping (the core's `knopfCountdown`); without it the button stands full from
+                // the start, and the core hides it after its display time and shows it again while the controls are open.
+                SwiftlyPlayerSkipPill(mediaWork.offerText, AppIcons, onClick = { mediaWork.offeringRun() },
+                    fill = rememberFillClock(skipShare, running, SKIP_BUTTON_SECONDS),
+                    startsIn = seconds?.let { translated("Startet in %lld Sekunden", it) })
             }
         }
 
@@ -2580,7 +2743,7 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         val rememberedEvent = remember { arrayOfNulls<SharedEvent>(1) }
         event?.let { rememberedEvent[0] = it }
         AnimatedVisibility(event != null, Modifier.align(Alignment.TopCenter).zIndex(4f)
-                .padding(top = margin.top + PlayerMetric.top + PlayerMetric.button + 8.dp),
+                .padding(top = margin.top + headTop(margin) + PlayerMetric.button + 8.dp),
             enter = fadeIn(fadeUp), exit = fadeOut(fadeTo)) {
             rememberedEvent[0]?.let { e -> key(e.id) { GroupsEvent(e) } }
         }
@@ -2589,15 +2752,33 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         LaunchedEffect(sharedError) { sharedError?.let { mediaWork.hint = it; app.sharedError.value = null } }
 
         // During the episode change the old episode keeps playing; the spinner says something is coming.
-        if (mediaWork.imageFree && mediaWork.switches && mediaWork.cardsSwitch == null) Loader(Modifier.align(Alignment.Center))
+        if (pictureUp && mediaWork.switches && mediaWork.cardsSwitch == null) Loader(Modifier.align(Alignment.Center))
 
         // **The three layers**: full screen above the video, fade 0.2 s easeOut; the controls below give way
         // in the same beat (`fadeCurve`).
-        AnimatedContent(targetState = if (smallWindow) null else openLayer, modifier = Modifier.fillMaxSize().zIndex(5f),
+        // Reduce Motion: one crossfade layer instead (the transition would take the system's zero scale and cut); the search arrives
+        // from the Untertitel & Ton sheet, which fades out on top of it, so it is there at once.
+        if (reducedMotion) SwiftlyFadeLayer(!smallWindow && openLayer == "suche", Modifier.fillMaxSize().zIndex(5f), Motion.fadeReduced(), instantIn = true) {
+            SubtitleSearchLayer(mediaWork, margin, layerClose)
+        } else AnimatedContent(targetState = if (smallWindow) null else openLayer, modifier = Modifier.fillMaxSize().zIndex(5f),
             transitionSpec = { fadeIn(layersCurve) togetherWith fadeOut(layersCurve) }, label = "ebene") { layer ->
             when (layer) {
                 "suche" -> SubtitleSearchLayer(mediaWork, margin, layerClose)
-                "folgen" -> {
+                else -> Box(Modifier.fillMaxSize())
+            }
+        }
+
+        // **Folgen as the full-screen glass** (iOS: the same sheet as the menus, no title of its own, the content draws its head).
+        // Mounted while open and while the glass fades out.
+        var folgenMounted by remember { mutableStateOf(false) }
+        LaunchedEffect(openLayer) { if (openLayer == "folgen") folgenMounted = true else if (folgenMounted) { delay(450); folgenMounted = false } }
+        if (folgenMounted && !smallWindow) {
+            val folgenNavigator = remember { SwiftlyMenuNavigator() }
+            CompositionLocalProvider(LocalSwiftlyMenuLook provides rememberPlayerMenuLook()) {
+                Box(Modifier.fillMaxSize().zIndex(5f)) {
+                    SwiftlyPlayerFullMenu(isOpen = openLayer == "folgen", navigator = folgenNavigator, close = layerClose, title = if (isLive) translated("Sender") else null,
+                        closeLabel = translated("Schließen"), root = {
+                    if (live != null) LiveChannelLevel(live) { layerClose() } else {
                     val p = mediaWork.plan
                     val chapterList = remember(mediaWork.chapterCount) { chapterListRead(app.rk.chapterList(mediaWork.position)) }
                     if (p != null && (hasEpisodes || chapterList.rows.isNotEmpty())) EpisodesLayer(app, p.seriesIdentifier.takeIf { hasEpisodes }, p.itemId, p.seasonIdentifier, title, margin,
@@ -2606,20 +2787,64 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
                         start = { id -> layerClose(); if (id != p.itemId) run.launch { mediaWork.episodeSelect(id) } },
                         chapters = chapterList, preview = { mediaWork.trickplayImage(it) }, jump = { at -> layerClose(); mediaWork.vault(at) },
                         // The season name in the device language comes from the core (the server names its seasons in its own language).
-                        seasonLabel = { playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown).episodes.seasonButton?.value?.text() })
+                        seasonLabel = { playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown).episodes.seasonButton?.value?.text() },
+                        position = { mediaWork.position }, duration = { mediaWork.duration })
+                    }
+                    }, pushed = {})
                 }
-                else -> Box(Modifier.fillMaxSize())
             }
         }
 
         // "Problem melden" only where Seerr offers it (the core's title menu rule: a connection and the right to report).
-        val reportOffered by produceState(false, app.seerrStored()) { value = seerrReportEntry(app) != null }
+        val reportOffered by produceState(false, app.seerrStored()) { value = !isLive && seerrReportEntry(app) != null }
         // **The menus**: the core builds every level; the box hangs from the button that opened it.
-        if (!smallWindow) PlayerMenuLayer(menuSession, { playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown) },
-            canReport = reportOffered, canLock = true, sleepDeadlineMs = { mediaWork.sleepDeadlineMs },
-            press = { a -> playerMenuPress(app, mediaWork, menuSession, run, close, handOver, { seasonChosen = it }, { unfoldLayer("suche") },
-                { visible = false; screenLocked = true }, a,
-                report = { mediaWork.plan?.itemId?.let { id -> run.launch { reportIssueOpen(app, id, mediaWork.position) } } }) })
+        val menusNow = { if (live != null) liveMenus(app, live, handOver) else playerMenus(app, mediaWork, menuSession, handOver, seasonList, seasonShown) }
+        val menuPress: (de.paulherter.swiftly.rustcore.PlayerMenuAction) -> Unit = { a -> if (live != null) livePress(app, live, handOver, a) else playerMenuPress(app, mediaWork, menuSession, run, close, handOver, { seasonChosen = it }, { unfoldLayer("suche") },
+            { visible = false; screenLocked = true }, a,
+            report = { mediaWork.plan?.itemId?.let { id -> run.launch { reportIssueOpen(app, id, mediaWork.position) } } }) }
+        // **"Übergeben an …" is a small glass box under its button** (iOS: the system menu of the button), over the picture's blurred copy.
+        val handOverHost = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuHost.current
+        val hostOpen = handOverHost?.isOpen == true
+        LaunchedEffect(hostOpen) { boxOpen = hostOpen; if (hostOpen) visible = true }
+        val handOverLook = rememberPlayerMenuLook()
+        val handOverSheetLook = de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook.current
+        LaunchedEffect(handOverAt) {
+            val at = handOverAt ?: return@LaunchedEffect
+            handOverAt = null
+            val built = PlayerMenuSpecs(menusNow(), menuSession.tab, menuSession.handoffBusy, reportOffered, !isLive, mediaWork.sleepDeadlineMs)
+                .build(de.paulherter.swiftly.rustcore.PlayerMenuLevel.Handoff, true)
+            // The rows of iOS `PlayerRouteRows.items()`: the heading, the small window first (a film, where the device has one), then the
+            // devices; the loading and empty words and the note stay in the full menu.
+            val smallWindowOffered = !isLive && imageImageAllowed(app.isTv, context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE))
+            val items = buildList<de.paulherter.swiftly.design.parts.SwiftlyMenuItem> {
+                for (row in built.spec.rows) when (row) {
+                    is RowSpec.Section -> {
+                        add(de.paulherter.swiftly.design.parts.SwiftlyMenuHeader(row.text))
+                        if (smallWindowOffered) add(de.paulherter.swiftly.design.parts.SwiftlyMenuEntry(translated("Bild im Bild"), "pip.fill") { imageImage() })
+                    }
+                    is RowSpec.Device -> add(de.paulherter.swiftly.design.parts.SwiftlyMenuEntry(row.name, "tv", enabled = row.enabled) {
+                        built.actions[row.id]?.let { menuPress(it) }
+                    })
+                    else -> {}
+                }
+            }
+            // The box hangs over the picture's blurred copy: taken first, then the box opens (so it never shows without).
+            (live?.engine ?: mediaWork.player).snapshot {
+                glassPicture = it?.asImageBitmap()
+                handOverHost?.showPopup(androidx.compose.ui.geometry.Rect(at.left, at.top, at.right, at.bottom), items, null, handOverLook, handOverSheetLook, covers = true)
+            }
+        }
+        // Tracks, settings and hand over: the full-screen glass of the design parts; the season list stays the anchored box.
+        LaunchedEffect(menuSession.isOpen) {
+            if (menuSession.isOpen) (live?.engine ?: mediaWork.player).snapshot { glassPicture = it?.asImageBitmap() }
+            else { delay(600); glassPicture = null }
+        }
+        androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerBackdrop provides glassPicture) {
+        if (!smallWindow) PlayerSheetMenus(menuSession, menusNow, canReport = reportOffered, canLock = !isLive, press = menuPress,
+            sleepDeadlineMs = { mediaWork.sleepDeadlineMs }, subtitleLook = { app.settings.subtitleLook })
+        }
+        if (!smallWindow) PlayerMenuLayer(menuSession, menusNow, canReport = reportOffered, canLock = true, sleepDeadlineMs = { mediaWork.sleepDeadlineMs },
+            press = menuPress, seasonsOnly = true)
         // **The "2×" pill while the hold runs** (iOS `holdPill`): the same capsule as the time over the scrubber preview, at the
         // top centre. Only a label: nothing to hit, the finger is still on the picture.
         HoldPill(mediaWork.holdBoost, Modifier.align(Alignment.TopCenter).zIndex(4f).padding(top = margin.top + 8.dp))
@@ -2629,21 +2854,26 @@ fun PlayerPage(app: SwiftlyApplication, wish: PlayRequest, smallWindow: Boolean,
         }
         LaunchedEffect(menuSession.isOpen, menuSession.kind) {
             menuSession.tracksArrived = { mediaWork.player.tracksArrived }
-            if (menuSession.isOpen && menuSession.kind != null) { menuSession.audioSelected = mediaWork.audioSelectedId(); menuSession.subtitleSelected = mediaWork.player.spuTrack }
+            if (menuSession.isOpen && menuSession.kind != null) {
+                if (live != null) liveTrackMarks(live, menuSession)
+                else { menuSession.audioSelected = mediaWork.audioSelectedId(); menuSession.subtitleSelected = mediaWork.player.spuTrack }
+            }
         }
 
         // **The standing title** (mirrors `stateTitle`). With the episode layer it lies above and stays,
         // also during its fade-out (`lastOpened`). With the other layers it lies below and disappears
         // with the meta line. One line, truncated with "…".
-        Row(Modifier.fillMaxWidth().zIndex(if (lastOpened == "folgen") 6f else 3f)
+        Row(Modifier.fillMaxWidth().zIndex(3f)
                 .padding(start = margin.page, end = margin.page, top = margin.top)
-                .padding(horizontal = PlayerMetric.page).padding(top = PlayerMetric.top)
+                .padding(horizontal = headSide(margin)).padding(top = headTop(margin))
                 .graphicsLayer { alpha = titleCoverage.coerceIn(0f, 1f) }) {
             Text(title, style = titleStyle, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
                  modifier = Modifier.weight(1f))
             // Room for the icon row so the title gets the same width as in the header.
-            Spacer(Modifier.width(12.dp + iconRailsWidth(hasFolgenSlot, handOver.isNotEmpty())))
+            Spacer(Modifier.width(12.dp + playerBarTopWidth()))
         }
+    }
+    }
     }
 }
 
@@ -2654,14 +2884,18 @@ private object PlayerMetric {
     /** Left and right margin, inside the safe area (`Theme.rand(wide: false)`). */
     val page = Theme.edgeSpacing
     val top = 16.dp
-    /** Above the bottom safe area; negative: the hit area reaches into it. */
-    val bottom = (-10).dp
+    /** Above the bottom safe area (iOS `Playermass.bottom`, 0 on the phone). */
+    val bottom = 0.dp
     /** Hit area of the icon buttons. */
     val button = 44.dp
     /** Distance of the skip pill above the bar. */
     val overBar = 20.dp
     /** Height of the time row, i.e. the slider's hit area. */
     val bar = 44.dp
+    /** The pill row under the timeline: the gap over it (`playerTimelineLift` - `playerBottom` - `playerGlass`), the phone's pill and the margin under it. */
+    val rowTop = (SwiftlyPending.playerTimelineLift - SwiftlyPending.playerBottom - SwiftlyTokens.Size.playerGlass).dp
+    val rowBottom = SwiftlyPending.playerRowBottom.dp
+    val rowBlock = rowTop + SwiftlyPending.playerPillHeight.dp + rowBottom
 }
 
 /**
@@ -2670,7 +2904,9 @@ private object PlayerMetric {
  * title**; the player title is a bar row, not a page title.
  */
 private val titleStyle = Theme.rail
-private val metaStyle = Theme.small
+/** The line under the title is the body size on the iPhone (`barLine`: `bodyDefault`, fixed), not the small one. */
+private val metaStyle = Theme.body
+private val warningStyle = Theme.small
 
 /**
  * **The player's safe area**: what remains after `.ignoresSafeArea(edges: mass.topSkip)` on iOS.
@@ -2682,6 +2918,13 @@ private val metaStyle = Theme.small
  * briefly on swipe. With the visible values, header and bar jumped each time.
  */
 private data class Rand(val page: Dp, val top: Dp, val bottom: Dp)
+
+/** The header's grid beyond the window margin: what is left of the menus' `side` and `top` (`rememberPlayerHeaderEdges`) after [margin]. */
+@Composable
+private fun headSide(margin: Rand): Dp = (de.paulherter.swiftly.design.parts.rememberPlayerHeaderEdges().side - margin.page.value).coerceAtLeast(0f).dp
+
+@Composable
+private fun headTop(margin: Rand): Dp = (de.paulherter.swiftly.design.parts.rememberPlayerHeaderEdges().top - margin.top.value).coerceAtLeast(0f).dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -2740,59 +2983,6 @@ private fun Modifier.hop(tick: Int): Modifier = composed {
     graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 
-private fun iconRailsWidth(hasEpisodes: Boolean, handOver: Boolean = false): Dp =
-    44.dp * ((if (hasEpisodes) 3 else 2) + (if (handOver) 1 else 0)) + 8.dp + 40.dp
-
-/**
- * Centered in the picture, mirrors `centerControls`: edge 46 (narrow 40) for the seek buttons, 78 (60)
- * for pause, spacing 52 (34). Forward and backward use the same icon, mirrored, with the span inside.
- */
-@Composable
-private fun CenterControls(running: Boolean, backS: Int, preS: Int, tickBack: Int, tickPre: Int, narrow: Boolean,
-                            active: Boolean, modifier: Modifier, back: () -> Unit, toggle: () -> Unit, forward: () -> Unit) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(if (narrow) 34.dp else 52.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        SeekButton(true, backS, tickBack, narrow, active, translated("%lld Sekunden zurück", backS), back)
-        PauseButton(running, narrow, active, toggle)
-        SeekButton(false, preS, tickPre, narrow, active, translated("%lld Sekunden vor", preS), forward)
-    }
-}
-
-@Composable
-private fun SeekButton(back: Boolean, seconds: Int, tick: Int, narrow: Boolean, active: Boolean, description: String, perform: () -> Unit) {
-    // `gobackward.10` at 30 pt (narrow 24), medium. Material has the arrow circle with a number only for
-    // 5, 10 and 30 seconds, so every span uses the same empty circle with its own digit, so 15 does not
-    // look different from 10.
-    val glyph = if (narrow) 24.dp else 30.dp
-    val digit = with(LocalDensity.current) { (glyph * 0.37f).toSp() }
-    Box(Modifier.size(if (narrow) 40.dp else 46.dp).iconPress(active, description, perform), contentAlignment = Alignment.Center) {
-        Box(Modifier.hop(tick), contentAlignment = Alignment.Center) {
-            Symbol(if (back) Glyph.Rewind else Glyph.FastForward, glyph, color = Color.White, strength = Strength.Medium)
-            // The circle sits 4 % below the icon's center (arrow head on top).
-            Text("$seconds", style = TextStyle(fontSize = digit, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum",
-                                                letterSpacing = (-0.2).sp),
-                 color = Color.White, maxLines = 1, modifier = Modifier.offset(y = glyph * 0.04f))
-        }
-    }
-}
-
-/** `pause.fill` / `play.fill` at 48 pt (narrow 36): swap without sliding (`.replace.offUp`); must switch at once. */
-@Composable
-private fun PauseButton(running: Boolean, narrow: Boolean, active: Boolean, perform: () -> Unit) {
-    val scale = if (narrow) 0.75f else 1f
-    Box(Modifier.size(if (narrow) 60.dp else 78.dp).iconPress(active, translated(if (running) "Anhalten" else "Abspielen"), perform),
-        contentAlignment = Alignment.Center) {
-        AnimatedContent(running, contentAlignment = Alignment.Center, label = "pause",
-            transitionSpec = {
-                (fadeIn(tween(90)) + scaleIn(spring(dampingRatio = 0.8f, stiffness = 900f), initialScale = 0.5f)) togetherWith
-                    (fadeOut(tween(60)) + scaleOut(tween(60), targetScale = 0.5f)) using SizeTransform(clip = false)
-            }) { an ->
-            // `pause.fill` / `play.fill`, 48 (narrow 36) medium.
-            Symbol(if (an) Glyph.Pause else Glyph.Play, 48.dp * scale, color = Color.White, strength = Strength.Medium)
-        }
-    }
-}
-
 /** Feedback while seeking (mirrors `Sprungmarke`): 108 round, black 45 %, icon 32, "10 s" below. */
 @Composable
 private fun JumpMark(bearing: Int, seconds: Int) {
@@ -2809,7 +2999,7 @@ private fun JumpMark(bearing: Int, seconds: Int) {
 
 /** Mirrors `Loader`: an arc in accent color, 0.7 s per turn, linear. */
 @Composable
-private fun Loader(modifier: Modifier = Modifier, size: Dp = 34.dp, strength: Dp = 3.dp) {
+internal fun Loader(modifier: Modifier = Modifier, size: Dp = 34.dp, strength: Dp = 3.dp) {
     val rotation by rememberInfiniteTransition(label = "lader")
         .animateFloat(0f, 360f, infiniteRepeatable(tween(700, easing = LinearEasing)), label = "drehung")
     Canvas(modifier.size(size).graphicsLayer { rotationZ = rotation }) {
@@ -2834,154 +3024,6 @@ internal fun chapterBarRead(json: String): ChapterBarsShape = JSONObject(json).l
         List(f.length()) { f.getDouble(it) })
 }
 
-/**
- * Mirrors `TimeRow` + `Zeitregler` on iOS. Time left, remaining time right, 13 with tabular digits,
- * quiet. **At rest only the line** (4 thick), **while seeking 6 and a handle in accent color**, the
- * only accent spot in the player; the played part stays white. Above it, only while seeking, the
- * trickplay preview with time, just above the hit area and above the handle.
- */
-@Composable
-private fun TimeRow(app: SwiftlyApplication, position: () -> Double, duration: Double, atPush: Boolean, active: Boolean, marks: List<Double>,
-                      chapterCount: Int,
-                      preview: (Double) -> android.graphics.Bitmap?,
-                      shove: (Boolean) -> Unit, jump: (Double) -> Unit) {
-    var target by remember { mutableStateOf<Double?>(null) }
-    // `position` is a lambda: it is read only here, otherwise every tick would recompose the whole player page.
-    val shown = target ?: position()
-    val digits = Theme.tile.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
-    val handleScale by animateFloatAsState(if (atPush) 1f else 0.4f, Motion.toggle(), label = "griffSkala")
-    val handleCoverage by animateFloatAsState(if (atPush) 1f else 0f, Motion.toggle(), label = "griffDeckung")
-    val length by rememberUpdatedState(duration)
-    val pushNow by rememberUpdatedState(shove)
-    val jumpNow by rememberUpdatedState(jump)
-    val marksNow by rememberUpdatedState(marks.toDoubleArray())
-    val jerk = rememberJerk()
-    // Remaining time ("−12:34") or end ("Endet um 22:41"): a setting ("Endzeit im Player"), not a tap.
-    val asEnd = app.settings.endTimeInPlayer
-    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(timeText(shown), style = digits, color = Theme.fontQuiet)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()
-            // **Acts at once, no threshold**, like `DragGesture(minimumDistance: 0)`: touching down already
-            // thickens the bar, shows the handle and sets the position. Release seeks.
-            .then(if (active) Modifier.pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    // **It snaps to the notches** (`NotchesSnap`): close enough to a section boundary it sits exactly on it,
-                    // with a light tick on snapping, once, not on every movement there.
-                    var inSnapped = -1.0
-                    // **Plus the cuts between chapters**, only the visible ones with room beside them
-                    // (`ChapterBar.snapCuts`, from the core); once per grab, the width does not change meanwhile.
-                    val snapMarks = marksNow + chapterBarRead(
-                        app.rk.chapterBar(length, (size.width / density).toDouble(), ChapterMass.minWidth, ChapterMass.gap)).snap
-                    fun spot(x: Float): Double {
-                        val raw = (x / size.width).coerceIn(0f, 1f).toDouble() * length
-                        val notch = KernRules.notch(raw, length, snapMarks, (size.width / density).toDouble())
-                        if (notch < 0) { inSnapped = -1.0; return raw }
-                        if (notch != inSnapped) { inSnapped = notch; jerk(Jerk.Lightweight) }
-                        return notch
-                    }
-                    target = spot(down.position.x)
-                    pushNow(true)
-                    // Even on cancel (bar hidden, second finger) do not stay stuck in seeking.
-                    var letGo = false
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val finger = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!finger.pressed) break
-                            target = spot(finger.position.x)
-                            finger.consume()
-                        }
-                        letGo = true
-                    } finally {
-                        if (letGo) target?.let { jumpNow(it) }
-                        target = null
-                        pushNow(false)
-                    }
-                }
-            } else Modifier)
-            // TalkBack reads the position and can adjust it, like `accessibilityAdjustableAction`.
-            .semantics {
-                // With chapter: "12:00 / 45:00, chapter name", the server's name, untranslated.
-                stateDescription = timeText(shown) + " / " + timeText(duration) +
-                    (if (chapterCount > 0) app.rk.chapterName(shown).let { if (it.isEmpty()) "" else ", $it" } else "")
-                if (duration > 0) progressBarRangeInfo = ProgressBarRangeInfo(shown.toFloat().coerceIn(0f, duration.toFloat()), 0f..duration.toFloat())
-                setProgress { value -> jump(value.toDouble()); true }
-            },
-            contentAlignment = Alignment.CenterStart) {
-            val share = if (duration > 0) (shown / duration).toFloat().coerceIn(0f, 1f) else 0f
-            val width = maxWidth
-            // **One piece per chapter** (mirrors `ChapterMask`): the core says gap, cuts and which are too narrow;
-            // without chapters it is one piece across the full width. While seeking only the piece under the
-            // finger rises to 6, the others stay at 4.
-            val bar = remember(chapterCount, duration, width) {
-                chapterBarRead(app.rk.chapterBar(duration, width.value.toDouble(), ChapterMass.minWidth, ChapterMass.gap))
-            }
-            val elevated = if (atPush) app.rk.chapterPiece(share.toDouble(), duration, width.value.toDouble(), ChapterMass.minWidth).toInt() else -1
-            // **Notches at the section boundaries**, 2 wide in `reason`: where the intro starts does not say where
-            // it ends, and that is what you want to see before grabbing.
-            val notches = if (duration > 0) marks.map { (it / duration).toFloat() }.filter { it > 0.01f && it < 0.99f } else emptyList()
-            bar.pieces.forEachIndexed { i, piece ->
-                key(i) {
-                    val height by animateDpAsState(if (i == elevated) 6.dp else 4.dp, Motion.toggle(), label = "stueck")
-                    // Track white 18 %, the played part white.
-                    Box(Modifier.offset(x = piece.x.dp).width(piece.width.dp).height(height)
-                        .clip(CircleShape).background(Color.White.copy(alpha = 0.18f))) {
-                        Box(Modifier.width((width * share - piece.x.dp).coerceIn(0.dp, piece.width.dp))
-                            .fillMaxHeight().background(Color.White))
-                        notches.forEach { spot ->
-                            Box(Modifier.offset(x = width * spot - 1.dp - piece.x.dp).width(2.dp).fillMaxHeight().background(Theme.reason))
-                        }
-                    }
-                }
-            }
-            Box(Modifier.offset(x = width * share - 9.dp).size(18.dp)
-                .graphicsLayer { scaleX = handleScale; scaleY = handleScale; alpha = handleCoverage }
-                .clip(CircleShape).background(Theme.accent))
-            if (atPush) {
-                val image = preview(shown)
-                // Bottom edge 2 above the hit area, horizontally above the handle; at the edge the box stays
-                // entirely on the bar.
-                Column(Modifier.align(Alignment.TopStart).layout { measurable, _ ->
-                        val p = measurable.measure(Constraints())
-                        layout(0, 0) {
-                            val total = width.roundToPx()
-                            val half = p.width / 2
-                            val x = (total * share).roundToInt().coerceIn(half, maxOf(total - half, half)) - half
-                            p.place(x, -p.height - 2.dp.roundToPx())
-                        }
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    image?.let {
-                        Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(160.dp, 90.dp).clip(smoothRoundedShape(Theme.corner))
-                                .border(1.dp, Theme.margin, smoothRoundedShape(Theme.corner)))
-                    }
-                    // Semibold, not bold; on its own capsule since no veil lies here. **With a chapter its name stands
-                    // before the time**, in the same capsule: one line, at most as wide as the preview image; a long
-                    // name is truncated, never the time.
-                    val name = if (chapterCount > 0) app.rk.chapterName(shown) else ""
-                    Row(Modifier.widthIn(max = 160.dp).clip(CircleShape).background(Theme.reason.copy(alpha = 0.82f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (name.isNotEmpty()) {
-                            Text(name, style = digits.copy(fontFeatureSettings = null), color = Theme.font, maxLines = 1,
-                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        }
-                        Text(timeText(shown), style = digits.copy(fontWeight = FontWeight.SemiBold), color = Theme.font, maxLines = 1)
-                    }
-                }
-            }
-        }
-        val rest = (duration - shown).coerceAtLeast(0.0)
-        val end = if (asEnd) translated("Endet um %@",
-            clockText(System.currentTimeMillis() + (rest * 1000).toLong())) else null
-        Text(end ?: ("−" + timeText(rest)), style = digits, color = Theme.fontQuiet, maxLines = 1,
-             modifier = Modifier.semantics { contentDescription = end ?: translated("Restzeit") })
-    }
-}
-
 // MARK: The three layers: mirrors `PlayerLayers.swift` on iOS.
 
 /**
@@ -2999,8 +3041,8 @@ private fun LayersReason() {
 
 /** Header row of a layer: left what the layer shows, right the X, exactly on the player's X. */
 @Composable
-private fun LayersHeader(close: () -> Unit, left: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = PlayerMetric.page).padding(top = PlayerMetric.top), verticalAlignment = Alignment.Top) {
+private fun LayersHeader(margin: Rand, close: () -> Unit, left: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = headSide(margin)).padding(top = headTop(margin)), verticalAlignment = Alignment.Top) {
         Box(Modifier.weight(1f)) { left() }
         Spacer(Modifier.width(12.dp))
         PlayerCloseButton(true, close = close)
@@ -3017,7 +3059,9 @@ private fun LayersHeader(close: () -> Unit, left: @Composable () -> Unit = {}) {
 private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId: String, seasonIdentifier: String?, title: String, margin: Rand,
                         close: () -> Unit, session: PlayerMenuSession, chosen: String?, onSeasons: (List<Season>, String?) -> Unit,
                         start: (String) -> Unit, chapters: ChapterList = ChapterList.none, preview: (Double) -> android.graphics.Bitmap? = { null },
-                        jump: (Double) -> Unit = {}, seasonLabel: () -> String? = { null }) {
+                        jump: (Double) -> Unit = {}, seasonLabel: () -> String? = { null },
+                        /** Where the running title is and how long it is: its tile's bar and "Noch … Min." follow the picture. */
+                        position: () -> Double = { 0.0 }, duration: () -> Double = { 0.0 }) {
     // Series: Folgen (+ Kapitel when the file has chapters); film: Kapitel only (the core's `PanelTab` rule).
     val seriesIdentifier = seriesId.orEmpty()
     val hasEpisodes = seriesId != null
@@ -3033,8 +3077,6 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     var seasonSwitched by remember { mutableStateOf(false) }
     val reveal = remember { Animatable(1f) }
     val run = rememberCoroutineScope()
-    // Already in the first frame roughly where the current episode is; afterwards exactly centered.
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (episodes.indexOfFirst { it.id == runningId } - 1).coerceAtLeast(0))
 
     // **Reload after a change to watch state** (tile menu): the check mark on the image and the swipe row
     // should be right at once, not on the next open of the layer.
@@ -3075,59 +3117,78 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     }
     LaunchedEffect(chosen) { chosen?.let { chooseSeason(it) } }
 
-    // **The current episode in view, centered** (mirrors `scrollTo(item.id, anchor: .center)`).
+    // A new season fades in instead of appearing hard (`easeOut(duration: 0.25)`); where the running tile stands is the strip's job.
     LaunchedEffect(episodes) {
         if (seasonSwitched) {
-            // The new season fades in instead of appearing hard (`easeOut(duration: 0.25)`).
             seasonSwitched = false
             reveal.snapTo(0f)
             launch { reveal.animateTo(1f, tween(250, easing = EaseOut)) }
         }
-        val index = episodes.indexOfFirst { it.id == runningId }
-        if (index < 0) return@LaunchedEffect
-        listState.scrollToItem(index)
-        val entryRecord = snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } }.first { it != null }
-            ?: return@LaunchedEffect
-        val info = listState.layoutInfo
-        listState.scrollBy(-((info.viewportEndOffset - info.viewportStartOffset) / 2f - entryRecord.size / 2f))
     }
 
-    Box(Modifier.fillMaxSize()) {
-        LayersReason()
-        Column(Modifier.fillMaxSize().padding(start = margin.page, end = margin.page, top = margin.top)) {
-            // The expanded season list lies above the episodes.
-            Box(Modifier.zIndex(1f)) {
-                LayersHeader(close) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        // Placeholder: the title itself is in the player (`stateTitle`) and does not fade.
-                        Text(title, style = titleStyle, maxLines = 1, modifier = Modifier.alpha(0f).clearAndSetSemantics {})
-                        // "Staffel N ⌄": the core's season menu hangs from this button (`PlayerMenuLevel.Seasons`).
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (hasEpisodes && seasons.isNotEmpty()) {
-                                if (tab == FolgenTab.Episodes) SeasonButton(seasonLabel() ?: seasons.firstOrNull { it.id == selected }?.name ?: seasons.first().name, session) {
-                                    session.open(MenuKind.Seasons)
-                                } else FolgenTabWord(translated("Folgen"), false) { tab = FolgenTab.Episodes }
-                            }
-                            if (chapters.rows.isNotEmpty()) FolgenTabWord(translated("Kapitel"), tab == FolgenTab.Chapters || !hasEpisodes) { tab = FolgenTab.Chapters }
+    // **Folgen as the sheet's content** (iOS `PlayerSheet` `sheetContent`): the head holds Folgen | Kapitel as a switch (only where
+    // the title has chapters) and the season button beside it (only with more than one season); the row of tiles stands right under it.
+    val tabs = buildList { if (hasEpisodes) add(FolgenTab.Episodes); if (chapters.rows.isNotEmpty() || !hasEpisodes) add(FolgenTab.Chapters) }
+    fun tabLabel(t: FolgenTab) = translated(if (t == FolgenTab.Episodes) "Folgen" else "Kapitel")
+    val nowLabel = translated("Läuft")
+    // The whole panel stands in the room the glass leaves, no scrolling of the sheet (PlayerLayers.swift:993 `sheetRoom`).
+    val sheetRoom = maxOf(0f, de.paulherter.swiftly.design.parts.LocalSwiftlyMenuMaxHeight.current - de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBottomInset.current)
+    Column(Modifier.fillMaxWidth().height(sheetRoom.dp)) {
+        SwiftlyPlayerSheetBar(Modifier.padding(bottom = SwiftlyPending.playerSheetHeaderGap.dp)) {
+            if (tabs.size > 1) SwiftlyPlayerSheetTabs(tabs.map { SwiftlyPlayerSheetTab(it.name, tabLabel(it)) }, tab.name, pick = { id -> tab = FolgenTab.valueOf(id) })
+            else Text(tabLabel(tab), style = Theme.rail, color = Theme.font, maxLines = 1)
+            if (tab == FolgenTab.Episodes && seasons.size > 1) {
+                SwiftlyPlayerSheetDrop(seasonLabel() ?: seasons.firstOrNull { it.id == selected }?.name ?: seasons.first().name,
+                    onClick = { session.open(MenuKind.Seasons) },
+                    modifier = Modifier.onGloballyPositioned { session.anchors[MenuKind.Seasons] = it.boundsInRoot() })
+            }
+        }
+        if (tab == FolgenTab.Chapters) {
+            PanelStrip(focus = chapters.rows.indexOfFirst { it.current }.takeIf { it >= 0 }, count = chapters.rows.size, lines = 1, overview = null,
+                       modifier = Modifier.weight(1f)) { width ->
+                items(chapters.rows, key = { it.index }) { c ->
+                    // The running chapter is larger like the running episode (PlayerLayers.swift:1240).
+                    val tileWidth = width * (if (c.current) RUNNING_GROWTH else 1f)
+                    Box {
+                        SwiftlyTile(SwiftlyTileMode.Landscape, SwiftlyTileSize.Phone, c.heading(chapters.numberTitle), subtitle = c.startText,
+                                    width = tileWidth, look = rememberTileLook(), onClick = { jump(c.start) }) {
+                            preview(c.start)?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                         }
+                        if (c.current) RunningMark(tileWidth, nowLabel)
                     }
                 }
             }
-            // The same strip as on Apple TV: landscape tiles side by side, the running episode larger and
-            // centred (iOS `EpisodeStripTile`). A tap on the empty ground only closes the season list; the layer
-            // closes via the X, like every other player layer.
-            if (tab == FolgenTab.Chapters) ChapterStripRow(chapters, preview, margin.bottom, jump, Modifier.weight(1f).fillMaxWidth().padding(top = 24.dp))
-            else Box(Modifier.weight(1f).fillMaxWidth().padding(top = 24.dp).pointerInput(Unit) { detectTapGestures { if (seasonListOpen) seasonListOpen = false } }
-                    .graphicsLayer { alpha = reveal.value }, contentAlignment = Alignment.Center) {
-                LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-                        contentPadding = PaddingValues(bottom = margin.bottom)) {
-                    itemsIndexed(episodes, key = { _, f -> f.id }) { _, f ->
-                        val menu = LocalTileMenu.current
-                        val lengthy: (() -> Unit)? = menu?.let { m -> {
-                            m(TileMenuRequest(f.id, f.title, "Episode", f.image, landscape = true, f.subline,
-                                                 inPlayer = true, afterwards = { run.launch { episodesRefresh() } }))
-                        } }
-                        EpisodeStripTile(f, ongoing = f.id == runningId, lengthy = lengthy) { start(f.id) }
+        } else {
+            val running = episodes.firstOrNull { it.id == runningId }
+            // The running episode's description under the row (PlayerLayers.swift:996 `runningOverview`).
+            val overview = running?.overview?.trim()?.takeIf { it.isNotEmpty() }
+            PanelStrip(focus = episodes.indexOfFirst { it.id == runningId }.takeIf { it >= 0 }, count = episodes.size, lines = 2, overview = overview,
+                       modifier = Modifier.weight(1f).graphicsLayer { alpha = reveal.value }) { width ->
+                items(episodes, key = { it.id }) { f ->
+                    val menu = LocalTileMenu.current
+                    val lengthy: (() -> Unit)? = menu?.let { m -> {
+                        m(TileMenuRequest(f.id, f.title, "Episode", f.image, landscape = true, f.subline,
+                                             inPlayer = true, afterwards = { run.launch { episodesRefresh() } }))
+                    } }
+                    val ongoing = f.id == runningId
+                    val tileWidth = width * (if (ongoing) RUNNING_GROWTH else 1f)
+                    // "3. Name" (PlayerLayers.swift:1068 `sheetEpisodeName`), then the length, or "Noch … Min." where it was left
+                    // (the running one at the picture's position), PlayerLayers.swift:1199-1201.
+                    val header = f.number?.let { "$it. ${f.name.ifEmpty { f.title }}" } ?: f.name.ifEmpty { f.title }
+                    val minutes = f.runtimeMin?.let { translated("%d Min.", it) } ?: f.subline
+                    val line = when {
+                        ongoing -> remainingWords(duration().takeIf { it > 0 } ?: f.runtimeMin?.times(60.0), position()) ?: minutes
+                        f.watched -> minutes
+                        else -> f.remainingTime ?: minutes
+                    }
+                    val share = if (ongoing) duration().takeIf { it > 0 }?.let { (position() / it).toFloat() } else if (f.watched) null else f.progress?.toFloat()
+                    Box(if (lengthy != null) Modifier.longPressFirst(lengthy) else Modifier) {
+                        SwiftlyTile(SwiftlyTileMode.Landscape, SwiftlyTileSize.Phone, header, subtitle = line, progress = share,
+                                    badge = if (f.watched) de.paulherter.swiftly.design.parts.SwiftlyTileBadge.Watched else null,
+                                    width = tileWidth, look = rememberTileLook(), onClick = { start(f.id) }) {
+                            AsyncImage(model = f.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
+                        if (ongoing) RunningMark(tileWidth, nowLabel)
                     }
                 }
             }
@@ -3135,66 +3196,79 @@ private fun EpisodesLayer(app: SwiftlyApplication, seriesId: String?, runningId:
     }
 }
 
+/** The running card is the larger one (PlayerLayers.swift:1194, `* 1.16`). */
+private const val RUNNING_GROWTH = 1.16f
+
+/** "Noch 4 Min." / "Noch 1 Std. 5 Min.": the core counts (`rule_remaining`), the words are the catalogue's (TitleDetails.swift:138). */
+internal fun remainingWords(total: Double?, since: Double): String? {
+    val r = de.paulherter.swiftly.rustcore.ruleRemaining(total, since) ?: return null
+    return when {
+        r.hours == 0L -> translated("Noch %d Min.", r.minutes)
+        r.minutes == 0L -> translated("Noch %d Std.", r.hours)
+        else -> translated("Noch %d Std. %d Min.", r.hours, r.minutes)
+    }
+}
+
 /**
- * One episode in the player's strip (iOS `EpisodeStripTile`): landscape still with progress bar and watched mark,
- * "F3 - Name" and the runtime below. The running episode is 1.2 times larger, without an outline; the layout
- * grows with it so its neighbours move aside.
+ * **The row of the sheet, edge to edge** (PlayerLayers.swift:1007 `sheetStrip`): the row reaches over the sheet's side margins
+ * ([LocalSwiftlyMenuBleed]) and gives them back as content padding, so cards slide to the screen's edge. Every card the same size, as
+ * large as the room leaves after the captions and the description (260 at most); the running one stands first, the one before it cut
+ * at the left edge.
  */
 @Composable
-private fun EpisodeStripTile(f: Episode, ongoing: Boolean, lengthy: (() -> Unit)?, perform: () -> Unit) {
-    val width = Theme.heroRowWidth
-    val height = Theme.heroRowHeight
-    // Picture, 8 gap, header line 16, gap 2, duration line 15.
-    val tileHeight = height + 8.dp + 16.dp + 2.dp + 15.dp
-    val grow = if (ongoing) 1.2f else 1f
-    val header = f.number?.let { "${translated("F%d", it)} · ${f.name.ifEmpty { f.title }}" } ?: f.title
-    Box(Modifier.size(width * grow, tileHeight * grow)
-            .then(if (lengthy != null) Modifier.pressRowLong(lengthy, perform) else Modifier.pressRow(perform))
-            .semantics { selected = ongoing }) {
-        Column(Modifier.requiredSize(width, tileHeight).graphicsLayer { scaleX = grow; scaleY = grow; transformOrigin = TransformOrigin(0f, 0f) },
-               verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(width, height).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-                AsyncImage(model = f.image, contentDescription = null, contentScale = ContentScale.Crop,
-                           colorFilter = if (f.watched) WATCHED_DIM else null, modifier = Modifier.fillMaxSize())
-                if (!f.watched) f.progress?.takeIf { it > 0 }?.let { ProgressBar(it, Modifier.align(Alignment.BottomStart)) }
-                if (f.watched) WatchedCheckmark()
-            }
-            Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(header, style = Theme.tile, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(16.dp))
-                f.subline?.let { Text(it, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(15.dp)) }
-            }
+private fun PanelStrip(focus: Int?, count: Int, lines: Int, overview: String?, modifier: Modifier = Modifier,
+                       tiles: androidx.compose.foundation.lazy.LazyListScope.(Float) -> Unit) {
+    val bleed = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBleed.current
+    val menuRoom = de.paulherter.swiftly.design.parts.LocalSwiftlyMenuMaxHeight.current - de.paulherter.swiftly.design.parts.LocalSwiftlyMenuBottomInset.current
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = focus ?: 0)
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val roomHeight = if (constraints.hasBoundedHeight) maxHeight.value else menuRoom
+        // Picture, the caption's lines and the description must fit under the head (PlayerLayers.swift:1012-1016).
+        val caption = if (lines == 2) 46f else 28f
+        val below = if (overview == null) 0f else 54f
+        val width = minOf(260f, maxOf(120f, (roomHeight - caption - below) * 16f / 9f))
+        val viewport = maxWidth.value + 2 * bleed
+        // Where the running card lands (`firstSpot` = UnitPoint(x: 0.04)): first in the row, a little in, the card before it cut.
+        val inset = 0.04f * (viewport - 2 * bleed - width * RUNNING_GROWTH)
+        LaunchedEffect(focus, count, width) {
+            val index = focus ?: return@LaunchedEffect
+            state.scrollToItem(index, -with(density) { inset.dp.roundToPx() })
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) { // SwiftlyPending.playerStripCaptionGap, TokensPending.swift:291
+            LazyRow(
+                Modifier.layout { m, c ->
+                    // Over the sheet's margins on both sides (`.frame(width: room + 2 * bleed).offset(x: -bleed)`).
+                    val extra = (2 * bleed).dp.roundToPx()
+                    val p = m.measure(c.copy(minWidth = c.maxWidth + extra, maxWidth = c.maxWidth + extra))
+                    layout(c.maxWidth, p.height) { p.place(-extra / 2, 0) }
+                },
+                state = state, contentPadding = PaddingValues(horizontal = bleed.dp),
+                horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.Top,
+            ) { tiles(width) }
+            if (overview != null) Text(overview, style = de.paulherter.swiftly.design.parts.partText(SwiftlyPending.playerSheetRowText), color = SwiftlyPending.playerSheetDim.color,
+                                       maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 560.dp))
+        }
+    }
+}
+
+/** "▶ Läuft" on the running card and a ring around its picture, in the accent colour (PlayerLayers.swift:1218 `runningMark`). */
+@Composable
+private fun RunningMark(width: Float, label: String) {
+    val shape = smoothRoundedShape(SwiftlyTileMetrics.radius(SwiftlyTileMode.Landscape, SwiftlyTileSize.Phone).dp)
+    Box(Modifier.size(width.dp, (width * 9f / 16f).dp).border(2.dp, Theme.accent, shape)) {
+        Row(Modifier.padding(10.dp) // SwiftlyPending.playerTileNowInset, TokensPending.swift:290
+                .height(20.dp).background(Theme.accent, CircleShape).padding(horizontal = SwiftlyTokens.Spacing.sm.dp),
+            horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp), verticalAlignment = Alignment.CenterVertically) {
+            val ink = SwiftlyPending.playerTileNowInk.color
+            Symbol(Glyph.Play, 9.dp, color = ink) // SwiftlyPending.playerTileNowGlyph, TokensPending.swift:289
+            Text(label, style = de.paulherter.swiftly.design.parts.partText(SwiftlyPending.playerTileNow), color = ink, maxLines = 1)
         }
     }
 }
 
 /** Length of the skip button's countdown (`OfferingLayer.buttonDuration`). */
 const val SKIP_BUTTON_SECONDS = 6.0
-
-/**
- * **The offer button**, the same in the controls and in the overlay (`Angebotsknopf` on iOS): white
- * pill, corner 12, 40 high, skip icon and bold 15. `share` (0..1): the countdown to the next
- * episode as a fill from the left, **dark on white**, not in accent color, which in the player
- * belongs solely to the bar's handle while seeking. TalkBack reads the label and, during the
- * countdown, the seconds until start.
- */
-@Composable
-fun OfferingPill(art: String, text: String, share: Double?, seconds: Int?, mediaWork: PlayItem,
-                 length: Double = mediaWork.countdownLength, action: () -> Unit) {
-    val fillContent = continuousFill(share, mediaWork.running, length)
-    Row(Modifier.height(40.dp).clip(smoothRoundedShape(Theme.cornerField))
-            .background(Color.White)
-            .drawBehind { if (share != null) drawRect(Theme.reason.copy(alpha = 0.16f), size = size.copy(width = size.width * fillContent)) }
-            .iconPress(true, text, action)
-            .semantics(mergeDescendants = true) {
-                if (seconds != null) stateDescription = translated("Startet in %lld Sekunden", seconds)
-            }
-            .padding(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Symbol(Glyph.Skip, 15.dp, color = Theme.reason, strength = Strength.Semibold)
-        // Semibold, not bold: three weights, and bold only on the page title.
-        Text(text, style = Theme.listTitle, color = Theme.reason, maxLines = 1)
-    }
-}
 
 /**
  * **The card's fill as one continuous motion** (following it tick by tick stuttered); counterpart to
@@ -3385,7 +3459,7 @@ private fun SubtitleSearchPanel(vm: SubtitleSearchVm, margin: Rand, back: () -> 
                 }
             }
         }
-        Box(Modifier.padding(start = margin.page, end = margin.page, top = margin.top)) { LayersHeader(back) }
+        Box(Modifier.padding(start = margin.page, end = margin.page, top = margin.top)) { LayersHeader(margin, back) }
     }
 }
 
@@ -3425,4 +3499,25 @@ internal fun controlsUpFor(visible: Boolean, chainHeld: Boolean): Boolean = visi
 @Composable
 internal fun HintTimer(hint: String?, stays: Boolean, clear: () -> Unit) {
     LaunchedEffect(hint, stays) { if (hint != null && !stays) { delay(5000); clear() } }
+}
+
+
+/**
+ * The player's veil as iOS `PlayerScrim` draws it, over a window of this size: the flat picture tone plus a band at the top
+ * ([top] px, 200 dp) and one at the bottom ([bottom] px, 260 dp), all at [alpha]. The bands come in px because a recorded
+ * layer's scope has no density of its own to ask. Drawn by the veil over the video and into the glass's copy of the picture.
+ */
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPlayerVeil(alpha: Float, top: Float, bottom: Float) {
+    if (alpha <= 0f) return
+    val pending = de.paulherter.swiftly.design.SwiftlyPending
+    drawRect(pending.scrimPicture.color.copy(alpha = pending.scrimPicture.alpha * alpha))
+    drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+        0f to pending.scrimBandTop.color.copy(alpha = pending.scrimBandTop.alpha * alpha),
+        pending.scrimBandHold to pending.scrimBandTop.color.copy(alpha = pending.scrimBandTop.alpha * alpha), 1f to Color.Transparent,
+        startY = 0f, endY = top), size = androidx.compose.ui.geometry.Size(size.width, top))
+    drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+        0f to Color.Transparent, pending.scrimBandKnee to pending.scrimBandBottomKnee.color.copy(alpha = pending.scrimBandBottomKnee.alpha * alpha),
+        1f to pending.scrimBandBottom.color.copy(alpha = pending.scrimBandBottom.alpha * alpha),
+        startY = size.height - bottom, endY = size.height),
+        topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - bottom), size = androidx.compose.ui.geometry.Size(size.width, bottom))
 }

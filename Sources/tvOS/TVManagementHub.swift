@@ -66,7 +66,7 @@ struct TVManagementHub: View {
                                     .font(Theme.body)
                                     .padding(.horizontal, SwiftlyTokens.TV.Spacing.lg).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                             }
-                            .buttonStyle(.tvChip(selected: index == selected))
+                            .buttonStyle(HubTabStyle(selected: index == selected))
                             .focused($focusedTab, equals: index)
                         }
                     }
@@ -82,7 +82,7 @@ struct TVManagementHub: View {
                     if let section {
                         switch section.kind {
                         case "requests":
-                            if section.manage { TVAdminQueue(model: model) } else { RequestsView(model: model, embedded: true) }
+                            if section.manage { TVAdminQueue(model: model) } else { TVMyRequests(model: model) }
                         case "issues": TVAdminIssues(model: model)
                         case "server": TVServerAdmin(model: model)
                         default: SwiftlyStatusPage(symbol: "tray", title: LocalizedStringKey(section.title))
@@ -113,6 +113,42 @@ struct TVManagementHub: View {
         }
         #endif
         .accessibilityIdentifier("management-hub")
+    }
+}
+
+struct HubTabStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    let selected: Bool
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(selected && !focused ? Theme.reason : Theme.font)
+            .background(Capsule().fill(selected ? Theme.font.opacity(focused ? 0.9 : 1) : (focused ? Theme.focusArea : Theme.area)))
+            // The same focus light as tiles and Android's tvFocusLight: bright on top, faint below, no white ring.
+            .overlay {
+                Capsule().strokeBorder(
+                    // glass-check: allow the TV focus light (edge of light and sweep from tv-spec.json, same as Android TV), not a glass surface.
+                    LinearGradient(colors: [.white.opacity(TVSpec.focusRimTopOpacity), .white.opacity(TVSpec.focusRimBottomOpacity)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: TVSpec.focusRim)
+                .opacity(focused ? 1 : 0)
+            }
+            .shadow(color: .black.opacity(focused ? 0.35 : 0), radius: focused ? 18 : 0, y: focused ? 8 : 0)
+            .scaleEffect(focused ? 1.06 : 1)
+            .animation(Theme.focusAnimation, value: focused)
+    }
+}
+
+/// A focusable request row: the remote can move through the list and the page scrolls with the focus.
+struct HubRowStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    @Environment(\.isFocused) private var focused
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                .fill(Theme.font.opacity(focused ? 0.14 : 0)))
+            .scaleEffect(focused ? 1.015 : 1)
+            .animation(Theme.focusAnimation, value: focused)
     }
 }
 
@@ -152,7 +188,7 @@ struct TVPills: View {
                     Text(verbatim: "\(pill.title) \(pill.count)").font(Theme.body)
                         .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                 }
-                .buttonStyle(.tvChip(selected: pill.selected))
+                .buttonStyle(HubTabStyle(selected: pill.selected))
             }
         }
         .focusSection()
@@ -181,10 +217,10 @@ struct TVAskLayer: View {
                 if let sentence {
                     Text(sentence).font(Theme.small).foregroundStyle(Theme.fontVeryQuiet)
                 }
-                TVActionPanel(actions: actions, opened: Binding(get: { true }, set: { if !$0 { close() } }), start: start)
+                ActionPanel(actions: actions, opened: Binding(get: { true }, set: { if !$0 { close() } }), start: start)
                     .padding(.top, SwiftlyTokens.TV.Spacing.sm)
             }
-            .frame(width: TVActionPanel.width, alignment: .leading)
+            .frame(width: ActionPanel.width, alignment: .leading)
         }
         .transition(.opacity)
     }
@@ -226,7 +262,7 @@ struct TVMyRequests: View {
                             Button {
                                 card = TVRequestCard(id: row.id)
                             } label: { TVRequestEntryView(row: row) }
-                                .buttonStyle(SwiftlyListRowTV())
+                                .buttonStyle(HubRowStyle())
                         }
                     }
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)
@@ -268,7 +304,7 @@ struct TVAdminQueue: View {
                             Button {
                                 card = TVRequestCard(id: row.id)
                             } label: { TVRequestEntryView(row: row, withAsker: true) }
-                                .buttonStyle(SwiftlyListRowTV())
+                                .buttonStyle(HubRowStyle())
                         }
                     }
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.lg)

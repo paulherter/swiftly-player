@@ -8,6 +8,8 @@ import SwiftlyCore
 /// the shell only lays them out. OK on a row switches and closes; Menu closes without switching.
 struct TVLiveChannelPane: View {
     let live: TVLiveModel
+    /// Inside the player's full-screen sheet: the sheet brings glass, title and margins, so no card of its own.
+    var sheet = false
     let onPick: (String) -> Void
 
     @FocusState private var focusedRow: String?
@@ -37,18 +39,17 @@ struct TVLiveChannelPane: View {
             }
         }
         .focusSection()
-        .padding(SwiftlyTokens.TV.Spacing.xs)
-        .frame(width: 860)
-        .frame(maxHeight: 1080 - 2 * Theme.edgeTop, alignment: .top)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Theme.area.opacity(0.96), in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
-        .shadow(color: .black.opacity(0.5), radius: 40, y: 16)
+        .modifier(CardFrame(sheet: sheet, room: sheetRoom))
         .onMoveCommand { direction in
             if direction == .up, let row = focusedRow, row == firstRow, let chip = live.activeGroup as String? { focusedChip = chip }
             else if direction == .down, focusedChip != nil, let firstRow { focusedRow = firstRow }
         }
         .onAppear { Task { @MainActor in focusedRow = playing } }
     }
+
+    @Environment(\.swiftlyMenuMaxHeight) private var menuMaxHeight
+    @Environment(\.swiftlyMenuBottomInset) private var menuBottomInset
+    private var sheetRoom: CGFloat { max(0, menuMaxHeight - menuBottomInset) }
 
     private var playingID: String? { if case .playing(let id, _) = live.phase { id } else { nil } }
 
@@ -68,7 +69,7 @@ struct TVLiveChannelPane: View {
     private func backRow(_ channel: LiveChannelCard, _ row: LiveChannelRow?) -> some View {
         Button { onPick(channel.id) } label: {
             HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                Image(systemName: "clock.arrow.circlepath").partFont(SwiftlyTokens.TypeScale.headingRail)
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 30))  // lint-components: allow tv type role pending (Design)
                     .frame(width: 120, height: 68).foregroundStyle(Theme.fontQuiet)
                 VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     Text("Zurück zu \(channel.name)").font(Theme.tile).fontWeight(.semibold).lineLimit(1)
@@ -79,7 +80,7 @@ struct TVLiveChannelPane: View {
                 Spacer(minLength: 0)
             }
         }
-        .buttonStyle(SwiftlyRowTVStyle(.area(selected: false)))
+        .buttonStyle(ChannelRowStyle())
         .focused($focusedRow, equals: Self.backID)
         .id(Self.backID)
     }
@@ -97,7 +98,7 @@ struct TVLiveChannelPane: View {
                 Spacer(minLength: 0)
             }
         }
-        .buttonStyle(SwiftlyRowTVStyle(.area(selected: false)))
+        .buttonStyle(ChannelRowStyle())
         .focused($focusedRow, equals: channel.id)
         .id(channel.id)
     }
@@ -119,11 +120,11 @@ private struct LogoMark: View {
     let channel: LiveChannelCard
     var body: some View {
         ZStack {
-            Theme.area
+            Color(hue: Double(channel.hue) / 360, saturation: 0.35, brightness: 0.35)  // lint-components: allow tv colour without token pending (Design)
             if let logo = channel.logo, let url = URL(string: logo.url) {
                 AsyncImage(url: url) { $0.resizable().scaledToFit().padding(SwiftlyTokens.TV.Spacing.xs) } placeholder: { Color.clear }
             } else {
-                Text(channel.initials).font(Theme.small).fontWeight(.semibold).foregroundStyle(Theme.fontQuiet)
+                Text(channel.name).font(.app(size: 18, weight: .semibold)).foregroundStyle(Theme.fontQuiet)  // lint-components: allow tv type role pending (Design)
                     .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8).padding(.horizontal, SwiftlyTokens.TV.Spacing.xs)
             }
         }
@@ -140,5 +141,45 @@ private struct EntryDetail: View {
     var body: some View {
         Text(text).font(Theme.small).lineLimit(1)
             .foregroundStyle(focus ? Color.black.opacity(accent ? 0.8 : 0.6) : (accent ? Theme.accent : Theme.fontVeryQuiet))
+    }
+}
+
+/// Row focus: the calm focus surface only, no magnification (a full-width row would bleed; focus moves are frequent, so short).
+private struct ChannelRowStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    func makeBody(configuration: Configuration) -> some View {
+        EntryBody(configuration: configuration)
+    }
+    private struct EntryBody: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isFocused) private var focus
+        var body: some View {
+            configuration.label
+                .foregroundStyle(focus ? Color.black : Theme.font)
+                .padding(.vertical, SwiftlyTokens.TV.Spacing.xs).padding(.leading, SwiftlyTokens.TV.Spacing.xs).padding(.trailing, SwiftlyTokens.TV.Spacing.md)
+                .background(focus ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                .animation(Theme.focusAnimation, value: focus)
+        }
+    }
+}
+
+/// The side card's own frame, or, in the sheet, the list as wide as the rows read well and as tall as the sheet's room.
+private struct CardFrame: ViewModifier {
+    let sheet: Bool
+    let room: CGFloat
+    func body(content: Content) -> some View {
+        if sheet {
+            content
+                .frame(width: 860, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: room, alignment: .top)
+        } else {
+            content
+                .padding(SwiftlyTokens.TV.Spacing.xs)
+                .frame(width: 860)
+                .frame(maxHeight: 1080 - 2 * Theme.edgeTop, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Theme.area.opacity(0.96), in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+                .shadow(color: .black.opacity(0.5), radius: 40, y: 16)
+        }
     }
 }

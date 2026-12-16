@@ -14,7 +14,7 @@ enum AppRow {
                        group: Theme.groupsArea, onFocus: Theme.reason, line: Theme.line, warning: Theme.warning,
                        typeface: SwiftlyTypeface(font: { Font.app(size: $0.size, weight: $0.weight.fontWeight) },
                                                  tracking: { AppFont.onest ? $0.tracking : 0 }),
-                       glyph: { Image(icon: $0, size: $0.hasPrefix("chevron") ? (AppRow.size == .tv ? 24 : 13) : (AppRow.size == .tv ? 36 : nil)) })
+                       glyph: { Image(icon: $0, size: $0.hasPrefix("chevron") ? 13 : nil) })
     }
 
     /// The glyph of the icon column in the size of this build.

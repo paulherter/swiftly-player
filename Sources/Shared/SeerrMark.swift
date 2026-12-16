@@ -122,20 +122,28 @@ struct SeerrBadgeCapsule: View {
     let tint: Color
 
     private var hasWord: Bool { !(word ?? "").isEmpty && word != "+" }
+    /// The tile marks' size per device: on the TV the Seerr state stood at iPhone size next to "8 offen" at TV size, two
+    /// different marks.
+    #if os(tvOS)
+    private let factor = SwiftlyTileMetrics.badgeFactor(.tv)
+    #else
+    private let factor: CGFloat = 1
+    #endif
 
     var body: some View {
-        HStack(spacing: SwiftlyTokens.Spacing.xs) {
+        let token = SwiftlyTileCaption.scaled(SwiftlyTokens.TypeScale.captionStrong, factor)
+        HStack(spacing: SwiftlyTokens.Spacing.xs * factor) {
             if hasWord {
-                Circle().fill(tint).frame(width: SwiftlyTokens.Spacing.xs + 2, height: SwiftlyTokens.Spacing.xs + 2)
-                Text(verbatim: word ?? "").partText(SwiftlyTokens.TypeScale.captionStrong).lineLimit(1)
+                Circle().fill(tint).frame(width: (SwiftlyTokens.Spacing.xs + 2) * factor, height: (SwiftlyTokens.Spacing.xs + 2) * factor)
+                Text(verbatim: word ?? "").partText(token).lineLimit(1)
             } else {
                 // "+" is the symbol's own word (plus.circle); drawing both would read "+ +".
-                Image(icon: symbol, size: 13)
-                    .partFont(SwiftlyTokens.TypeScale.captionStrong)
+                Image(icon: symbol, size: 13 * factor)
+                    .partFont(token)
                     .fontWeight(.bold)
                     .foregroundStyle(tint)
             }
         }
-        .modifier(SwiftlyTileBadgePlate())
+        .modifier(SwiftlyTileBadgePlate(factor: factor))
     }
 }

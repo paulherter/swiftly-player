@@ -47,6 +47,36 @@ pub fn legacy_support_record_launch(usage: String, now_ms: i64) -> String {
     text(&s, storage_key::USAGE)
 }
 
+/// Counts one app start: takes the stored start count (`support.launches`, decimal text, empty when none) and returns
+/// the new one. Apple counts the same in `SupportStore.record_launch`.
+#[uniffi::export]
+pub fn legacy_support_count_launch(launches: String) -> String {
+    let m = MemoryStore::new();
+    if !launches.is_empty() {
+        let _ = m.set(storage_key::LAUNCHES, Value::Data(launches.into_bytes()));
+    }
+    let s = SupportStore::new(m);
+    let _ = s.record_launch(0.0);
+    s.launch_count().to_string()
+}
+
+/// Whether the profile's welcome sheet may show now (`swiftly_support::support::profile_intro_due`): from the 10th
+/// start, once, not in the first session, not to a supporter. `launches` is the stored count as text.
+#[uniffi::export]
+pub fn legacy_support_profile_intro_due(
+    launches: String,
+    used_before_this_launch: bool,
+    is_supporter: bool,
+    shown: bool,
+) -> bool {
+    swiftly_support::support::profile_intro_due(
+        launches.trim().parse().unwrap_or(0),
+        used_before_this_launch,
+        is_supporter,
+        shown,
+    )
+}
+
 /// `Kern.supportDecide`: `{"showsHeart","showsCard","watchedHours","isSupporter"}`.
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
@@ -255,6 +285,11 @@ mod tests {
             legacy_support_record_launch(u.clone(), 1_800_000_000_000),
             u
         );
+        assert_eq!(legacy_support_count_launch(String::new()), "1");
+        assert_eq!(legacy_support_count_launch("9".into()), "10");
+        assert!(!legacy_support_profile_intro_due("9".into(), true, false, false));
+        assert!(legacy_support_profile_intro_due("10".into(), true, false, false));
+        assert!(!legacy_support_profile_intro_due(String::new(), true, false, false));
         let st = legacy_support_store_status(0);
         assert_eq!(legacy_support_source(st), "store");
         assert_eq!(legacy_support_source(String::new()), "");

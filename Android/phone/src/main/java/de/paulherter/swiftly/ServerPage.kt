@@ -1,25 +1,9 @@
 package de.paulherter.swiftly
 
-import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.Symbol
-import de.paulherter.swiftly.shared.Strength
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,14 +11,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import de.paulherter.swiftly.shared.InputField
-import de.paulherter.swiftly.shared.PrimaryButton
-import de.paulherter.swiftly.shared.Theme
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyAskDialog
+import de.paulherter.swiftly.design.parts.SwiftlyLoginText
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTextRole
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTitle
+import de.paulherter.swiftly.design.parts.SwiftlyRow
+import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -108,39 +94,27 @@ fun ServerPage(app: SwiftlyApplication, back: (() -> Unit)? = null, presetAddres
         app.rk.insecureAnswer(q.address, allow)
         if (allow) linkUp() else error = q.error.ifEmpty { null }
     }
-    ask?.let { InsecureDialog(it) { allow -> insecureAnswer(allow) } }
 
-    Column(Modifier.fillMaxSize()) {
-    if (back != null) SubpageHeader(translated("Mit Jellyfin anmelden"), back)
-    Column(
-        // Edge-to-edge: the first page of the app keeps its content clear of the status and navigation bars (a-inset1).
-        Modifier.fillMaxWidth().weight(1f).then(if (back == null) Modifier.statusBarsPadding() else Modifier)
-            .verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = Theme.edgeSpacing),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Column(Modifier.widthIn(max = Theme.formWidth), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (back == null) Box172 { AppIconMark(40.dp) }
-            Box(Modifier.padding(top = if (back == null) 44.dp else 24.dp)) { ServerKindMark(ServerKind.Jellyfin, 44.dp) }
-            Text(translated("Wo steht dein Jellyfin-Server?"), style = Theme.body, color = Theme.fontQuiet,
-                 modifier = Modifier.padding(top = 14.dp))
-            Column(Modifier.padding(top = 18.dp)) {
-                InputField(address, { addressChange(it) }, Glyph.Globe, "jellyfin.beispiel.de", address = true) { linkUp() }
-            }
-            if (presetAddress == null) Text(translated("https:// kannst du weglassen. Du bleibst auch beim anderen Server angemeldet."),
-                 style = Theme.small, color = Theme.fontVeryQuiet,
-                 modifier = Modifier.fillMaxWidth().padding(top = 9.dp, start = 2.dp))
-            AdvancedSection(headers, modifier = Modifier.padding(top = 6.dp))
-            PrimaryButton(if (running) translated("Verbinden…") else translated("Verbinden"),
-                       released = address.isNotBlank() && !running,
-                       modifier = Modifier.padding(top = 22.dp)) { linkUp() }
-            error?.let {
-                // `error`, not `warning`: the connection failed, it is not waiting.
-                Text(it, style = Theme.small, color = Theme.error, textAlign = TextAlign.Center,
-                     modifier = Modifier.padding(top = 14.dp))
-            }
-            FoundServers(found, Modifier.padding(top = 36.dp)) { addressChange(it.address); linkUp() }
+    BackHandler(ask != null) { insecureAnswer(false) }
+    Box(Modifier.fillMaxSize()) {
+        Subpage(app, form = if (back != null) translated("Mit Jellyfin anmelden") else null, back = back,
+                dock = { LoginDock.Primary(translated("Verbinden"), busy = running, enabled = address.isNotBlank()) { linkUp() } }) {
+            if (back == null) AppIconMark(72.dp)
+            KindPill(ServerKind.Jellyfin)
+            SwiftlyLoginTitle(translated("Wo steht dein Jellyfin-Server?"), Modifier.padding(top = SwiftlyTokens.Spacing.blockGap.dp), look = AppLogin.look)
+            LoginField(address, { addressChange(it) }, Glyph.Globe, "jellyfin.beispiel.de", address = true,
+                       modifier = Modifier.padding(top = SwiftlyTokens.Spacing.cardGap.dp)) { linkUp() }
+            // `error`, not `warning`: the connection failed, it is not waiting.
+            SwiftlyLoginText(error, SwiftlyLoginTextRole.Error, look = AppLogin.look)
+            if (presetAddress == null) SwiftlyLoginText(translated("https:// kannst du weglassen. Du bleibst auch beim anderen Server angemeldet."),
+                                                         SwiftlyLoginTextRole.Note, Modifier.padding(top = SwiftlyTokens.Spacing.sm.dp), AppLogin.look)
+            AdvancedSection(headers, modifier = Modifier.padding(top = SwiftlyTokens.Spacing.sm.dp))
+            FoundServers(found) { addressChange(it.address); linkUp() }
         }
-    }
+        ask?.let {
+            SwiftlyAskDialog(title = it.question, cancel = it.decline, confirm = it.allow, text = it.detail.ifEmpty { null }, look = AppLogin.look,
+                             buttons = AppLogin.buttons, onCancel = { insecureAnswer(false) }, onConfirm = { insecureAnswer(true) })
+        }
     }
 }
 
@@ -172,31 +146,16 @@ fun rememberFoundServers(app: SwiftlyApplication, except: List<String> = emptyLi
 }
 
 /**
- * Mirrors `FoundServersSection`: dot, name, address below, chevron, like "Zuletzt verbunden" on
- * iPhone. Nothing while no server has answered, so a network without one shows the page as before.
+ * Mirrors `FoundServersSection`: the servers that answered, as rows of a group (`SwiftlyRow` navigation: server icon, name, the
+ * address under it, the arrow). Nothing while no server has answered, so a network without one shows the page as before.
  */
 @Composable
 fun FoundServers(found: List<FoundServer>, modifier: Modifier = Modifier, pick: (FoundServer) -> Unit) {
     if (found.isEmpty()) return
-    Column(modifier.fillMaxWidth()) {
-        GroupsTitle(translated("Im Netzwerk gefunden"))
-        SeparatorLine()
+    SettingGroup(translated("Im Netzwerk gefunden")) {
         found.forEach { server ->
-            Row(Modifier.fillMaxWidth().pressRow { pick(server) }.padding(vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(Theme.accent))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(server.name, style = Theme.listTitle, color = Theme.font)
-                    Text(server.short, style = Theme.small, color = Theme.fontVeryQuiet)
-                }
-                Symbol(Glyph.AngleRight, 13.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold)
-            }
-            SeparatorLine()
+            SwiftlyRow(SwiftlyRowMode.Navigation, server.name, modifier, icon = AppRow.icon(Glyph.Server), under = server.short,
+                       look = AppRow.look, action = { pick(server) })
         }
     }
-}
-
-@Composable
-private fun Box172(content: @Composable () -> Unit) {
-    Column(Modifier.padding(top = 172.dp)) { content() }
 }

@@ -51,6 +51,8 @@ import androidx.lifecycle.Lifecycle
 class PlayerActivity : ComponentActivity() {
     private val smallWindow = mutableStateOf(false)
     private val wish = mutableStateOf<PlayRequest?>(null)
+    /** Set when the screen shows the live session (a channel tuned) instead of a title. */
+    private val liveStore = mutableStateOf<LiveStore?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,6 +60,7 @@ class PlayerActivity : ComponentActivity() {
             statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         val app = application as SwiftlyApplication
         // The player cross-fades instead of sliding (mirrors iOS `PlayerFrame`: `.crossDissolve`, 0.3 s).
         // Sliding came from the bottom in landscape and from the side in portrait; a fade has no
@@ -71,8 +74,11 @@ class PlayerActivity : ComponentActivity() {
             // (`sensorLandscape`) so the system knows it at launch and the app behind stays portrait.
             // Setting it in `PlayerPage` on first composition made the player open in portrait and
             // rotate afterwards, and rotate again on close when restoring. Only users who turned the
-            // rotation lock off may also use portrait.
-            if (!app.settings.landscapeFixed) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            // rotation lock off may also use portrait. A tablet follows the device in every position, its
+            // player too (iOS `Orientation.allowed`: roomy -> all); held landscape it would stand letterboxed in
+            // a portrait window.
+            val tablet = resources.configuration.smallestScreenWidthDp >= 600
+            if (!app.settings.landscapeFixed || tablet) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
             // No system bars while this activity lives (the screen is kept on only while the core says "playing": `ScreenKeep`). Nothing is restored on close:
             // the window goes with it, and showing the bars again would only flash.
             WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -80,7 +86,11 @@ class PlayerActivity : ComponentActivity() {
                 hide(WindowInsetsCompat.Type.systemBars())
             }
         }
-        wish.value = app.play.value ?: againRecord(app, savedInstanceState) ?: run { finish(); return }
+        if (intent.getBooleanExtra(EXTRA_LIVE, false)) {
+            liveStore.value = LiveStore.shared(app) ?: run { finish(); return }
+        } else {
+            wish.value = app.play.value ?: againRecord(app, savedInstanceState) ?: run { finish(); return }
+        }
         // Enter the small window with the gesture, not after. Swiping up first sent the activity to the
         // background; Android then tore down the video surface and the small window stayed black,
         // even after bringing it back. From Android 12 the system shrinks it itself.
@@ -103,7 +113,10 @@ class PlayerActivity : ComponentActivity() {
             }
             CompositionLocalProvider(LocalTileMenu provides ::tileMenuOpen) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
-                wish.value?.let { w ->
+                liveStore.value?.let { store ->
+                    // Live mode of the same player: the live session's picture and menus, no title.
+                    key(store) { PlayerPage(app, null, smallWindow.value, ::imageImage, store) { finish() } }
+                } ?: wish.value?.let { w ->
                     // A new request (from the app while the small window runs) rebuilds the player.
                     // TV gets its own player (`tv/TvPlayer.kt`, mirrors tvOS `PlayerScreen.swift`) instead of
                     // the phone player: no picture-in-picture, remote instead of touch. Both share the
@@ -113,7 +126,7 @@ class PlayerActivity : ComponentActivity() {
                         else PlayerPage(app, w, smallWindow.value, ::imageImage) { finish() }
                     }
                 }
-                if (!smallWindow.value) if (app.isTv) de.paulherter.swiftly.tv.TvPanel(app) else SheetStatus(app)
+                if (!smallWindow.value) if (app.isTv) de.paulherter.swiftly.tv.TvPanel(app, scrim = 0.72f) else SheetStatus(app)
                 // "Continue here": the card above everything, also above the player (`Handoff.kt`).
                 if (!smallWindow.value) HandoffLayer(inPlayer = true)
                 // Phone: the same tile menu as everywhere else, above everything. TV needs no holder of its own:
@@ -169,7 +182,13 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        (application as SwiftlyApplication).play.value?.let { wish.value = it }
+        val app = application as SwiftlyApplication
+        if (intent.getBooleanExtra(EXTRA_LIVE, false)) {
+            liveStore.value = LiveStore.shared(app)
+        } else {
+            liveStore.value = null
+            app.play.value?.let { wish.value = it }
+        }
     }
 
     /** `false` if the device has no picture-in-picture. */
@@ -191,7 +210,7 @@ class PlayerActivity : ComponentActivity() {
         smallWindow.value = isInPictureInPictureMode
         (application as SwiftlyApplication).smallWindow.value = isInPictureInPictureMode
         // Out of the small window without the activity coming back to the front: swiped away.
-        if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) finish()
+        if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) { liveStore.value?.stop(); finish() }
     }
 
     /**
@@ -200,7 +219,7 @@ class PlayerActivity : ComponentActivity() {
      */
     override fun onStop() {
         super.onStop()
-        if (!isInPictureInPictureMode) (application as SwiftlyApplication).rk.playbackScreenLost()
+        if (!isInPictureInPictureMode && liveStore.value == null) (application as SwiftlyApplication).rk.playbackScreenLost()
     }
 
     override fun onDestroy() {
@@ -208,6 +227,13 @@ class PlayerActivity : ComponentActivity() {
         if (isFinishing) (application as SwiftlyApplication).let { it.play.value = null; it.playHandOver = null; it.playPoint = null }
         (application as SwiftlyApplication).smallWindow.value = false
     }
+}
+
+private const val EXTRA_LIVE = "live"
+
+/** Opens the player in live mode on the tuned channel (the same screen as a film, landscape like it). */
+internal fun startLivePlayer(context: android.content.Context) {
+    context.startActivity(Intent(context, PlayerActivity::class.java).putExtra(EXTRA_LIVE, true))
 }
 
 /** May the player enter the small window? Only on phones, and only if the device supports it. */

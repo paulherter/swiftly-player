@@ -68,14 +68,23 @@ Desktop packages: `Werkzeuge/package-desktop.sh`.
 
 ## How pull requests are merged
 
-- Open the pull request against `main`. `main` always has the code of the newest
-  beta: each TestFlight build is published here as one commit, tagged
-  `vX.Y.Z-beta.N`. Releases are tagged `vX.Y.Z`.
-- Please leave **"Allow edits by maintainers"** on. If a small change is needed
-  before the merge, a maintainer adds it as a separate commit on your branch, and
-  your own commits stay as they are.
-- Pull requests are merged with a merge commit, so your commits keep your name
-  and you show up as a contributor. The change then ships with the next beta.
+1. **Open the pull request against `main`.** `main` always has the code of the newest
+   beta: every beta is published here as one commit, tagged `vX.Y.Z-beta.N`.
+   Releases are tagged `vX.Y.Z`.
+2. **We reply within a few days.** A maintainer fetches your branch, applies it to the
+   current development state, builds and tests it, and tells you what we found.
+3. **Small fixes are made on your branch.** Please leave **"Allow edits by
+   maintainers"** on. If a small change is needed, a maintainer adds it as one
+   separate commit on top of yours; your own commits stay as they are. Without that
+   setting we ask you for the change, or make it right after the merge.
+4. **The merge happens on GitHub,** with a merge commit, so your commits keep your
+   name and you show up as a contributor. You stay the author; nothing is copied by
+   hand.
+5. **It ships with the next beta,** and the pull request or issue gets a "Fixed in"
+   note with the beta that has it.
+
+If a pull request touches a path that is not part of the public repository (for
+example internal tooling), we say so in the review and ask you to leave it out.
 
 ## Translations
 
@@ -153,9 +162,12 @@ The CI check (`.github/workflows/check.yml`, also `Werkzeuge/l10n-check.sh`)
 runs `check --strict` on every pull request that touches `translations/` or
 `crates/swiftly-l10n/`.
 
+Please also read the [Code of Conduct](CODE_OF_CONDUCT.md). Security problems go to
+[SECURITY.md](SECURITY.md), not to a public issue.
+
 ## Reporting bugs
 
-Open an issue with the platform, app version, what you did and what happened. For
+Open an issue (the form asks for the platform, app version and server type) with the platform, app version, what you did and what happened. For
 playback problems, the shared log (Profile, then Share log) is the most useful
 attachment.
 

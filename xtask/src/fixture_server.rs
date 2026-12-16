@@ -132,7 +132,23 @@ fn blur_hashes(primary_tag: &str, backdrop_tag: Option<&str>) -> String {
     format!(r#""ImageBlurHashes":{{"Primary":{{"{primary_tag}":"{HASH_POSTER}"}}{backdrop}}}"#)
 }
 
+/// The film as the plain fixture serves it. In real shapes the plain films (the ones on Home) also carry the Tmdb id of
+/// their library twin (`1000 + i`), so the share button and the Seerr report have an id to work with; without the
+/// switch every answer stays byte-identical.
 pub(crate) fn movie(i: usize) -> String {
+    let json = movie_core(i);
+    if !real_enabled() || json.contains(r#""ProviderIds""#) {
+        return json;
+    }
+    json.replacen(
+        r#""Type":"Movie","#,
+        &format!(r#""Type":"Movie","ProviderIds":{{"Tmdb":"{}"}},"#, REAL_TMDB_BASE + i),
+        1,
+    )
+}
+
+/// `movie` without the real-shapes provider ids.
+fn movie_core(i: usize) -> String {
     let mut plain = movie_plain(i);
     if !rich() {
         return plain;
@@ -216,6 +232,13 @@ fn seasons() -> Vec<String> {
     } else if rich() {
         out.push(
             r#"{"Id":"se2","Name":"Staffel 2","Type":"Season","IndexNumber":2,"SeriesId":"s1"}"#
+                .into(),
+        );
+    }
+    // `SWIFTLY_FIXTURE_HOLLOW=1`: a last season without episodes, the kind the season list leaves out.
+    if std::env::var_os("SWIFTLY_FIXTURE_HOLLOW").is_some() {
+        out.push(
+            r#"{"Id":"se9","Name":"Staffel 9","Type":"Season","IndexNumber":9,"SeriesId":"s1","ChildCount":0,"RecursiveItemCount":0}"#
                 .into(),
         );
     }
@@ -936,6 +959,58 @@ fn hidden_from_resume(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Mode `sessions`: the foreign TV's playback of `m1`: pause state, the position it stands at and since when it runs.
+struct ForeignTv {
+    paused: bool,
+    stopped: bool,
+    base_ticks: i64,
+    since: std::time::Instant,
+}
+
+static FOREIGN_TV: std::sync::Mutex<Option<ForeignTv>> = std::sync::Mutex::new(None);
+
+fn foreign_tv_ticks(tv: &ForeignTv) -> i64 {
+    let run = if tv.paused { 0 } else { (tv.since.elapsed().as_secs_f64() * 10_000_000.0) as i64 };
+    (tv.base_ticks + run).min(FOREIGN_TV_RUNTIME)
+}
+
+const FOREIGN_TV_RUNTIME: i64 = 1_200_000_000;
+
+/// The session list of mode `sessions`: the TV plays `m1` (120 s) from 25 s on until a Stop reaches it.
+fn foreign_tv_session() -> String {
+    let mut g = FOREIGN_TV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tv = g.get_or_insert_with(|| ForeignTv { paused: false, stopped: false, base_ticks: 250_000_000, since: std::time::Instant::now() });
+    if tv.stopped {
+        return "[]".into();
+    }
+    // `SWIFTLY_FIXTURE_FOREIGN_ITEM=<id>`: the TV plays that title instead (an episode such as `re1`, for the series poster).
+    let playing = std::env::var("SWIFTLY_FIXTURE_FOREIGN_ITEM").ok().and_then(|id| find(&id)).unwrap_or_else(|| {
+        format!(r#"{{"Id":"m1","Name":"Sommerregen","Type":"Movie","RunTimeTicks":{FOREIGN_TV_RUNTIME},"ImageTags":{{"Primary":"t1"}},"BackdropImageTags":["b1"]}}"#)
+    });
+    format!(
+        r#"[{{"Id":"fx-tv","UserId":"u1","DeviceId":"fx-tv-device","DeviceName":"Fixture TV","Client":"Swiftly TV","SupportsRemoteControl":true,"LastActivityDate":"2099-01-01T00:00:00.0000000Z","PlayableMediaTypes":["Video"],"NowPlayingItem":{playing},"PlayState":{{"IsPaused":{},"PositionTicks":{}}}}}]"#,
+        tv.paused,
+        foreign_tv_ticks(tv)
+    )
+}
+
+/// A command to the foreign TV (`Playing/Pause`, `Unpause`, `Seek?SeekPositionTicks=`, `Stop`) changes what the list shows.
+fn foreign_tv_command(path: &str, query: &str) {
+    let mut g = FOREIGN_TV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(tv) = g.as_mut() else { return };
+    let now = foreign_tv_ticks(tv);
+    match path.rsplit('/').next().unwrap_or("") {
+        "Pause" => { tv.base_ticks = now; tv.since = std::time::Instant::now(); tv.paused = true; }
+        "Unpause" => { tv.base_ticks = now; tv.since = std::time::Instant::now(); tv.paused = false; }
+        "Seek" => {
+            let ticks = query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case("SeekPositionTicks")).and_then(|(_, v)| v.parse::<i64>().ok());
+            if let Some(t) = ticks { tv.base_ticks = t; tv.since = std::time::Instant::now(); }
+        }
+        "Stop" => tv.stopped = true,
+        _ => {}
+    }
+}
+
 fn record(path: &str) {
     if let Ok(mut r) = REPORTS.lock() {
         r.push(path.to_owned());
@@ -1182,7 +1257,20 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
             r#"{"Id":"gen2","Name":"Krimi","Type":"Genre"}"#.to_owned(),
             r#"{"Id":"gen3","Name":"Komödie","Type":"Genre"}"#.to_owned(),
         ])),
-        (_, "/Items/Filters") => json(r#"{"Years":[],"Genres":[],"Tags":[],"OfficialRatings":[]}"#.into()),
+        // The production years among the plain titles the same query lists (what the web client's year filter reads); the sheet's year rows.
+        (_, "/Items/Filters") => {
+            let mut years: Vec<i64> = plain_items(param("IncludeItemTypes").as_deref(), param("ParentId").as_deref())
+                .iter()
+                .filter_map(|item| {
+                    let rest = item.split(r#""ProductionYear":"#).nth(1)?;
+                    rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+                })
+                .collect();
+            years.sort_unstable_by(|a, b| b.cmp(a));
+            years.dedup();
+            let years = years.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            json(format!(r#"{{"Years":[{years}],"Genres":[],"Tags":[],"OfficialRatings":[]}}"#))
+        }
         (_, "/Items/Counts") => json(r#"{"MovieCount":0,"SeriesCount":0,"EpisodeCount":0,"SongCount":0,"AlbumCount":0,"ItemCount":0}"#.into()),
         (_, "/System/Info/Public") => json(format!(r#"{{"ServerName":"Fixture","Version":"10.10.0","Id":"{}","ProductName":"{}"}}"#, server_id(), std::env::var("SWIFTLY_FIXTURE_PRODUCT").unwrap_or_else(|_| "Jellyfin Server".into()))),
         ("POST", "/Users/AuthenticateByName") => {
@@ -1284,9 +1372,10 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
             crate::fixture_sessions::command(p, query, body).unwrap_or(Reply(404, "text/plain", Vec::new()))
         }
         // Mode `sessions`: a second device of the same user (the TV) plays m1 at 25 s; hand-over posts are recorded.
-        ("GET", "/Sessions") if crate::fixture_modes::global().0.sessions => json(r#"[{"Id":"fx-tv","UserId":"u1","DeviceId":"fx-tv-device","DeviceName":"Fixture TV","Client":"Swiftly TV","SupportsRemoteControl":true,"LastActivityDate":"2099-01-01T00:00:00.0000000Z","PlayableMediaTypes":["Video"],"NowPlayingItem":{"Id":"m1","Name":"Sommerregen","Type":"Movie","RunTimeTicks":120000000},"PlayState":{"IsPaused":false,"PositionTicks":250000000}}]"#.into()),
+        ("GET", "/Sessions") if crate::fixture_modes::global().0.sessions => json(foreign_tv_session()),
         ("POST", p) if crate::fixture_modes::global().0.sessions && p.starts_with("/Sessions/fx-tv/") => {
             record(p);
+            foreign_tv_command(p, query);
             Reply(204, "text/plain", Vec::new())
         }
         (_, "/MediaSegments") => Reply(404, "text/plain", Vec::new()),
@@ -1432,7 +1521,7 @@ fn real_movie(id: &str, base: usize, name: &str, tmdb: Option<usize>) -> String 
     let provider = tmdb.map_or(String::new(), |t| {
         format!(r#""ProviderIds":{{"Tmdb":"{t}"}},"#)
     });
-    movie(base)
+    movie_core(base)
         .replacen(&format!(r#""Id":"m{base}""#), &format!(r#""Id":"{id}""#), 1)
         .replacen(
             &format!(r#""Name":"{}""#, NAMES[base % NAMES.len()]),
@@ -2028,6 +2117,25 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 of_types(items, types.as_deref()).join(",")
             )))
         }
+        // What the web client's year filter reads: the production years among the titles the same query lists.
+        [.., "Items", "Filters"] if method == "GET" => {
+            let listed = real_answer_on("GET", "/Items", query)?;
+            let body = String::from_utf8_lossy(&listed.2).into_owned();
+            let mut years: Vec<i64> = body
+                .split(r#""ProductionYear":"#)
+                .skip(1)
+                .filter_map(|rest| {
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse().ok()
+                })
+                .collect();
+            years.sort_unstable_by(|a, b| b.cmp(a));
+            years.dedup();
+            let years = years.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            Some(json(format!(
+                r#"{{"Years":[{years}],"Genres":[],"Tags":[],"OfficialRatings":[]}}"#
+            )))
+        }
         [.., "Items", id] if method == "GET" && real_find(id).is_some() => {
             real_find(id).map(|i| json(with_watched(&with_favourite(&i))))
         }
@@ -2038,7 +2146,9 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 .is_some_and(|t| t.contains("BoxSet") || t.contains("Playlist"));
             if let Some(ids) = ids {
                 let ids = ids.replace("%2C", ",").replace("%2c", ",");
-                let found: Vec<String> = ids.split(',').filter_map(real_find).collect();
+                // A list that mixes real-shape titles with the plain ones (Continue Watching's `m0`, `m2` beside the real rows)
+                // answers every title it knows, as a server does; before, the plain ones were dropped.
+                let found: Vec<String> = ids.split(',').filter_map(|id| real_find(id).or_else(|| find(id))).collect();
                 return (!found.is_empty()).then(|| real_json_list(&found));
             }
             if let Some(person) = param("PersonIds") {
@@ -3101,6 +3211,23 @@ mod tests {
         // Without a parent every film is in the catalogue twice.
         let all = real_get("/Users/u1/Items?Recursive=true&IncludeItemTypes=Movie");
         assert_eq!(all.matches(r#""Tmdb":"1000""#).count(), 2, "{all}");
+    }
+
+    #[test]
+    fn real_plain_films_carry_the_tmdb_id_of_their_library_twin() {
+        let nordlicht = real_get("/Users/u1/Items/m0");
+        assert!(nordlicht.contains(r#""Name":"Nordlicht""#) && nordlicht.contains(r#""Tmdb":"1000""#), "{nordlicht}");
+        assert_eq!(nordlicht.matches("ProviderIds").count(), 1, "{nordlicht}");
+        // Without the switch the plain film stays as it was.
+        assert!(!movie_core(0).contains("ProviderIds"));
+    }
+
+    #[test]
+    fn real_filters_name_the_years_that_exist() {
+        let library = real_get("/Items/Filters?userId=u1&IncludeItemTypes=Movie&Recursive=true&ParentId=rl-movies-a");
+        assert!(library.contains(r#""Years":[2021,2019,2018,2017,2016,2015]"#), "{library}");
+        let home = real_get("/Items/Filters?userId=u1&IncludeItemTypes=Movie&Recursive=true&ParentId=rl-home");
+        assert!(!home.contains(r#""Years":[]"#), "{home}");
     }
 
     #[test]

@@ -47,7 +47,7 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 
@@ -94,49 +94,38 @@ fun TvLoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (
                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(60.dp)) {
                 Column(Modifier.width(if (onWelcome) TvSpec.wideWidth else TvSpec.messageWidth), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (firstWelcome) AppIconMark(56.dp)
+                    // tvOS header: the app's mark on the welcome page, the server's chip (kind and name) above "Wer schaut" and the
+                    // password, the kind's pill elsewhere.
+                    if (onWelcome) AppIconMark(56.dp)
+                    else if (s.step == LoginFlowStep.WHO || s.step == LoginFlowStep.PASSWORD) TvKindPill(kind, s.serverCard?.name)
                     else if (showPill) TvKindPill(kind)
                     if (s.step == LoginFlowStep.PASSWORD && !s.userEditable)
                         Box(Modifier.padding(top = 16.dp)) { AccountCircle(s.user, s.publicUsers.firstOrNull { it.name == s.user }?.image, 56.dp) }
-                    if (s.title.isNotEmpty() && s.step != LoginFlowStep.INSECURE) Text(s.title, style = TvTheme.titleLarge.copy(fontSize = 24.sp, letterSpacing = (-0.53).sp, lineHeight = 27.sp),
+                    if (s.title.isNotEmpty()) Text(s.title, style = TvTheme.titleLarge.copy(fontSize = 24.sp, letterSpacing = (-0.53).sp, lineHeight = 27.sp),
                                                    color = Theme.font, textAlign = TextAlign.Center,
-                                                   modifier = Modifier.padding(top = if (firstWelcome) 16.dp else if (showPill) 14.dp else 0.dp))
-                    s.line?.takeIf { it.isNotEmpty() && s.step != LoginFlowStep.INSECURE }?.let {
-                        Text(it, style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+                                                   modifier = Modifier.padding(top = if (onWelcome) 16.dp else if (showPill) 14.dp else 0.dp))
+                    // tvOS order: the account under the title, then the line; the problem card carries both itself.
+                    val problemCard = s.step == LoginFlowStep.CERTIFICATE || s.step == LoginFlowStep.UNREACHABLE
+                    s.account?.takeIf { it.isNotEmpty() && !problemCard && s.step != LoginFlowStep.PLEX_PIN }?.let {
+                        Text(it, style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
                     }
-                    s.account?.takeIf { it.isNotEmpty() }?.let {
-                        Text(it, style = TvTheme.small, color = Theme.fontVeryQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+                    s.line?.takeIf { it.isNotEmpty() && !problemCard }?.let {
+                        Text(it, style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
                     }
                     Column(Modifier.padding(top = if (onWelcome) 28.dp else 22.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                            verticalArrangement = Arrangement.spacedBy(if (onWelcome) 0.dp else 14.dp)) {
                         key(s.step) { Body(run, send, otherKind, cameFrom) { cameFrom = it } }
                     }
-                    s.error?.takeIf { it.isNotEmpty() && s.step != LoginFlowStep.INSECURE }?.let {
+                    // The password page shows its error in the form, above "Anmelden"; the problem card and a code that gave up carry their own.
+                    s.error?.takeIf { it.isNotEmpty() && s.step != LoginFlowStep.PASSWORD && !problemCard && s.code?.gaveUp != true }?.let {
                         Text(it, style = TvTheme.small, color = Theme.error, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 18.dp))
                     }
-                    s.note?.takeIf { it.isNotEmpty() }?.let {
+                    s.note?.takeIf { it.isNotEmpty() && !problemCard }?.let {
                         Text(it, style = TvTheme.small, color = Theme.fontVeryQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
                     }
                 }
                 if (panel) TvQuickConnectPanel(s, send)
                 }
-            }
-        }
-        if (s.step == LoginFlowStep.INSECURE) TvInsecureCard(s, send)
-    }
-}
-
-/** Design `.alert.app` (http question on Android TV): the page dimmed, a card with the sentence and two equal buttons. */
-@Composable
-private fun TvInsecureCard(s: de.paulherter.swiftly.rustcore.LoginFlowState, send: (LoginFlowIntent) -> Unit) {
-    val first = firstFocus()
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(450.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).padding(24.dp)) {
-            Text(s.title, style = TvTheme.button.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold), color = Theme.font)
-            s.line?.takeIf { it.isNotEmpty() }?.let { Text(it, style = TvTheme.body.copy(fontSize = 14.sp, lineHeight = 19.6.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 8.dp)) }
-            Row(Modifier.padding(top = 20.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvButton(translated("Abbrechen"), modifier = Modifier.weight(1f)) { send(LoginFlowIntent.Answer(false)) }
-                TvButton(translated("Verbinden"), modifier = Modifier.weight(1f).focusRequester(first)) { send(LoginFlowIntent.Answer(true)) }
             }
         }
     }
@@ -189,7 +178,7 @@ private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, otherKind: 
     when (s.step) {
         LoginFlowStep.WELCOME -> {
             // Focus: the card that was pressed before, else a server in the WLAN (one press), else the first kind.
-            val landing = cameFrom ?: s.found.firstOrNull()?.let { "found:${it.address}" } ?: "kind:${ServerKind.pickerOrder.first().raw}"
+            val landing = cameFrom ?: s.found.firstOrNull()?.let { "found:${it.address}" } ?: "kind:swiftly"
             val focusFor = { id: String -> if (landing == id) Modifier.focusRequester(first) else Modifier }
             if (s.found.isNotEmpty()) TvOverline(translated("Im WLAN gefunden"))
             s.found.forEach { card ->
@@ -206,12 +195,21 @@ private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, otherKind: 
                 }
             }
             if (s.found.isNotEmpty() || s.needsSignIn.isNotEmpty()) TvOverline(translated("Oder selbst wählen"), Modifier.padding(top = 22.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                ServerKind.pickerOrder.forEach { kind ->
-                    val id = "kind:${kind.raw}"
-                    TvKindTile(kind, focusFor(id)) {
-                        remember(id)
-                        if (kind == ServerKind.Jellyfin) send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)) else otherKind(kind)
+            // tvOS `kindTiles`: two rows of two, the Swiftly Engine first, then Jellyfin; Plex and Emby below.
+            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    TvKindTile(null, focusFor("kind:swiftly")) {
+                        remember("kind:swiftly"); send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.SWIFTLY))
+                    }
+                    TvKindTile(ServerKind.Jellyfin, focusFor("kind:${ServerKind.Jellyfin.raw}")) {
+                        remember("kind:${ServerKind.Jellyfin.raw}"); send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    // Emby takes the same address page as Jellyfin, in the core's flow (tvOS `pickKind(.emby)`); Plex keeps its page.
+                    TvKindTile(ServerKind.Plex, focusFor("kind:${ServerKind.Plex.raw}")) { remember("kind:${ServerKind.Plex.raw}"); otherKind(ServerKind.Plex) }
+                    TvKindTile(ServerKind.Emby, focusFor("kind:${ServerKind.Emby.raw}")) {
+                        remember("kind:${ServerKind.Emby.raw}"); send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.EMBY))
                     }
                 }
             }
@@ -226,21 +224,52 @@ private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, otherKind: 
             TvAdvanced(headers, modifier = Modifier.width(TvSpec.formWidth), intro = s.headersIntro)
             TvButton(translated(if (s.working) "Verbinden…" else "Verbinden"), modifier = Modifier.width(TvSpec.formWidth).padding(top = 6.dp), wide = true) { connect() }
         }
-        LoginFlowStep.CHECKING, LoginFlowStep.FOUND, LoginFlowStep.INSECURE -> {
-            val card = s.serverCard
+        LoginFlowStep.CHECKING, LoginFlowStep.PLEX_OPENING, LoginFlowStep.PLEX_LOADING ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                de.paulherter.swiftly.Spinner(TvSpec.valueIcon)
+                Text(translated("Moment…"), style = TvTheme.body, color = Theme.fontQuiet)
+            }
+        LoginFlowStep.FOUND -> s.serverCard?.let { card ->
             Row(Modifier.width(TvSpec.formWidth).clip(smoothRoundedShape(TvTheme.corner)).background(Theme.area).padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Symbol(Glyph.Server, 22.dp, color = Theme.fontQuiet)
+                Symbol(Glyph.CheckmarkCircle, 22.dp, color = Theme.accent)
                 Column {
-                    Text(card?.name ?: s.insecureHost ?: s.address, style = TvTheme.button, color = Theme.font, maxLines = 1)
-                    card?.version?.let { Text(it, style = TvTheme.small, color = Theme.fontQuiet) }
+                    Text(card.name, style = TvTheme.button, color = Theme.font, maxLines = 1)
+                    Text(card.version ?: card.address, style = TvTheme.small, color = Theme.fontQuiet)
                 }
             }
         }
-        LoginFlowStep.WRONG_KIND, LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE, LoginFlowStep.SAVE_FAILED, LoginFlowStep.PLEX_FAILED -> {
-            TvButton(translated("Noch mal versuchen"), modifier = Modifier.focusRequester(first)) { send(LoginFlowIntent.Retry) }
-            if (s.step != LoginFlowStep.SAVE_FAILED) TvButton(translated("Andere Adresse")) { send(LoginFlowIntent.OtherAddress) }
+        // tvOS: the question stands on the page itself (title and line above), "Verbinden" is the primary choice.
+        LoginFlowStep.INSECURE -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TvButton(translated("Abbrechen")) { send(LoginFlowIntent.Answer(false)) }
+            TvButton(translated("Verbinden"), modifier = Modifier.focusRequester(first)) { send(LoginFlowIntent.Answer(true)) }
         }
+        // tvOS `problemCardView`: the server in a card with the reason, then "Noch mal versuchen" and the quiet "Adresse ändern".
+        LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE -> {
+            Column(Modifier.width(TvSpec.formWidth).padding(vertical = 8.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).padding(16.dp),
+                   verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(56.dp).clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.raised), contentAlignment = Alignment.Center) {
+                        Symbol(if (s.step == LoginFlowStep.CERTIFICATE) Glyph.Info else Glyph.WlanDisruption, 26.dp, color = Theme.font)
+                    }
+                    // Server data, not catalog text.
+                    Text(s.certificateHost ?: s.serverCard?.name ?: s.address, style = TvTheme.button.copy(fontWeight = FontWeight.SemiBold), color = Theme.font, maxLines = 2,
+                         modifier = Modifier.weight(1f))
+                }
+                (s.line ?: s.error)?.takeIf { it.isNotEmpty() }?.let { Text(it, style = TvTheme.body, color = Theme.fontQuiet) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TvButton(translated("Noch mal versuchen"), modifier = Modifier.focusRequester(first)) { send(LoginFlowIntent.Retry) }
+                TvButton(translated("Adresse ändern"), quiet = true) { send(LoginFlowIntent.OtherAddress) }
+            }
+        }
+        LoginFlowStep.WRONG_KIND -> {
+            TvButton(translated("Noch mal versuchen"), modifier = Modifier.focusRequester(first)) { send(LoginFlowIntent.Retry) }
+            TvButton(translated("Andere Adresse")) { send(LoginFlowIntent.OtherAddress) }
+            TvButton(translated("Weiter")) { send(LoginFlowIntent.SwitchKind) }
+        }
+        LoginFlowStep.PLEX_FAILED -> TvButton(translated("Erneut versuchen"), modifier = Modifier.focusRequester(first)) { send(LoginFlowIntent.PlexSearchAgain) }
+        LoginFlowStep.SAVE_FAILED -> TvButton(translated("Erneut versuchen"), modifier = Modifier.focusRequester(first)) { send(LoginFlowIntent.Retry) }
         LoginFlowStep.WHO -> {
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.Top) {
                 s.publicUsers.forEachIndexed { i, u ->
@@ -255,9 +284,6 @@ private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, otherKind: 
                                  custom = { Box(Modifier.size(88.dp).background(Theme.raised), contentAlignment = Alignment.Center) { Symbol(Glyph.Plus, 34.dp, color = Theme.font) } }) { send(LoginFlowIntent.OtherUser) }
                     Text(translated("Andere Person"), style = TvTheme.small, color = Theme.fontQuiet, maxLines = 1, modifier = Modifier.widthIn(max = 120.dp))
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 12.dp)) {
-                if (s.code == null) TvButton(translated("Mit Quick Connect anmelden"), Glyph.Tv) { send(LoginFlowIntent.UseQuickConnect) }
             }
         }
         LoginFlowStep.PASSWORD -> {
@@ -274,8 +300,12 @@ private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, otherKind: 
             TvField(password, { password = it; send(LoginFlowIntent.EditPassword(it)) }, translated("Passwort"),
                     Modifier.width(TvSpec.formWidth).focusRequester(passwordFocus), secret = true, imeAction = ImeAction.Go,
                     keyboardAction = { send(LoginFlowIntent.SignIn) }, content = FieldContent.Password, icon = Glyph.Padlock, rest = Theme.raised)
+            s.error?.takeIf { it.isNotEmpty() }?.let {
+                Text(it, style = TvTheme.small, color = Theme.error, modifier = Modifier.width(TvSpec.formWidth))
+            }
             TvButton(translated(if (s.working) "Anmelden…" else "Anmelden")) { send(LoginFlowIntent.SignIn) }
-            if (s.code == null) TvButton(translated("Mit Quick Connect anmelden"), Glyph.Tv) { send(LoginFlowIntent.UseQuickConnect) }
+            // tvOS: "Quick Connect" under "Anmelden" while the code is not beside the page.
+            if (s.code == null) TvButton(translated("Quick Connect")) { send(LoginFlowIntent.UseQuickConnect) }
         }
         LoginFlowStep.CODE -> {
             val c = s.code
@@ -386,14 +416,13 @@ private fun TvChoiceCard(modifier: Modifier, name: String, under: String, live: 
 
 /** Design `.kt`: one of three server kinds as a tile with the brand's own wordmark; Plex and Emby carry the Beta chip. */
 @Composable
-private fun TvKindTile(kind: ServerKind, modifier: Modifier, perform: () -> Unit) {
-    FocusArea(modifier.size(200.dp, 100.dp).semantics { contentDescription = kind.shownName }, magnifier = TvTheme.focusMagnifierWide, perform = perform) { focus ->
+private fun TvKindTile(kind: ServerKind?, modifier: Modifier, perform: () -> Unit) {
+    // `null` is the Swiftly Engine (tvOS `TVKindWordmark(.swiftly)`: the engine's tile mark, 92 pt high). The brands' own files, no badge.
+    FocusArea(modifier.size(200.dp, 100.dp).semantics { contentDescription = kind?.shownName ?: "Swiftly Engine" }, magnifier = TvTheme.focusMagnifierWide, perform = perform) { focus ->
         Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.cornerArea)).background(Theme.groupsArea).background(tvFocusSurface(focus)),
             contentAlignment = Alignment.Center) {
-            KindWordmark(kind, 46.dp, 35.dp, 38.dp)
-            if (kind != ServerKind.Jellyfin) Text("BETA", style = TvTheme.small.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp),
-                color = Theme.fontQuiet, modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).height(18.dp).clip(smoothRoundedShape(TvTheme.cornerSmall))
-                    .background(Theme.raised).padding(horizontal = 6.dp).wrapContentHeight(Alignment.CenterVertically))
+            if (kind == null) Image(painterResource(R.drawable.brand_engine), null, Modifier.height(46.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+            else KindWordmark(kind, 46.dp, 35.dp, 38.dp)
         }
     }
 }

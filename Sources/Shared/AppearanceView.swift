@@ -165,7 +165,9 @@ struct PresentationView: View {
                                           winterNow = on
                                           LookClock.winterOverride = on
                                           // Back from the test day: the season is over, the look before it returns.
-                                          if !on { LookStore.shared.endSeasonIfOver() }
+                                          // The test day moves the clock either way: a worn season that is over ends now
+                                          // (Halloween on 24 December), not only at the next launch.
+                                          LookStore.shared.endSeasonIfOver()
                                           let icon = LookStore.shared.palette.iconName
                                           Task { await LookIcon.apply(icon) }
                                       }))

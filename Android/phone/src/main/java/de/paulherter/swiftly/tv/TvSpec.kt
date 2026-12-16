@@ -20,12 +20,15 @@ object TvSpec {
     val rowSymbolColumn = 26.dp
     val listCardInset = 5.dp
     val groupGap = 18.dp
-    val sectionColumnWidth = 230.dp
+    /** tvOS `TVSpec.sectionColumnWidth` (560 pt): the grouped profile list with values beside the names. */
+    val sectionColumnWidth = 280.dp
     val columnGap = 36.dp
     val headerProfileImage = 30.dp
     val headerProfileRingGap = 2.dp
     val headerProfileRingWidth = 2.dp
     val accountStripCircle = 30.dp
+    /** The cast circle: `tvPersonWidth` (person tile 88 pt x the TV step 1.5 = 132 pt), halved. */
+    val castWidth = 66.dp
     val pickerRingGap = 4.dp
     val pickerRingWidth = 3.dp
     val accountAvatar = 42.dp

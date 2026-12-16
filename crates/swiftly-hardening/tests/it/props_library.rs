@@ -419,6 +419,7 @@ fn home_case(seed: u64) {
                     genre_rails: vec![],
                     disrupted: rng.chance(10),
                     failure: None,
+                    unanswered: false,
                 };
                 match h.fixed_rows_arrived(id, acct_now, cancelled, false, home, now) {
                     Fixed::Stop => Phase::Done,

@@ -47,8 +47,6 @@ struct PlayerScreen: View {
     /// When the first image appeared; a thumb still resting from the click that opened the title must not start scrubbing.
     @State private var imageSince: Date?
     @State private var controlsVisible = true
-    /// A Menu press is being answered: the rest layer is focusable so focus has a place to go (``settleThen``).
-    @State private var settling = false
     /// The picture is currently being cast to another device.
     @State private var handoverRuns = false
     @State private var fadeOutMark = 0
@@ -256,10 +254,8 @@ struct PlayerScreen: View {
             // This layer is always present and holds focus when nobody else does. It is focusable only then; otherwise it takes focus from the bar when the bar is needed.
             Color.clear
                 // **And focusable while it has focus.** If it became unfocusable in the same step in which the controls appeared, and SwiftUI dropped the move to the bar, focus sat on a surface that no longer received commands: up, left, right did nothing. This way the next press arrives here again and fetches the controls.
-                .focusable(idlePresent || focus == .idle || settling)
+                .focusable(idlePresent || focus == .idle)
                 .focused($focus, equals: .idle)
-                // Menu on the resting layer itself: with the controls hidden this is where focus sits.
-                .onExitCommand { guard BackWatch.claim() else { return }; BackWatch.answered(); back() }
                 // **Up leads upward.** After opening, focus is still here, not on the bar; a press up landed on the bar first, and only the second reached the buttons.
                 .onMoveCommand { bearing in
                     area?.corePresent()
@@ -371,7 +367,7 @@ struct PlayerScreen: View {
                 Loader(size: 86, strength: 7)
                     .frame(width: 190, height: 190)
                     .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                    .transition(Theme.motionReduced ? .opacity : .opacity.combined(with: .scale(scale: 0.86)))
                     .zIndex(3)
             }
 
@@ -412,8 +408,6 @@ struct PlayerScreen: View {
 
             // **The three layers.** Fullscreen over the picture; the controls beneath yield (`controlsPresent`), the auto-hider rests, and Back closes the layer, not the player.
             // The Folgen box is a menu of the same session; it lies under the title (the title stays, as before).
-            TVFolgenLayer(session: menu) { tab in folgenPanel(tab) }
-                .zIndex(5)
 
             stateTitle
                 .zIndex(6)
@@ -421,7 +415,17 @@ struct PlayerScreen: View {
             // **The menus of the buttons**: over the title row, in the capsule's place (the season box hangs under the pill).
             TVPlayerMenuHost(session: menu, host: menuHost, closeAfterPick: closeMenu)
                 .zIndex(8)
-            TVPlayerMenuHost(session: seasonMenu, host: menuHost)
+            // **"Untertitel & Ton" and "Einstellungen" as on iPhone and iPad**: the same full-screen glass, sized for ten feet,
+            // no X (Back closes).
+            if menu.kind == .tracks || menu.kind == .settings || menu.kind == .folgen {
+                PlayerOptionsLayer(session: menu, anchors: PlayerMenuAnchors(), host: menuHost, canReport: false, sheet: true,
+                                   folgen: { tab in AnyView(folgenPanel(tab)) },
+                                   // The box draws its own title right above its list.
+                                   folgenTitle: nil)
+                    .focusSection()
+                    .zIndex(8)
+            }
+            TVPlayerMenuHost(session: seasonMenu, host: menuHost, seasonAnchor: seasonPicker.buttonFrame)
                 .zIndex(9)
 
             // **What happens in the group, briefly at the top**, so nobody wonders why the film stopped. Under the title row, centered, where nothing needs focus.
@@ -454,7 +458,8 @@ struct PlayerScreen: View {
                     .padding(.horizontal, SwiftlyTokens.TV.Spacing.titleGap)
                     .padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
                     .background(.black.opacity(0.6), in: Capsule())
-                    .padding(.bottom, Theme.edgeTop)
+                    // Above the timeline, so it never covers the button row at the bottom.
+                    .padding(.bottom, PlayerMetric.rowBottom + SwiftlyPlayerPill.height + PlayerMetric.rowTop + PlayerMetric.bar + PlayerMetric.overBar)
                     .allowsHitTesting(false)
                     // No `.focusable(false)`: same as the technical badge, it blocks the focus search over the surface, and the bar lies right above. It shows for seconds only and is not focusable, so VoiceOver would never read it without the explicit label.
                     .accessibilityAddTraits(.updatesFrequently)
@@ -494,19 +499,7 @@ struct PlayerScreen: View {
         // **And re-applied on appearance.** The assignment falls into the pass in which the controls first become focusable, and SwiftUI sometimes drops it. Measured: focus stayed on the rest layer, which became unfocusable in the same step, and sat there stuck: up, left and right found no target and nothing responded. As with the overlay (`cardPresent`), it is set again until it sticks.
         .onChange(of: controlsPresent) { _, present in
             guard !layerOpen else { return }
-            guard present else {
-                focus = cardPresent ? .offering : .idle
-                // The controls left the focus system in this very pass and SwiftUI may drop the move: try again until focus
-                // really rests on the layer. Without a focus the Menu press goes to the Apple TV home, not to `back()`.
-                focusCatchUp {
-                    for wait in [60, 200, 500, 1000] {
-                        try? await Task.sleep(for: .milliseconds(wait))
-                        guard !Task.isCancelled, !controlsPresent, !layerOpen else { return }
-                        if focus == nil { focus = cardPresent ? .offering : .idle }
-                    }
-                }
-                return
-            }
+            guard present else { focus = cardPresent ? .offering : .idle; return }
             let target = targetShow
             targetShow = .bar
             focus = target
@@ -552,7 +545,7 @@ struct PlayerScreen: View {
                         try? await Task.sleep(for: .milliseconds(wait))
                         guard !Task.isCancelled, cardPresent else { return }
                         if focus != .offering { focus = .offering }
-                        AppLog.writeOut("[Angebot] Fokus \(String(describing: focus)) nach \(wait) ms")
+                        AppLog.writeOut("[Angebot] Fokus \(String(describing: focus)) nach \(wait) ms · Knopf da \(pillPresent) (Angebot \(offeringPresent), Wechsel \(switches), Kartentausch \(cardsSwitch != nil), Countdown \(countdownShare != nil), sichtbar \(offering.visible))")
                     }
                 }
             } else if !controlsPresent, !layerOpen {
@@ -617,23 +610,7 @@ struct PlayerScreen: View {
         }
         .onChange(of: focus) { _, now in LiveRun.note(["kind": "focus", "target": "\(String(describing: now))"]) }
         #endif
-        .onExitCommand { guard BackWatch.claim() else { return }; BackWatch.answered(); back() }
-        // **Focus must never be absent while the player is up.** With no focused view a Menu press reaches nobody and the system
-        // leaves the app (measured: controls hidden, or the next-episode card just closed). Every half second: if the system has
-        // no focused item while nothing else holds it, rebuild the rest layer's focus from scratch.
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard idlePresent, !layerOpen,
-                      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                        .flatMap(\.windows).first(where: \.isKeyWindow),
-                      UIFocusSystem.focusSystem(for: window)?.focusedItem == nil else { continue }
-                focus = nil
-                try? await Task.sleep(for: .milliseconds(60))
-                if idlePresent { focus = .idle }
-                AppLog.writeOut("[Fokus] Ruheschicht neu gesetzt (System hatte keinen)")
-            }
-        }
+        .onExitCommand { BackWatch.answered(); back() }
         // **After a sheet the controls must come back.**
         //
         // A sheet takes focus. If it closes and nobody takes focus back, it sits nowhere, and then no motion command arrives to wake the controls. The bar was gone and stayed gone.
@@ -757,23 +734,7 @@ struct PlayerScreen: View {
 
     /// **Flat, no gradients**: rgba(11,11,13,.42) as in the design and on iPhone. Without dimming, white text over bright scenes would be unreadable.
     /// **Pure black**: `Theme.reason` lifted dark scenes in the TV's HDR mode; see `Ebenengrund`.
-    private var scrim: some View {
-        // **The surface carries only the middle, the edges carry bands.**
-        //
-        // This used to be a flat 0.42 over the whole picture. That bought legibility at two edges by darkening the **middle of the film** whenever the controls show, which is more noticeable on a TV than on a phone. Same solution as on iPhone: a light surface for the center symbol, plus a gradient band at top and bottom for title and time row.
-        //
-        // The bands are double the iPhone sizes (400 instead of 200, 520 instead of 260), the same rule as for type.
-        //
-        // As an `overlay` on the surface they do not count towards its size; on iPhone exactly that blew up the player when they sat in a stack.
-        // The design's one gradient over the whole picture: .65 black at the top, clear from 32 % to 62 %, .8 black at the bottom.
-        LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0),
-                               .init(color: .clear, location: 0.32),
-                               .init(color: .clear, location: 0.62),
-                               .init(color: .black.opacity(0.8), location: 1)],
-                       startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-    }
+    private var scrim: some View { PlayerScrim() }
 
     // MARK: - Header and bar
 
@@ -813,7 +774,9 @@ struct PlayerScreen: View {
                        forward: Double(model.forwardSeconds),
                        jump: jump, wake: showItem, click: click,
                        running: running,
-                       preview: { trickplay.image(at: $0, model: model, core: area?.corePreview) },
+                       // The TV's scrub marker is its own (it never reports `scrubMove` to the core), so the core's preview stayed empty and
+                       // no picture came: the tile is computed from the marker here.
+                       preview: { trickplay.image(at: $0, model: model, core: nil) },
                        // Both bounds, not just the start: where the intro starts does not say where it ends.
                        sectionLimits: sections.flatMap { [$0.from, $0.until] },
                        chapter: chapter,
@@ -828,10 +791,17 @@ struct PlayerScreen: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Abspielstelle")
                 .accessibilityValue(Text(verbatim: spokenState))
+
+            buttonRow
+                .padding(.top, PlayerMetric.rowTop)
+                .opacity(seeks ? 0 : 1)
+                // Under the sheets (Folgen, Untertitel & Ton, Einstellungen) the buttons take no focus: it goes into the sheet.
+                .disabled(seeks || (menu.isOpen && (menu.kind == .tracks || menu.kind == .settings || menu.kind == .folgen)))
+                .focusSection()
         }
         .padding(.horizontal, Theme.edgePage)
         .padding(.top, Theme.edgeTop)
-        .padding(.bottom, PlayerMetric.bottom)
+        .padding(.bottom, PlayerMetric.rowBottom)
     }
 
     /// For VoiceOver: position, length and, if there is one, the chapter.
@@ -870,35 +840,32 @@ struct PlayerScreen: View {
             }
 
             Spacer(minLength: 0)
-
-            iconRail
-                .opacity(seeks ? 0 : 1)
-                .disabled(seeks)
         }
-        .focusSection()
     }
 
-    /// **The capsule** (one glass, no X and no Übergeben on Apple TV: Menu closes): Folgen (a series, or a film with chapters),
-    /// Untertitel, Einstellungen. Same order as the iPhone's capsule.
-    private var iconRail: some View {
-        TVBarCapsule {
+    /// **The iPad's row of glass pills under the timeline**: Folgen (a series, or a film with chapters), Untertitel & Ton,
+    /// Einstellungen, from the left. No AirPlay and no hand-over on the TV, no X (Back closes). The offers (skip intro, next
+    /// episode) take the free place at the right end, as on the iPad (`offeringLayer`).
+    private var buttonRow: some View {
+        HStack(spacing: SwiftlyPending.playerControlGap * SwiftlyPending.sheetTV) {
             if showsFolgen {
-                TVBarHalf(symbol: "rectangle.stack", label: "Folgen", open: menu.kind == .folgen && menu.isOpen) {
+                SwiftlyPlayerPill(symbol: "rectangle.stack.fill", title: Text(verbatim: playerListLabel(live: false, episode: hasEpisodes)),
+                                  icon: { Image(icon: $0, size: $1) }) {
                     openMenu(.folgen, panel: hasEpisodes ? .episodes : .chapters)
                 }
                 .focused($focus, equals: pillTarget)
             }
-            TVBarHalf(symbol: "captions.bubble", label: "Audio & Untertitel", open: menu.kind == .tracks && menu.isOpen) {
+            SwiftlyPlayerPill(symbol: "captions.bubble.fill", title: Text("Untertitel & Ton"), icon: { Image(icon: $0, size: $1) }) {
                 openMenu(.tracks)
             }
             .focused($focus, equals: .tracks)
-            TVBarHalf(symbol: "slider.horizontal.3", label: "Einstellungen", open: menu.kind == .settings && menu.isOpen) {
+            SwiftlyPlayerPill(symbol: "slider.horizontal.3", title: Text("Einstellungen"), icon: { Image(icon: $0, size: $1) }) {
                 openMenu(.settings)
             }
             .focused($focus, equals: .settings)
+            Spacer(minLength: 0)
         }
-        // Centred on the title line (design: capsule y 50, title line 60 to 128).
-        .offset(y: -10)
+        .frame(height: SwiftlyPlayerPill.height)
     }
 
     /// Folgen is there for a series and for a film with chapters (Kapitel).
@@ -930,10 +897,6 @@ struct PlayerScreen: View {
                 }
             }
             Spacer(minLength: 0)
-            // **No icons over a layer**, as with "Folgen": a lit white icon beside the
-            // layer's own focused row left it unclear what had focus (round 3 on the
-            // device). Same space as the header icons, so the title keeps its width.
-            Color.clear.frame(width: 176, height: 1)
         }
         .padding(.horizontal, Theme.edgePage)
         .padding(.top, Theme.edgeTop)
@@ -963,6 +926,18 @@ struct PlayerScreen: View {
         case .seasons, .handoff: focusReturn.opened(from: nil)
         }
         session.open(kind, player: core, panel: panel)
+        // **Focus goes into the sheet** ("Folgen", "Untertitel & Ton", "Einstellungen"). The opening button keeps it otherwise (it is disabled, not gone):
+        // let go of it, and the sheet's rows are the only thing left to take it. Set again a beat later, as everywhere here.
+        if kind == .tracks || kind == .settings || kind == .folgen {
+            focus = nil
+            focusCatchUp {
+                for wait in [80, 250] {
+                    try? await Task.sleep(for: .milliseconds(wait))
+                    guard !Task.isCancelled, menu.isOpen, menu.kind == kind else { return }
+                    if focus != nil { focus = nil }
+                }
+            }
+        }
     }
 
     /// Back to the button that opened the menu; the season box leaves the panel where it is.
@@ -1039,6 +1014,8 @@ struct PlayerScreen: View {
         case let .look(info): model.subtitleLook = SubtitleLook(info)
         case let .techBadge(on): UserDefaults.standard.set(on, forKey: "technikschild")
         case .leaveGroup: closeMenu(); leave()
+        // "Gemeinsam schauen" outside a group: the card that starts one, over the player (it did nothing on the TV).
+        case .startTogether: closeMenu(); SharedModel.shared.openCreate(for: item, on: .player)
         case let .selectSeason(id): AppLog.writeOut("[Staffel] perform selectSeason \(id)"); seasonPicker.chosen = id; seasonMenu.close()
         default: break
         }
@@ -1060,7 +1037,7 @@ struct PlayerScreen: View {
                     frozen: seasonMenu.isOpen, openSeasons: { openMenu(.seasons) },
                     hasChapters: !chapter.isEmpty, chosenSeason: seasonPicker.chosen, area: area,
                     chapterPreview: { trickplay.image(at: $0, model: model, core: .some($1)) },
-                    close: closeMenu, startTab: tab) { episode in
+                    close: closeMenu, startTab: tab, sheet: true) { episode in
             closeMenu()
             // Choosing the current episode means: keep watching.
             guard episode.id != item.id else { return }
@@ -1096,8 +1073,8 @@ struct PlayerScreen: View {
             }
         }
         .padding(.horizontal, Theme.edgePage)
-        // Same dimensions as the controls' bar, so the pill never overlaps it, open or not.
-        .padding(.bottom, PlayerMetric.bottom + PlayerMetric.bar + PlayerMetric.overBar)
+        // At the right end of the button row, as on the iPad: the same place with the controls open or closed.
+        .padding(.bottom, PlayerMetric.rowBottom)
     }
 
     private var offeringPill: some View {
@@ -1109,7 +1086,10 @@ struct PlayerScreen: View {
             }
         }
         // With automatic skipping the underline is the countdown to the skip.
-        .buttonStyle(PillsStyle(underline: PlayerShoot.withoutImage ? PlayerShoot.countdown : layer.skipShare))
+        // **Lit while the picture holds focus**: a click there runs the offer (`onTapGesture` on the rest layer), so the pill
+        // shows it is the one a click means, as the Apple TV app's skip button does, whether or not focus reached it.
+        .buttonStyle(PillsStyle(underline: PlayerShoot.withoutImage ? PlayerShoot.countdown : layer.skipShare,
+                                lit: pillPresent && !controlsPresent && focus == .idle))
         .animation(SwiftlyMotion.standard, value: layer.skipShare)
         .accessibilityLabel(Text(verbatim: offering.label))
     }
@@ -1251,25 +1231,6 @@ struct PlayerScreen: View {
         showItem()
     }
 
-    /// **Focus first, then change the picture.** A Menu press that is answered by taking its own focus target away (controls
-    /// vanish, offer card closes) has no target left when the button is released, and tvOS then sends the release to the system:
-    /// the app jumps to the Apple TV home (measured, 15.24). So the rest layer takes focus now and the change follows a beat later.
-    private func settleThen(_ change: @escaping @MainActor () -> Void) {
-        // The rest layer becomes focusable first and only a beat later is focus moved there: assigning to a view that is
-        // not yet focusable is dropped and takes the current focus with it (measured: focus nil 44 ms after the press).
-        settling = true
-        focusCatchUp {
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled else { settling = false; return }
-            focus = .idle
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { settling = false; return }
-            change()
-            try? await Task.sleep(for: .milliseconds(400))
-            settling = false
-        }
-    }
-
     /// Menu / Back. Called by `onExitCommand`, and by `BackWatch` when that stays silent.
     private func back() {
         area?.corePresent()
@@ -1282,29 +1243,27 @@ struct PlayerScreen: View {
         }
         if menu.isOpen {
             if seekTarget != nil || probing { markDiscard() }
-            if menu.navigator.current != nil { menu.back() } else { closeMenu() }
+            if menu.navigator.current != nil { menu.back() } else if menu.innerBack?() == true {} else { closeMenu() }
             AppLog.writeOut("[Zurück] Menü")
             return
         }
         // **Menu cancels scrubbing and takes the bar with it**, not playback. Someone who overshot wants to return to their place, not leave the film; one press has to clear the picture, or Back seems to do nothing until the bar times out.
         else if seekTarget != nil || probing {
             markDiscard()
-            settleThen { controlsVisible = false }
+            controlsVisible = false
             AppLog.writeOut("[Zurück] Marke verworfen, Steuerung aus")
         }
         // **If the controls are showing, they go first**; only the second press leaves the film. Whoever just woke them wants to keep watching.
         else if controlsPresent {
-            settleThen { controlsVisible = false }
+            controlsVisible = false
             AppLog.writeOut("[Zurück] Steuerung aus")
         }
         // Back closes only the overlay; the film keeps playing.
-        // Only the big countdown card answers first; a mere pill (skip intro, next episode) does not hold Menu back.
-        else if episodesCardPresent {
-            settleThen { if layer.close() { area?.coreDismissOffer() } }
+        else if cardPresent {
+            if layer.close() { area?.coreDismissOffer() }
             AppLog.writeOut("[Angebot] Zurück schließt")
         }
-        // Leave a beat later, too: closing at once hands the same Menu press on to the page below, which then also goes back.
-        else { settleThen { leave() } }
+        else { leave() }
     }
 
     private func showItem() {
@@ -2517,15 +2476,19 @@ struct TimeBar: View {
 struct PillsStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
     /// Share of the underline (countdown), `nil` without.
     var underline: Double? = nil
+    /// Drawn as focused although focus is elsewhere (the click on the picture means this button).
+    var lit = false
 
     func makeBody(configuration: Configuration) -> some View {
-        ContentBody(configuration: configuration, underline: underline)
+        ContentBody(configuration: configuration, underline: underline, lit: lit)
     }
 
     private struct ContentBody: View {
         let configuration: ButtonStyleConfiguration
         let underline: Double?
-        @Environment(\.isFocused) private var focus
+        let lit: Bool
+        @Environment(\.isFocused) private var isFocused
+        private var focus: Bool { isFocused || lit }
 
         var body: some View {
             configuration.label
@@ -2838,5 +2801,19 @@ struct ShootBackdrop: View {
         .clipped()
         .ignoresSafeArea()
         .allowsHitTesting(false)
+    }
+}
+
+/// The player's scrim while its controls show (film and live player): the design's one gradient over the whole picture,
+/// .65 black at the top, clear from 32 % to 62 %, .8 black at the bottom. Pure black: `Theme.reason` lifted dark scenes in HDR.
+struct PlayerScrim: View {
+    var body: some View {
+        LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0),
+                               .init(color: .clear, location: 0.32),
+                               .init(color: .clear, location: 0.62),
+                               .init(color: .black.opacity(0.8), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
     }
 }

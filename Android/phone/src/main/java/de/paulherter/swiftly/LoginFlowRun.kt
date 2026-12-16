@@ -13,6 +13,7 @@ import de.paulherter.swiftly.rustcore.LoginFlowPoll
 import de.paulherter.swiftly.rustcore.LoginFlowState
 import de.paulherter.swiftly.rustcore.ServerKind as CoreKind
 import de.paulherter.swiftly.rustcore.WhoUserInfo
+import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +30,7 @@ import org.json.JSONObject
  *
  * The core owns every step, text and transition; this class only runs the effects the core asks for (the Jellyfin
  * calls of the Android core facade) and answers with the matching intent. It keeps no flags of its own: the page
- * draws [state], nothing else. Plex and Emby keep their own pages (as on Apple); only the Jellyfin steps run here.
+ * draws [state], nothing else. Jellyfin and Emby run here (Emby through the facade's Emby calls); Plex keeps its own page.
  */
 class LoginFlowRun(
     private val app: SwiftlyApplication,
@@ -59,6 +60,10 @@ class LoginFlowRun(
 
     private var server: String = ""
     private var session: String? = null
+
+    /** The signed-in account's own picture (`border` px), from the session the sign-in just produced; null without one. */
+    fun helloImage(border: Long): String? =
+        session?.let { runCatching { de.paulherter.swiftly.rustcore.legacyUserImage(it, border) }.getOrNull() }?.takeIf { it.isNotEmpty() }
     private var ticker: Job? = null
     private var waiting: Job? = null
     private var ticket = 0
@@ -67,6 +72,18 @@ class LoginFlowRun(
     private var code: String? = null
 
     fun close() { ticker?.cancel(); waiting?.cancel(); runCatching { app.rk.onboardingCancel() } }
+
+    private var begun = false
+    /**
+     * Runs the effects the core queued when the flow opened (an add-account entry checks its server at once, iOS `LoginFlowRun.begin`).
+     * Without it the first check never left the core and the page stayed on "Server wird geprüft". Called once the page stands.
+     */
+    fun begin() {
+        if (begun) return
+        begun = true
+        for (effect in flow.takeEffects()) run(effect)
+        syncTicker()
+    }
 
     fun send(intent: LoginFlowIntent) {
         state = flow.send(intent)
@@ -85,10 +102,13 @@ class LoginFlowRun(
         when (effect) {
             is LoginFlowEffect.CheckAddress -> scope.launch {
                 headers = JSONArray(effect.headers.map { JSONObject().put("name", it.name).put("wert", it.value) }).toString()
-                check(effect.mark, effect.url)
+                if (effect.kind == CoreKind.EMBY) checkEmby(effect.mark, effect.url) else check(effect.mark, effect.url)
             }
             is LoginFlowEffect.StoreInsecure -> app.rk.insecureAnswer(effect.host, true)
-            is LoginFlowEffect.Authenticate -> scope.launch { authenticate(effect.url, effect.user, effect.password) }
+            is LoginFlowEffect.Authenticate -> scope.launch {
+                if (effect.kind == CoreKind.EMBY) authenticateEmby(effect.url, effect.user, effect.password)
+                else authenticate(effect.url, effect.user, effect.password)
+            }
             is LoginFlowEffect.StartQuickConnect -> scope.launch { startQuick() }
             is LoginFlowEffect.SignInWithQuickConnect -> scope.launch { quickSignedIn() }
             is LoginFlowEffect.PollQuickConnect -> { askedTicket = effect.ticket.toInt(); answerPoll() }
@@ -122,6 +142,49 @@ class LoginFlowRun(
             send(LoginFlowIntent.QuickOffered(true))
         } catch (e: CancellationException) { throw e } catch (e: Throwable) {
             send(LoginFlowIntent.CheckedFailed(mark, map(e)))
+        }
+    }
+
+    /**
+     * The address check of an Emby server (`embyCheck`): the server's card and its public accounts go to the core, which owns
+     * the steps. Something that answers as Jellyfin goes back as Jellyfin, so the core shows its "wrong kind" step.
+     */
+    private suspend fun checkEmby(mark: ULong, url: String) {
+        try {
+            val o = JSONObject(withContext(Dispatchers.IO) { app.rk.embyCheck(url, headers).await() })
+            when (o.getString("result")) {
+                "ok" -> {
+                    if (headers != "[]") app.storeOwnHeaders()
+                    server = o.fieldText("adresse")?.takeIf { it.isNotEmpty() } ?: url
+                    send(LoginFlowIntent.CheckedOk(mark, CoreKind.EMBY, o.getString("name"), o.optString("version").ifEmpty { null }))
+                    send(LoginFlowIntent.UsersLoaded(o.fieldList("konten") { WhoUserInfo(it.getString("id"), it.getString("name"), it.fieldText("image"), false) }))
+                    send(LoginFlowIntent.QuickOffered(false))
+                }
+                "notEmby" -> {
+                    val found = o.fieldText("found")
+                    if (found == ServerKind.Jellyfin.displayName) send(LoginFlowIntent.CheckedOk(mark, CoreKind.JELLYFIN, android.net.Uri.parse(url).host ?: url, null))
+                    else send(LoginFlowIntent.CheckedFailed(mark, LoginFlowError.Other(
+                        if (found != null) translated("Unter der Adresse läuft %@, kein Emby.", found) else translated("Unter der Adresse antwortet etwas, aber kein Emby."))))
+                }
+                "badAddress" -> send(LoginFlowIntent.CheckedFailed(mark, LoginFlowError.InvalidServerUrl))
+                // The http question, the unreachable server: the typed reason the core kept.
+                "insecure", "unreachable" -> send(LoginFlowIntent.CheckedFailed(mark, app.rk.takeFailedError() ?: LoginFlowError.Network(if (o.getString("result") == "insecure") -2200 else -1004)))
+                else -> send(LoginFlowIntent.CheckedFailed(mark, LoginFlowError.Other(o.fieldText("message").orEmpty())))
+            }
+        } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+            send(LoginFlowIntent.CheckedFailed(mark, map(e)))
+        }
+    }
+
+    /** Name and password at the Emby server the check found (`embySignIn`); the checked server leaves the core's waiting room. */
+    private suspend fun authenticateEmby(url: String, user: String, password: String) {
+        try {
+            val s = withContext(Dispatchers.IO) { app.rk.embySignIn(user, password).await() }
+            app.rk.onboardingCancel()
+            session = s
+            send(LoginFlowIntent.SignedInOk("", "", user, url, CoreKind.EMBY, null))
+        } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+            send(LoginFlowIntent.SignedInFailed(map(e, signIn = true)))
         }
     }
 
@@ -175,7 +238,10 @@ class LoginFlowRun(
         try {
             val s = withContext(Dispatchers.IO) { app.rk.quickConnectSignIn(newServer).await() }
             session = s
-            send(LoginFlowIntent.SignedInOk("", "", state.user, server, CoreKind.JELLYFIN, null))
+            // Quick Connect signs in without a picked person (state.user is empty): the name comes from the account the server just
+            // handed over, else the welcome said only "Hallo," (iOS LoginFlowRun.swift:189).
+            val name = state.user.ifEmpty { runCatching { JSONObject(s).let { o -> o.optString("userName").ifEmpty { o.optJSONObject("session")?.optString("userName").orEmpty() } } }.getOrDefault("") }
+            send(LoginFlowIntent.SignedInOk("", "", name, server, CoreKind.JELLYFIN, null))
         } catch (e: CancellationException) { throw e } catch (e: Throwable) {
             send(LoginFlowIntent.SignedInFailed(map(e, signIn = true)))
         }

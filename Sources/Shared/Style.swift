@@ -367,16 +367,36 @@ static var loopsStopped: Bool {
     /// The iPad profile's list column: element-18 drew 340, which was too narrow to fit the
     /// switch button at the top of the profile.
     static let profileListWidth: CGFloat = 420
-    /// iPhone Duo: width of the symbol bar on the right edge, and the height the
-    /// system's status column (clock, Wi-Fi) takes at its top.
-    static let duoBarWidth: CGFloat = SwiftlyTabTheme.railIconsWidth
-    /// Duo outer display: no top safe area, but the corner and camera sit at the edge.
-    static let duoTop: CGFloat = 30
     /// **Room above the header in a place sheet** (Profil, Merkliste on the phone). A sheet has no status bar inside, so
     /// the title and the X sat on the card's top edge.
     /// Apple's large-title sheets start their row below the grabber area, about 16 pt under the edge.
     static let placeSheetTop: CGFloat = SwiftlyTokens.Spacing.lg
-    static let duoStatusColumn: CGFloat = 160
+    /// iPhone Duo, closed: the room the system's clock and Wi-Fi take at the top of the right edge; the vertical bar starts
+    /// below it. The system gives no number for it, so this is measured on the display.
+    static let duoStatusClosed: CGFloat = 153
+    /// The closed Duo's rail group stands in the middle between the bottom of the Wi-Fi ring and the screen's bottom edge
+    /// (less its safe area): the same room above and below.
+    @MainActor
+    static func duoRailTop(height: CGFloat, items: Int) -> CGFloat {
+        let bottom = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?
+            .windows.first(where: \.isKeyWindow)?.safeAreaInsets.bottom ?? 0
+        let room = height - duoStatusClosed - bottom
+        return duoStatusClosed + max((room - CGFloat(items) * SwiftlyTabTheme.railTab) / 2, 0)
+    }
+    /// **The Duo's one axis**: the middle of the system's block of clock and Wi-Fi, 65 pt from the top
+    /// edge, measured on the display. The search field, the profile picture, the sidebar's first row and the clock lie on it.
+    static let duoAxis: CGFloat = 65
+    /// The top of the wide layouts' search row: on the Duo's inner display it is set so the row's middle lies on the axis,
+    /// elsewhere it is the screen's top gap.
+    @MainActor
+    static func padRowTop(gap: CGFloat) -> CGFloat {
+        innerDisplay ? duoAxis - SwiftlyTokens.Size.controlHeight / 2 : gap
+    }
+    /// The sidebar's first row: its middle on the axis on the Duo's inner display.
+    @MainActor
+    static func sidebarFirstRow(gap: CGFloat) -> CGFloat {
+        innerDisplay ? duoAxis - SwiftlyTabTheme.sidebarRow / 2 : sidebarTop + gap
+    }
 
     /// Side margin on the wide layout. Between iPhone (18) and TV (80); on the TV
     /// half of the 80 is overscan at the screen edge, which doesn't exist here.
@@ -438,6 +458,16 @@ static var loopsStopped: Bool {
     #else
     static let headerTop: CGFloat = 28
     #endif
+
+    /// The top of a profile's two columns (titles and the X). On the Mac the window's title bar holds the room, so they start on
+    /// the top bar's line and the X stands where the profile picture was.
+    static func placeHeaderTop(columns: Bool) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        columns ? 0 : headerTop
+        #else
+        headerTop
+        #endif
+    }
 
     /// The room above the sidebar's first row. On the Mac the window's title bar already holds that room: the first row stands
     /// level with the search bar (Pruefer Mac 157/EMIL 24, 32 pt too low with the iPad's inset).
@@ -515,8 +545,12 @@ static var loopsStopped: Bool {
     ///
     /// At least two. At 320 pt window width three tiles would be 87 pt wide, and
     /// below that a poster is no longer a poster.
+    @MainActor
     static func columns(usableNow: CGFloat, wide: Bool) -> Int {
-        let fit = max(2, Int((usableNow + tileSpacing) / (tileTarget(wide: wide) + tileSpacing)))
+        let raw = (usableNow + tileSpacing) / (tileTarget(wide: wide) + tileSpacing)
+        // The Duo's inner display takes the column count whose tile is nearest the target (not the next lower one): 3.9
+        // columns of 160 became three posters of 217, far too big; the iPad's rule stays.
+        let fit = max(2, innerDisplay ? Int(raw.rounded()) : Int(raw))
         // An iPad held upright next to its sidebar has room for about 2.8 tiles: two posters then come out huge. Three
         // tiles of at least 140 pt are nearer the landscape size than two of 250 (Funde-2, iPad portrait).
         if wide, fit < 3, (usableNow - 2 * tileSpacing) / 3 >= 140 { return 3 }
@@ -555,6 +589,19 @@ static var loopsStopped: Bool {
     /// only an iPad has (window buttons, multitasking).
     @MainActor
     static var roomy: Bool { atPad || innerDisplay }
+
+    /// **A phone-idiom screen without a top safe area (both of the Duo's displays)** still has its corner and camera at the edge: a
+    /// page would put its title or the search row on them. One gap for the page headers (`\.screenTopGap`, set in `RootView`), measured from the window, so it follows the fold and is
+    /// 0 on every other iPhone and iPad.
+    @MainActor
+    static var outerScreenTopGap: CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let window = UIApplication.shared.connectedScenes
+                  .compactMap({ $0 as? UIWindowScene }).first?.windows.first(where: \.isKeyWindow),
+              window.safeAreaInsets.top < 1
+        else { return 0 }
+        return 30
+    }
 
     // MARK: Type: iPhone
 
@@ -705,25 +752,35 @@ extension EnvironmentValues {
         get { self[WideKey.self] }
         set { self[WideKey.self] = newValue }
     }
-
-    /// iPhone Duo: the system keeps a status column (clock, Wi-Fi) at the right edge
-    /// and the app's symbol bar stands in it instead of at the bottom. Set once in
-    /// `RootView` from the measured trailing safe area.
-    var duoColumn: Bool {
-        get { self[DuoColumnKey.self] }
-        set { self[DuoColumnKey.self] = newValue }
-    }
 }
 
-private struct DuoColumnKey: EnvironmentKey {
-    static let defaultValue = false
+/// Width of the system's status column at the right edge of the closed Duo (clock, Wi-Fi), 0 on every other screen.
+/// The tab bar stands in it, as a vertical bar (`DuoBar`). Set once in `RootView` from the measured trailing safe area.
+private struct StatusColumnKey: EnvironmentKey { static let defaultValue: CGFloat = 0 }
+
+extension EnvironmentValues {
+    var statusColumn: CGFloat {
+        get { self[StatusColumnKey.self] }
+        set { self[StatusColumnKey.self] = newValue }
+    }
 }
 
 private struct WindowPortraitKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct ScreenTopGapKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
 extension EnvironmentValues {
+    /// Room the page headers keep above them where the screen has no top safe area (the Duo's outer display), see
+    /// ``Theme/outerScreenTopGap``. 0 everywhere else.
+    var screenTopGap: CGFloat {
+        get { self[ScreenTopGapKey.self] }
+        set { self[ScreenTopGapKey.self] = newValue }
+    }
+
     /// The app's window is taller than wide (measured in `RootView`, not the screen's orientation: in Split View
     /// and Stage Manager the window and the screen differ).
     var windowPortrait: Bool {
@@ -991,11 +1048,11 @@ struct SubpageHeader<Right: View>: View {
     /// The page keeps the pushed header (title in the pinned bar's place) although it has no arrow and no X: the sign-in's "Hallo"
     /// page. With `back == nil` the title would jump to the root look (large, at the left edge) in one frame (Prüfer #19).
     var holdsBackPlace = false
+    @Environment(\.screenTopGap) private var screenTopGap
     /// How far the page behind has scrolled (the stacked title follows it); `nil`: this header stands above the scroll
     /// area. The header draws no veil: the frame lays the page's one top veil behind it (``PageTopVeil``).
     var scrolled: CGFloat?
     @ViewBuilder var right: () -> Right
-    @Environment(\.duoColumn) private var duoColumn
     /// In a place sheet (Profil, Merkliste on the phone) a page one level deeper has one pinned row: arrow, small title in
     /// the middle, X (`PlaceClose`).
     @Environment(\.placeClose) private var placeClose
@@ -1027,7 +1084,7 @@ struct SubpageHeader<Right: View>: View {
                           stacked: pushed && !title.isEmpty && !inPlace, pinned: inPlace,
                           compact: title.isEmpty ? nil : SwiftlyHeaderCompact(Text(verbatim: title)),
                           leadingInset: tvSide ?? (!pushed ? Theme.rootHeaderInset : Theme.backInset), trailingInset: tvSide ?? (!pushed ? SwiftlyTokens.Spacing.md : Theme.backInset),
-                          top: (duoColumn ? Theme.duoTop : 0) + (inPlace ? Theme.placeSheetTop : 0) + tvTop, bottom: bottom + tvBottom) {
+                          top: screenTopGap + (inPlace ? Theme.placeSheetTop : 0) + tvTop, bottom: bottom + tvBottom) {
             #if os(tvOS)
             Text(verbatim: title).font(.app(size: TVSpec.detailTitle * 0.6, weight: .bold)).foregroundStyle(Theme.font).lineLimit(1)
             #else
@@ -1710,7 +1767,7 @@ private struct SectionBar: ViewModifier {
     /// The page's keyboard is up: the strip steps aside but keeps its band (`.aside`).
     var aside = false
     @Environment(\.wide) private var wide
-    @Environment(\.duoColumn) private var duoColumn
+    @Environment(\.statusColumn) private var statusColumn
     @Environment(\.sectionSelection) private var choice
     @Environment(\.downloadBar) private var downloads
     @Environment(\.liveTvShown) private var liveTvShown
@@ -1728,11 +1785,13 @@ private struct SectionBar: ViewModifier {
     /// The remote player grows out of the capsule and goes back into it (system zoom, as Swiftly Music's player).
     @Namespace private var remoteZoom
     @State private var remoteOpen: RemoteSession?
+    /// The "elsewhere" capsule has finished coming in: from then on it lies above the bar (on its way in it is below).
+    @State private var miniSettled = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Something plays on another device and the bar stands at the bottom (not on Suche, whose field floats there).
     private var elsewhere: RemoteSession? {
-        // Wide (iPad, Mac window) too: the sidebar has no bar to stand above, so the capsule floats at the bottom, centred
-        guard let choice, !(duoColumn || hidden || covered || aside), choice.wrappedValue != .search else { return nil }
+        // Wide (iPad, Mac window) too: the sidebar has no bar to stand above, so the capsule floats at the bottom, centred.
+        guard let choice, !(hidden || covered || aside), choice.wrappedValue != .search else { return nil }
         return takeover?.offering
     }
     #endif
@@ -1759,6 +1818,10 @@ private struct SectionBar: ViewModifier {
                         .remoteZoomDestination(in: remoteZoom, reduceMotion: reduceMotion)
                 }
             }
+        }
+        // The core names the sessions whose playback ended; the remote player of one of them goes back into the bar.
+        .onChange(of: takeover?.endedCount) { _, _ in
+            if let open = remoteOpen, takeover?.ended.contains(open.id) == true { remoteOpen = nil }
         }
         .environment(\.elsewhereMiniRoom, elsewhere == nil ? 0 : SwiftlyMiniTheme.height + SwiftlyMiniTheme.aboveBar)
         #if DEBUG
@@ -1793,9 +1856,9 @@ private struct SectionBar: ViewModifier {
         #endif
         .overlay(alignment: .bottom) {
             if let choice {
-                // A wide layout, the Duo column, a page held sideways and a deep page all hide the bar: the mode `.hidden`.
+                // A wide layout, a page held sideways and a deep page all hide the bar: the mode `.hidden`.
                 // The keyboard only moves it aside: the band stays a surface for the finger.
-                let mode: SwiftlyTabBarMode = wide || duoColumn || hidden || covered ? .hidden : aside ? .aside : .bottom
+                let mode: SwiftlyTabBarMode = wide || statusColumn > 0 || hidden || covered ? .hidden : aside ? .aside : .bottom
                 ZStack(alignment: .bottom) {
                     #if os(iOS) && !SWIFTLY_MUSIC
                     if let elsewhere, let takeover {
@@ -1805,9 +1868,16 @@ private struct SectionBar: ViewModifier {
                             .frame(maxWidth: wide ? 560 : .infinity)
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, SwiftlyMiniTheme.side)
-                            .padding(.bottom, wide ? SwiftlyMiniTheme.aboveBar + 12 : Theme.stripHeight + SwiftlyMiniTheme.aboveBar)
-                            .transition(.opacity)
-                            .zIndex(1)
+                            .padding(.bottom, wide || statusColumn > 0 ? SwiftlyMiniTheme.aboveBar + 12 : Theme.stripHeight + SwiftlyMiniTheme.aboveBar)
+                            // Rises from the bar and fades in, and goes back down the same way.
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                            // On its way in the capsule comes out from behind the bar (below it); once it has arrived it rests above it.
+                            .zIndex(miniSettled ? 1 : 0)
+                            .task {
+                                try? await Task.sleep(for: .milliseconds(500))
+                                miniSettled = true
+                            }
+                            .onDisappear { miniSettled = false }
                     }
                     #endif
                     SwiftlyTabBar(mode,
@@ -1820,6 +1890,10 @@ private struct SectionBar: ViewModifier {
                     if TabStripProbe.log != nil { TabStripProbe(mode: mode).frame(width: 0, height: 0) }
                     #endif
                 }
+                // The capsule above the bar comes and goes with a spring; the bar itself keeps no animation of its own here.
+                #if os(iOS)
+                .animation(SwiftlyMotion.animation(.standard, reduceMotion: reduceMotion), value: elsewhere?.id)
+                #endif
                 // The cold start's tab bar comes in after the circle has led (`LaunchEntrance`); always there otherwise.
                 #if !SWIFTLY_MUSIC
                 .launchChromeTabs()

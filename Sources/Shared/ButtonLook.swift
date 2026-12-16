@@ -29,14 +29,8 @@ extension ButtonStyle where Self == SwiftlyButtonStyle {
     /// The start button: white fill and the play glyph (or `glyph`) in front of the label.
     static func play(stretches: Bool = true, lockedArea: Color = Theme.area, progress: Double? = nil,
                      size: SwiftlyButtonSize? = nil, glyph: Image? = nil, loading: Bool = false) -> SwiftlyButtonStyle {
-        #if os(tvOS)
-        // Apple TV: a 76 pt capsule, frosted at rest and white in focus (the label carries its own play glyph).
-        return SwiftlyButtonStyle(.secondary, stretches: false, progress: progress,
-                                  tv: SwiftlyButtonTV(height: SwiftlyTokens.TV.Size.primaryHeight))
-        #else
-        return SwiftlyButtonStyle(.play, size: size, stretches: stretches, loading: loading, progress: progress, glyph: glyph,
+        SwiftlyButtonStyle(.play, size: size, stretches: stretches, loading: loading, progress: progress, glyph: glyph,
                            look: .app(area: lockedArea), typeface: .app)
-        #endif
     }
 
     /// A second action on a grey surface. `accent` puts the label in the accent (the second route to the same goal).

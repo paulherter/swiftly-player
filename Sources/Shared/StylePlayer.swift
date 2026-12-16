@@ -49,18 +49,7 @@ struct HeaderTargets<Front: View>: View {
     /// Optional so the block works without the environment: `nil` simply means "no
     /// offer".
     @Environment(TakeoverModel.self) private var takeover: TakeoverModel?
-    /// Duo: heart, watchlist, profile and the offer live in the bar at the right edge.
-    @Environment(\.duoColumn) private var duoColumn
-
     var body: some View {
-        if duoColumn {
-            // Keeps the row as tall as the profile picture was, so the page title stays
-            // where it is on the other pages.
-            HStack(spacing: 0) { front(); Color.clear.frame(width: 0, height: SwiftlyTokens.Size.controlHeight) }
-        } else { row }
-    }
-
-    private var row: some View {
         // **Every item is laid out at its visible glyph width**, so the spacing is the visible
         // gap: exactly 16 between every pair. The 44 pt hit areas reach beyond the layout
         // frame (`headerSlot`), they take no room.
@@ -241,7 +230,7 @@ struct ProfileTarget: View {
 /// the worst spot. From the TV comes the composition of the pages, not the grip
 /// height.
 ///
-/// The same tabs as the bottom bar (`SwiftlyTabBar`, mode `.rail` or `.railIcons`); this view
+/// The same tabs as the bottom bar (`SwiftlyTabBar`, mode `.rail`); this view
 /// only adds what stands at the column's foot.
 ///
 /// The profile icon moves in here. On iPhone it sits in each page's header; that
@@ -268,20 +257,14 @@ struct Sidebar: View {
     var inProfile = false
     let name: String
     var image: URL?
-    /// Duo: a narrow symbol column on the right edge, below the system's status
-    /// column (clock, Wi-Fi), instead of the iPad bar on the left.
-    var onRight = false
     /// iPad sidebar: the model that fills the bookmarks under the rows, and what a tap on one of them does.
     var model: AppModel? = nil
     /// What a tap on a bookmark does; it gets the cover's frame in the window, so the page can grow out of it (`SidebarCover`).
     var openTitle: (Item, CGRect) -> Void = { _, _ in }
     let onProfile: () -> Void
+    @Environment(\.screenTopGap) private var screenTopGap
 
-    private var width: CGFloat { onRight ? Theme.duoBarWidth : Theme.sidebarWidth }
-
-    var body: some View {
-        if onRight { duoBar } else { padBar }
-    }
+    var body: some View { padBar }
 
     /// **iPad (element-18): the sidebar.** Start, Filme, Serien (Live TV where the server has it), under them the bookmarks
     /// (heading "Merkliste" opens the whole list, then the newest titles as library rows). Search and the profile stand in
@@ -297,59 +280,13 @@ struct Sidebar: View {
                       })],
                       selected: away ? nil : selected, look: .app, typeface: .app,
                       // The first row stands level with the search bar; the traffic lights sit above it (Pruefer Mac 157).
-                      topInset: Theme.sidebarTop,
+                      topInset: Theme.sidebarFirstRow(gap: screenTopGap),
                       below: watchlistShown && !hidden.contains(.watchlist) && model != nil
                           ? AnyView(SidebarBookmarks(model: model!, openList: { selected = .watchlist }, openTitle: openTitle)) : nil,
                       select: { selected = $0 }) {
             let offered = OfferingBadge(takeover: takeover).count > 0
             if offered { OfferingBadge(takeover: takeover, bottom: 12) }
         }
-    }
-
-    private var duoBar: some View {
-        SwiftlyTabBar(onRight ? .railIcons : .rail,
-                      sections: [SwiftlyTabSection(items: Region.visibleOnes(downloads: downloads.an, wide: true,
-                                                                           watchlist: watchlistShown, liveTv: liveTvShown,
-                                                                           hidden: hidden).map {
-                          $0.tabItem(active: $0 == selected && !inProfile,
-                                     running: $0 == .downloads ? downloads.runningCount : 0)
-                      })],
-                      selected: inProfile ? nil : selected, look: .app, typeface: .app,
-                      topInset: onRight ? Theme.duoStatusColumn : Theme.headerTop + (windowButtons ? WindowButtons.height : 0),
-                      width: width, select: { selected = $0 }) {
-            // **"Continue watching here" above the profile.** On iPhone it sits in
-            // `HeaderTargets`, left of the profile picture. Those don't exist in the wide layout
-            // (profile and watchlist live in this bar), so when the offer moved into the
-            // header destinations it dropped out entirely on iPad. Here it stands again with
-            // what it belongs to: the same form as on iPhone, the same place as on Mac,
-            // above the account.
-            // On the Duo bar there is room for one of the two: the offer takes the
-            // heart's place while it exists.
-            let offered = OfferingBadge(takeover: takeover).count > 0
-            if !onRight || offered {
-                OfferingBadge(takeover: takeover, bottom: 12)
-            }
-
-            Button(action: onProfile) {
-                // **The account switch lands here** (design D, wide iPad): like ``Profilziel`` at
-                // the top right on iPhone, one view per image address, and while the new image
-                // flies in here, there is none yet.
-                ProfileCharacter(name: name, image: image, highlighted: inProfile,
-                              withoutImage: image.map { AccountSwitchTransition.shared.withoutImage.contains($0) } ?? false)
-                    .id(image)
-                    .opacity(AccountSwitchTransition.shared.transition.map { $0.replaced } ?? true ? 1 : 0)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frameRect in
-                        // The image sits in the middle of the bar; its right edge lies half a bar width
-                        // away.
-                        AccountSwitchTransition.shared.targetInBarReport(
-                            frameRect, size: SwiftlyPending.avatarHeader, contentOff: frameRect.midX + (onRight ? -width : width) / 2)
-                    }
-            }
-            .buttonStyle(Theme.PressButton())
-            .padding(.bottom, SwiftlyTokens.Spacing.xl)
-        }
-        .animation(Theme.leap, value: takeover?.offering?.id)
-        .animation(Theme.leap, value: SharedModel.shared.offerings.map(\.id))
     }
 }
 
@@ -360,8 +297,8 @@ struct Sidebar: View {
 /// runs underneath.
 struct BlurHeader<ContentBody: View>: View {
     @Environment(\.wide) private var wide
-    @Environment(\.duoColumn) private var duoColumn
     @Environment(\.windowButtons) private var windowButtons
+    @Environment(\.screenTopGap) private var screenTopGap
     /// How far the page has scrolled. **Only whoever passes it gets the hairline.**
     /// On the home page tiles run through and an edge is wrong there. In the library
     /// text runs through, and without an edge the transition looks like mush instead
@@ -391,8 +328,7 @@ struct BlurHeader<ContentBody: View>: View {
     var body: some View {
         content()
             .padding(.horizontal, Theme.margin(wide: wide))
-            .padding(.top, (wide ? Theme.headerTop : 0)
-                     + (duoColumn ? Theme.duoTop : 0)
+            .padding(.top, (wide ? Theme.headerTop : 0) + screenTopGap
                      + (windowButtons ? WindowButtons.height : 0))
             .padding(.bottom, SwiftlyTokens.Spacing.md)
             // **No hairline any more.** It was the bottom edge of the bar, and there is no
@@ -420,7 +356,7 @@ struct BlurHeader<ContentBody: View>: View {
 struct DetailHeader: View {
     @Environment(\.wide) private var wide
     @Environment(\.windowButtons) private var windowButtons
-    @Environment(\.duoColumn) private var duoColumn
+    @Environment(\.screenTopGap) private var screenTopGap
     let title: String
     /// How far it has scrolled. From `since` the bar is at full strength.
     let offset: CGFloat
@@ -480,7 +416,7 @@ struct DetailHeader: View {
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
         }
-        .padding(.top, (windowButtons ? WindowButtons.height : 0) + (duoColumn ? Theme.duoTop : 0))
+        .padding(.top, screenTopGap + (windowButtons ? WindowButtons.height : 0))
         .padding(.bottom, SwiftlyTokens.Spacing.xs)
         // **The page's one top veil** (`SwiftlyTopVeil`), the same as on every other page: this header is the frame of
         // the title pages. Strength follows the title, which comes when the hero picture has gone.
@@ -1024,3 +960,56 @@ struct TitleHeroTop<Title: View>: View {
     }
 }
 
+
+#if os(iOS)
+/// **The closed Duo's bar: the tab bar as a vertical bar in the status column** at the right edge, top to bottom, below
+/// the system's clock and Wi-Fi. The same tabs and colours as the bottom bar on the phone (`SwiftlyTabBar`, mode
+/// `.railIcons`), on the iPad sidebar's colour. Profile and watchlist stay in the page's header, as on the phone.
+struct DuoBar: View {
+    @Environment(\.liveTvShown) private var liveTvShown
+    @Environment(\.hiddenRegions) private var hidden
+    @Environment(\.downloadBar) private var downloads
+    @Environment(\.statusColumn) private var statusColumn
+    @Binding var selected: Region
+    var inProfile = false
+
+    /// No ground of its own: the page runs under the bar and the side veil stands behind it.
+    private var look: SwiftlyTabLook {
+        var look = SwiftlyTabLook.app
+        look.ground = .clear
+        look.line = .clear
+        return look
+    }
+    /// The column the icons are centred in: the clock's, which is a little wider than the safe area (measured: its centre is
+    /// 48 pt from the edge).
+    private var tabs: [Region] { Region.visibleOnes(downloads: downloads.an, liveTv: liveTvShown, hidden: hidden) }
+    private var column: CGFloat { max(statusColumn, SwiftlyTabTheme.railIconsWidth) }
+
+    var body: some View {
+        // `.rail`: the tabs with their labels, the phone's glyphs, only upright. The right-to-left direction puts the
+        // hairline on the bar's inner edge.
+        GeometryReader { geo in
+        ZStack(alignment: .trailing) {
+            // **Exactly the phone's bottom veil, turned a quarter turn**: the same
+            // component, depth, blur, stops and opacity, no values of its own. Only the top is cleared below the page's top row,
+            // so bookmark and profile picture stand on their own layer, clear of it.
+            SwiftlySideVeil(overhang: SwiftlyEdgeFade.height(.bottom) * 0.2)
+                .mask {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.07),
+                                           .init(color: .black, location: 0.2), .init(color: .black, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+            SwiftlyTabBar(.rail,
+                          sections: [SwiftlyTabSection(items: tabs.map {
+                              $0.tabItem(active: $0 == selected && !inProfile,
+                                         running: $0 == .downloads ? downloads.runningCount : 0)
+                          })],
+                          selected: inProfile ? nil : selected, look: look, typeface: .app,
+                          topInset: Theme.duoRailTop(height: geo.size.height, items: tabs.count), width: column, select: { selected = $0 })
+                .environment(\.layoutDirection, .rightToLeft)
+        }
+        .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
+        }
+    }
+}
+#endif

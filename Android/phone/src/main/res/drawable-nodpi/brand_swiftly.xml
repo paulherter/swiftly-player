@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Swiftly Engine, logo B "Kreislauf": the iOS asset BrandSwiftly (engine-kreislauf.svg), unchanged; the pill's mark for ServerKind.swiftly. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp" android:height="26dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:pathData="M230,0 H794 A230,230 0 0,1 1024,230 V794 A230,230 0 0,1 794,1024 H230 A230,230 0 0,1 0,794 V230 A230,230 0 0,1 230,0 Z" android:fillColor="#17181B"/>
+    <path android:pathData="M730.6,473.5 A222,222 0 0,1 369.3,682.1" android:strokeColor="#50D5DA" android:strokeWidth="100" android:strokeLineCap="round"/>
+    <path android:pathData="M293.4,550.5 A222,222 0 0,1 654.7,341.9" android:strokeColor="#50D5DA" android:strokeWidth="100" android:strokeLineCap="round"/>
+    <path android:pathData="M428,512 A84,84 0 1,0 596,512 A84,84 0 1,0 428,512 Z" android:fillColor="#50D5DA"/>
+</vector>

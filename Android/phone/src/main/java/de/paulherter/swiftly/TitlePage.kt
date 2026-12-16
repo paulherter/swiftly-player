@@ -36,6 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -61,9 +65,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.drawBehind
+import coil3.request.crossfade
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
+import de.paulherter.swiftly.rustcore.SeerrTileCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -74,6 +80,35 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
+import de.paulherter.swiftly.design.SwiftlyTokens
+import androidx.compose.material3.LocalContentColor
+import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.design.parts.SwiftlyBackButton
+import de.paulherter.swiftly.design.parts.SwiftlyBadge
+import de.paulherter.swiftly.design.parts.SwiftlyBadgeKind
+import de.paulherter.swiftly.design.parts.SwiftlyButton
+import de.paulherter.swiftly.design.parts.SwiftlyButtonLook
+import de.paulherter.swiftly.design.parts.SwiftlyButtonMode
+import de.paulherter.swiftly.design.parts.SwiftlyButtonStyle
+import de.paulherter.swiftly.design.parts.SwiftlyChipTheme
+import de.paulherter.swiftly.design.parts.SwiftlyFactRow
+import de.paulherter.swiftly.design.parts.SwiftlyHeaderCompact
+import de.paulherter.swiftly.design.parts.SwiftlyHeaderCompactLabel
+import de.paulherter.swiftly.design.parts.SwiftlyHeaderGlass
+import de.paulherter.swiftly.design.parts.SwiftlyHeaderSurface
+import de.paulherter.swiftly.design.parts.SwiftlyPartsTheme
+import de.paulherter.swiftly.design.parts.SwiftlyRailHeader
+import de.paulherter.swiftly.design.parts.SwiftlyShareButton
+import de.paulherter.swiftly.design.parts.SwiftlyTitleActionField
+import de.paulherter.swiftly.design.parts.SwiftlyTitleActionRow
+import de.paulherter.swiftly.design.parts.rememberHeroTop
+import de.paulherter.swiftly.design.parts.swiftlyHeroParallax
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class WithAct(val id: String, val name: String, val role: String?, val image: String?, val rowKey: String = id)
 data class FileInfo(val container: String?, val video: String?, val audio: List<String>, val subtitle: String, val hasSubtitle: Boolean)
@@ -107,6 +142,10 @@ data class Title(
     val proofStored: Boolean = false,
     /** The player top bar facts of this title (the core's `kopf`), handed to the play request. */
     val head: String? = null,
+    /** The title's public page (TMDB, else IMDb) for the share button, from the core (`teilenLink`); `null` when the server knows neither id. */
+    val shareLink: String? = null,
+    /** The title's TMDB id (from the server's provider ids): what the Seerr screens ask for. */
+    val tmdb: Long? = null,
 ) {
     /** The proof chip has an answer to show: the fresh plan's, or the stored one of an earlier visit. */
     val proofShown: Boolean get() = planPresent || proofStored
@@ -168,7 +207,8 @@ internal fun titleRead(json: String): Title = JSONObject(json).let { o ->
           }, if (o.has("kulisse")) o.fieldText("kulisse") else null,
           o.fieldText("restzeit"), o.fieldNumber("fortschritt"), o.fieldText("logo"),
           o.fieldList("fassungen") { Version(it.getString("id"), it.getString("label"), it.optBoolean("standard")) },
-          o.optBoolean("vorab"), o.fieldText("kachelbild"), o.has("beleg"), o.optJSONObject("kopf")?.toString())
+          o.optBoolean("vorab"), o.fieldText("kachelbild"), o.has("beleg"), o.optJSONObject("kopf")?.toString(), o.fieldText("teilenLink"),
+          if (o.has("tmdb") && !o.isNull("tmdb")) o.getLong("tmdb") else null)
 }
 
 /** Frame 1 of a title page: what the core stored of the title (list entry and an earlier visit), `null` when nothing. */
@@ -178,6 +218,8 @@ internal fun titleSeed(app: SwiftlyApplication, id: String): Title? =
 /** The facade reports "not signed in" as an identifier because the wording lives in the app catalog. */
 internal fun errorString(reason: String, server: String? = null) = when (reason) {
     "nichtAngemeldet" -> translated("Nicht angemeldet.")
+    // The server did not answer the hand-over (the core's `handedOver`): its sentence, never the identifier.
+    "nichtVerbunden" -> translated("Der Server hat nicht geantwortet.")
     "keinPlan" -> translated("Die Wiedergabe hat nicht geklappt. Von %@ kamen keine Daten zum Abspielen.",
         server ?: translated("dem Server"))
     else -> reason
@@ -229,6 +271,14 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
     var remembered by remember(target.id) { mutableStateOf(title?.remembered ?: false) }
     var watched by remember(target.id) { mutableStateOf(title?.watched ?: false) }
     var message by remember { mutableStateOf<String?>(null) }
+    // The titles Seerr could fetch that the server lacks, appended to "Ähnliche Titel" (iOS `seerrSimilar`); movies only.
+    val seerrOn = app.seerrConnected.value
+    var seerrSimilar by remember(target.id) { mutableStateOf<List<SeerrTileCard>>(emptyList()) }
+    LaunchedEffect(title?.tmdb, title?.type, seerrOn) {
+        val tmdb = title?.tmdb
+        if (!seerrOn || tmdb == null || title?.type != "Movie") { seerrSimilar = emptyList(); return@LaunchedEffect }
+        seerrSimilar = try { withContext(Dispatchers.IO) { app.seerr.lists().similar("movie", tmdb) } } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+    }
     val section = rememberCoroutineScope()
     val context = LocalContext.current
     val jerk = rememberJerk()
@@ -313,46 +363,46 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
     // The colour of the header image under the page (`MoodReason`): at the content of the scroll
     // area, with transparent instead of solid surfaces above it (`LocalImageColor`).
     val mood = rememberImageAudio(t?.headerImage)
-    Box(Modifier.fillMaxSize().background(Theme.reason)) {
+    val heroTop = rememberHeroTop(scroll)
+    Box(Modifier.fillMaxSize().clipToBounds().background(Theme.reason)) {
+        // The page is the header's haze source (`HeaderAndContent`): the detail header blurs what runs under it.
+        HeaderAndContent(header = { DetailHeader(name, { detailStrength(scroll.value.toFloat(), density) }, back, right = shareRight(name, t?.shareLink)) }) { _ ->
         CompositionLocalProvider(LocalImageColor provides true, LocalImageAudio provides mood.tones) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).moodReason(mood, Theme.heroHeightValue)) {
             Hero(t?.headerImage, name, t?.secondaryLine.orEmpty(), mood,
-                logo = if (app.settings.titleAsLogo) t?.logo else null, tile = t?.tileImage)
+                logo = if (app.settings.titleAsLogo) t?.logo else null, tile = t?.tileImage, top = heroTop)
 
-            Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 4.dp),
+            val wide = LocalWide.current
+            Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 4.dp).titleColumn(wide),
                    verticalArrangement = Arrangement.spacedBy(Theme.blockGap)) {
                 ProofRow(t)
                 // Button and action row as one block: `actionGap` between them, `blockGap` to everything else.
-                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(Theme.actionGap)) {
+                Column(Modifier.padding(bottom = 8.dp).titleActionBlock(wide), verticalArrangement = Arrangement.spacedBy(Theme.actionGap)) {
                 // Tap: the default version at once. Long press: only the versions (nothing with one version).
                 PlayButtons(t, lengthy = versionMenu(app, t, target.id, t?.resumeFrom) { jerk(Jerk.Medium) }) { since ->
                     if (title == null) queuedPress = true else playDefault(app, target.id, since, title?.head) { jerk(Jerk.Medium) }
                 }
                 if (titleDisturbed && t == null) DisturbHint(app.serverAddress(), spacingTop = 12.dp,
                     retry = { titleDisturbed = false; section.launch { load() } })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (app.settings.watchlist) {
-                        ActionButton(if (remembered) Glyph.BookmarkFilled else Glyph.Bookmark, translated("Merkliste"), remembered, translated(if (remembered) "Gemerkt" else "Merken")) {
-                            toggle(!remembered, { remembered = it }, { app.rk.remember(target.id, it).await() }) { alt, an -> alt.copy(remembered = an) }
-                        }
-                    }
-                    // The fifth field, only when the feature is on; next to the watchlist, as the "for later" pair.
-                    if (app.settings.downloadButtonShow && t?.type != "Series") DownloadField(app, target.id, name)
-                    ActionButton(Glyph.PlayRectangle, translated("Trailer"), false, translated("Trailer")) {
-                        section.launch { trailerStart(app, context, target.id)?.let { message = it } }
-                    }
-                    ActionButton(if (watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, translated("Gesehen"), watched, translated("Gesehen")) {
+                // The package's action row (`titleActionRow` on iOS): Merken, Gesehen, Laden, Mehr. The trailer lives in the Mehr menu.
+                val reportWords by produceState<String?>(null, app.seerrStored()) { value = seerrReportEntry(app) }
+                val deleteWords by produceState<String?>(null, app.seerrStored()) { value = seerrDeleteEntry(app) }
+                val download = if (app.settings.downloadButtonShow && t?.type != "Series") downloadActionField(app, target.id, name) else null
+                TitleActionRow(listOfNotNull(
+                    if (app.settings.watchlist) actionField(if (remembered) Glyph.BookmarkFilled else Glyph.Bookmark, translated("Merkliste"),
+                        translated(if (remembered) "Gemerkt (Aktionszeile)" else "Merken (Aktionszeile)"), remembered) { // caption keys of TitleActionRow.swift:35
+                        toggle(!remembered, { remembered = it }, { app.rk.remember(target.id, it).await() }) { alt, an -> alt.copy(remembered = an) }
+                    } else null,
+                    actionField(if (watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, translated("Gesehen"), translated("Gesehen"), watched) {
                         toggle(!watched, { watched = it }, { app.rk.watched(target.id, it).await() }) { alt, an -> alt.copy(watched = an) }
-                    }
-                    // Seerr's entry of the Mehr menu (the core's title menu rule); none without a connection or the right.
-                    val reportWords by produceState<String?>(null, app.seerrStored()) { value = seerrReportEntry(app) }
-                    val deleteWords by produceState<String?>(null, app.seerrStored()) { value = seerrDeleteEntry(app) }
-                    ActionButton(Glyph.More, translated("Mehr"), false, translated("Mehr")) {
+                    },
+                    download,
+                    actionField(Glyph.More, translated("Mehr"), translated("Mehr"), false) {
                         // The core's list (`DetailVm::more_menu`): "Abspielen auf ..." first, then the rest in the core's order.
                         val more = phoneMore(app, series = false, planKnown = t != null && t.planPresent,
                             begun = t?.resumeFrom != null, together = app.gemeinsam.value.mayCreate)
                         app.sheet.value = SheetRequest(name, more.choices + listOfNotNull(reportWords?.let { Choice(MORE_REPORT, it) }, deleteWords?.let { Choice(MORE_DELETE, it) }), null,
-                                more.icons + (MORE_REPORT to Glyph.Exclamation) + (MORE_DELETE to Glyph.Papierkorb),
+                                more.icons + (MORE_REPORT to Glyph.ReportBubble) + (MORE_DELETE to Glyph.Papierkorb),
                                 cautionary = setOf(MORE_DELETE)) { choice ->
                             if (app.playOnChosen(choice, target.id, t?.resumeFrom ?: -1.0)) return@SheetRequest
                             if (choice == MORE_DELETE) {
@@ -369,6 +419,7 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
                             if (choice == "gemeinsam") { section.launch { kotlinx.coroutines.delay(SheetSwitch); sharedCreateOpen(app, target.id, name) }; return@SheetRequest }
                             section.launch {
                                 when (choice) {
+                                    "trailer" -> trailerStart(app, context, target.id)?.let { message = it }
                                     "vonvorn" -> playDefault(app, target.id, null)
                                     "zuruecksetzen" -> {
                                         val reason = withContext(Dispatchers.IO) { app.rk.watched(target.id, false).await() }
@@ -382,8 +433,8 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
                                 }
                             }
                         }
-                    }
-                }
+                    },
+                ))
                 }
                 // `description`: blurb, 8 below it "Director" in 12, 5 in between.
                 // No text yet (a seed from a tile): the three-line slot stands until the title has answered.
@@ -416,8 +467,10 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
             }
             // Above "Similar titles": the collection is the closer relation. Only for titles that belong to one (`Sammlungsreihe`).
             CollectionRail(collections, open)
-            if (similar.isNotEmpty()) Segment(translated("Ähnliche Titel"), Theme.tileSpacing) {
-                items(similar, key = { it.rowKey }) { k -> GridTileView(k, Modifier.width(Theme.tileWidth)) { open(Destination(k.id, k.title, k.type)) } }
+            if (similar.isNotEmpty() || seerrSimilar.isNotEmpty()) Segment(translated("Ähnliche Titel"), Theme.tileSpacing) {
+                items(similar, key = { it.rowKey }) { k -> GridTileView(k, Modifier.width(Theme.railsWidth(wide))) { open(Destination(k.id, k.title, k.type)) } }
+                // Own titles first, then the ones Seerr could fetch.
+                items(seerrSimilar, key = { it.key }) { k -> SeerrCardTile(k, Modifier.width(Theme.railsWidth(wide))) { section.launch { openSeerrCard(app, k, open) } } }
             } else if (similarDisturbed) {
                 // Only this section did not answer; the server formula for it alone.
                 Column(Modifier.padding(top = Theme.railsSpacing), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -431,8 +484,7 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
             Spacer(Modifier.navigationBarsPadding().height(24.dp))
         }
         }
-
-        DetailHeader(name, { detailStrength(scroll.value.toFloat(), density) }, back, mood = mood, scrollPx = { scroll.value.toFloat() })
+        }
         HintStrip(message, Modifier.align(Alignment.BottomCenter)) { message = null }
     }
 }
@@ -440,24 +492,72 @@ fun TitlePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
 /**
  * The head picture: the sharp backdrop, and until it is there the picture the list tile showed (still in the picture
  * memory under the tile's address, drawn with the same `Crop`), so the page opens with a picture in frame 1.
+ * [top] is the picture's top edge relative to the scroll area: with it the picture takes the part's stretch and parallax
+ * (`swiftlyHeroParallax`, twin of `swiftlyHeroParallax` on iOS).
  */
 @Composable
-private fun HeroPicture(image: String?, tile: String?) {
+private fun HeroPicture(image: String?, tile: String?, top: (() -> Float)?) {
     val context = LocalContext.current
-    val request = remember(image, tile) {
-        coil3.request.ImageRequest.Builder(context).data(image ?: tile)
-            .apply { if (tile != null) placeholderMemoryCacheKey(tile) }.build()
+    val size = heroPictureSize(context)
+    val request = remember(image, tile, size) { heroPictureRequest(context, image ?: tile, tile, size) }
+    val place = Modifier.fillMaxSize().then(if (top != null) Modifier.swiftlyHeroParallax(Theme.heroHeightValue, top) else Modifier)
+    // Opened by the tile zoom: the tile's own picture (its snapshot) stands in until the head picture has loaded and decoded,
+    // so the head is never empty while the card flies; the head picture is requested from the first frame (and before it, on the tap).
+    Box(Modifier.fillMaxSize()) {
+    de.paulherter.swiftly.design.parts.LocalSwiftlyZoomPicture.current?.let { stand ->
+        androidx.compose.foundation.Canvas(place) { stand() }
     }
-    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop,
+    // No picture, or one that cannot be loaded: the grey area surface stands in (the picture's placeholder), under the run-out gradient.
+    var failed by remember(request) { mutableStateOf(false) }
+    // The tile's picture stands under it while the head has no address yet (a request without data counts as failed): the grey
+    // surface only stands in where there is no tile picture either.
+    val standing = de.paulherter.swiftly.design.parts.LocalSwiftlyZoomPicture.current != null
+    if (!standing && ((image == null && tile == null) || failed)) Box(place.background(Theme.area))
+    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, onError = { failed = true },
         // A stand-in that does not match the head's shape (the tile's picture) is cut at its top, as on Apple.
-        alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+        alignment = Alignment.TopCenter,
+        modifier = place)
+    }
 }
 
-/** Mirrors `Heldbild` + `HeroRunOut`: 300 high, gradient 190, title and subline at the bottom left. */
+/** The head picture's size in px: the screen's width by the head's height, the size the head's picture box measures. */
+private fun heroPictureSize(context: android.content.Context): coil3.size.Size {
+    val metrics = context.resources.displayMetrics
+    return coil3.size.Size(metrics.widthPixels, (Theme.heroHeightValue.value * metrics.density).toInt())
+}
+
+/**
+ * The one request for the head picture: the page's picture and a prefetch on the tap share its address, size and memory key.
+ * The head picture dissolves over its stand-in in `motion.select` (0.2 s, iOS `Picture.fadeDuration`), not the loader's 0.28 s.
+ */
+private fun heroPictureRequest(context: android.content.Context, data: String?, tile: String?, size: coil3.size.Size) =
+    coil3.request.ImageRequest.Builder(context).data(data).size(size).crossfade(HeroFadeMillis)
+        .apply { if (tile != null) placeholderMemoryCacheKey(tile) }.build()
+
+/** `motion.select` in ms: the head picture's dissolve. */
+private val HeroFadeMillis = (de.paulherter.swiftly.design.SwiftlyTokens.Motion.select.response * 1000).toInt()
+
+/**
+ * Starts loading the head picture of the title or series a tile opens, on the tap, before its page is composed: the picture
+ * is then in the picture memory (or on its way) when the head asks for it in the zoom's first frame.
+ */
+internal fun prefetchHeroPicture(app: SwiftlyApplication, context: android.content.Context, target: Destination) {
+    val address = when (KernRules.pageType(target.type)) {
+        "Series", "Episode" -> (app.seriesCache[target.id] ?: seriesSeed(app, target.id))?.headerImage
+        "Person", "Profil", "Merkliste", "Genre", "BoxSet", "Playlist" -> null
+        else -> (app.titleCache[target.id] ?: titleSeed(app, target.id))?.headerImage
+    } ?: return
+    coil3.SingletonImageLoader.get(context).enqueue(heroPictureRequest(context, address, null, heroPictureSize(context)))
+}
+
+/** Mirrors `Heldbild` + `HeroRunOut`: 350 high, gradient [HeroRunOutHeight], title and subline at the bottom left. */
 @Composable
-internal fun Hero(image: String?, name: String, secondaryLine: String, mood: AvState? = null, logo: String? = null, tile: String? = null) {
+internal fun Hero(image: String?, name: String, secondaryLine: String, mood: AvState? = null, logo: String? = null, tile: String? = null,
+                  /** The picture's top relative to the scroll area (`rememberHeroTop`); without it the picture stands still. */
+                  top: (() -> Float)? = null) {
+    if (LocalWide.current) { HeroWide(image, name, secondaryLine, logo, tile); return }
     Box(Modifier.fillMaxWidth().height(Theme.heroHeightValue)) {
-        HeroPicture(image, tile)
+        HeroPicture(image, tile, top)
         HeroRunOut(Modifier.align(Alignment.BottomStart), mood)
         Column(Modifier.align(Alignment.BottomStart).padding(horizontal = Theme.edgeSpacing).padding(bottom = 16.dp),
                verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -477,14 +577,67 @@ internal fun Hero(image: String?, name: String, secondaryLine: String, mood: AvS
     }
 }
 
-/** Mirrors `HeroRunOut`: 190 high so the title is not blank on bright posters either. */
+/**
+ * The wide title page's head (`TitleHeroTop` with `wide`): the picture stands at the right edge, a share of the page's width
+ * from the window's shape, 16:9, and runs out into the page colour around its top right corner. The title block starts at the
+ * picture's middle, in the text column.
+ */
+@Composable
+private fun HeroWide(image: String?, name: String, secondaryLine: String, logo: String?, tile: String?) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val share = if (config.screenHeightDp > config.screenWidthDp) de.paulherter.swiftly.design.SwiftlyTokens.Backdrop.titleImageSharePortrait
+                else de.paulherter.swiftly.design.SwiftlyTokens.Backdrop.titleImageShare
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val pictureWidth = maxWidth * share
+        val pictureHeight = pictureWidth * 9f / 16f
+        Column(Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(pictureHeight / 2))
+            Column(Modifier.padding(horizontal = Theme.margin(true)).padding(bottom = SwiftlyTokens.Spacing.lg.dp).widthIn(max = 420.dp),
+                   verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+                TitleMark(name, logo, row = 28.dp) {
+                    Text(name, style = Theme.title, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Text(secondaryLine.ifEmpty { " " }, style = Theme.small, color = Theme.fontQuiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        // The picture takes no room of its own: the head is as high as the text, the picture reaches down behind what follows.
+        val pictureSize = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.unit.IntSize(pictureWidth.roundToPx(), pictureHeight.roundToPx()) }
+        Box(Modifier.align(Alignment.TopEnd).layout { measurable, _ ->
+            val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(pictureSize.width, pictureSize.height))
+            layout(0, 0) { placeable.place(-pictureSize.width, 0) }
+        }) {
+            Box(Modifier.fillMaxSize().softCorner()) { HeroPicture(image, tile, null) }
+        }
+    }
+}
+
+/** `HeroSoftEdge`: the picture's opacity falls off in quarter ellipses around its top right corner (smootherstep, fully drawn up to 0.4). */
+private fun Modifier.softCorner(): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val steps = (0..16).map { i ->
+            val t = i / 16f
+            val smooth = t * t * t * (t * (t * 6f - 15f) + 10f)
+            (0.4f + 0.6f * t) to Color.Black.copy(alpha = 1f - smooth)
+        }
+        val brush = Brush.radialGradient(colorStops = arrayOf(0f to Color.Black, *steps.toTypedArray()), center = Offset(size.width, 0f), radius = size.width)
+        withTransform({ scale(1f, size.height / size.width, pivot = Offset(size.width, 0f)) }) {
+            drawRect(brush, topLeft = Offset(-size.width, 0f), size = Size(size.width * 3f, size.width * 3f), blendMode = BlendMode.DstIn)
+        }
+    }
+
+/** `HeroRunOut.height` (StylePlayer.swift): the run-out starts 110 dp into the 350 dp picture, measured against the iPhone title page. */
+internal val HeroRunOutHeight = 240.dp
+
+/** Mirrors `HeroRunOut`: [HeroRunOutHeight] high so the title is not blank on bright posters either. */
 @Composable
 internal fun HeroRunOut(modifier: Modifier = Modifier, mood: AvState? = null) {
     // With an image colour it does not end in `reason` but in the mesh below (`HeroRunOut(image:)`):
     // exactly the section that lies under the page at this point.
-    Box(modifier.fillMaxWidth().height(190.dp)
+    Box(modifier.fillMaxWidth().height(HeroRunOutHeight)
         .background(Brush.verticalGradient(*HeroLevels.map { (status, a) -> status to Theme.reason.copy(alpha = a) }.toTypedArray()))
-        .then(if (mood != null) Modifier.heroRunOutColor(mood, Theme.heroHeightValue, 190.dp) else Modifier))
+        .then(if (mood != null) Modifier.heroRunOutColor(mood, Theme.heroHeightValue, HeroRunOutHeight) else Modifier))
 }
 
 /**
@@ -499,34 +652,28 @@ private fun ProofRow(t: Title?) =
 internal fun ProofRow(loaded: Boolean, planPresent: Boolean, lossless: Boolean, method: String?, rating: Double?, sharing: String?,
                         /** A free-form evidence text instead of the playback plan; on the Seerr page, the status. */
                         own: Triple<Glyph, String, Color>? = null,
-                        /** The playback chip is still to come: its place is kept (a capsule of its size), so the chips next to it do not move. */
+                        /** The playback chip is still to come: its place is kept (an invisible badge of its size), so the chips next to it do not move. */
                         planPending: Boolean = false) {
     val visible by animateFloatAsState(if (loaded) 1f else 0f, Motion.reveal(), label = "beleg")
-    // 8 between the capsules as on iOS; 14 applied while the rating had no capsule.
-    Row(Modifier.heightIn(min = 26.dp).alpha(visible), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (own != null) {
-            val (symbolText, word, color) = own
-            ProofMark(symbolText, word, color, Strength.Semibold)
-        } else if (planPending && !planPresent) {
-            Box(Modifier.size(width = 104.dp, height = 26.dp).clip(smoothRoundedShape(Theme.cornerSmall)).background(Theme.fontQuiet.copy(alpha = 0.15f)))
-        } else if (planPresent) {
-            // Direct play carries the checkmark in semibold, the hint the triangle in regular.
-            val color = if (lossless) Theme.accent else Theme.warning
-            ProofMark(if (lossless) Glyph.Checkmark else Glyph.Warning, if (lossless) "Direct Play" else method.orEmpty(),
-                       color, if (lossless) Strength.Semibold else Strength.Normal)
-        }
-        // Same capsule as direct play: the rating used to be the only bare item in the row. Star in
-        // semibold in `schriftLeise`.
+    // `ProofRow` on iOS (StylePlayer.swift:912): the package's tinted badges, `Spacing.sm` apart: stars, age rating, and
+    // "Umgewandelt" only when the server has to convert (the normal case, direct play, says nothing). A free proof
+    // (`own`) is a quiet badge with its glyph.
+    val quiet = SwiftlyTokens.Colors.textSecondary.color
+    val glyphSize = SwiftlyPartsTheme.factsGlyph.dp
+    Row(Modifier.heightIn(min = SwiftlyChipTheme.badgeCompactHeight.dp).alpha(visible), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
         rating?.let { b ->
-            ProofMark(Glyph.StarFilled, de.paulherter.swiftly.rustcore.ratingText(b, de.paulherter.swiftly.shared.Texts.language), Theme.fontQuiet, Strength.Semibold)
+            SwiftlyBadge(SwiftlyBadgeKind.Tinted, de.paulherter.swiftly.rustcore.ratingText(b, de.paulherter.swiftly.shared.Texts.language), tint = quiet,
+                icon = { Symbol(Glyph.StarFilled, glyphSize, color = LocalContentColor.current, strength = Strength.Semibold) })
         }
-        KernRules.ageText(sharing)?.let {
-            // `Badge`: 13 medium `schriftLeise` on 15 % of the same colour, 10/4 inside, corner 8.
-            // The core decides whether it reads "ab N" (`rule_age_badge`).
-            Text(it, style = Theme.tile, color = Theme.fontQuiet,
-                 modifier = Modifier.clip(smoothRoundedShape(Theme.cornerSmall)).background(Theme.fontQuiet.copy(alpha = 0.15f))
-                     .padding(horizontal = 10.dp, vertical = 4.dp))
+        KernRules.ageText(sharing)?.let { SwiftlyBadge(SwiftlyBadgeKind.Tinted, it, tint = quiet) }
+        if (own != null) {
+            val (symbolText, word, _) = own
+            SwiftlyBadge(SwiftlyBadgeKind.Tinted, word, tint = quiet, icon = { Symbol(symbolText, glyphSize, color = LocalContentColor.current) })
+        } else if (planPending && !planPresent) {
+            SwiftlyBadge(SwiftlyBadgeKind.Tinted, translated("Umgewandelt"), Modifier.alpha(0f), tint = quiet)
+        } else if (planPresent && !lossless) {
+            SwiftlyBadge(SwiftlyBadgeKind.Tinted, translated("Umgewandelt"), tint = quiet)
         }
     }
 }
@@ -543,7 +690,8 @@ private fun PlayButtons(t: Title?, lengthy: (() -> Unit)? = null, play: (Double?
     val since = t?.resumeText
     if (since != null) PlayButton(Glyph.Play, translated("Fortsetzen ab %@", since), ready, main = true, lengthy = lengthy,
         progress = t.progress, remaining = t.remainingTime) { play(t.resumeFrom) }
-    else PlayButton(Glyph.Play, translated("Abspielen"), ready, main = true, lengthy = lengthy) { play(null) }
+    // iOS draws the watched bar on the main button whenever the core has a progress (BrowseViews.swift:370), not only with a resume point.
+    else PlayButton(Glyph.Play, translated("Abspielen"), ready, main = true, lengthy = lengthy, progress = t?.progress) { play(null) }
 }
 
 /** Mirrors `DescriptionSlot`: three lines of the description's height as quiet bars, while no text has arrived. */
@@ -561,10 +709,10 @@ internal fun DescriptionSlot() {
 }
 
 /**
- * Mirrors `PrimaryButtonStyle` / `SecondaryButtonStyle`: 48 high, corner 10. White, never accent: the
- * accent carries state, not a button colour.
+ * The package's button (`SwiftlyButton`): `Play` for the main one (white, play glyph, the remaining-time line inside), `Secondary`
+ * for the second route. The accent carries state, not a button colour. A long press runs [lengthy] (the versions of
+ * `PlayMenu` on iOS); a hold without one is swallowed, so releasing does not start playback.
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun PlayButton(symbol: Glyph, text: String, an: Boolean, main: Boolean,
                         /** Disabled on a sheet in `area` needs `erhoeht`; otherwise only a quiet text colour remains. */
@@ -575,66 +723,67 @@ internal fun PlayButton(symbol: Glyph, text: String, an: Boolean, main: Boolean,
                         progress: Double? = null,
                         /** Remaining time, spoken as the button's state (no longer shown as text under it). */
                         remaining: String? = null, perform: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    // `PrimaryButtonStyle`: white, 75 % pressed; `SecondaryButtonStyle`: 10 %, 16 % pressed. On immediately, 120 ms off.
-    val press = remember { Animatable(0f) }
-    LaunchedEffect(pressed) { if (pressed) press.snapTo(1f) else press.animateTo(0f, Motion.release()) }
     val jerk = rememberJerk()
-    val color = when { !an -> Theme.fontVeryQuiet; main -> Theme.onAccent; else -> Theme.font }
-    Row(Modifier.fillMaxWidth().heightIn(min = if (main) Theme.primaryHeight else 48.dp)
-            .clip(smoothRoundedShape(if (main) Theme.cornerButton else Theme.corner))
-            .semantics { remaining?.let { stateDescription = it } }
-            .drawBehind {
-                drawRect(when {
-                    !an -> lockedArea
-                    // Main: white, 75 percent when pressed. Secondary: `area`, pressed `pressedArea`:
-                    // two named tones instead of two computed ones.
-                    main -> Color.White.copy(alpha = 1f - 0.25f * press.value)
-                    else -> androidx.compose.ui.graphics.lerp(Theme.area, Theme.pressedArea, press.value)
-                })
-                // The remaining-time line: accent on a faint dark track, inside the button, cut by its corner.
-                val line = progress?.takeIf { main && an && it > 0 }
-                if (line != null) {
-                    val h = Theme.buttonProgressHeight.toPx()
-                    drawRect(Color.Black.copy(alpha = 0.08f), Offset(0f, size.height - h), Size(size.width, h)) // token-lint: allow track of the button line, no token for it yet (open in the handover)
-                    drawRect(Theme.accent, Offset(0f, size.height - h), Size((size.width * line.coerceIn(0.0, 1.0)).toFloat(), h))
-                }
-            }
-            .then(when {
-                !an -> Modifier
-                lengthy != null -> Modifier.combinedClickable(source, null,
-                    onLongClick = { jerk(Jerk.Medium); lengthy() }, onClick = perform)
-                // Nothing to choose (one version): a long press must not start playback on release, only a tap plays.
-                else -> Modifier.combinedClickable(source, null, onLongClick = {}, onClick = perform)
-            }),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically) {
-        // The icon carries the button's type size: 17 semibold on the main button, 15 medium on the secondary.
-        Symbol(symbol, if (main) 17.dp else 15.dp, color = color, strength = if (main) Strength.Semibold else Strength.Medium)
-        // Main button 17 semibold, secondary 15 medium; 16 is on no type scale.
-        Text(text, style = if (main) Theme.categoryLarge else Theme.buttonText, color = color)
+    val glyph: @Composable () -> Unit = {
+        Symbol(symbol, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current, strength = if (main) Strength.Semibold else Strength.Medium)
     }
+    val style = SwiftlyButtonStyle(if (main) SwiftlyButtonMode.Play else SwiftlyButtonMode.Secondary,
+        // The play triangle is the part's own (SwiftlyPlayGlyph, 0.85 x 17), as iOS passes no glyph to `.play`
+        // (BrowseViews.swift:282, SeriesView.swift:352); the icon font's play symbol came out about 20 % bigger (runde9 cell 4).
+        progress = progress?.toFloat(), glyph = if (main && symbol != Glyph.Play) glyph else null,
+        look = SwiftlyButtonLook(lockedFill = lockedArea))
+    SwiftlyButton(text, style, perform,
+        Modifier.fillMaxWidth().semantics { remaining?.let { stateDescription = it } }
+            .then(if (an) Modifier.holdFirst { jerk(Jerk.Medium); lengthy?.invoke() } else Modifier),
+        glyph = if (main) null else glyph, enabled = an)
 }
 
 /**
- * Mirrors `ActionButton` (1.1): no surface in the row, the icon (22, `actionSymbol`) with its word
- * (`caption`, 12) underneath; icon field 36 high, so icon and word add up to about 52. Active takes the
- * accent on both, never a surface.
+ * A hold on the button (the system's long-press time) runs [action] and swallows the rest of the touch, so the button's own
+ * click does not fire on release. Looks at the touch before the button does (initial pass).
  */
-@Composable
-internal fun RowScope.ActionButton(symbol: Glyph, description: String, active: Boolean, caption: String? = null, perform: () -> Unit) {
-    Column(Modifier.weight(1f).tapOn(perform)
-            .semantics { this.selected = active; role = androidx.compose.ui.semantics.Role.Button },
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Box(Modifier.fillMaxWidth().height(if (caption != null) 36.dp else Theme.buttonHeight), contentAlignment = Alignment.Center) {
-            Symbol(symbol, Theme.actionSymbol, color = if (active) Theme.accent else Theme.font, description = description)
-        }
-        caption?.let {
-            Text(it, style = Theme.small, color = if (active) Theme.accent else Theme.fontQuiet, maxLines = 1,
-                 overflow = TextOverflow.Clip)
+private fun Modifier.holdFirst(action: () -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var held = true
+        withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial); held = false }
+        if (held) {
+            action()
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
         }
     }
+}
+
+/** One field of the action row (`titleActionRow` on iOS): a glyph over a word, accent while on. */
+internal fun actionField(symbol: Glyph, title: String, caption: String, active: Boolean, perform: () -> Unit) =
+    SwiftlyTitleActionField(
+        glyph = { Symbol(symbol, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current) },
+        title = title, caption = caption, selected = active, action = perform)
+
+/** The action row of a film or series page: the package's `SwiftlyTitleActionRow`, icon columns of equal width. */
+@Composable
+internal fun TitleActionRow(fields: List<SwiftlyTitleActionField>) {
+    SwiftlyTitleActionRow(fields, { on, open -> SwiftlyButtonStyle(SwiftlyButtonMode.IconColumn, tinted = on, open = open) })
+}
+
+/** The "Laden" field: the arrow, the ring while it runs, the tray in the accent once loaded (`DownloadGlyph`). */
+@Composable
+internal fun downloadActionField(app: SwiftlyApplication, id: String, title: String): SwiftlyTitleActionField {
+    val p = app.downloads.entries(id)
+    val jerk = rememberJerk()
+    return SwiftlyTitleActionField(
+        glyph = {
+            when (p?.state) {
+                null -> Symbol(Glyph.TrayArrowDown, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current)
+                "fertig" -> Symbol(Glyph.TrayArrowDown, LocalSwiftlyGlyphSize.current.dp, color = Theme.accent)
+                else -> DownloadRing(p, LocalSwiftlyGlyphSize.current.dp)
+            }
+        },
+        title = translated("Laden"), caption = translated("Laden"), selected = p != null,
+        action = { jerk(Jerk.Lightweight); app.downloads.paintTap(p) { app.downloadsCreate(listOf(id), title) } })
 }
 
 /**
@@ -659,13 +808,11 @@ internal fun CollapsibleText(text: String) {
     }
 }
 
-/** Mirrors `Abschnitt`: 26 spacing on top, row title, horizontal row. */
+/** Mirrors `RailSection`: `railsSpacing` on top, the package's rail header, 12 to the row. */
 @Composable
 internal fun Segment(title: String, spacing: Dp, content: LazyListScope.() -> Unit) {
-    // `Abschnitt`: `railsSpacing` (28) on top, row title in its level's letter-spacing, 12 to the row.
     Column(Modifier.padding(top = Theme.railsSpacing), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = Theme.section, color = Theme.font,
-             modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+        SwiftlyRailHeader(title, titleColor = Theme.font, linkColor = Theme.fontQuiet, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
         LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing),
                 horizontalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
@@ -695,8 +842,8 @@ internal fun CastTile(p: WithAct, perform: () -> Unit = {}) {
         AsyncImage(model = p.image, contentDescription = null, contentScale = ContentScale.Crop,
             modifier = Modifier.size(Theme.castSize).clip(CircleShape).background(Theme.area))
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            // Name 12 medium, as in `CastTile`, not the 13 under a poster.
-            Text(p.name, style = Theme.tile.copy(fontSize = 12.sp, textAlign = TextAlign.Center),
+            // The tile's title token (`labelTile`), the same under a person as under a poster (Tile.swift `titleToken`).
+            Text(p.name, style = Theme.tile.copy(textAlign = TextAlign.Center),
                  color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
             p.role?.let {
                 Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -705,27 +852,26 @@ internal fun CastTile(p: WithAct, perform: () -> Unit = {}) {
     }
 }
 
-/** Mirrors `extrasRail`: 210 x 118, title, runtime only if known. */
+/**
+ * Mirrors `ExtraEntry` (ExtraEntry.swift:24): the landscape tile part, 210 wide, the core tile's picture and second line (the
+ * poster tile's: primary picture, year; no runtime), `fixedLines: false` so a missing second line leaves no gap.
+ */
 @Composable
 internal fun ExtraTile(e: Extra, play: () -> Unit) {
-    Column(Modifier.width(210.dp).clickable(onClick = play), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        AsyncImage(model = e.image, contentDescription = null, contentScale = ContentScale.Crop,
-                   modifier = Modifier.size(210.dp, 118.dp).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area))
-        Text(e.name, style = Theme.tile, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        e.runtime?.let { Text(it, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1) }
-    }
+    de.paulherter.swiftly.design.parts.SwiftlyTile(
+        mode = de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape,
+        size = de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+        title = e.name, subtitle = e.runtime, width = 210f, fixedLines = false,
+        look = rememberTileLook(), onClick = play,
+    ) { TileCover(e.image, Glyph.Film) }
 }
 
-/** Mirrors `fileExcerpt`: container, video, up to two audio tracks, subtitles; audio in accent. */
+/** Mirrors `fileExcerpt`: container, video, up to two audio tracks, subtitles, as the package's fact rows between hairlines. */
 @Composable
 private fun FileExcerpt(d: FileInfo) {
-    // Group title 22 on top, then a line above and below every row; values in full weight,
-    // right-aligned with tabular digits (`FileRow`), 8 vertical.
     Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = Theme.railsSpacing)) {
-        // iOS takes back the margin `GroupsTitle` brings (`padding(.horizontal, -edgeSpacing)`): "Datei" sits at
-        // the same edge as its rows and as "Besetzung" below.
-        Text(translated("Datei"), style = Theme.section,
-             color = Theme.font, modifier = Modifier.padding(bottom = 10.dp))
+        // iOS takes back the margin `GroupsTitle` brings: "Datei" sits at the same edge as its rows and as "Besetzung" below.
+        SwiftlyRailHeader(translated("Datei"), titleColor = Theme.font, linkColor = Theme.fontQuiet, modifier = Modifier.padding(bottom = 10.dp))
         val rows = buildList {
             d.container?.let { add(translated("Container") to it) }
             d.video?.let { add(translated("Video") to it) }
@@ -735,13 +881,7 @@ private fun FileExcerpt(d: FileInfo) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
         rows.forEach { (name, value) ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                // 13, one above `small`: five columns of figures need the air; at least 36 high so rows stay even.
-                Text(name, style = Theme.small.copy(fontSize = 13.sp), color = Theme.fontQuiet)
-                Spacer(Modifier.weight(1f))
-                Text(value, style = Theme.small.copy(fontSize = 13.sp, textAlign = TextAlign.End, fontFeatureSettings = "tnum"), color = Theme.font)
-            }
+            SwiftlyFactRow(name, value)
             Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
         }
     }
@@ -751,47 +891,48 @@ private fun FileExcerpt(d: FileInfo) {
 internal fun detailStrength(scrollPx: Float, density: Float): Float =
     ((scrollPx / density - (Theme.heroHeightValue.value - 150f)) / 40f).coerceIn(0f, 1f)
 
-/** The falloff of `MoodEdge` / `HeaderHistory`: opaque at the top, nothing at the bottom. */
-private val EdgeLevels = listOf(0f to 1f, 0.30f to 0.96f, 0.48f to 0.86f, 0.62f to 0.70f, 0.73f to 0.52f,
-                                0.82f to 0.34f, 0.89f to 0.19f, 0.95f to 0.09f, 1f to 0f)
-
 /**
- * Mirrors `DetailHeader` and `MoodEdge`: back on the left, the small white title fades in once the large
- * one has left. No bar and no hairline: the edge is the page's own background colour (sampled from the same
- * mesh at the scroll position, darker toward the top), or the dark `headerGradient` on pages without a
- * mood. Everything is read in the draw phase only, so scrolling does not recompose anything.
+ * Mirrors `DetailHeader` (StylePlayer.swift:467): the way back on its glass circle over the picture (`SwiftlyBackButton`, glass
+ * surface), the small title centred in the bar once the large one has left (`SwiftlyHeaderCompactLabel`), and behind both the
+ * same header glass as every other header (`SwiftlyHeaderGlass`, strength = the title's). The page is its haze source.
  */
 @Composable
 internal fun DetailHeader(title: String, strength: () -> Float, back: () -> Unit,
-                        /** A button on the right, e.g. Edit; without it an empty 44 field keeps the title centred. */
-                        right: (@Composable () -> Unit)? = null,
-                        /** The header image colours behind the page and the scroll position in px; with them the edge takes the page colour. */
-                        mood: AvState? = null, scrollPx: () -> Float = { 0f }) {
-    val area = remember(mood?.tones) { mood?.let { Mood.area(it.tones, Theme.heroHeightValue.value.toDouble()) } }
-    Box(Modifier.fillMaxWidth().drawBehind {
-        val fade = 0.7f + 0.3f * strength()
-        if (area == null) { headerGradient(fade); return@drawBehind }
-        val extra = 17.dp.toPx()
-        val h = size.height + extra
-        drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, Size(size.width, h)), androidx.compose.ui.graphics.Paint())
-        drawRect(Theme.reason)
-        area.draw(this, size.width, (Theme.heroHeightValue.toPx() + Mood.RunOut.toFloat() * density), top = -scrollPx(), coverage = mood!!.coverage.value)
-        drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.35f), 1f to Color.Transparent, endY = h))
-        drawRect(Brush.verticalGradient(*EdgeLevels.map { (at, a) -> at to Color.Black.copy(alpha = a) }.toTypedArray(), endY = h),
-                 size = Size(size.width, h), blendMode = BlendMode.DstIn)
-        drawContext.canvas.restore()
-    }) {
-        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, end = Theme.edgeSpacing, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).tapOn(back), contentAlignment = Alignment.Center) {
-                Symbol(Glyph.AngleLeft, 20.dp, color = Theme.font, strength = Strength.Semibold, description = translated("Zurück"))
+                        /** A button on the right, e.g. Edit or share; without it an empty 44 field keeps the title centred. */
+                        right: (@Composable () -> Unit)? = null) {
+    val bar = SwiftlyTokens.Size.controlHeight.dp
+    Box(Modifier.fillMaxWidth()) {
+        // Strength follows the title, read in the draw phase of the part (a lambda would recompose; the value is read here).
+        SwiftlyHeaderGlass(strength = strength(), modifier = Modifier.matchParentSize())
+        Box(Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = SwiftlyTokens.Spacing.xs.dp)) {
+            // The discs stand under the header veil: their glass takes its tone (content scrolling under them glowed through).
+            val veil = androidx.compose.runtime.remember(strength) { de.paulherter.swiftly.design.parts.SwiftlyGlassVeil(strength) }
+            androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyGlassVeil provides veil) {
+            Row(Modifier.fillMaxWidth()
+                    // Both glass discs stand on the content's margin: the 44 targets reach 2 pt past it.
+                    .padding(horizontal = Theme.edgeSpacing - (SwiftlyTokens.Size.controlHeight - SwiftlyTokens.Size.playerGlass).dp / 2),
+                verticalAlignment = Alignment.CenterVertically) {
+                PageBack(back, SwiftlyHeaderSurface.Glass)
+                Spacer(Modifier.weight(1f))
+                if (right != null) right() else Spacer(Modifier.size(bar))
             }
-            Text(title, style = Theme.categoryLarge, color = Theme.font,
-                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp).graphicsLayer { alpha = strength() }.clearAndSetSemantics {})
-            // On the right the same space as the arrow on the left, so the title does not sit crooked.
-            if (right != null) right() else Spacer(Modifier.width(44.dp))
+            }
+            Box(Modifier.fillMaxWidth().height(bar).padding(horizontal = bar + SwiftlyTokens.Spacing.xs.dp)
+                    .graphicsLayer { alpha = strength() }.clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                SwiftlyHeaderCompactLabel(SwiftlyHeaderCompact(title), enabled = false)
+            }
         }
+    }
+}
+
+/**
+ * Mirrors `ShareTitleLink` (HomeView.swift): the header's right button on a film or series page, the back arrow's twin on the same
+ * glass disc; it hands the title's public page (TMDB, else IMDb, from the core) to the system share sheet. No link, no button.
+ */
+internal fun shareRight(name: String, url: String?): (@Composable () -> Unit)? = url?.let { link ->
+    {
+        SwiftlyShareButton(link, name, glyph = { Symbol(Glyph.Share, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current, strength = Strength.Semibold) },
+            label = translated("Teilen"), surface = SwiftlyHeaderSurface.Glass)
     }
 }
 
@@ -803,8 +944,8 @@ internal fun HintStrip(text: String?, modifier: Modifier, close: () -> Unit) {
     if (text != null) remembered[0] = text
     // Moves a quarter of its own height; a pure crossfade appeared out of nothing.
     AnimatedVisibility(text != null, modifier,
-        enter = fadeIn(tween(200, easing = Motion.soft)) + slideInVertically(tween(200, easing = Motion.soft)) { it / 4 },
-        exit = fadeOut(tween(150, easing = Motion.soft)) + slideOutVertically(tween(150, easing = Motion.soft)) { it / 4 }) {
+        enter = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), fadeIn(tween(200, easing = Motion.soft)) + slideInVertically(tween(200, easing = Motion.soft)) { it / 4 }),
+        exit = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), fadeOut(tween(150, easing = Motion.soft)) + slideOutVertically(tween(150, easing = Motion.soft)) { it / 4 })) {
         // A strip from `area`, without a border; the surface is already the object.
         Text(remembered[0].orEmpty(), style = Theme.body.copy(textAlign = TextAlign.Center), color = Theme.font,
              modifier = Modifier.navigationBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 34.dp).clip(CircleShape).background(Theme.area)

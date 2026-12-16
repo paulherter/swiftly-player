@@ -804,6 +804,7 @@ mod tests {
             genre_rails: vec![],
             disrupted,
             failure: None,
+            unanswered: false,
         }
     }
     fn rail(name: &str, id: &str) -> GenreRail {

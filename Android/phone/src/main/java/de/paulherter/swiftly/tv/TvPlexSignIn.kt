@@ -78,7 +78,7 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 
 /** Where the code is typed (the page the QR code opens on tvOS). */
@@ -267,9 +267,11 @@ private fun PinEntry(model: PlexSignInModel, profile: PlexProfile) {
     LaunchedEffect(model.pinWrong) { if (model.pinWrong) pin = "" }
     // The shake (tvOS: 450 ms), then the core empties its boxes; the red line stays until then.
     val shakeX = remember { androidx.compose.animation.core.Animatable(0f) }
+    // Reduce Motion: no shake, the red line alone says it (tvOS the same).
+    val stillPin = de.paulherter.swiftly.shared.motionReduced()
     LaunchedEffect(model.pinShake) {
         if (model.pinShake == 0) return@LaunchedEffect
-        for (target in floatArrayOf(-10f, 10f, -8f, 8f, -4f, 0f)) shakeX.animateTo(target, androidx.compose.animation.core.tween(70, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        if (!stillPin) for (target in floatArrayOf(-10f, 10f, -8f, 8f, -4f, 0f)) shakeX.animateTo(target, androidx.compose.animation.core.tween(70, easing = androidx.compose.animation.core.FastOutSlowInEasing))
         model.pinSettled(profile)
     }
     // The field is disabled while the PIN is checked, which takes its focus (and the keyboard) with it;
@@ -291,7 +293,7 @@ private fun PinEntry(model: PlexSignInModel, profile: PlexProfile) {
         // Design (tv-login plexPin): dark boxes always; the box that takes the next digit carries an inset edge
         // (bright while the field has focus, quiet otherwise); no edge during the check or after a wrong PIN.
         val active = if (model.pinWrong || model.pinChecking) -1 else minOf(pin.length, 3)
-        val edge by androidx.compose.animation.animateColorAsState(if (focused) Theme.font else Theme.fontQuiet, tvTween(TvSpec.focusMs), label = "pin")
+        val edge = if (focused) Theme.font else Theme.fontQuiet // focus rule 1: no colour fade
         Row(horizontalArrangement = Arrangement.spacedBy(TvSpec.plexPinSpacing)) {
             repeat(4) { index ->
                 val shape = smoothRoundedShape(TvTheme.corner)

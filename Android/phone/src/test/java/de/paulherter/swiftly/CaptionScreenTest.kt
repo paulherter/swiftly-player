@@ -28,6 +28,15 @@ class CaptionScreenTest {
         assertEquals("", text())
     }
 
+    @Test fun aSeekIntoACueDrawsItAtOnceAndMediaThreeEmptyDoesNotTakeItDown() {
+        screen.seekedTo("t", s(15.0))
+        assertEquals("A", text())
+        screen.media3(emptyList(), playing = false)           // the renderer's clear right after the seek
+        assertEquals("A", text())
+        screen.seekedTo("t", s(25.0))                         // a seek into the gap clears it
+        assertEquals("", text())
+    }
+
     @Test fun severalSeeksAlwaysShowTheCueOfThePosition() {
         for ((pos, want) in listOf(15.0 to "A", 35.0 to "B", 25.0 to "", 55.0 to "C", 12.0 to "A", 45.0 to "")) {
             screen.seeked()

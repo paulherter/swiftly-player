@@ -362,7 +362,7 @@ struct TVGroupsEvent: View {
 
 extension TitleAction {
     /// **The core's menu with "Gesehen" in it**, for the "…" panel of the TV detail and series pages. The row there is only
-    /// main button, watchlist and "…" (element-28 Änderungen 1), so from start, watched and watch together
+    /// main button, watchlist and "…", so from start, watched and watch together
     /// are entries here, under the trailer. "Gesehen" is the host's toggle (not in the core's menu): it stands before
     /// "Gemeinsam schauen", or last when there is none.
     @MainActor

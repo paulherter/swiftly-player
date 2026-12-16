@@ -57,6 +57,7 @@ struct ShareSheet: UIViewControllerRepresentable {
 }
 #endif
 
+#if os(iOS)
 /// The share list as a popover at the pointer (Mac): `UIActivityViewController` expects an anchor on the Mac idiom.
 @MainActor enum MacShare {
     static func present(_ file: URL) {
@@ -71,4 +72,5 @@ struct ShareSheet: UIViewControllerRepresentable {
         top.present(sheet, animated: true)
     }
 }
+#endif
 #endif

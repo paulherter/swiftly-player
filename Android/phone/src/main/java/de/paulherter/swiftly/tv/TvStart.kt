@@ -266,7 +266,9 @@ fun Modifier.tvSection(sections: TvSections, key: String, art: TvSectionKind = T
 @Composable
 fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: Double?,
                  sharing: String?, description: String?, modifier: Modifier = Modifier,
-                 logo: String? = null, closing: @Composable () -> Unit = {}) {
+                 logo: String? = null,
+                 /** Start keeps two lines for the description; a title page lets it take its own height (tvOS `part: .description`). */
+                 descriptionReserved: Boolean = true, closing: @Composable () -> Unit = {}) {
     Column(modifier.width(TvTheme.detailWidth)) {
         // With 'title as logo' (Settings, Appearance) the logo goes here. The slot keeps its 31 dp (62 pt);
         // a taller logo grows upwards into the free space and pushes nothing below.
@@ -287,9 +289,9 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
         Box(Modifier.padding(top = TvTheme.detailsPadding).height(TvTheme.markHeight)) {
         Row(Modifier.wrapContentHeight(Alignment.CenterVertically, unbounded = true), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TvTheme.detailsSpacing)) {
-            // Year and runtime are chips like rating and age rating (`DetailsRail`): split at the separator.
-            detailsRow?.takeIf { it.isNotEmpty() }?.split(" · ")?.filter { it.isNotBlank() }?.forEach {
-                TvMark(null, it, Theme.fontQuiet, Strength.Medium, digits = true)
+            // The facts as one quiet line, then the badges (tvOS `DetailsRail(inline:)`: `markFont`, labelTile at the TV step).
+            detailsRow?.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = TvTheme.facts, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // Rating and certification appear on every page, home and detail; only the direct-play
             // evidence is detail-only and comes via `closing`.
@@ -300,7 +302,8 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
         // Two lines always (design body 30/400, line height 1.45), fontQuiet; mt 22 without, 20 with an episode title.
         Text(description.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet,
              maxLines = 2, overflow = TextOverflow.Ellipsis,
-             modifier = Modifier.padding(top = if (secondLine == null) 11.dp else 10.dp).height(TvTheme.descriptionHeight(2)))
+             modifier = Modifier.padding(top = if (secondLine == null) 11.dp else 10.dp)
+                 .then(if (descriptionReserved) Modifier.height(TvTheme.descriptionHeight(2)) else Modifier.heightIn(max = TvTheme.descriptionHeight(2))))
     }
 }
 
@@ -430,6 +433,14 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }
     var current by remember { mutableStateOf(tileTo(lastAtTitle, rails)) }
     val list = rails?.withoutRemoved(app.continueHidden.value)
+    // The core's facts line of every title in the rows, one request once the rows are there (tvOS `factsLines`): the same
+    // words as the title's own page, so nothing shifts when it opens. An episode keeps its own code line.
+    var factsLines by remember { mutableStateOf(emptyMap<String, String>()) }
+    LaunchedEffect(list?.flatMap { r -> r.tiles.map { it.id } }?.distinct()) {
+        val ids = list?.flatMap { r -> r.tiles.filter { it.type != "Episode" }.map { it.id } }?.distinct().orEmpty()
+        val missing = ids.filter { it !in factsLines }
+        if (missing.isNotEmpty()) factsLines = factsLines + de.paulherter.swiftly.HomeVmFeed.factsLines(app, missing)
+    }
     // **The server does not answer over rows that are already there** (`noticeOverRows` on tvOS): the rows stay and the notice
     // takes the header zone. Without rows, or for a refused sign-in or an unreadable answer, the whole page is the notice.
     val noticeOverRows = disrupted && !de.paulherter.swiftly.AccountSwitchTransition.waits && de.paulherter.swiftly.homeSilent(failure) && !list.isNullOrEmpty()
@@ -621,9 +632,14 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }
     Box(Modifier.fillMaxSize()) {
         when {
-            disrupted && !inSwitch && !noticeOverRows -> TvDisruption(app, buttonModifier = Modifier.focusRequester(retryFocus), retrying = retryBusy || running > 0,
-                cause = failure, retry = retryNow)
-            allEmpty -> TvEmpty(translated("Hier ist noch nichts"), translated("Sobald auf dem Server etwas liegt, taucht es hier auf."))
+            // The whole page is the notice: centred in the screen like on Filme, Serien and Merkliste, not tucked under the tabs.
+            disrupted && !inSwitch && !noticeOverRows -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvDisruption(app, buttonModifier = Modifier.focusRequester(retryFocus), retrying = retryBusy || running > 0,
+                    cause = failure, top = 0.dp, retry = retryNow)
+            }
+            allEmpty -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TvEmpty(translated("Hier ist noch nichts"), translated("Sobald auf dem Server etwas liegt, taucht es hier auf."), top = 0.dp)
+            }
             else -> {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxWidth().height(TvTheme.heroHeight)) {
@@ -648,7 +664,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                 modifier = Modifier.padding(start = TvTheme.edgePage, top = 98.dp), retry = retryNow)
                             else Crossfade(shown, animationSpec = tween(200), label = "kopfauskunft") { k ->
                                 if (k != null) {
-                                    HeaderInfo(k.name, k.episodeName, k.detailsRow, k.rating, k.sharing, k.description,
+                                    HeaderInfo(k.name, k.episodeName, factsLines[k.id] ?: k.detailsRow, k.rating, k.sharing, k.description,
                                                  Modifier.padding(start = TvTheme.edgePage, top = 98.dp)) {
                                         TvRemainingTimeMark(k.remainingTime, k.watched)
                                     }
@@ -680,15 +696,9 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                     }
                                 }
                             }
-                            key("live-on-now") { TvLiveOnNowRail() }
-                            // Two placeholder rows, not one: the first landscape like "Continue watching", the second
-                            // portrait like the rest. Nothing changes shape when the rows arrive.
-                            // No rows during an account switch; staggered in after landing.
+                            // No "Läuft gerade" on the TV's Start: Live TV is its own tab (tvOS `HomeView`).
+                            // Nothing until the rows are there (tvOS `HomeView`): no placeholder tiles, the rows fade in when they come.
                             val switches = de.paulherter.swiftly.AccountSwitchTransition.waits
-                            if (list == null && !switches) {
-                                key("platzhalter-quer") { TvRailsPlaceholder(landscape = true) }
-                                key("platzhalter-plakat") { TvRailsPlaceholder(landscape = false) }
-                            }
                             val shownRails = if (switches || seerrFlow.holdsPage()) emptyList() else list.orEmpty()
                             de.paulherter.swiftly.homeLayout(app, shownRails, seerrFlow).forEach { row ->
                               if (row is de.paulherter.swiftly.HomeRowItem.SeerrRow) key("seerr-${row.part}") {
@@ -713,7 +723,8 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                                 // "Continue watching" shows the time left: "S2 · E5 · 12 min left".
                                                 TvTile(if (r.landscape) k.landscape ?: k.poster else k.poster, k.name,
                                                          (if (r.landscape) k.continueWatchingRow else null) ?: k.subline, r.landscape,
-                                                         if (r.landscape) k.progress else null,
+                                                         // Every tile carries its progress, portrait too (tvOS `HomeView`: `progress: playedPercentage`).
+                                                         k.progress,
                                                          mark = k.mark, markCount = k.markCount,
                                                          modifier = Modifier.focusRequester(petition("$i|${k.id}")),
                                                          focusChanged = { if (it) { current = k; focusRail = i; lastAtTitle = "$i|${k.id}" } },
@@ -737,24 +748,6 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     }
                 }
             }
-        }
-    }
-}
-
-/**
- * Mirrors the placeholder row in `HomeView` (`RailsPlaceholder` on the phone, same shape):
- * an empty title bar with tiles in the shape that will come. No spinner, so there is not just a
- * dot at three metres distance.
- */
-@Composable
-private fun TvRailsPlaceholder(landscape: Boolean) {
-    Column {
-        TvRailsTitle(" ")
-        Row(Modifier.padding(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
-            horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
-            val width = if (landscape) TvTheme.landscapeWidth else TvTheme.posterWidth
-            val height = if (landscape) TvTheme.landscapeHeight else TvTheme.posterHeight
-            repeat(if (landscape) 4 else 7) { LoadField(Modifier.size(width, height), TvTheme.cornerTile) }
         }
     }
 }

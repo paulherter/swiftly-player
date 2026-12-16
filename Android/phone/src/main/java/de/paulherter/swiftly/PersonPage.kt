@@ -43,6 +43,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.rememberHeroTop
+import de.paulherter.swiftly.design.parts.swiftlyHeroParallax
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -124,26 +127,28 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
     val scroll = rememberScrollState()
     val density = LocalDensity.current.density
 
+    val heroTop = rememberHeroTop(scroll)
+    val heroHeight = SwiftlyTokens.Size.personPhoto.dp
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
+        // The page is the header's haze source (`HeaderAndContent`): the detail header blurs what runs under it.
+        HeaderAndContent(header = { DetailHeader(target.name, { ((scroll.value / density - 150f) / 70f).coerceIn(0f, 1f) }, back) }) { _ ->
         Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
-            Box(Modifier.fillMaxWidth().height(Theme.heroHeightValue)) {
-                AsyncImage(model = banner.firstOrNull(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            // **Person B** (`PersonView.hero`): a large photo on top, the name on the picture bottom left. The portrait is the
+            // picture; the banner of the person's titles is only the fallback when there is no portrait.
+            Box(Modifier.fillMaxWidth().height(heroHeight)) {
+                AsyncImage(model = s?.image ?: banner.firstOrNull(), contentDescription = null, contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize().swiftlyHeroParallax(heroHeight, heroTop))
                 HeroRunOut(Modifier.align(Alignment.BottomStart))
-                // **One layout, not two:** a round head like the cast tile.
-                Row(Modifier.align(Alignment.BottomStart).padding(horizontal = Theme.edgeSpacing).padding(bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Bottom) {
-                    AsyncImage(model = s?.image, contentDescription = null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(76.dp).clip(CircleShape).background(Theme.area))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(target.name, style = Theme.title, color = Theme.font,
-                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Column(Modifier.alpha(on), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            // Birthday and place at 12; 13 Regular is not a step.
-                            val row = Theme.small
-                            Text(s?.born?.let(::longDate)?.let { translated("Geboren %@", it) } ?: " ",
-                                 style = row, color = Theme.fontQuiet, maxLines = 1)
-                            Text(s?.place ?: " ", style = row, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = Theme.edgeSpacing)
+                        .padding(bottom = SwiftlyTokens.Spacing.lg.dp),
+                    verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+                    Text(target.name, style = Theme.title, color = Theme.font, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // The two lines have their place from the start and only fade in, so they do not push the name up.
+                    Column(Modifier.alpha(on)) {
+                        val row = Theme.small
+                        Text(s?.born?.let(::longDate)?.let { translated("Geboren %@", it) } ?: " ",
+                             style = row, color = Theme.fontQuiet, maxLines = 1)
+                        Text(s?.place ?: " ", style = row, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -153,21 +158,21 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
             val origin = target.origin
             if (!role.isNullOrEmpty() && origin != null) {
                 Text(translated("%@ in %@", role, origin),
-                     style = Theme.tile, color = Theme.accent, maxLines = 2,
-                     modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 14.dp))
+                     style = Theme.tile, color = Theme.fontQuiet, maxLines = 2,
+                     modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.md.dp))
             }
 
             // Four lines, then "Mehr", so the biography does not push the titles away before one wants it.
             s?.description?.let { text ->
-                Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 14.dp).alpha(on),
-                       verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = SwiftlyTokens.Spacing.md.dp).alpha(on),
+                       verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
                     Text(text, style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet,
                          maxLines = if (wholeBiography) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis,
                          modifier = Modifier.animateContentSize(tween(200, easing = EaseInOut)))
                     // The same "Mehr" as in the expandable text, hence the same size: 13 Medium.
                     Text(translated(if (wholeBiography) "Weniger" else "Mehr"),
-                         style = Theme.tile, color = Theme.font,
-                         modifier = Modifier.tapOn { wholeBiography = !wholeBiography })
+                         style = Theme.tile, color = Theme.accent,
+                         modifier = Modifier.heightIn(min = SwiftlyTokens.Size.controlHeight.dp).tapOn { wholeBiography = !wholeBiography })
                 }
             }
 
@@ -209,7 +214,6 @@ fun PersonPage(app: SwiftlyApplication, target: Destination, open: (Destination)
             }
             Spacer(Modifier.navigationBarsPadding().height(30.dp))
         }
-
-        DetailHeader(target.name, { ((scroll.value / density - 150f) / 70f).coerceIn(0f, 1f) }, back)
+        }
     }
 }

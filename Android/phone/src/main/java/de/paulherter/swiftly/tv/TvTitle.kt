@@ -47,7 +47,7 @@ import androidx.compose.ui.window.PopupProperties
 import coil3.compose.AsyncImage
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +79,9 @@ import java.util.Locale
 @Composable
 fun TvDetailHeader(title: String, yearRuntime: String, rating: Double?, sharing: String?, description: String?,
                  directPlayFlag: Boolean, hint: String?, buttonAlpha: () -> Float = { 1f }, modifier: Modifier = Modifier,
-                 logo: String? = null, heroTrim: Dp = 0.dp, buttons: @Composable () -> Unit) {
+                 logo: String? = null, heroTrim: Dp = 0.dp,
+                 /** "Regie" and the names under the description (tvOS `DetailHeader`), films only. */
+                 directors: List<String> = emptyList(), buttons: @Composable () -> Unit) {
     // 306.5 dp is the whole zone, padding included (halved `Theme.heroHeightDetail`). On tvOS the
     // padding sits inside the fixed height, so a `Box` carries the total height and the `Column`
     // inside carries the padding. Putting both on one `Column` would add them up (404.5 dp) and
@@ -90,8 +92,17 @@ fun TvDetailHeader(title: String, yearRuntime: String, rating: Double?, sharing:
     // and every route to it leads to the series page. See `HeaderInfo`.
     Box(modifier.fillMaxWidth().height(TvTheme.heroHeightDetail - heroTrim)) {
         Column(Modifier.padding(start = TvTheme.edgePage, top = 98.dp)) {
-            HeaderInfo(title, null, yearRuntime, rating, sharing, description, logo = logo) {
-                TvProofRow(directPlayFlag, hint, rating = null, sharing = null)
+            // The description takes its own height, so "Regie" follows the text without a hole (tvOS `DetailView.block`).
+            HeaderInfo(title, null, yearRuntime, rating, sharing, description, logo = logo, descriptionReserved = directors.isEmpty()) {
+                // The normal case says nothing (tvOS `DetailView`, the Direct Play sign is gone): only a title the server
+                // converts gets the quiet "Umgewandelt".
+                if (!directPlayFlag && hint != null) TvMark(null, translated("Umgewandelt"), Theme.fontQuiet, Strength.Medium)
+            }
+            // tvOS `badgesPadding`: Spacing.sm at the TV step (22 pt).
+            if (directors.isNotEmpty()) Row(Modifier.width(TvTheme.detailWidth).padding(top = 11.dp).height(TvTheme.markHeight),
+                                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(translated("Regie"), style = TvTheme.facts, color = Theme.fontQuiet, maxLines = 1)
+                Text(directors.joinToString(", "), style = TvTheme.facts, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(Modifier.padding(top = TvTheme.spacingAboveButtons).tvInFade(buttonAlpha), horizontalArrangement = Arrangement.spacedBy(12.dp), content = { buttons() })
         }
@@ -222,7 +233,7 @@ fun TvStrip(title: String, modifier: Modifier = Modifier, content: androidx.comp
     }
 }
 
-/** Mirrors `CastTile`: round, 104 dp, name and role below. */
+/** Mirrors `SwiftlyTile(person:)` on the TV: round, 66 dp (`tvPersonWidth`, 88 pt x 1.5 = 132 pt), name and role below. */
 @Composable
 fun TvCast(p: WithAct, perform: () -> Unit) {
     // The same focus look as every tile (`TvTile`): magnification plus the lift shadow, and the name steps from quiet to white
@@ -230,9 +241,9 @@ fun TvCast(p: WithAct, perform: () -> Unit) {
     var lit by remember { mutableStateOf(false) }
     val drop by animateFloatAsState(if (lit) TvTheme.captionDrop.value else 0f,
         if (motionReduced()) Motion.fadeReduced() else tween(TvTheme.focusDuration, easing = TvTheme.focusCurve), label = "castDrop")
-    Column(Modifier.width(TvTheme.posterWidth), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.width(TvSpec.castWidth), horizontalAlignment = Alignment.CenterHorizontally) {
         FocusArea(focusChanged = { lit = it }, lift = true, liftCorner = 100.dp, perform = perform) {
-            Box(Modifier.size(TvTheme.posterWidth).clip(CircleShape).background(Theme.area), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(TvSpec.castWidth).clip(CircleShape).background(Theme.area), contentAlignment = Alignment.Center) {
                 Symbol(Glyph.PersonFilled, 30.dp, color = Theme.fontVeryQuiet)
                 AsyncImage(model = p.image, contentDescription = p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
@@ -311,6 +322,9 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
     }
     val main = firstFocus()
     val title = t
+    // The core's facts line of the title ("2016 · Drama"), the same words as on Start (tvOS `hero.secondaryLine`).
+    var factsLine by remember(target.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(target.id) { factsLine = de.paulherter.swiftly.HomeVmFeed.factsLines(app, listOf(target.id))[target.id] }
     // Until `Kern.title` answers, the header shows what the home screen already showed (`TvPreOff`),
     // so nothing jumps when the data arrives. Only direct play, buttons and rows come later.
     val preOff = remember(target.id) { TvHandoff.of(target.id) }
@@ -336,14 +350,14 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
 
     Box(Modifier.fillMaxSize()) {
         TvSectionPage { a ->
-                TvDetailHeader(name, if (title != null) title.yearRuntime else preOff?.details.orEmpty(),
+                TvDetailHeader(name, factsLine ?: if (title != null) title.yearRuntime else preOff?.details.orEmpty(),
                              if (title != null) title.rating else preOff?.rating,
                              if (title != null) title.sharing else preOff?.sharing,
                              if (title != null) title.description else preOff?.description,
                              directPlayFlag = title?.proofShown == true && title.lossless,
                              hint = if (title?.proofShown == true && !title.lossless) title.method else null,
                              buttonAlpha = fadeInAlpha, modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header),
-                             logo = if (app.settings.titleAsLogo) title?.logo else null) {
+                             logo = if (app.settings.titleAsLogo) title?.logo else null, directors = title?.direction.orEmpty()) {
                     // Mirrors `DetailView.starte`: without a plan it reports instead of silently doing nothing.
                     TvButton(translated(if (de.paulherter.swiftly.KernRules.begun(title?.resumeFrom)) "Fortsetzen" else "Abspielen"), Glyph.Play, Modifier.focusRequester(main),
                             // Long OK or the menu key: only the versions, the default checked. With one version the held OK is swallowed (a no-op),
@@ -352,10 +366,6 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         if (title != null && (title.planPresent || title.seed)) de.paulherter.swiftly.playDefault(app, target.id, title.resumeFrom)
                         // Without a title nobody knows whether a file exists; ask again first.
                         else if (title == null && disrupted) { disrupted = false; run.launch { load() } }
-                        else message = translated("Der Server hat keine Datei zu diesem Titel.")
-                    }
-                    if (title?.resumeFrom != null) TvButton(null, Glyph.Rewind, description = translated("Von vorn abspielen")) {
-                        if (title.planPresent || title.seed) de.paulherter.swiftly.playDefault(app, target.id, null)
                         else message = translated("Der Server hat keine Datei zu diesem Titel.")
                     }
                     if (app.settings.watchlist) {
@@ -376,7 +386,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     if (tt != null) {
                         val watchedNow = tt.watched
                         val row = TvRowActions.forMovie(tt.planPresent, app.gemeinsam.value.mayCreate)
-                        // Watched and Watch together sit in the row; the panel leaves them out.
+                        // Watched sits in the row (tvOS: Play, Merkliste, Gesehen, Mehr); "Von vorn" and Gemeinsam schauen are in Mehr.
                         TvButton(null, if (watchedNow) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle,
                                 description = translated("Gesehen"), active = watchedNow) {
                             run.launch {
@@ -385,16 +395,15 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                                 if (reason.isNotEmpty()) { t = tt.copy(watched = watchedNow); message = errorString(reason) }
                             }
                         }
-                        if (row.together) TvButton(null, Glyph.Cluster, description = translated("Gemeinsam schauen")) {
-                            tvCreateOpen(app, target.id, tt.name)
-                        }
                         // `TitleActions.forMovie`: "Watched" first (reachable from the button row, see
                         // `gesehenHandlung`), "Restart"/"Reset" only with progress.
                         val more = tvMore(app, series = false, planKnown = tt.planPresent, begun = tt.resumeFrom != null, together = row.together)
                         TvMoreButton(more.choices, more.icons) { choice ->
                             run.launch {
                                 when (choice) {
-                                    "vonvorn" -> de.paulherter.swiftly.playDefault(app, target.id, null)
+                                    "vonvorn" -> if (tt.planPresent || tt.seed) de.paulherter.swiftly.playDefault(app, target.id, null)
+                                                 else message = translated("Der Server hat keine Datei zu diesem Titel.")
+                                    TV_MORE_TOGETHER -> tvCreateOpen(app, target.id, tt.name)
                                     "zuruecksetzen" -> {
                                         val reason = withContext(Dispatchers.IO) { app.rk.watched(target.id, false).await() }
                                         if (reason.isNotEmpty()) message = errorString(reason)
@@ -412,22 +421,22 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         TvButton(null, Glyph.More, description = translated("Mehr")) {}
                     }
                 }
-                // Above "Similar movies": the collection is the closer relation. Only for titles that belong to
-                // one (`Sammlungsreihe` in `TitleRails.swift`).
                 if (disrupted && title == null) TvDisruption(app, retry = { disrupted = false; run.launch { load() } })
+                // tvOS `DetailView` (the iPad's order): cast, watched by, extras, collection, similar titles.
                 if (bottomPresent) {
-                    TvCollectionRail(collections, open) { i -> Modifier.tvInFade(bottomAlpha).tvSection(a, "sammlung$i") }
-                    if (similar.isNotEmpty()) TvStrip(translated("Ähnliche Filme"), Modifier.tvInFade(bottomAlpha).tvSection(a, "aehnliche")) {
-                        items(similar, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
-                    }
-                    if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(bottomAlpha).tvSection(a, "extras")) {
-                        items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
-                    }
                     val folks = title?.actors.orEmpty()
                     if (folks.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvInFade(bottomAlpha).tvSection(a, "besetzung")) {
                         items(folks, key = { it.rowKey }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
                     }
                     TvWatchedBy(watchers, Modifier.tvInFade(bottomAlpha).tvSection(a, "gesehenvon"))
+                    if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(bottomAlpha).tvSection(a, "extras")) {
+                        items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
+                    }
+                    // The collection above similar titles: it is the closer relation (`CollectionRail` in `TitleRails.swift`).
+                    TvCollectionRail(collections, open) { i -> Modifier.tvInFade(bottomAlpha).tvSection(a, "sammlung$i") }
+                    if (similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvInFade(bottomAlpha).tvSection(a, "aehnliche")) {
+                        items(similar, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
+                    }
                 }
                 Spacer(Modifier.height(40.dp))
         }

@@ -8,7 +8,7 @@ import SwiftlyDesign
 // the season button "Staffel N ⌄", which opens the core's season list as a second box (the player draws it); for a series with
 // chapters a "Kapitel" tab sits beside it, and a film shows only its chapters.
 //
-// The surface, the motion and Back belong to the menu session (`TVFolgenLayer`, `PlayerScreen.closeMenu`); this file draws what
+// The surface, the motion and Back belong to the menu session (the shared sheet, `PlayerScreen.closeMenu`); this file draws what
 // lies inside, sized for ten feet (rows of 72 pt and more, white focus with dark text, as in `TVMenuBox`).
 
 enum TVFolgenMetric {
@@ -48,6 +48,9 @@ struct TVFolgenBox: View {
     let chapterPreview: (Double, PlayerPreview?) -> CGImage?
     let close: () -> Void
     let start: (Item) -> Void
+    /// **Inside the player's full-screen sheet**, as on the iPad: no box of its own, the episodes as the series page's
+    /// horizontal tile row across the width. Without it the narrow box at the right edge.
+    var sheet = false
 
     private var seasons: [Item] { get { picker.seasons } nonmutating set { picker.seasons = newValue } }
     private var selectedSeason: Item? { get { picker.selected } nonmutating set { picker.selected = newValue } }
@@ -58,17 +61,22 @@ struct TVFolgenBox: View {
     @State private var tab: PlayerMenuPanelTab
     @FocusState private var focus: String?
     @State private var listHeight: CGFloat = 0
+    /// The sheet's strip has taken the focus once. Until then the season button is no focus target: the lazy strip lays its
+    /// tiles out after the first pass, and the engine put the focus on the button for a moment before it reached the running
+    /// episode.
+    @State private var stripLanded = false
 
     /// **The list is already there on opening.** What the store has (the player preloads it at start) is in the states before the
     /// first frame; otherwise the rows would pop in after the box and focus would not find the running episode.
     init(model: AppModel, item: Item, hasEpisodes: Bool, picker: SeasonPicker, seasonText: String?, frozen: Bool,
          openSeasons: @escaping () -> Void, hasChapters: Bool, chosenSeason: String?, area: VLCPlayerView?,
          chapterPreview: @escaping (Double, PlayerPreview?) -> CGImage?, close: @escaping () -> Void,
-         startTab: PlayerMenuPanelTab, start: @escaping (Item) -> Void) {
+         startTab: PlayerMenuPanelTab, sheet: Bool = false, start: @escaping (Item) -> Void) {
         self.model = model; self.item = item; self.hasEpisodes = hasEpisodes; self.picker = picker
         self.seasonText = seasonText; self.frozen = frozen; self.openSeasons = openSeasons; self.hasChapters = hasChapters
         self.chosenSeason = chosenSeason; self.area = area; self.chapterPreview = chapterPreview; self.close = close
         self.start = start
+        self.sheet = sheet
         _tab = State(initialValue: hasEpisodes ? startTab : .chapters)
         _loader = State(initialValue: EpisodesLoader(model: model, item: item, picker: picker))
     }
@@ -76,13 +84,7 @@ struct TVFolgenBox: View {
     // MARK: Body
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            list
-        }
-        .padding(SwiftlyMenuMetric.TV.boxPad)
-        .frame(width: TVFolgenMetric.width)
-        .background(RoundedRectangle(cornerRadius: SwiftlyMenuMetric.TV.radius, style: .continuous).fill(Theme.groupsArea))
+        content
         .environment(\.swiftlyTypeface, .app)
         .focusSection()
         // While the season box is open the rest is not a focus target.
@@ -95,8 +97,72 @@ struct TVFolgenBox: View {
         .task {
             await LayersFocus.put { if focus == nil { focus = startFocus } }
             if hasEpisodes { await load() }
+            // In the sheet the row is a lazy strip that lays its tiles out after the first pass: the first assignment found no
+            // tile and the engine took the season button above. Once more when the strip stands, onto the running episode.
+            if sheet, tab == .episodes {
+                for wait in [120, 350] {
+                    try? await Task.sleep(for: .milliseconds(wait))
+                    if focus == nil || focus == "season" { focus = startFocus }
+                }
+            }
+            // Whatever happened (an empty or failed list), the button is reachable from here on.
+            stripLanded = true
+        }
+        .onChange(of: focus) { _, now in
+            if let now, now != "season" { stripLanded = true }
         }
     }
+
+    @ViewBuilder private var content: some View {
+        if sheet {
+            // The sheet draws the glass and the title; here the season button (or the Kapitel tab) and the row, centred in
+            // the height like the iPad's.
+            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.sm) {
+                // The title stands right above what it names, a page title for ten feet (the sheet's head stays empty).
+                Text(hasEpisodes ? "Folgen" : "Kapitel").font(Theme.titleLarge).foregroundStyle(Theme.font)
+                // The button's label on the title's and the tiles' edge: its row inset hangs out to the left.
+                if showsHeaderInSheet {
+                    header.fixedSize().padding(.leading, -SwiftlyMenuMetric.TV.pad)
+                        .disabled(tab == .episodes && !stripLanded && !episodes.isEmpty)
+                }
+                if tab == .chapters {
+                    list.frame(width: TVFolgenMetric.width)
+                } else if episodes.isEmpty, disrupted {
+                    DisturbState(model: model, retry: { Task { await load() } })
+                } else {
+                    EpisodesStrip(model: model, episodes: episodes, nextWith: item.id, atEpisode: $focus,
+                                  inPlayer: true, running: item.id) { start($0) }
+                        // Its natural height: the horizontal strip takes all the height it is given and put the tiles at the top.
+                        .fixedSize(horizontal: false, vertical: true)
+                        // The strip brings the page's side margin as its content margin; the sheet has its own, so the first
+                        // tile stands on the title's edge, as on the iPad.
+                        .padding(.leading, -Theme.edgePage)
+                }
+            }
+            // The row in the middle of the room under the sheet's head, as on the iPad (`sheetRoom` in its episode sheet).
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: sheetRoom)
+        } else {
+            VStack(spacing: 0) {
+                header
+                list
+            }
+            .padding(SwiftlyMenuMetric.TV.boxPad)
+            .frame(width: TVFolgenMetric.width)
+            .background(RoundedRectangle(cornerRadius: SwiftlyMenuMetric.TV.radius, style: .continuous).fill(Theme.groupsArea))
+        }
+    }
+
+    @Environment(\.swiftlyMenuMaxHeight) private var menuMaxHeight
+    @Environment(\.swiftlyMenuBottomInset) private var menuBottomInset
+    /// The height between the sheet's head and the glass's bottom margin.
+    private var sheetRoom: CGFloat { max(0, menuMaxHeight - menuBottomInset) }
+
+    /// A series always shows its season button, also with one season (then without the arrow, as a label of what is shown).
+    private var showsHeaderInSheet: Bool { hasEpisodes }
+
+    /// More than one season: the button opens the season list and carries the arrow.
+    private var choosesSeason: Bool { seasons.count > 1 }
 
     // MARK: Header: "Staffel N ⌄" and the Kapitel tab
 
@@ -109,9 +175,13 @@ struct TVFolgenBox: View {
                 if seasonText != nil || !seasons.isEmpty {
                     tabButton(on: tab == .episodes, id: "season", action: seasonPressed) { ink in
                         swiftlyMenuTVText(seasonText ?? selectedSeason?.name ?? String(localized: "Staffel"), ink).layoutPriority(1)
-                        Image(icon: "chevron.down", size: SwiftlyMenuMetric.TV.detail)
-                            .font(.app(size: SwiftlyMenuMetric.TV.detail, weight: .semibold)).foregroundStyle(ink)
+                        if choosesSeason {
+                            Image(icon: "chevron.down", size: SwiftlyMenuMetric.TV.detail)
+                                .font(.app(size: SwiftlyMenuMetric.TV.detail, weight: .semibold)).foregroundStyle(ink)
+                        }
                     }
+                    // The season list hangs right under this button: the player reads where it stands.
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { picker.buttonFrame = $0 }
                 } else {
                     title("Folgen")
                 }
@@ -131,14 +201,11 @@ struct TVFolgenBox: View {
             .frame(maxWidth: .infinity, minHeight: SwiftlyMenuMetric.TV.row, alignment: .leading)
     }
 
-    /// A tab is a row of the box: white with dark text on focus; the open one carries a line under its label.
+    /// A tab is a row of the box: white with dark text on focus; the open one in full white, the other quiet.
     private func tabButton<Label: View>(on: Bool, id: String, action: @escaping () -> Void,
                                         @ViewBuilder label: @escaping (Color) -> Label) -> some View {
         SwiftlyMenuTVButton(action: action) { lit in
-            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-                HStack(spacing: SwiftlyTokens.TV.Spacing.xs) { label(lit ? Theme.reason : (on ? Theme.font : Theme.fontVeryQuiet)) }
-                Capsule().fill(lit ? Theme.reason : Theme.font).frame(height: 3).opacity(on && hasChapters ? 1 : 0)
-            }
+            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) { label(lit ? Theme.reason : (on ? Theme.font : Theme.fontVeryQuiet)) }
         }
         .focused($focus, equals: id)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -219,7 +286,7 @@ struct TVFolgenBox: View {
     }
 
     private func seasonPressed() {
-        if tab == .chapters { show(.episodes) } else { openSeasons() }
+        if tab == .chapters { show(.episodes) } else if choosesSeason { openSeasons() }
     }
 
     private func show(_ new: PlayerMenuPanelTab) {

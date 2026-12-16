@@ -201,12 +201,63 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
         let Ok(answer) = answer else {
             return Vec::new();
         };
-        let text = crate::tile_details::text_for(self.inner.host.locale.clone());
-        answer
+        // **An episode's header shows its series' facts** (stars, age rating, year): the series come in the same
+        // answer, as entries of their own, so the next start has them too (without them the header waited for the series to load over the network).
+        let mut series_ids: Vec<String> = answer
             .items
             .iter()
+            .filter_map(|i| i.series_id.clone())
+            .filter(|s| !ids.contains(s))
+            .collect();
+        series_ids.sort();
+        series_ids.dedup();
+        let mut items = answer.items;
+        if !series_ids.is_empty() {
+            let query = swiftly_jellyfin::ItemsQuery {
+                limit: i64::try_from(series_ids.len()).unwrap_or(100),
+                ids: series_ids,
+                ..swiftly_jellyfin::ItemsQuery::default()
+            };
+            let series = match &client {
+                Source::Jellyfin(c) | Source::Engine(c, _) => c.items(&query).await,
+                Source::Plex(c) => {
+                    swiftly_playback::media_server::MediaServer::items(&**c, &query).await
+                }
+            };
+            if let Ok(series) = series {
+                items.extend(series.items);
+            }
+        }
+        let text = crate::tile_details::text_for(self.inner.host.locale.clone());
+        let details: Vec<_> = items
+            .iter()
             .map(|i| crate::tile_details::details_of(&text, i))
-            .collect()
+            .collect();
+        // Kept for the next start: the TV header has its facts in the first frame, before the server answers.
+        if let Some(account) = self.inner.live().account.as_ref().map(|a| a.key()) {
+            if let Ok(bytes) = serde_json::to_vec(&details) {
+                self.inner
+                    .host
+                    .preview_store(&account)
+                    .write(TILE_DETAILS_FILE, &bytes);
+            }
+        }
+        details
+    }
+
+    /// The details the last [`tile_details_many`](Self::tile_details_many) of this account answered, read from the
+    /// store without the network: the header's facts for the first frame after a start. Empty without an account or
+    /// a stored answer.
+    pub fn cached_tile_details(&self) -> Vec<crate::tile_details::TileDetails> {
+        let Some(account) = self.inner.live().account.as_ref().map(|a| a.key()) else {
+            return Vec::new();
+        };
+        self.inner
+            .host
+            .preview_store(&account)
+            .read(TILE_DETAILS_FILE)
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
     }
 
     /// Sets the fixed rows that are switched off (`startAus`: raw values such as `weiterschauen`); the rails part
@@ -1268,3 +1319,6 @@ pub fn account_client<T: HttpTransport + 'static>(
 ) -> Result<JellyfinClient<Shared<T>>, ErrorKind> {
     build_client(transport, host, account)
 }
+
+/// Where [`HomeVm::tile_details_many`] keeps its last answer for the next start.
+const TILE_DETAILS_FILE: &str = "tile-details.json";

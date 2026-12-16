@@ -21,7 +21,7 @@ import coil3.compose.AsyncImage
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -101,30 +101,27 @@ fun PlaylistPage(app: SwiftlyApplication, target: Destination, open: (Destinatio
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
     Box(Modifier.fillMaxSize()) {
-        HeaderAndContent(header = {
-            RootHeader({ offset }, margin = false) {
-                SubpageHeader(target.name, back, bottom = 0.dp, top = false)
-                ValueRail({ offset }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
-                    ValuePill(Glyph.Play, translated("Abspielen")) {
-                        if (state.items.isEmpty() || prepares) return@ValuePill
-                        prepares = true
-                        section.launch {
-                            val first = try { state.start(app.rk) } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
-                            if (first.isNotEmpty()) playDefault(app, first, null)
-                            else message = translated("Die Folge konnte nicht geladen werden.")
-                            prepares = false
-                        }
+        Subpage(PushedTitle(target.name, back), { offset }, below = { distance ->
+            ValueRail({ distance }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
+                ValuePill(Glyph.Play, translated("Abspielen")) {
+                    if (state.items.isEmpty() || prepares) return@ValuePill
+                    prepares = true
+                    section.launch {
+                        val first = try { state.start(app.rk) } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
+                        if (first.isNotEmpty()) playDefault(app, first, null)
+                        else message = translated("Die Folge konnte nicht geladen werden.")
+                        prepares = false
                     }
-                    Spacer(Modifier.weight(1f))
-                    if (state.items.isNotEmpty()) CountMark(state.items.size)
                 }
+                Spacer(Modifier.weight(1f))
+                if (state.items.isNotEmpty()) CountMark(state.items.size)
             }
         }) { headerDp ->
             BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
-                val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value)
-                LazyVerticalGrid(GridCells.Fixed(count), state = grid,
+                val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value, LocalWide.current)
+                LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
                     contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 40.dp),
-                    horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
+                    horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                     verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
                     modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                     if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }) { TilePlaceholder() }

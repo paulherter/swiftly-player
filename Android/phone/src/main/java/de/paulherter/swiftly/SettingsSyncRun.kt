@@ -7,6 +7,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import de.paulherter.swiftly.rustcore.SettleKind
+import de.paulherter.swiftly.rustcore.SyncEventInfo
+import de.paulherter.swiftly.rustcore.SyncFailInfo
 import de.paulherter.swiftly.rustcore.SyncKind
 import de.paulherter.swiftly.rustcore.settingsSyncEntries
 import de.paulherter.swiftly.rustcore.seerrSessionTimeSlot
@@ -44,6 +46,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
     fun onSet(value: Boolean) {
         on.value = value
         store.remember(ON, if (value) "1" else "0")
+        report(if (value) SyncEventInfo.SwitchOn(nowSeconds()) else SyncEventInfo.SwitchOff)
         if (value) request(null)
     }
 
@@ -72,7 +75,14 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
     }
 
     /** After an account switch the per-server entry has another device key; that is no change by the user. */
-    fun rebind() { snapshot = values() }
+    fun rebind() { snapshot = values(); report(SyncEventInfo.AccountSwitched(on.value, lastSeconds())) }
+
+    /** The one sync state lives in the core (`syncEvent`); this class only reports what happened (the line under the switch reads it). */
+    private fun report(event: SyncEventInfo) { runCatching { app.rk.core().syncEvent(event) } }
+
+    private fun nowSeconds(): Double = System.currentTimeMillis() / 1000.0
+
+    private fun lastSeconds(): Double? = store.rememberValue(TIME)?.toDoubleOrNull()?.let { it / 1000.0 }
 
     private fun number(key: String): Double = store.rememberValue(key)?.toDoubleOrNull() ?: 0.0
 
@@ -167,7 +177,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
         val raw = runCatching {
             app.rk.settingsSyncRun(JSONObject(values()).toString(), number(TIME), number(REMOTE), other,
                                      app.seerrStored().orEmpty(), number(seerrKey)).await()
-        }.getOrNull() ?: return
+        }.getOrNull() ?: run { report(SyncEventInfo.Failed(nowSeconds(), SyncFailInfo.NET)); return }
         // The account changed while the answer was on its way: that answer belongs to the one that left.
         if (app.accountId() + "|" + app.activeServer().orEmpty() != account) return
         val o = JSONObject(raw)
@@ -191,6 +201,7 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
                 store.remember(TIME, o.optDouble("stamp").toLong().toString())
                 store.remember(ACCOUNT, account)
                 AppLog.writeOut("[Abgleich] Einstellungen vom Server übernommen")
+                report(SyncEventInfo.Pulled(nowSeconds(), false))
             }
             "push" -> {
                 // Changed here while the push was on its way: its stamp stays, and the next run sends it.
@@ -199,9 +210,10 @@ class SettingsSyncRun(private val app: SwiftlyApplication, private val run: Coro
                 if (step.again) again = true
                 store.remember(ACCOUNT, account)
                 AppLog.writeOut("[Abgleich] Einstellungen zum Server geschrieben")
+                report(SyncEventInfo.Pushed(nowSeconds()))
             }
-            "nothing", "empty" -> store.remember(ACCOUNT, account)
-            else -> AppLog.writeOut("[Abgleich] übersprungen")
+            "nothing", "empty" -> { store.remember(ACCOUNT, account); report(SyncEventInfo.Agreed(nowSeconds())) }
+            else -> { AppLog.writeOut("[Abgleich] übersprungen"); report(SyncEventInfo.Failed(nowSeconds(), SyncFailInfo.NET)) }
         }
     }
 

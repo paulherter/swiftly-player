@@ -40,7 +40,7 @@ import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONArray
 import org.json.JSONObject
@@ -124,7 +124,8 @@ fun AdvancedSection(rows: SnapshotStateList<HeaderRow>, expanded: Boolean = fals
         AnimatedVisibility(opened || expanded, enter = fadeIn(Motion.reveal()) + expandVertically(Motion.reveal()),
                            exit = fadeOut(Motion.reveal()) + shrinkVertically(Motion.reveal())) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(intro?.takeIf { it.isNotEmpty() } ?: translated("Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
+                Text(intro?.takeIf { it.isNotEmpty() } ?: translated(if (expanded) "Für einen Dienst vor deinem Server, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."
+                          else "Nur nötig, wenn vor deinem Server noch ein Dienst sitzt, etwa Cloudflare Access, Authelia oder Pangolin. Swiftly schickt die Header nur an diese Adresse."),
                      style = Theme.small, color = Theme.fontVeryQuiet)
                 rows.forEach { row ->
                     androidx.compose.runtime.key(row.id) {

@@ -82,10 +82,15 @@ class Support(private val app: SwiftlyApplication) {
         usedBeforeThisLaunch = record(USAGE).isNotEmpty()
         runCatching {
             store(USAGE, KernRules.supportRecordLaunch(record(USAGE), System.currentTimeMillis()))
+            store(LAUNCHES, KernRules.supportCountLaunch(record(LAUNCHES)))
             app.rk.supportWatchBegin(record(USAGE))
         }.onFailure { log("start: $it") }
         channel.connect()
     }
+
+    /** Whether the profile's welcome sheet may show now (the core's rule: from the 10th start, once). */
+    fun profileIntroDue(shown: Boolean): Boolean =
+        runCatching { KernRules.supportProfileIntroDue(record(LAUNCHES), usedBeforeThisLaunch, isSupporter, shown) }.getOrDefault(false)
 
     /** Store counted watch time; `force` at the end of playback. Cheap when nothing is due. */
     fun watchSave(force: Boolean) {
@@ -150,6 +155,8 @@ class Support(private val app: SwiftlyApplication) {
         const val USAGE = "support.usage"
         const val HISTORY = "support.promptHistory"
         const val PLAN = "support.plan"
+        /** App starts on this device, counted by the core (the package's `support.launches`). */
+        const val LAUNCHES = "support.launches"
 
         fun log(text: String) = android.util.Log.i("Swiftly", "Unterstuetzen: $text")
     }

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
-use futures_util::future::{join_all, join5};
+use futures_util::future::join_all;
 use swiftly_model::Item;
 use swiftly_net::ErrorKind;
 
@@ -152,6 +152,9 @@ pub struct Home {
     /// Why the two throwing fetches (continue watching, next up) failed, the first one's reason; `None` when
     /// neither failed. Lets the page tell "unreachable" from "refused" and "server error".
     pub failure: Option<swiftly_net::ErrorTopic>,
+    /// The server did not answer at all (both asking rows timed out or never connected, nothing new came): the load stopped
+    /// early, and whatever else waits on the same server can stop too.
+    pub unanswered: bool,
 }
 
 /// How "next episode" is asked: Jellyfin Web's two settings (`enableRewatchingInNextUp`,
@@ -539,9 +542,11 @@ impl HomeLoader {
     /// side; the genre rows are fetched afterwards from `wish.genres`.
     pub async fn load(source: &impl HomePageSource, wish: &LoadRequest) -> Home {
         let disconnected = wish.disconnected;
-        let (begun, next, shared, movies, series_list) = join5(
+        let asking = futures_util::future::join(
             async { source.resume_items(20).await },
             async { source.next_up_with(20, &wish.next_up).await },
+        );
+        let new_rows = futures_util::future::join3(
             async {
                 if disconnected {
                     None
@@ -563,12 +568,54 @@ impl HomeLoader {
                     None
                 }
             },
-        )
-        .await;
+        );
+        // **A server that does not answer ends the load here.** When both rows that ask the server failed on the way (no
+        // answer, not a refusal), the new rows are not waited for: on a silent server their requests queue behind every other
+        // request to the same host and each waits out the timeout, so the page stayed "loading" for well over a minute.
+        let unanswered = |r: &Result<Vec<Item>, ErrorKind>| {
+            matches!(r, Err(ErrorKind::Network { .. } | ErrorKind::Transport(_)))
+        };
+        let (begun, next, shared, movies, series_list) = {
+            futures_util::pin_mut!(asking, new_rows);
+            match futures_util::future::select(asking, new_rows).await {
+                futures_util::future::Either::Left(((begun, next), new_rows)) => {
+                    if unanswered(&begun) && unanswered(&next) {
+                        (begun, next, None, None, None)
+                    } else {
+                        let (shared, movies, series_list) = new_rows.await;
+                        (begun, next, shared, movies, series_list)
+                    }
+                }
+                futures_util::future::Either::Right(((shared, movies, series_list), asking)) => {
+                    let (begun, next) = asking.await;
+                    (begun, next, shared, movies, series_list)
+                }
+            }
+        };
 
         let failure = [&begun, &next]
             .into_iter()
             .find_map(|r| r.as_ref().err().map(swiftly_net::ErrorKind::topic));
+        // Nothing came at all: the genre rows and the anime split would each wait out the timeout once more.
+        if unanswered(&begun)
+            && unanswered(&next)
+            && shared.is_none()
+            && movies.is_none()
+            && series_list.is_none()
+        {
+            return Home {
+                continue_watching: None,
+                next_episode: None,
+                recent: None,
+                new_movies: None,
+                new_series: None,
+                new_anime: None,
+                genre_rails: Vec::new(),
+                disrupted: true,
+                failure,
+                unanswered: true,
+            };
+        }
         let (begun, next) = (begun.ok(), next.ok());
 
         let already_present: HashSet<&str> = begun
@@ -617,6 +664,7 @@ impl HomeLoader {
             genre_rails: rails,
             disrupted: begun.is_none() && next_filtered.is_none() && !new_present,
             failure,
+            unanswered: false,
         }
     }
 }
@@ -642,9 +690,18 @@ pub(crate) mod testing {
         pub by_ids: Option<Vec<Item>>,
         pub id_requests: Mutex<Vec<Vec<String>>>,
         pub log: Mutex<Vec<String>>,
+        /// The throwing fetches fail as a server that does not answer (a timeout), not as a cancelled call.
+        pub unanswered: bool,
     }
 
     impl Source {
+        fn missing(&self) -> ErrorKind {
+            if self.unanswered {
+                ErrorKind::Network { code: -1001 }
+            } else {
+                ErrorKind::Cancelled
+            }
+        }
         pub fn base() -> Self {
             Self {
                 proceed: Some(vec![]),
@@ -660,14 +717,14 @@ pub(crate) mod testing {
 
     impl HomePageSource for Source {
         async fn resume_items(&self, _limit: i64) -> Result<Vec<Item>, ErrorKind> {
-            self.proceed.clone().ok_or(ErrorKind::Cancelled)
+            self.proceed.clone().ok_or_else(|| self.missing())
         }
         async fn next_up_with(
             &self,
             _limit: i64,
             _options: &NextUpOptions,
         ) -> Result<Vec<Item>, ErrorKind> {
-            self.next.clone().ok_or(ErrorKind::Cancelled)
+            self.next.clone().ok_or_else(|| self.missing())
         }
         async fn last_added(&self, library: Option<&str>, _f: i64, _s: i64) -> Option<Vec<Item>> {
             self.new.get(library.unwrap_or("")).cloned()
@@ -1143,6 +1200,33 @@ mod tests {
             ..Source::default()
         };
         assert!(!run(&something, &LoadRequest::new(false)).disrupted);
+    }
+    #[test]
+    fn a_server_that_does_not_answer_ends_the_load_before_the_genre_rows() {
+        let mut wish = LoadRequest::new(false);
+        wish.genres = Some(vec!["Drama".into()]);
+        let silent = Source {
+            unanswered: true,
+            genres: map(&[("Drama", vec![t("d1")])]),
+            ..Source::default()
+        };
+        let home = run(&silent, &wish);
+        assert!(home.disrupted);
+        assert!(home.genre_rails.is_empty(), "the genre rows are not asked of a silent server");
+        assert!(home.unanswered);
+        // The new row is not waited for once both asking rows went unanswered.
+        let silent_with_new = Source {
+            unanswered: true,
+            new: map(&[("", vec![t("n1")])]),
+            ..Source::default()
+        };
+        assert!(run(&silent_with_new, &LoadRequest::new(false)).unanswered);
+        // A refusal or a cancelled call still loads the rest, as before.
+        let cancelled = Source {
+            genres: map(&[("Drama", vec![t("d1")])]),
+            ..Source::default()
+        };
+        assert_eq!(run(&cancelled, &wish).genre_rails.len(), 1);
     }
     #[test]
     fn genre_rails_in_chosen_order_empty_drop_no_doubles() {

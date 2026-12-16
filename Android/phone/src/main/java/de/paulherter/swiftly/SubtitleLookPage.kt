@@ -50,10 +50,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.paulherter.swiftly.design.parts.SwiftlyRow
+import de.paulherter.swiftly.design.parts.SwiftlyRowMode
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 
@@ -120,8 +122,8 @@ fun SubtitleLookPage(app: SwiftlyApplication, back: () -> Unit) {
         // "Reset" and "Undo" for 4 seconds: it does not ask first, because it can be reversed.
         Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
             AnimatedVisibility(undo != null,
-                enter = slideInVertically(Motion.change()) { it } + fadeIn(Motion.change()),
-                exit = slideOutVertically(Motion.change()) { it } + fadeOut(Motion.change())) {
+                enter = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), slideInVertically(Motion.change()) { it } + fadeIn(Motion.change())),
+                exit = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), slideOutVertically(Motion.change()) { it } + fadeOut(Motion.change()))) {
                 Row(Modifier.padding(horizontal = Theme.edgeSpacing).padding(bottom = 12.dp).fillMaxWidth().heightIn(min = 52.dp)
                         .clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.area).padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -147,22 +149,16 @@ private fun Rows(app: SwiftlyApplication, facts: SubtitleFacts, playerOpen: Bool
             SettingGroup(translated("Aussehen")) {
                 SegmentRow(Glyph.SizeText, translated("Größe"), SubtitleSteps.sizes, facts.size, 48.dp, ::subtitleSizeName,
                            { set("size", it) }) { word, chosen -> GlyphLetter(subtitleGlyphSize(word).sp, chosen, null) }
-                SeparatorLine()
                 SegmentRow(Glyph.Palette, translated("Farbe"), SubtitleSteps.colours, facts.colour, 48.dp, ::subtitleColourName,
                            { set("colour", it) }) { word, _ -> GlyphLetter(17.sp, true, SubtitleFacts.of(KernRules.subtitleLookChange("", "colour", word), app.isTv).color) }
-                SeparatorLine()
                 SegmentRow(Glyph.TextOutline, translated("Rand"), SubtitleSteps.outlines, facts.outline, 60.dp, ::subtitleOutlineName,
                            { set("outline", it) }) { word, chosen -> SegmentWord(subtitleOutlineName(word), chosen) }
-                SeparatorLine()
                 ChoiceRow(Glyph.Shadow, translated("Schatten"), an = facts.shadow) { set("shadow", it.toString()) }
-                SeparatorLine()
                 ChoiceRow(Glyph.FillBackground, translated("Dunkler Hintergrund"), an = facts.background) { set("background", it.toString()) }
-                SeparatorLine()
                 if (facts.background) {
                     SegmentRow(Glyph.Contrast, translated("Deckkraft"), SubtitleSteps.boxOpacities, facts.boxOpacity, 70.dp, ::subtitleBoxOpacityName,
                                { set("boxOpacity", it) }) { word, chosen -> SegmentWord(subtitleBoxOpacityName(word), chosen) }
-                    SeparatorLine()
-                }
+                    }
                 SegmentRow(Glyph.AlignBottom, translated("Position"), SubtitleSteps.positions, facts.position, 70.dp, ::subtitlePositionName,
                            { set("position", it) }) { word, chosen -> SegmentWord(subtitlePositionName(word), chosen) }
             }
@@ -175,9 +171,9 @@ private fun Rows(app: SwiftlyApplication, facts: SubtitleFacts, playerOpen: Bool
             }
             Box(Modifier.padding(top = 26.dp)) {
                 CardView {
-                    RowsLayout(Glyph.Ruecksetzen, translated("Zurücksetzen"), null,
-                               if (facts.standard) Theme.fontVeryQuiet else Theme.font,
-                               if (facts.standard) Modifier else Modifier.tapOn(reset)) {}
+                    // `SwiftlyRow(.action, ..., dimmed: locked)`: dimmed it is no button.
+                    SwiftlyRow(SwiftlyRowMode.Action, translated("Zurücksetzen"), icon = AppRow.icon(Glyph.Ruecksetzen),
+                               dimmed = facts.standard, look = AppRow.look, action = reset)
                 }
             }
         }
@@ -217,11 +213,11 @@ private fun SegmentRow(symbol: Glyph, title: String, options: List<String>, valu
         val stacked = density.fontScale > 1.3f || SegmentRowFit.stacks(titleDp, maxWidth, each * options.size + 2.dp)
         if (stacked) {
             Column {
-                RowsLayout(symbol, title, null, Theme.font, Modifier) {}
+                SwiftlyRow(SwiftlyRowMode.Value, title, icon = AppRow.icon(symbol), look = AppRow.look)
                 Box(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 10.dp), contentAlignment = Alignment.CenterEnd) { strip() }
             }
         } else {
-            RowsLayout(symbol, title, null, Theme.font, Modifier, verticalRight = 6) { strip() }
+            SwiftlyRow(SwiftlyRowMode.Value, title, icon = AppRow.icon(symbol), look = AppRow.look) { strip() }
         }
     }
 }

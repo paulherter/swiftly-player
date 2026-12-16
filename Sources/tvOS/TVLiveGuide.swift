@@ -11,15 +11,26 @@ enum TVLiveSpec {
     static let pointsPerMinute = CGFloat(Tokens.sizeGuidePointsPerMinute)
     static let channelColumn = CGFloat(Tokens.sizeGuideChannelColumn)
     static let rulerHeight = CGFloat(Tokens.sizeGuideRuler)
-    static let headerHeight = CGFloat(Tokens.sizeGuideHeaderHeight)
     static let nowLine = CGFloat(Tokens.sizeNowLine)
     static let tileWidth = CGFloat(Tokens.sizeGuideTileWidth)
     static let tileHeight = CGFloat(Tokens.sizeGuideTileHeight)
+    /// The logo in the channel column: half a row high, 4:3, so number and name keep the rest of the column.
+    static let logoHeight = (cellHeight / 2).rounded()
+    static let logoWidth = (logoHeight * 4 / 3).rounded()
     static let shiftMinutes: Int = 30
     static let rowsAbove = 2
 }
 
-/// **The "Live TV" page: header with the focused programme, chips, ruler and grid.**
+/// Back on the Live TV page: the app's root handler (`MainView.backStart`) asks this at the moment of the press, because it
+/// catches Back before the page does.
+@MainActor
+enum LiveBack {
+    static var pageHasFocus = false
+    /// Closes what the page has open; `false` when nothing was open (the root then lifts the focus to the tab).
+    static var press: (() -> Bool)?
+}
+
+/// **The "Live TV" page: chips, ruler and grid, as the Mac's guide.**
 ///
 /// The grid is ONE focusable surface. Where focus goes next (LT-06: down lands on the cell under the left edge)
 /// is decided by the core (`LiveGuideVm.neighbour`), so a press never reaches the system's geometric search inside
@@ -34,20 +45,27 @@ struct TVLiveGuideView: View {
     @State private var focus: LiveFocus?
     /// First visible minute of the window, in minutes from the window origin.
     @State private var scrollMin: Int = 0
+    /// The first row at the top of the grid, as drawn: follows the wanted top row with the focus animation, so up and down
+    /// glide like a system list instead of jumping a row at a time.
+    @State private var rowTop: CGFloat = 0
     @State private var detailPage: LiveCellDetail?
     @State private var menuFor: LiveFocus?
     @State private var searching = false
     @State private var dayOpen = false
-    /// While the day box is open Menu belongs to it, not to the root's "back to Start" (`MainView.backStart`).
-    @Environment(\.panelOpen) private var panelOpen
     @FocusState private var dayFocus: Int64?
     @State private var term = ""
     @FocusState private var searchFocus: SearchTarget?
     @FocusState private var gridFocused: Bool
+    /// The long press opened the channel menu: the release that ends it must not tune as well.
+    @State private var longPressed = false
     @FocusState private var firstChipFocused: Bool
+    /// The catch between chips and grid (see `upCatch`).
+    @FocusState private var catchFocused: Bool
+    /// A chip of the row holds focus (Back belongs to the page then too).
+    @FocusState private var chipFocus: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var viewportMinutes: Int { Int((1920 - 2 * Theme.edgePage - TVLiveSpec.channelColumn) / TVLiveSpec.pointsPerMinute) }
+    private var viewportMinutes: Int { Int((1920 - Theme.edgePage - TVLiveSpec.channelColumn) / TVLiveSpec.pointsPerMinute) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -59,29 +77,62 @@ struct TVLiveGuideView: View {
                     closeSearch(); showLater(hit)
                 } close: { closeSearch() }
             } else {
-                header
+                // The Mac's page: no programme header above the grid, the chips sit right under the tab bar and the grid
+                // takes the rest of the screen (the focused programme's two lines are in its cell; Select opens the rest).
                 chips.zIndex(1)
+                upCatch
+                // The grid runs to the screen's right and bottom edges (later programmes and the next channels peek in), so
+                // the screen is the guide, as on the Mac.
                 content
+                    .padding(.trailing, -Theme.edgePage)
+                    .ignoresSafeArea(edges: .bottom)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, Theme.edgePage)
         .padding(.top, Theme.edgeTop + Theme.stripHeight)
-        .padding(.bottom, Theme.edgeTop)
+        // The page's own margin, as Filme and Suche: the system's safe area would add a second one at the sides.
+        .ignoresSafeArea(edges: .horizontal)
+        // The glow every page carries: Live TV has no picture of its own, so the start page's, as on Search and Merkliste.
+        .lookGlow(image: StartGlow.image)
+        // **Back never leaves Live TV.** It closes what is open (day box, search); in the grid it brings the view back to
+        // now on the channel it starts on. The tab bar stays one press up, as on every page.
+        .onExitCommand { back() }
+        .onChange(of: ownsFocus, initial: true) { _, now in LiveBack.pageHasFocus = now }
+        .onAppear { LiveBack.press = back }
+        .onDisappear { LiveBack.pageHasFocus = false; LiveBack.press = nil }
         .onAppear { live.startObserving(); live.open() }
-        .onDisappear { live.close(); live.stopObserving(); panelOpen.wrappedValue = false }
+        .onDisappear { live.close(); live.stopObserving() }
         .onChange(of: live.window?.version) { _, _ in seedFocus() }
         .onChange(of: term) { _, text in live.search(text) }
         // Whatever covered the grid (detail sheet, day menu) hands focus back to it.
         .onChange(of: detailPage == nil) { _, closed in if closed { gridFocused = true } }
-        .onChange(of: playing) { _, on in if !on { gridFocused = true } }
-        .onChange(of: dayOpen) { _, open in panelOpen.wrappedValue = open; if !open { gridFocused = true } }
+        .onChange(of: playing) { _, on in
+            guard !on else { return }
+            // Back from the player: the focus stands on the channel just watched, airing now (the core's start rule).
+            if !live.guideRows.isEmpty { focus = live.initialFocus(); revealFocus() }
+            gridFocused = true
+        }
+        // A closed day box hands the focus back by how it closed: a chosen day to the grid, Back to the day button.
         .sheet(item: Binding(get: { detailPage.map(DetailBox.init) }, set: { if $0 == nil { detailPage = nil } })) { box in  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
             TVLiveDetailPage(detail: box.detail) {
                 if let focus, case .tune(let id) = live.activate(row: focus.row, cell: focus.cell) { live.select(id); onTune() }
                 detailPage = nil
             }
         }
+    }
+
+    /// The page holds the focus somewhere: grid, a chip, the day box or the search.
+    private var ownsFocus: Bool { gridFocused || catchFocused || chipFocus != nil || firstChipFocused || dayFocus != nil || dayOpen || searching }
+
+    /// Back inside the page: close the day box or the search. In grid and chips nothing is open: the root sends the focus up
+    /// to the "Live TV" tab and the guide keeps its place for the way back down.
+    @discardableResult private func back() -> Bool {
+        if dayOpen { dayOpen = false; chipFocus = "day"; return true }
+        if searching { closeSearch(); gridFocused = true; return true }
+        // Nothing open: the root lifts the focus to the tab and the list stays exactly as it is (resetting it
+        // flashed channel 2 and scrolled the list to the top on the way up).
+        return false
     }
 
     private func closeSearch() { searching = false; term = ""; live.search("") }
@@ -94,53 +145,18 @@ struct TVLiveGuideView: View {
         detailPage = detail
     }
 
-    // MARK: Header (the focused programme: title and time at once)
-
-    private var header: some View {
-        Group {
-            if let focus, let detail = live.detail(row: focus.row, cell: focus.cell) {
-                // The box has a fixed height and the full block (channel, two-line title, episode, time, two-line
-                // description) is taller than it. A Text squeezed by a fixed frame still draws past it, upward into the
-                // tab bar, so the header picks the richest set of lines that fits instead: the description gives way
-                // first, then the episode, then the title's second line. The detail page keeps every line.
-                ViewThatFits(in: .vertical) {
-                    programme(detail, row: focus.row, titleLines: 2, episode: true, overviewLines: 2)
-                    programme(detail, row: focus.row, titleLines: 2, episode: true, overviewLines: 1)
-                    programme(detail, row: focus.row, titleLines: 2, episode: true, overviewLines: 0)
-                    programme(detail, row: focus.row, titleLines: 2, episode: false, overviewLines: 1)
-                    programme(detail, row: focus.row, titleLines: 2, episode: false, overviewLines: 0)
-                    programme(detail, row: focus.row, titleLines: 1, episode: false, overviewLines: 0)
-                }
-            } else {
-                Text("Live TV").font(Theme.titleLarge).foregroundStyle(Theme.font)
-            }
-        }
-        .frame(height: TVLiveSpec.headerHeight - Theme.stripHeight - 40 + SwiftlyTokens.TV.Spacing.xl, alignment: .bottomLeading)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// One candidate of the header: every Text at its ideal height, so `ViewThatFits` measures what it would really draw.
-    private func programme(_ detail: LiveCellDetail, row: UInt32, titleLines: Int, episode: Bool, overviewLines: Int) -> some View {
-        VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-            // The design's channel line above the title: "1 · Das Erste" (number, name of the focused row).
-            if Int(row) < live.channelRows.count {
-                let channel = live.channelRows[Int(row)].channel
-                Text("\(channel.number) · \(channel.name)").font(Theme.small).foregroundStyle(Theme.fontQuiet).lineLimit(1)
-            }
-            Text(detail.title).font(Theme.titleLarge).foregroundStyle(Theme.font).lineLimit(titleLines)
-                .fixedSize(horizontal: false, vertical: true)
-            if episode, let line = detail.episodeTitle { Text(line).font(Theme.body).foregroundStyle(Theme.fontQuiet).lineLimit(1) }
-            // The core's time text of an airing programme is its remaining time ("Noch 30 Min."): accent colour (design);
-            // a later programme keeps the quiet time range.
-            (Text(detail.timeText).foregroundStyle(detail.airing ? Theme.accent : Theme.fontVeryQuiet).fontWeight(detail.airing ? .semibold : .regular)
-                + Text(detail.genre.map { " · " + $0 } ?? "").foregroundStyle(Theme.fontVeryQuiet))
-                .font(Theme.small).lineLimit(1)
-            // The description follows once the server sent it (the core fetches it after 500 ms of rest).
-            if overviewLines > 0, let overview = detail.overview {
-                Text(overview).font(Theme.small).foregroundStyle(Theme.fontQuiet).lineLimit(overviewLines)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+    /// **Up inside the grid stays in the grid.** The grid is one focus surface that moves its own focus; the system still
+    /// looks for something above it on an up press and, with the chips off below row 0, took the tab bar ("Suche") while
+    /// the grid moved its row too: two things lit at once. This thin, invisible target lies right above the grid while
+    /// the focus is below row 0, so the system lands here instead and it hands focus straight back to the grid.
+    private var upCatch: some View {
+        let atTop = (focus?.row ?? 0) == 0
+        return Color.clear.frame(maxWidth: .infinity).frame(height: 1)
+            .focusable(!atTop && !searching)
+            .focused($catchFocused)
+            .focusEffectDisabled()
+            .onChange(of: catchFocused) { _, now in if now { gridFocused = true } }
+            .accessibilityHidden(true)
     }
 
     // MARK: Chips: Suchen, groups, day
@@ -156,6 +172,7 @@ struct TVLiveGuideView: View {
                 ForEach(live.groups, id: \.id) { group in
                     Button { live.group(group.id) } label: { Text(group.title) }
                         .buttonStyle(.tvChip(selected: live.activeGroup == group.id))
+                        .focused($chipFocus, equals: group.id)
                 }
                 if !nowLineVisible {
                     Button { live.jumpToNow(); scrollMin = max(0, nowLine - 10) } label: { Text("‹ Jetzt") }
@@ -183,6 +200,7 @@ struct TVLiveGuideView: View {
             }
         }
         .buttonStyle(.tvChip(selected: dayOpen))
+        .focused($chipFocus, equals: "day")
         #if DEBUG
         // Proof hook: `-SwiftlyLiveDayPicker` opens the day box on appearance.
         .onAppear { if ProcessInfo.processInfo.arguments.contains("-SwiftlyLiveDayPicker") { dayOpen = true } }
@@ -197,14 +215,14 @@ struct TVLiveGuideView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
                         ForEach(live.days, id: \.dayStartUtcMs) { day in
-                            Button { live.day(day); dayOpen = false } label: {
+                            Button { live.day(day); dayOpen = false; gridFocused = true } label: {
                                 HStack {
                                     Text(day.title)
                                     Spacer(minLength: 24)
                                     if day.dayStartUtcMs == current?.dayStartUtcMs { Image(systemName: "checkmark") }
                                 }
                             }
-                            .buttonStyle(.tvRow(quiet: day.dayStartUtcMs != current?.dayStartUtcMs))
+                            .buttonStyle(DayRowStyle(selected: day.dayStartUtcMs == current?.dayStartUtcMs))
                             .focused($dayFocus, equals: day.dayStartUtcMs)
                         }
                         }
@@ -219,7 +237,7 @@ struct TVLiveGuideView: View {
                 .shadow(color: .black.opacity(0.5), radius: 30, y: 12)
                 .offset(y: Theme.chipHeight + 12)
                 .onAppear { dayFocus = current?.dayStartUtcMs }
-                .onExitCommand { dayOpen = false }
+                .onExitCommand { dayOpen = false; chipFocus = "day" }
                 .focusSection()
             }
         }
@@ -272,16 +290,22 @@ struct TVLiveGuideView: View {
     /// has a reason to scroll the page: header, chips, ruler and channel column stay, only the rows inside move.
     private var grid: some View {
         GeometryReader { geo in
-            let fit = max(1, Int((geo.size.height - TVLiveSpec.rulerHeight) / (TVLiveSpec.cellHeight + TVLiveSpec.cellGap)))
+            // Rows that touch the bottom edge count too: the next channel peeks in under the last whole row.
+            let fit = max(1, Int(((geo.size.height - TVLiveSpec.rulerHeight) / (TVLiveSpec.cellHeight + TVLiveSpec.cellGap)).rounded(.up)))
             let focusRow = Int(focus?.row ?? 0)
-            let first = max(0, min(focusRow - TVLiveSpec.rowsAbove, max(0, live.guideRows.count - fit)))
+            // At the end the last channel stands whole, above the edge (the peek row is not a place to rest).
+            let first = max(0, min(focusRow - TVLiveSpec.rowsAbove, max(0, live.guideRows.count - max(1, fit - 1))))
             let last = min(live.guideRows.count, first + fit)
+            let pitch = TVLiveSpec.cellHeight + TVLiveSpec.cellGap
+            // While the rows glide, the ones coming in and going out are drawn too (two spare on each side).
+            let lo = max(0, min(first, Int(rowTop.rounded(.down))) - 2)
+            let hi = min(live.guideRows.count, max(last, Int(rowTop.rounded(.up)) + fit) + 2)
             VStack(alignment: .leading, spacing: 0) {
                 ruler.overlay(alignment: .topLeading) { nowTag }
                 ZStack(alignment: .topLeading) {
-                    ForEach(first..<max(first, last), id: \.self) { index in
+                    ForEach(lo..<max(lo, hi), id: \.self) { index in
                         row(index)
-                            .offset(y: CGFloat(index - first) * (TVLiveSpec.cellHeight + TVLiveSpec.cellGap))
+                            .offset(y: (CGFloat(index) - rowTop) * pitch)
                     }
                     nowLineView(rowsShown: last - first)
                 }
@@ -290,15 +314,29 @@ struct TVLiveGuideView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
+            .onAppear { rowTop = CGFloat(first) }
+            .onChange(of: first) { _, now in
+                withAnimation(reduceMotion ? Theme.fadeReduced : Theme.focusAnimation) { rowTop = CGFloat(now) }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .focusable()
+        // **Select is a button's press, not a tap gesture.** On a focusable view with a tap and a long-press gesture the
+        // real Siri Remote's click often did nothing until it was pressed again and again (tvOS 18+ SwiftUI
+        // drops clicks on gesture views, the simulator's press always arrives). A button takes the press itself; the long
+        // press for the channel menu rides along and keeps the release that follows it from also tuning.
+        .wrappedAsGridButton(press: {
+            if longPressed { longPressed = false; return }
+            AppLog.writeOut("[Live] OK im Raster auf \(focus.map { "\($0.row)/\($0.cell)" } ?? "-")")
+            activate()
+        })
         .focused($gridFocused)
         .focusEffectDisabled()
         .onMoveCommand(perform: move)
-        .onTapGesture { activate() }
-        .onPlayPauseCommand { activate() }
-        .onLongPressGesture(minimumDuration: 0.5) { if let focus { menuFor = focus } }
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+            guard let focus else { return }
+            longPressed = true
+            menuFor = focus
+        })
         .swiftlyActionList(
             Text(verbatim: String(localized: "Sender")), isPresented: Binding(get: { menuFor != nil }, set: { if !$0 { menuFor = nil } }),
             showsTitle: false
@@ -334,20 +372,23 @@ struct TVLiveGuideView: View {
     private func row(_ index: Int) -> some View {
         let channel = index < live.channelRows.count ? live.channelRows[index].channel : nil
         return HStack(spacing: 0) {
-            // The design's channel column: number column, then the name in a pill.
-            HStack(spacing: SwiftlyTokens.TV.Spacing.xs) {
-                Text(channel?.number ?? "").font(Theme.small.weight(.semibold)).foregroundStyle(Theme.fontVeryQuiet)
-                    .lineLimit(1).minimumScaleFactor(0.7).frame(width: 72, alignment: .leading)
-                Text(channel?.name ?? "").font(Theme.small.weight(.semibold)).foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
-                    .padding(.horizontal, SwiftlyTokens.TV.Spacing.xs)
-                    .frame(width: 144, height: 92)
-                    .background(Theme.area, in: RoundedRectangle(cornerRadius: TVSpec.corner))
+            // The iPad's channel column: logo, then number over name, on the page without a plate.
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+                if let channel { LiveLogoImage(channel: channel, serverURL: nil, width: TVLiveSpec.logoWidth, height: TVLiveSpec.logoHeight) }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(channel?.number ?? "").font(Theme.small).foregroundStyle(Theme.fontQuiet)
+                        .monospacedDigit().lineLimit(1)
+                    Text(channel?.name ?? "").font(Theme.tile).foregroundStyle(Theme.font)
+                        .lineLimit(1).minimumScaleFactor(0.7).truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
             }
+            .padding(.trailing, SwiftlyTokens.TV.Spacing.sm)
             .frame(width: TVLiveSpec.channelColumn, alignment: .leading)
             ZStack(alignment: .topLeading) {
                 ForEach(Array(live.guideRows[index].cells.enumerated()), id: \.offset) { cellIndex, cell in
-                    cellView(cell, focused: focus?.row == UInt32(index) && focus?.cell == UInt32(cellIndex))
+                    cellView(cell, channelId: live.guideRows[index].channelId,
+                             focused: (gridFocused || catchFocused) && focus?.row == UInt32(index) && focus?.cell == UInt32(cellIndex))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -356,7 +397,7 @@ struct TVLiveGuideView: View {
         .frame(height: TVLiveSpec.cellHeight)
     }
 
-    private func cellView(_ cell: LiveGuideCell, focused: Bool) -> some View {
+    private func cellView(_ cell: LiveGuideCell, channelId: String, focused: Bool) -> some View {
         let rawX = (CGFloat(cell.startMin) - CGFloat(scrollMin)) * TVLiveSpec.pointsPerMinute
         let rawWidth = CGFloat(cell.endMin - cell.startMin) * TVLiveSpec.pointsPerMinute - TVLiveSpec.cellGap
         // A programme that began before the left edge keeps only its visible part (title stays on screen); a very short
@@ -368,19 +409,42 @@ struct TVLiveGuideView: View {
         let showsText = !gone && width >= 2 * SwiftlyTokens.TV.Spacing.sm + SwiftlyTokens.TV.Size.guideCellMinTv
         var isGap = false
         if case .gap = cell.kind { isGap = true }
-        return Text(showsText ? (isGap ? String(localized: "Keine Programmdaten") : cell.title) : "")
-            .font(Theme.tile)
-            .foregroundStyle(focused ? Theme.reason : (isGap ? Theme.fontVeryQuiet : Theme.font))
-            .lineLimit(2)
+        return VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
+            Text(showsText ? (isGap ? String(localized: "Keine Programmdaten") : cell.title) : "")
+                .font(Theme.tile)
+                .foregroundStyle(focused ? Theme.reason : (isGap ? Theme.fontVeryQuiet : Theme.font))
+                .lineLimit(1)
+            // The Mac's second line: "Noch 24 Min." for what airs, the start time for what comes later.
+            if showsText, let meta = meta(cell, channelId: channelId) {
+                Text(verbatim: meta).font(Theme.small).monospacedDigit().lineLimit(1)
+                    .foregroundStyle(focused ? Theme.reason.opacity(0.7) : Theme.fontQuiet)
+            }
+        }
             .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)
             .frame(width: width, height: TVLiveSpec.cellHeight, alignment: .leading)
             .background(focused ? Theme.font : Theme.area, in: RoundedRectangle(cornerRadius: TVSpec.corner))
-            .scaleEffect(focused && !reduceMotion ? Theme.focusMagnifierWide : 1)
-            .animation(SwiftlyMotion.resolve(Theme.focusAnimation, reduceMotion: reduceMotion), value: focused)
+            // A wide programme grows by what a tile grows, not by its own width: scaled from its centre, a day-long cell
+            // pushed its title out past the left edge.
+            .animation(SwiftlyMotion.resolve(Theme.focusAnimation, reduceMotion: reduceMotion)) {
+                $0.scaleEffect(focused && !reduceMotion ? 1 + (Theme.focusMagnifierWide - 1) * min(1, TVLiveSpec.tileWidth / max(width, 1)) : 1)
+            }
+            // **Colour and fill jump, only the size glides** (measured on a recording): fading both through grey
+            // made every step up or down look like the two cells moving "rein und raus".
             .offset(x: x)
             .opacity(gone ? 0 : 1)
             .accessibilityHidden(gone)
             .accessibilityLabel(cell.label)
+    }
+
+    /// The cell's second line, as the Mac's guide: remaining time of what airs, start time of a later programme.
+    private func meta(_ cell: LiveGuideCell, channelId: String) -> String? {
+        switch cell.kind {
+        case .gap: return nil
+        case .block: return cell.startText
+        case .program:
+            if cell.airing { return live.channelRows.first { $0.channel.id == channelId }?.remainingText }
+            return cell.startText
+        }
     }
 
     private func nowLineView(rowsShown: Int) -> some View {
@@ -423,8 +487,22 @@ struct TVLiveGuideView: View {
         case .right: dir = .right
         @unknown default: return
         }
+        let here = cell(current)
+        // **A programme longer than the screen pages the view, not the programme.** Right on a cell that runs past the
+        // right edge shows the next stretch of it; only once its end is on screen does right step to the next programme.
+        // Without this a day-long block without guide data jumped straight into the next day.
+        if let here {
+            if dir == .right, Int(here.endMin) > scrollMin + viewportMinutes { page(by: 1); return }
+            if dir == .left, Int(here.startMin) < scrollMin, scrollMin > 0 { page(by: -1); return }
+        }
         switch live.neighbour(row: current.row, cell: current.cell, dir: dir) {
-        case .cell(let next):
+        case .cell(var next):
+            // Up/down keep the time on screen: when the core's cell lies outside the view (it holds the time where the long
+            // programme began), take the cell under the view's left edge on that row instead.
+            if dir == .up || dir == .down, let here, let target = cell(next), !visible(target) {
+                let origin = here.start - Int64(here.startMin) * 60_000
+                if let at = live.cellAt(row: next.row, at: origin + Int64(scrollMin) * 60_000) { next = LiveFocus(row: next.row, cell: at) }
+            }
             focus = next
             if dir == .up || dir == .down { live.focused(row: next.row) }
             revealFocus()
@@ -436,12 +514,30 @@ struct TVLiveGuideView: View {
         }
     }
 
+    private func cell(_ at: LiveFocus) -> LiveGuideCell? {
+        guard Int(at.row) < live.guideRows.count, Int(at.cell) < live.guideRows[Int(at.row)].cells.count else { return nil }
+        return live.guideRows[Int(at.row)].cells[Int(at.cell)]
+    }
+
+    private func visible(_ cell: LiveGuideCell) -> Bool {
+        Int(cell.endMin) > scrollMin && Int(cell.startMin) < scrollMin + viewportMinutes
+    }
+
+    /// Moves the view by one screen of time (less one step, so a bit of the last stretch stays in sight).
+    private func page(by sign: Int) {
+        let step = max(TVLiveSpec.shiftMinutes, (viewportMinutes / TVLiveSpec.shiftMinutes - 1) * TVLiveSpec.shiftMinutes)
+        let target = max(0, scrollMin + sign * step)
+        withAnimation(reduceMotion ? Theme.fadeReduced : Theme.focusAnimation) { scrollMin = target }
+    }
+
     /// Keeps the focused cell inside the visible minutes: left/right shift in 30-minute steps.
     private func revealFocus() {
         guard let focus, focus.row < live.guideRows.count, Int(focus.cell) < live.guideRows[Int(focus.row)].cells.count else { return }
         let cell = live.guideRows[Int(focus.row)].cells[Int(focus.cell)]
         var target = scrollMin
-        while Int(cell.startMin) < target { target -= TVLiveSpec.shiftMinutes }
+        // A programme already partly in view stays where it is (its title is drawn at the left edge); only one wholly
+        // left of the view brings its start back.
+        while Int(cell.endMin) <= target { target -= TVLiveSpec.shiftMinutes }
         while Int(cell.startMin) >= target + viewportMinutes { target += TVLiveSpec.shiftMinutes }
         target = max(0, target)
         if target != scrollMin { withAnimation(reduceMotion ? Theme.fadeReduced : Theme.focusAnimation) { scrollMin = target } }
@@ -452,7 +548,9 @@ struct TVLiveGuideView: View {
         switch live.activate(row: focus.row, cell: focus.cell) {
         case .tune(let id): live.select(id); onTune()
         case .detail(let detail): detailPage = detail
-        case .nothing: break
+        case .nothing:
+            // A channel without guide data still plays: Select tunes it at once.
+            if Int(focus.row) < live.channelRows.count { live.select(live.channelRows[Int(focus.row)].channel.id); onTune() }
         }
     }
 
@@ -518,14 +616,8 @@ struct TVLiveSearchPage: View {
     var close: () -> Void
 
     var body: some View {
-        content
-            .searchable(text: $term, prompt: Text("Sender oder Sendung"))  // lint-components: allow tv system search (always listen to Apple)
-            // Menu on the system search field too (it lies outside `content`): the search closes, back to the guide.
-            .onExitCommand { close() }
-    }
-
-    private var content: some View {
         HStack(alignment: .top, spacing: SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs) {
+            TVSearchKeyboard(term: $term, focus: focus, placeholder: String(localized: "Sender oder Sendung"))
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
                     if term.isEmpty {
@@ -609,3 +701,33 @@ struct TVLiveEditPage: View {
     }
 }
 
+/// A row of the day box: quiet at rest, the selected day in primary text, the focused row white with dark text (design).
+private struct DayRowStyle: ButtonStyle {  // lint-components: allow tv focus style, package tv mode pending
+    let selected: Bool
+    func makeBody(configuration: Configuration) -> some View { EntryBody(configuration: configuration, selected: selected) }
+    private struct EntryBody: View {
+        let configuration: ButtonStyleConfiguration
+        let selected: Bool
+        @Environment(\.isFocused) private var focus
+        var body: some View {
+            // Weight stays fixed so the text width never jumps; colour carries the state.
+            configuration.label
+                .font(.app(size: 30, weight: .semibold))  // lint-components: allow tv type role pending (Design)
+                .foregroundStyle(focus ? Color.black : (selected ? Theme.font : Theme.fontQuiet))
+                .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
+                .frame(height: 72)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(focus ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                .animation(Theme.focusAnimation, value: focus)
+        }
+    }
+}
+
+
+
+private extension View {
+    /// The guide as one button (no look of its own: the focused cell is drawn by the grid).
+    func wrappedAsGridButton(press: @escaping () -> Void) -> some View {
+        Button(action: press) { self }.buttonStyle(.bare)
+    }
+}

@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import de.paulherter.swiftly.rustcore.SeerrDiscoverRails
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -227,7 +227,8 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val spec = remember(reserve) { SearchBringIntoView(reserve, with(density) { 40.dp.toPx() }) }
 
     Box(Modifier.fillMaxSize()) {
-        TvGlow(app, scrolled = { scroll.value / density.density })
+        // One glow behind the whole page, centred like Start, Filme and Merkliste; its colour from the first hit, else Start's first picture.
+        TvGlow(app, scrolled = { scroll.value / density.density }, image = st.hit.firstOrNull()?.poster ?: tvStartGlowImage(app))
         Row(Modifier.fillMaxSize().padding(start = TvTheme.edgePage), horizontalArrangement = Arrangement.spacedBy(SearchLayout.historyLeft - TvTheme.edgePage - SearchLayout.keyboardWidth)) {
             // Design: keyboard card 80..540 pt, hits and history from 620 pt.
             TvSearchKeyboard(st.term, { st.term = it }, focus, speaking,

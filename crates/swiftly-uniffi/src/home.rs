@@ -428,6 +428,16 @@ impl HomeVm {
             .collect())
     }
 
+    /// The details the last `tile_details_many` answered, from the store without the network (the TV header's facts
+    /// in the first frame after a start); empty when there are none.
+    pub fn cached_tile_details(&self) -> Vec<TileDetails> {
+        self.vm
+            .cached_tile_details()
+            .into_iter()
+            .map(TileDetails::from)
+            .collect()
+    }
+
     /// Observers parked in `changed` (proves a cancelled Task dropped its future).
     pub fn waiters(&self) -> u32 {
         self.vm.waiters()

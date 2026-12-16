@@ -69,6 +69,23 @@ struct VersionOut {
     is_default: bool,
 }
 
+/// The public page of a title for the share button (`ShareTitleLink.link`, HomeView.swift): TMDB's page when the item has a
+/// TMDB id, else IMDb's; nothing for a title the server knows by neither.
+fn share_link(item: &Item) -> Option<String> {
+    let ids = item.provider_ids.as_ref()?;
+    let kind = match item.type_.as_deref() {
+        Some("Series") => Some("tv"),
+        Some("Movie") => Some("movie"),
+        _ => None,
+    };
+    if let (Some(kind), Some(tmdb)) = (kind, ids.get("Tmdb").filter(|v| !v.is_empty())) {
+        return Some(format!("https://www.themoviedb.org/{kind}/{tmdb}"));
+    }
+    ids.get("Imdb")
+        .filter(|v| !v.is_empty())
+        .map(|imdb| format!("https://www.imdb.com/title/{imdb}"))
+}
+
 #[derive(Serialize)]
 struct TitleOut {
     id: String,
@@ -87,6 +104,10 @@ struct TitleOut {
     rating: Option<f64>,
     #[serde(rename = "freigabe", skip_serializing_if = "Option::is_none")]
     sharing: Option<String>,
+    /// The title's public page for the share button (iOS `ShareTitleLink.link`): TMDB's, else IMDb's; none when the
+    /// server knows the title by neither, so nobody shares a server-private address.
+    #[serde(rename = "teilenLink", skip_serializing_if = "Option::is_none")]
+    share_link: Option<String>,
     #[serde(rename = "planDa")]
     plan_present: bool,
     lossless: bool,
@@ -130,6 +151,9 @@ struct TitleOut {
     /// This answer is the page's seed (stored copies, no server answer yet); the host treats the playback plan as unknown.
     #[serde(rename = "vorab", skip_serializing_if = "std::ops::Not::not")]
     seed: bool,
+    /// The title's TMDB id: what the Seerr screens (similar titles) ask for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tmdb: Option<i64>,
 }
 
 /// The stored answer of the proof line.
@@ -176,8 +200,6 @@ struct SeriesOut {
     name: String,
     #[serde(rename = "jahr", skip_serializing_if = "Option::is_none")]
     year: Option<String>,
-    #[serde(rename = "staffelzeile", skip_serializing_if = "Option::is_none")]
-    season_row: Option<String>,
     #[serde(rename = "staffelzahl", skip_serializing_if = "Option::is_none")]
     season_count: Option<i64>,
     /// The season button shows its chevron: always (`SeasonsPart::chevron`), decided in the core for every platform.
@@ -193,6 +215,10 @@ struct SeriesOut {
     rating: Option<f64>,
     #[serde(rename = "freigabe", skip_serializing_if = "Option::is_none")]
     sharing: Option<String>,
+    /// The title's public page for the share button (iOS `ShareTitleLink.link`): TMDB's, else IMDb's; none when the
+    /// server knows the title by neither, so nobody shares a server-private address.
+    #[serde(rename = "teilenLink", skip_serializing_if = "Option::is_none")]
+    share_link: Option<String>,
     #[serde(rename = "beschreibung", skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(rename = "gemerkt")]
@@ -284,6 +310,7 @@ struct ExtraOut {
     name: String,
     #[serde(rename = "bild", skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    /// The tile's second line: the poster tile's year line, like the detail model's extras (the key keeps its old name).
     #[serde(rename = "laufzeit", skip_serializing_if = "Option::is_none")]
     runtime: Option<String>,
 }
@@ -444,6 +471,11 @@ pub trait DetailServer: Send + Sync + 'static {
         series: &str,
     ) -> impl Future<Output = Result<Option<Item>, ErrorKind>> + Send;
     fn state_in_series(&self, series: &str) -> impl Future<Output = Option<Item>> + Send;
+    /// [`DetailServer::state_in_series`] where a failed request is an error (`Ok(None)`: the series has nothing to offer).
+    fn state_in_series_checked(
+        &self,
+        series: &str,
+    ) -> impl Future<Output = Result<Option<Item>, ErrorKind>> + Send;
     fn items(
         &self,
         query: &ItemsQuery,
@@ -541,6 +573,9 @@ impl<T: HttpTransport + 'static> DetailServer for Client<T> {
     async fn state_in_series(&self, series: &str) -> Option<Item> {
         swiftly_library::client_ext::state_in_series(self, series).await
     }
+    async fn state_in_series_checked(&self, series: &str) -> Result<Option<Item>, ErrorKind> {
+        swiftly_library::client_ext::state_in_series_checked(self, series).await
+    }
     async fn items(&self, query: &ItemsQuery) -> Result<swiftly_model::ItemsResponse, ErrorKind> {
         Client::<T>::items(self, query).await
     }
@@ -606,6 +641,9 @@ impl<T: HttpTransport + 'static> DetailServer for Plex<T> {
     }
     async fn state_in_series(&self, series: &str) -> Option<Item> {
         MediaServer::state_in_series(self, series).await
+    }
+    async fn state_in_series_checked(&self, series: &str) -> Result<Option<Item>, ErrorKind> {
+        MediaServer::state_in_series_checked(self, series).await
     }
     async fn items(&self, query: &ItemsQuery) -> Result<swiftly_model::ItemsResponse, ErrorKind> {
         MediaServer::items(self, query).await
@@ -836,7 +874,7 @@ impl<S: DetailServer> DetailOf<S> {
     /// in the final frame instead (`kachelbild`); the poster fallback applies once the title has answered. The same
     /// rule as the view models' `title_text::header_image_waiting`.
     fn head(&self, item: &Item, episode: Option<&Item>, seed: bool) -> Option<String> {
-        if seed && ImageSelection::header(item, &self.addresses, 1200).is_none() {
+        if seed && !crate::title_text::head_known_while_waiting(item, episode, &self.addresses) {
             return None;
         }
         ImageSelection::header_with_fallback(item, episode, &self.addresses, 1200)
@@ -969,6 +1007,7 @@ impl<S: DetailServer> DetailOf<S> {
             logo: ImageSelection::logo(i, &self.addresses, 240).map(|u| u.to_string()),
             rating: i.community_rating,
             sharing: i.official_rating.clone(),
+            share_link: share_link(i),
             plan_present: plan.is_some(),
             lossless: plan.is_some_and(|p| p.is_lossless()),
             method: plan.map(|p| p.method.raw_value().to_owned()),
@@ -992,13 +1031,21 @@ impl<S: DetailServer> DetailOf<S> {
             play_head: Some(self.play_head(i)),
             proof_seed: None,
             seed,
+            tmdb: crate::series::tmdb_of(i),
         }
     }
 
     // ---- series ---------------------------------------------------------------------------------------------------
 
+    /// The series page's answer. What it learned (the full series, its seasons, where the viewer is) is stored for the
+    /// account as the view model stores it, so [`Self::series_seed`] opens the next visit complete in frame 1, also after
+    /// the process was restarted.
     pub async fn series(&self, id: &str) -> Result<String, ErrorKind> {
         let c = &*self.client;
+        let ticket = self
+            .cache
+            .as_ref()
+            .map(|(cache, scope)| cache.ticket(scope));
         let first = c.item(id).await?;
         let (mut hint_id, mut hint_number) = (None, None);
         let series = if first.type_.as_deref() == Some("Episode")
@@ -1010,15 +1057,47 @@ impl<S: DetailServer> DetailOf<S> {
         } else {
             first
         };
-        let (state, seasons) = futures_util::future::join(c.state_in_series(&series.id), async {
-            c.seasons_listing(&series.id).await.ok()
-        })
-        .await;
+        let (checked, seasons) =
+            futures_util::future::join(c.state_in_series_checked(&series.id), async {
+                c.seasons_listing(&series.id).await.ok()
+            })
+            .await;
+        // A failed state answer is shown as before (the lenient lookup) but never stored.
+        let (state, state_known) = match checked {
+            Ok(state) => (state, true),
+            Err(_) => (c.state_in_series(&series.id).await, false),
+        };
+        if let (Some((cache, _)), Some(ticket)) = (&self.cache, &ticket) {
+            cache.write_title(ticket, &series);
+            if state_known && let Some(seasons) = &seasons {
+                self.store_shape(ticket, &series.id, |shape| {
+                    shape.seasons.clone_from(seasons);
+                    shape.state.clone_from(&state);
+                });
+            }
+        }
         let seasons = seasons.unwrap_or_default();
         let selected =
             SeasonSelectionRule::choose(&seasons, hint_id.as_deref(), hint_number, state.as_ref())
                 .map(|s| s.id.clone());
         json(&self.series_out(&series, state.as_ref(), &seasons, selected, false))
+    }
+
+    /// Changes the account's stored shape of series `id` (the one [`Self::series_seed`] and the series view model read).
+    fn store_shape(
+        &self,
+        ticket: &swiftly_cache::Ticket,
+        id: &str,
+        change: impl FnOnce(&mut crate::series::Shape),
+    ) {
+        let Some((cache, scope)) = &self.cache else {
+            return;
+        };
+        let mut shape = cache
+            .read_json::<crate::series::Shape>(scope, crate::series::SHAPE, id)
+            .unwrap_or_default();
+        change(&mut shape);
+        cache.write_json(ticket, crate::series::SHAPE, id, &shape);
     }
 
     /// The answer of [`Self::series`] from the series, the viewer's state and the seasons; the seed passes stored ones.
@@ -1044,10 +1123,9 @@ impl<S: DetailServer> DetailOf<S> {
             id: series.id.clone(),
             name: series.name.clone(),
             year: series.production_year.map(|y| y.to_string()),
-            season_row: (seasons.len() == 1).then(|| seasons[0].name.clone()),
-            season_count: if seasons.len() == 1 {
-                None
-            } else if seasons.is_empty() {
+            // One season is counted like any other number ("1 Staffel"), never named: the same rule as the series page's
+            // facts line (`series.rs secondary_line`), so the line Start showed does not change once the seasons load.
+            season_count: if seasons.is_empty() {
                 series.child_count
             } else {
                 i64::try_from(seasons.len()).ok()
@@ -1057,6 +1135,7 @@ impl<S: DetailServer> DetailOf<S> {
             logo: ImageSelection::logo(series, &self.addresses, 240).map(|u| u.to_string()),
             rating: series.community_rating,
             sharing: series.official_rating.clone(),
+            share_link: share_link(series),
             description: series.overview.clone(),
             remembered: series
                 .user_data
@@ -1108,10 +1187,25 @@ impl<S: DetailServer> DetailOf<S> {
     // ---- episodes -------------------------------------------------------------------------------------------------
 
     pub async fn episodes(&self, series: &str, season: &str) -> Result<String, ErrorKind> {
+        let ticket = self
+            .cache
+            .as_ref()
+            .map(|(cache, scope)| cache.ticket(scope));
         let list = self
             .client
             .episodes_listing(series, (!season.is_empty()).then_some(season))
             .await?;
+        // The season's rows are kept in the series' shape, so the next visit lists them in frame 1 (`episodes_seed`).
+        if let Some(ticket) = &ticket
+            && !season.is_empty()
+        {
+            self.store_shape(ticket, series, |shape| {
+                match shape.episodes.iter_mut().find(|(id, _)| id == season) {
+                    Some((_, rows)) => rows.clone_from(&list),
+                    None => shape.episodes.push((season.to_owned(), list.clone())),
+                }
+            });
+        }
         let mut images = Vec::with_capacity(list.len());
         for f in &list {
             images.push(self.client.episode_image(f, 220).await);
@@ -1195,13 +1289,17 @@ impl<S: DetailServer> DetailOf<S> {
                 extras
                     .iter()
                     .zip(keys)
-                    .map(|(e, row_key)| ExtraOut {
-                        id: e.id.clone(),
-                        row_key,
-                        name: e.name.clone(),
-                        image: ImageSelection::landscape(e, &self.addresses, 600)
-                            .map(|l| l.url.to_string()),
-                        runtime: self.text.runtime_line(e.runtime_seconds()),
+                    // The same tile as the detail model's extras (`client.tile`, a poster-grid tile: the primary picture and
+                    // the year line), which the iPhone shows (`ExtraEntry` with `RustTileLook`): no runtime line, no backdrop.
+                    .map(|(e, row_key)| {
+                        let tile = self.tile(e);
+                        ExtraOut {
+                            id: e.id.clone(),
+                            row_key,
+                            name: e.name.clone(),
+                            image: tile.poster,
+                            runtime: tile.subline,
+                        }
                     })
                     .collect()
             },

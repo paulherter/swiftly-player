@@ -1,76 +1,70 @@
 package de.paulherter.swiftly
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyAskDialog
+import de.paulherter.swiftly.design.parts.SwiftlyCode
+import de.paulherter.swiftly.design.parts.SwiftlyFieldKind
+import de.paulherter.swiftly.design.parts.SwiftlyKindChoice
+import de.paulherter.swiftly.design.parts.SwiftlyKindGrid
+import de.paulherter.swiftly.design.parts.SwiftlyLoginAvatar
+import de.paulherter.swiftly.design.parts.SwiftlyLoginText
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTextRole
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTitle
+import de.paulherter.swiftly.design.parts.SwiftlyRow
+import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.design.parts.SwiftlyServerCard
+import de.paulherter.swiftly.design.parts.SwiftlyServerCardStatus
+import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
+import de.paulherter.swiftly.design.parts.SwiftlyStatusPage
+import de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement
+import de.paulherter.swiftly.design.parts.SwiftlySwitcher
+import de.paulherter.swiftly.design.parts.SwiftlySwitcherMode
+import de.paulherter.swiftly.design.parts.SwiftlySwitcherOther
+import de.paulherter.swiftly.design.parts.SwiftlySwitcherPerson
+import de.paulherter.swiftly.design.parts.swiftlyShake
 import de.paulherter.swiftly.rustcore.LoginFlowEntry
 import de.paulherter.swiftly.rustcore.LoginFlowIntent
+import de.paulherter.swiftly.rustcore.LoginFlowState
 import de.paulherter.swiftly.rustcore.LoginFlowStep
 import de.paulherter.swiftly.rustcore.ServerCardInfo
-import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.InputField
-import de.paulherter.swiftly.shared.PrimaryButton
-import de.paulherter.swiftly.shared.Strength
-import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
+import androidx.compose.ui.graphics.asImageBitmap
+import coil3.request.allowHardware
+import coil3.toBitmap
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
-import coil3.compose.AsyncImage
-import de.paulherter.swiftly.support.LookGlowLayer
 
 /**
  * **The Jellyfin sign-in, drawn from the core's `LoginFlowState`** (twin of `LoginFlowView.swift` / `LoginPages.swift`).
- * One `when` over the core's step; title, line, note, account and error come from the core, the page only labels its
- * buttons. Built from the app's own parts: [InputField], [PrimaryButton], [AccountCharacter], [SubpageHeader].
+ * One `when` over the core's step, every step its own page on the form frame (`Subpage(app, form = …)`): the glow, one big thing
+ * (the server card, the code, the people), one short line and the buttons in the dock. Title, line, note, account and error come
+ * from the core, the page only labels its buttons. Built from the design parts: `SwiftlyField`, `SwiftlyButton`, `SwiftlyServerCard`,
+ * `SwiftlyCode`, `SwiftlySwitcher`, `SwiftlyKindGrid`, `SwiftlyLoginTitle`, `SwiftlyAskDialog`.
  * `otherKind` is called when Plex or Emby is picked: they keep their own pages, as on Apple.
  */
 @Composable
@@ -79,78 +73,56 @@ fun LoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (Se
     val scope = rememberCoroutineScope()
     val run = remember { LoginFlowRun(app, entry, scope, finished) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { run.close() } }
+    LaunchedEffect(run) { run.begin() }
     val s = run.state
     val send: (LoginFlowIntent) -> Unit = { run.send(it) }
     val firstWelcome = s.step == LoginFlowStep.WELCOME && entry == LoginFlowEntry.FirstRun
-    val canGoBack = s.step != LoginFlowStep.WELCOME_IN && s.step != LoginFlowStep.DONE && s.step != LoginFlowStep.SAVE_FAILED
+    val canGoBack = s.step != LoginFlowStep.WELCOME_IN && s.step != LoginFlowStep.DONE
     fun leave() { if (s.step == LoginFlowStep.WELCOME) { if (!firstWelcome) back() } else if (canGoBack) send(LoginFlowIntent.Back) }
     BackHandler(enabled = !firstWelcome) { leave() }
+    // The greeting as it stood while "Hallo, <Name>" showed (iOS `LoginFlowView.hello`): drawn unchanged through the hand-over, so
+    // name and picture do not change under the fade.
+    var hello by remember { mutableStateOf<HelloShot?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(s.step) {
         if (s.step == LoginFlowStep.FOUND) { delay(700); send(LoginFlowIntent.FoundShown) }
-        if (s.step == LoginFlowStep.WELCOME_IN) { delay(1200); send(LoginFlowIntent.Shown) }
-    }
-    val kind = (s.wrongKind ?: s.kind ?: s.serverCard?.kind).toShell()
-    val centered = (s.step == LoginFlowStep.WELCOME && s.found.isEmpty() && s.needsSignIn.isEmpty()) || s.step == LoginFlowStep.CODE ||
-        s.step == LoginFlowStep.WELCOME_IN || s.step == LoginFlowStep.DONE || s.step == LoginFlowStep.SAVE_FAILED
-    val showPill = s.step in setOf(LoginFlowStep.ADDRESS, LoginFlowStep.CHECKING, LoginFlowStep.FOUND, LoginFlowStep.INSECURE, LoginFlowStep.WRONG_KIND,
-        LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE, LoginFlowStep.WHO, LoginFlowStep.PASSWORD, LoginFlowStep.CODE, LoginFlowStep.SIGN_IN_AGAIN)
-    val problem = s.step == LoginFlowStep.UNREACHABLE || s.step == LoginFlowStep.CERTIFICATE
-    val hello = s.step == LoginFlowStep.WELCOME_IN || s.step == LoginFlowStep.DONE
-    val knownUser = s.step == LoginFlowStep.PASSWORD && !s.userEditable
-    val palette = app.looks.palette.value
-    val headers = rememberHeaderRow()
-    Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        LookGlowLayer(palette.glowColor, palette.glowTint, app.looks.glowOpacity[if (firstWelcome) "bright" else "soft"] ?: palette.glowOpacity,
-                      Modifier.align(Alignment.TopCenter))
-        Column(Modifier.fillMaxSize()) {
-            if (canGoBack && !(firstWelcome)) Row(Modifier.statusBarsPadding().padding(start = Theme.backInset)) {
-                Box(Modifier.size(44.dp).tapOn { leave() }, contentAlignment = Alignment.Center) {
-                    Symbol(Glyph.AngleLeft, 20.dp, color = Theme.font, strength = Strength.Semibold, description = translated("Zurück"))
-                }
-            } else Spacer(Modifier.statusBarsPadding().size(44.dp))
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val minH = maxHeight
-                Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
-                    Column(Modifier.widthIn(max = Theme.formWidth).fillMaxWidth().heightIn(min = minH).padding(horizontal = Theme.edgeSpacing)
-                               .padding(top = 8.dp, bottom = 24.dp).imePadding(),
-                           horizontalAlignment = Alignment.CenterHorizontally,
-                           verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top) {
-                        if (firstWelcome) AppIconMark(if (s.found.isEmpty() && s.needsSignIn.isEmpty()) 72.dp else 56.dp,
-                                                      Modifier.padding(top = if (s.found.isEmpty()) 0.dp else 20.dp))
-                        if (hello) LoginAvatar(s.user, 128.dp)
-                        if (knownUser) LoginAvatar(s.user, 112.dp, Modifier.padding(top = 24.dp))
-                        else if (showPill) KindPill(kind)
-                        val title = if (knownUser) s.user else s.title
-                        val line = if (hello) (s.line?.takeIf { it.isNotEmpty() } ?: listOfNotNull(s.serverCard?.name, ServerKind.Jellyfin.displayName).joinToString(" \u00b7 ")) else s.line
-                        Column(Modifier.fillMaxWidth().padding(top = if (knownUser) 16.dp else if (hello) 24.dp else 20.dp),
-                               horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (title.isNotEmpty() && s.step != LoginFlowStep.INSECURE)
-                                Text(title, style = Theme.titleLarge.copy(textAlign = TextAlign.Center), color = Theme.font)
-                            if (!knownUser && !problem) line?.takeIf { it.isNotEmpty() && s.step != LoginFlowStep.INSECURE }?.let {
-                                Text(it, style = Theme.body.copy(lineHeight = 21.sp, textAlign = TextAlign.Center), color = Theme.fontQuiet)
-                            }
-                            s.account?.takeIf { it.isNotEmpty() }?.let { Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet) }
-                            s.note?.takeIf { it.isNotEmpty() }?.let { Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet) }
-                        }
-                        Column(Modifier.fillMaxWidth().padding(top = if (title.isEmpty()) 0.dp else if (s.step == LoginFlowStep.WELCOME) 40.dp else 32.dp),
-                               verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Body(run, send, otherKind, headers)
-                        }
-                        if (s.step != LoginFlowStep.UNREACHABLE && s.step != LoginFlowStep.CERTIFICATE && s.step != LoginFlowStep.WRONG_KIND &&
-                            s.step != LoginFlowStep.SAVE_FAILED && s.step != LoginFlowStep.PLEX_FAILED && s.step != LoginFlowStep.INSECURE)
-                            s.error?.takeIf { it.isNotEmpty() }?.let {
-                                Text(it, style = Theme.small.copy(textAlign = TextAlign.Center), color = Theme.error,
-                                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
-                            }
+        if (s.step == LoginFlowStep.WELCOME_IN) {
+            // The picture the "Wer schaut?" page showed for the picked person, else the signed-in account's own (iOS `helloImage`).
+            val address = s.publicUsers.firstOrNull { it.name == s.user }?.image ?: run.helloImage(384)
+            // The picture is fetched before the greeting shows, so it stands in the first frame (iOS reads it from the image cache the
+            // sign-in page filled). A picture that does not arrive within a second is left out; the initial stays.
+            val picture = address?.let { a ->
+                kotlinx.coroutines.withTimeoutOrNull(1000) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        (coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).data(a).size(384).allowHardware(false).build())
+                            as? coil3.request.SuccessResult)?.image?.toBitmap()?.asImageBitmap()?.let { androidx.compose.ui.graphics.painter.BitmapPainter(it) }
                     }
                 }
             }
-            Column(Modifier.widthIn(max = Theme.formWidth).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = Theme.edgeSpacing)
-                       .padding(bottom = 12.dp).navigationBarsPadding().imePadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Dock(run, send, headers)
-            }
+            hello = HelloShot(s, picture)
+            delay(1200); send(LoginFlowIntent.Shown)
         }
-        if (s.step == LoginFlowStep.INSECURE) InsecureDialog(s, send)
+    }
+    // Opened from Settings the flow is a subpage like the others: its title, and its first arrow leaves it (iOS `LoginFlowView.title(for:)`).
+    val chromeTitle = when (entry) {
+        LoginFlowEntry.AddServer -> translated("Server hinzufügen")
+        is LoginFlowEntry.AddAccount -> translated("Konto hinzufügen")
+        else -> null
+    }
+    val headers = rememberHeaderRow()
+    val page = LoginPageContext(app, run, s, send, chromeTitle, headers, if (canGoBack && !firstWelcome) ({ leave() }) else null)
+    when (s.step) {
+        LoginFlowStep.WELCOME -> page.Welcome(firstWelcome, otherKind)
+        LoginFlowStep.ADDRESS -> page.Address()
+        LoginFlowStep.CHECKING, LoginFlowStep.FOUND, LoginFlowStep.INSECURE -> page.Check()
+        LoginFlowStep.WRONG_KIND, LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE, LoginFlowStep.PLEX_FAILED, LoginFlowStep.SAVE_FAILED -> page.Problem()
+        LoginFlowStep.WHO -> page.Who()
+        LoginFlowStep.PASSWORD -> page.Password()
+        LoginFlowStep.CODE -> page.Code()
+        // Until the picture has been fetched the page stays empty rather than showing the initial first.
+        LoginFlowStep.WELCOME_IN, LoginFlowStep.DONE -> if (hello != null || s.step == LoginFlowStep.DONE) page.Hello(hello?.state ?: s, hello?.picture) else Box(Modifier.fillMaxSize())
+        LoginFlowStep.SIGN_IN_AGAIN -> page.SignInAgain()
+        else -> Unit  // Plex pages: not reached on this page (Plex has its own)
     }
 }
 
@@ -160,249 +132,297 @@ private fun de.paulherter.swiftly.rustcore.ServerKind?.toShell(): ServerKind = w
     else -> ServerKind.Jellyfin
 }
 
-/** The buttons pinned at the bottom of the page (the iOS `dock`). */
+/** Spacing of the pages, all from the design's spacing tokens (iOS `Gap`). */
+private object Gap {
+    val title get() = SwiftlyTokens.Spacing.blockGap.dp
+    val block get() = SwiftlyTokens.Spacing.cardGap.dp
+    val small get() = SwiftlyTokens.Spacing.sm.dp
+    val big get() = SwiftlyTokens.Spacing.xl.dp
+    val field get() = SwiftlyTokens.Spacing.md.dp
+}
+
+/**
+ * **One image slot at the top of every sign-in page** (iOS `LoginSlot`, LoginPages.swift:66): the avatar, the app mark or the
+ * server's logo sits in it, a page without one leaves it empty, so the title stands at the same height on every page.
+ */
 @Composable
-private fun Dock(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, headers: androidx.compose.runtime.snapshots.SnapshotStateList<HeaderRow>) {
-    val s = run.state
-    when (s.step) {
-        // Design `dock`: Verbinden at the bottom of the page; it reads the header rows of the Erweitert fold above.
-        LoginFlowStep.ADDRESS -> PrimaryButton(translated(if (s.working) "Verbinden…" else "Verbinden")) { run.syncHeaders(headers); send(LoginFlowIntent.Connect) }
-        LoginFlowStep.CHECKING -> PrimaryButton(translated("Verbinden…")) {}
-        LoginFlowStep.FOUND -> PrimaryButton(translated("Weiter")) { send(LoginFlowIntent.FoundContinue) }
-        LoginFlowStep.WRONG_KIND -> {
-            PrimaryButton(translated("Weiter")) { send(LoginFlowIntent.SwitchKind) }
-            QuietButton(translated("Adresse ändern")) { send(LoginFlowIntent.OtherAddress) }
-        }
-        LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE -> {
-            PrimaryButton(translated("Noch mal versuchen")) { send(LoginFlowIntent.Retry) }
-            QuietButton(translated("Adresse ändern")) { send(LoginFlowIntent.OtherAddress) }
-        }
-        LoginFlowStep.SAVE_FAILED -> PrimaryButton(translated("Noch mal versuchen")) { send(LoginFlowIntent.Retry) }
-        LoginFlowStep.PLEX_FAILED -> PrimaryButton(translated("Noch mal versuchen")) { send(LoginFlowIntent.PlexSearchAgain) }
-        LoginFlowStep.WHO -> if (s.kind.toShell() == ServerKind.Jellyfin)
-            QuietButton(translated("Mit Quick Connect anmelden"), accent = true) { send(LoginFlowIntent.UseQuickConnect) }
-        LoginFlowStep.PASSWORD -> PrimaryButton(translated(if (s.working) "Anmelden…" else "Anmelden")) { send(LoginFlowIntent.SignIn) }
-        LoginFlowStep.SIGN_IN_AGAIN -> PrimaryButton(translated("Anmelden")) { send(LoginFlowIntent.Continue) }
-        else -> Unit
+private fun LoginSlot(content: @Composable () -> Unit = {}) {
+    Box(Modifier.fillMaxWidth().height(112.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { content() }
+}
+
+/** The kind's logo in the slot, only when the core names a kind (iOS `if let kind = s.kind { AppParts.kindPill(kind) }`). */
+@Composable
+private fun KindSlotMark(kind: de.paulherter.swiftly.rustcore.ServerKind?) {
+    when (kind) {
+        null -> {}
+        de.paulherter.swiftly.rustcore.ServerKind.SWIFTLY -> EnginePill()
+        else -> KindPill(kind.toShell())
     }
 }
 
-@Composable
-private fun QuietButton(text: String, accent: Boolean = true, perform: () -> Unit) {
-    Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).tapOn(perform), contentAlignment = Alignment.Center) {
-        Text(text, style = Theme.buttonText, color = if (accent) Theme.accent else Theme.fontQuiet)
-    }
-}
+/** What every page of the flow shares: the core's state, the way to send an intent, the frame's title and arrow. */
+private class LoginPageContext(
+    val app: SwiftlyApplication, val run: LoginFlowRun, val s: LoginFlowState, val send: (LoginFlowIntent) -> Unit,
+    val chromeTitle: String?, val headers: androidx.compose.runtime.snapshots.SnapshotStateList<HeaderRow>, val leave: (() -> Unit)?,
+) {
+    private val kind: ServerKind get() = (s.wrongKind ?: s.kind ?: s.serverCard?.kind).toShell()
 
-@Composable
-private fun Body(run: LoginFlowRun, send: (LoginFlowIntent) -> Unit, otherKind: (ServerKind) -> Unit,
-                 headers: androidx.compose.runtime.snapshots.SnapshotStateList<HeaderRow>) {
-    val s = run.state
-    when (s.step) {
-        LoginFlowStep.WELCOME -> {
-            if (s.found.isNotEmpty()) LoginLabel(translated("Im WLAN gefunden"))
-            s.found.forEach { card -> ServerRow(card.name, listOfNotNull(ServerKind.Jellyfin.displayName.takeIf { card.kind.toShell() == ServerKind.Jellyfin } ?: card.kind.toShell().displayName, card.version).joinToString(" "), Glyph.Server) { send(LoginFlowIntent.PickFound(card)) } }
-            if (s.needsSignIn.isNotEmpty()) LoginLabel(translated("Neu anmelden"))
-            s.needsSignIn.forEach { n -> ServerRow(n.user, n.address, Glyph.Person) { send(LoginFlowIntent.PickNeedsSignIn(n.user, n.address, n.kind)) } }
-            if (s.found.isNotEmpty() || s.needsSignIn.isNotEmpty()) LoginLabel(translated("Oder selbst wählen"))
-            KindTiles { kind -> if (kind == ServerKind.Jellyfin) send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)) else otherKind(kind) }
+    /** The headline block; the subpage header already says "Server hinzufügen", so the headline would only repeat it. */
+    @Composable
+    private fun Title(text: String = s.title, line: String? = s.line, note: String? = s.note, account: String? = s.account, modifier: Modifier = Modifier) =
+        SwiftlyLoginTitle(text.takeIf { it != chromeTitle }, modifier, line, account, note, AppLogin.look)
+
+    /** The server card of a step: the kind's mark, what is known about the server, one dot with a word. */
+    @Composable
+    private fun ServerCardOf(kind: ServerKind, info: ServerCardInfo?, address: String, modifier: Modifier = Modifier) {
+        val place = info?.let { if (it.reachedLocal) translated("im WLAN") else translated("über das Internet") }
+        val host = listOfNotNull(address.takeIf { it.isNotEmpty() }, info?.version, place).joinToString(" \u00b7 ")
+        val status = info?.let {
+            if (it.insecureBadge) SwiftlyServerCardStatus(translated("Nicht verschlüsselt"), SwiftlyServerCardStatus.Tone.Warning)
+            else if (it.https) SwiftlyServerCardStatus(translated("Verschlüsselt")) else null
         }
-        LoginFlowStep.ADDRESS -> {
-            var address by remember { mutableStateOf(s.address) }
-            InputField(address, { address = it; send(LoginFlowIntent.EditAddress(it)) }, Glyph.Globe, translated("Adresse"), address = true) {
-                run.syncHeaders(headers); send(LoginFlowIntent.Connect)
-            }
-            s.error?.takeIf { it.isNotEmpty() }?.let { Text(it, style = Theme.small, color = Theme.error) }
-            AdvancedSection(headers, intro = s.headersIntro, designRows = true)
-        }
-        LoginFlowStep.CHECKING, LoginFlowStep.FOUND -> ServerCardView(s.serverCard.takeIf { s.step == LoginFlowStep.FOUND }, s.insecureHost ?: s.address)
-        LoginFlowStep.INSECURE -> ServerCardView(null, s.insecureHost ?: s.address)
-        LoginFlowStep.WRONG_KIND -> ServerCardView(s.serverCard, s.address)
-        LoginFlowStep.UNREACHABLE, LoginFlowStep.CERTIFICATE, LoginFlowStep.SAVE_FAILED, LoginFlowStep.PLEX_FAILED ->
-            ProblemCard(if (s.step == LoginFlowStep.CERTIFICATE) Glyph.Warning else Glyph.WlanDisruption,
-                        s.serverCard?.name ?: if (s.address.isEmpty()) s.user else s.address,
-                        s.error?.takeIf { it.isNotEmpty() } ?: s.line)
-        LoginFlowStep.WHO -> {
-            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                s.publicUsers.forEach { u ->
-                    Column(Modifier.width(100.dp).tapOn { send(LoginFlowIntent.PickUser(u.id)) }, horizontalAlignment = Alignment.CenterHorizontally,
-                           verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LoginAvatar(u.name, 88.dp, image = u.image)
-                        Text(u.name, style = Theme.tile.copy(fontSize = 14.sp, textAlign = TextAlign.Center), color = Theme.font, maxLines = 2)
-                    }
-                }
-                Column(Modifier.width(100.dp).tapOn { send(LoginFlowIntent.OtherUser) }, horizontalAlignment = Alignment.CenterHorizontally,
-                       verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(88.dp).background(Theme.raised, CircleShape), contentAlignment = Alignment.Center) {
-                        Symbol(Glyph.Plus, 26.dp, color = Theme.fontQuiet)
-                    }
-                    Text(translated("Andere Person"), style = Theme.tile.copy(fontSize = 14.sp, textAlign = TextAlign.Center), color = Theme.fontQuiet)
+        SwiftlyServerCard({ ServerKindLogo(kind) }, info?.name, host, modifier, status, look = AppLogin.look)
+    }
+
+    /** First start / "Server hinzufügen": which server. Servers found on the network come first, then the kinds as a grid. */
+    @Composable
+    fun Welcome(firstRun: Boolean, otherKind: (ServerKind) -> Unit) {
+        val hasFound = s.found.isNotEmpty() || s.needsSignIn.isNotEmpty()
+        Subpage(app, form = chromeTitle, glow = LookGlow.Bright, back = leave,
+                // The quiet way in for a Swiftly Engine server (iOS `LoginDock.quiet`): straight to the address.
+                dock = { LoginDock.Quiet(translated("Adresse eingeben")) { send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.SWIFTLY)) } }) {
+            LoginSlot { if (firstRun) AppIconMark(if (hasFound) 56.dp else 72.dp) }
+            Title(modifier = Modifier.padding(top = Gap.title))
+            if (s.found.isNotEmpty()) SettingGroup(translated("Im WLAN gefunden")) {
+                s.found.forEach { card ->
+                    SwiftlyRow(SwiftlyRowMode.Navigation, card.name, icon = AppRow.icon(Glyph.Server), look = AppRow.look,
+                               under = listOfNotNull(card.kind.toShell().displayName, card.version).joinToString(" "),
+                               action = { send(LoginFlowIntent.PickFound(card)) })
                 }
             }
-        }
-        LoginFlowStep.PASSWORD -> {
-            var user by remember { mutableStateOf(s.user) }
-            var password by remember { mutableStateOf("") }
-            if (s.userEditable) InputField(user, { user = it; send(LoginFlowIntent.EditUser(it)) }, Glyph.Person, translated("Benutzername"), content = FieldContent.Username)
-            InputField(password, { password = it; send(LoginFlowIntent.EditPassword(it)) }, Glyph.Padlock, translated("Passwort"), secret = true, content = FieldContent.Password) {
-                send(LoginFlowIntent.SignIn)
+            if (s.needsSignIn.isNotEmpty()) SettingGroup(translated("Neu anmelden")) {
+                s.needsSignIn.forEach { n ->
+                    SwiftlyRow(SwiftlyRowMode.Navigation, n.user, icon = AppRow.icon(Glyph.Person), look = AppRow.look, under = n.address,
+                               action = { send(LoginFlowIntent.PickNeedsSignIn(n.user, n.address, n.kind)) })
+                }
             }
-            QuietButton(translated("Mit Quick Connect anmelden")) { send(LoginFlowIntent.UseQuickConnect) }
+            KindGrid(hasFound) { kind ->
+                if (kind == ServerKind.Jellyfin) send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.JELLYFIN)) else otherKind(kind)
+            }
         }
-        LoginFlowStep.CODE -> {
-            val c = s.code
-            val clip = LocalClipboardManager.current
-            if (c != null && !c.gaveUp) {
-                val digits = c.code.orEmpty()
-                Row(Modifier.fillMaxWidth().tapOn { clip.setText(AnnotatedString(digits)) }, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                    digits.forEachIndexed { i, ch ->
-                        if (i == 3) Spacer(Modifier.width(6.dp))
-                        Box(Modifier.size(44.dp, 56.dp).clip(smoothRoundedShape(Theme.cornerField)).background(Theme.area), contentAlignment = Alignment.Center) {
-                            Text(ch.toString(), style = Theme.titleLarge, color = Theme.font)
+    }
+
+    /**
+     * The kinds as a grid: each tile shows the kind's own logo at the tile's mark height (the pill's height scaled up, so the
+     * brands keep their weight against each other). Emby ships a mark alone, so its name stands under it; the Jellyfin and Plex
+     * files are wordmarks. Plex signs in with the account, no address; its tile says so for TalkBack.
+     */
+    @Composable
+    private fun KindGrid(hasFound: Boolean, pick: (ServerKind) -> Unit) {
+        // Engine tile K3 first (iOS `kindChoice(.swiftly)`): the bare mark and its wordmark in their own colours, one drawing, 42 high.
+        val engine = SwiftlyKindChoice(
+            id = "Swiftly",
+            mark = { Image(painterResource(R.drawable.brand_engine), null, Modifier.height(42.dp), contentScale = ContentScale.Fit) },
+            name = null, label = "Swiftly Engine", identifier = "login-kind-swiftly",
+            onClick = { send(LoginFlowIntent.PickKind(de.paulherter.swiftly.rustcore.ServerKind.SWIFTLY)) },
+        )
+        val choices = listOf(engine) + listOf(ServerKind.Jellyfin, ServerKind.Plex, ServerKind.Emby).map { kind ->
+            val wordmark = kind != ServerKind.Emby
+            SwiftlyKindChoice(
+                id = kind.displayName,
+                mark = { Image(painterResource(kind.brand()), null, Modifier.height((kind.pillHeight * TILE_MARK_SCALE).dp), contentScale = ContentScale.Fit) },
+                name = if (wordmark) null else kind.displayName,
+                label = if (kind == ServerKind.Plex) translated("Plex-Konto") else kind.displayName,
+                identifier = "login-kind-${kind.displayName.lowercase()}", onClick = { pick(kind) },
+            )
+        }
+        SwiftlyKindGrid(choices, title = if (hasFound) translated("Oder selbst wählen") else null, look = AppLogin.look)
+    }
+
+    /** "Wo steht dein Server?": one big field, the Erweitert fold, Verbinden at the bottom. */
+    @Composable
+    fun Address() {
+        var address by remember { mutableStateOf(s.address) }
+        fun connect() { run.syncHeaders(headers); send(LoginFlowIntent.Connect) }
+        Subpage(app, form = chromeTitle, back = leave, dock = { LoginDock.Primary(translated("Verbinden"), busy = s.working) { connect() } }) {
+            // iOS `AddressPage`: `if let kind = s.kind { kindPill(kind) }`; the core's kind, the Engine mark for Swiftly, nothing
+            // before a kind is known (pruefer runde5 s17b: Android showed the Jellyfin pill there).
+            LoginSlot { KindSlotMark(s.kind) }
+            Title(modifier = Modifier.padding(top = Gap.title))
+            LoginField(address, { address = it; send(LoginFlowIntent.EditAddress(it)) }, Glyph.Globe, translated("Adresse"), address = true,
+                       modifier = Modifier.padding(top = Gap.block).swiftlyShake(s.shake.toInt())) { connect() }
+            SwiftlyLoginText(s.error?.takeIf { it.isNotEmpty() }, SwiftlyLoginTextRole.Error, look = AppLogin.look)
+            AdvancedSection(headers, intro = s.headersIntro, designRows = true, modifier = Modifier.padding(top = Gap.small))
+        }
+    }
+
+    /** Checking, found and the http question share one page, so the card fills in and the dialog opens over it. */
+    @Composable
+    fun Check() {
+        val checking = s.step == LoginFlowStep.CHECKING
+        val insecure = s.step == LoginFlowStep.INSECURE
+        Box(Modifier.fillMaxSize()) {
+            Subpage(app, form = chromeTitle, glow = if (checking) LookGlow.Bright else LookGlow.Soft, back = leave,
+                    dock = {
+                        if (s.step == LoginFlowStep.FOUND) LoginDock.Primary(translated("Weiter")) { send(LoginFlowIntent.FoundContinue) }
+                        else LoginDock.Primary(translated("Verbinden"), busy = true) {}
+                    }) {
+                LoginSlot()
+                Title(if (insecure) "" else s.title, modifier = Modifier.padding(top = Gap.title).alpha(if (insecure) 0f else 1f))
+                ServerCardOf(kind, if (checking) null else s.serverCard, s.insecureHost ?: s.address, Modifier.padding(top = Gap.block))
+            }
+            if (insecure) SwiftlyAskDialog(
+                title = s.title, cancel = translated("Abbrechen"), confirm = translated("Verbinden"), text = s.error?.takeIf { it.isNotEmpty() },
+                look = AppLogin.look, buttons = AppLogin.buttons,
+                onCancel = { send(LoginFlowIntent.Answer(false)) }, onConfirm = { send(LoginFlowIntent.Answer(true)) })
+        }
+    }
+
+    /** Not reachable, certificate, wrong kind, Plex failed, not saved: the cause on a card, what to do at the bottom. */
+    @Composable
+    fun Problem() {
+        val cardHoldsCause = s.step == LoginFlowStep.UNREACHABLE || s.step == LoginFlowStep.CERTIFICATE
+        val head = s.certificateHost ?: s.serverCard?.name ?: if (s.address.isEmpty()) s.user else s.address
+        val symbol = when (s.step) { LoginFlowStep.UNREACHABLE -> Glyph.WlanDisruption; LoginFlowStep.CERTIFICATE -> Glyph.Warning; else -> Glyph.CircleAlert }
+        Subpage(app, form = chromeTitle, back = leave,
+                dock = {
+                    when (s.step) {
+                        LoginFlowStep.WRONG_KIND -> {
+                            LoginDock.Primary(translated("Weiter")) { send(LoginFlowIntent.SwitchKind) }
+                            LoginDock.Quiet(translated("Andere Adresse")) { send(LoginFlowIntent.OtherAddress) }
+                        }
+                        LoginFlowStep.PLEX_FAILED -> LoginDock.Primary(translated("Noch mal versuchen")) { send(LoginFlowIntent.PlexSearchAgain) }
+                        LoginFlowStep.SAVE_FAILED -> LoginDock.Primary(translated("Noch mal versuchen")) { send(LoginFlowIntent.Retry) }
+                        else -> {
+                            // The design's text link for unreachable and certificate: "Adresse ändern" in the accent colour.
+                            LoginDock.Primary(translated("Noch mal versuchen")) { send(LoginFlowIntent.Retry) }
+                            LoginDock.Quiet(translated("Adresse ändern"), accent = true) { send(LoginFlowIntent.OtherAddress) }
                         }
                     }
+                }) {
+            LoginSlot { KindSlotMark(s.wrongKind ?: s.kind) }
+            // Unreachable and certificate: the cause sits inside the card (design), so the title stands alone.
+            Title(line = if (cardHoldsCause) null else s.line, note = if (cardHoldsCause) null else s.note, modifier = Modifier.padding(top = Gap.title))
+            if (s.step == LoginFlowStep.WRONG_KIND && s.serverCard != null) ServerCardOf(kind, s.serverCard, s.address, Modifier.padding(top = Gap.block))
+            else SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.padding(top = Gap.block), SwiftlyStatusPlacement.Card,
+                                   symbol = AppLogin.glyph(symbol), title = head,
+                                   text = if (cardHoldsCause) (s.line ?: s.error) else s.error, look = AppLogin.status)
+        }
+    }
+
+    /** "Wer schaut?": the people as round pictures; Quick Connect sits at the bottom for Jellyfin. */
+    @Composable
+    fun Who() {
+        val jellyfin = s.kind.toShell() == ServerKind.Jellyfin
+        Subpage(app, form = chromeTitle, back = leave) {
+            LoginSlot { KindSlotMark(s.kind) }
+            Title(modifier = Modifier.padding(top = Gap.title))
+            SwiftlySwitcher(
+                SwiftlySwitcherMode.Screen, s.publicUsers.map { SwiftlySwitcherPerson(it.id, it.name, image = it.image) },
+                Modifier.padding(top = Gap.block), other = SwiftlySwitcherOther(translated("Andere Person"), AppLogin.glyph(Glyph.Plus, 26f)) { send(LoginFlowIntent.OtherUser) },
+                accent = Theme.accent, line = Theme.line, pick = { send(LoginFlowIntent.PickUser(it)) })
+            // The same control in the same place as on the password page: one accent link directly under the people (LoginPages.swift:376).
+            if (jellyfin && s.code == null) Box(Modifier.padding(top = Gap.big)) {
+                LoginDock.Quiet(translated("Mit Quick Connect anmelden"), accent = true) { send(LoginFlowIntent.UseQuickConnect) }
+            }
+        }
+    }
+
+    /** Name and password. A known person shows as a big avatar; for a typed name the page has a name field too. */
+    @Composable
+    fun Password() {
+        var user by remember { mutableStateOf(s.user) }
+        var password by remember { mutableStateOf("") }
+        var jumpUser by remember { mutableIntStateOf(0) }
+        var jumpPassword by remember { mutableIntStateOf(0) }
+        /** An empty tap is never dead: the core names what is missing and the cursor jumps there. */
+        fun jump() { if (s.userEditable && user.isBlank()) jumpUser += 1 else if (password.isEmpty()) jumpPassword += 1 }
+        fun signIn() { send(LoginFlowIntent.SignIn); jump() }
+        LaunchedEffect(s.error) { if (!s.error.isNullOrEmpty()) jump() }
+        val jellyfin = s.kind.toShell() == ServerKind.Jellyfin
+        Subpage(app, form = chromeTitle, back = leave, dock = { LoginDock.Primary(translated("Anmelden"), busy = s.working) { signIn() } }) {
+            // The slot holds the big avatar for a known person, the kind's logo for a typed name (LoginPages.swift:398).
+            LoginSlot { if (s.userEditable) KindSlotMark(s.kind) else SwiftlyLoginAvatar(s.user, size = 112f, look = AppLogin.look) }
+            if (s.userEditable) {
+                Title(modifier = Modifier.padding(top = Gap.title))
+                LoginField(user, { user = it; send(LoginFlowIntent.EditUser(it)) }, Glyph.Person, translated("Benutzername"), SwiftlyFieldKind.Username,
+                           focus = jumpUser, modifier = Modifier.padding(top = Gap.block))
+            } else {
+                Title(s.user, null, null, null, Modifier.padding(top = Gap.title))
+            }
+            LoginField(password, { password = it; send(LoginFlowIntent.EditPassword(it)) }, Glyph.Padlock, translated("Passwort"), SwiftlyFieldKind.Password,
+                       secret = true, focus = jumpPassword, enabled = !s.working,
+                       modifier = Modifier.padding(top = if (s.userEditable) Gap.field else Gap.big).swiftlyShake(s.shake.toInt())) { signIn() }
+            SwiftlyLoginText(s.error?.takeIf { it.isNotEmpty() }, SwiftlyLoginTextRole.Error, look = AppLogin.look)
+            if (jellyfin && s.code == null) Box(Modifier.padding(top = Gap.small)) {
+                LoginDock.Quiet(translated("Mit Quick Connect anmelden"), accent = true) { send(LoginFlowIntent.UseQuickConnect) }
+            }
+        }
+    }
+
+    /**
+     * Quick Connect: one group, the code row in the vertical middle of the page (iOS `LoginCodePage`, `middleRow`): the slot, the title,
+     * the code with its wait line and "Code kopieren" right under it; nothing pinned to the bottom while the code waits.
+     */
+    @Composable
+    fun Code() {
+        val c = s.code
+        val clip = LocalClipboardManager.current
+        Subpage(app, form = chromeTitle, glow = LookGlow.Bright, back = leave, middleRow = true, dock = {
+            if (c?.gaveUp == true) {
+                LoginDock.Primary(translated("Neuen Code holen")) { send(LoginFlowIntent.UseQuickConnect) }
+                LoginDock.Quiet(translated("Anmelden")) { send(LoginFlowIntent.Back) }
+            }
+        }) {
+            // The core names no kind on this step: the slot stays empty as on the iPhone.
+            LoginSlot { KindSlotMark(s.kind) }
+            // The hint under the title and the wait line under the code come from `state.code` (the page's own line/note repeat them).
+            Title(line = c?.takeIf { !it.gaveUp }?.hint ?: s.line, note = null, modifier = Modifier.padding(top = Gap.title))
+            if (c != null && !c.gaveUp) {
+                Column(Modifier.padding(top = Gap.block).fillMaxWidth(), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                       verticalArrangement = Arrangement.spacedBy(Gap.title)) {
+                    Box(Modifier.loginMiddle()) { SwiftlyCode(c.code.orEmpty().toList(), slots = 6, split = 3, look = AppLogin.look) }
+                    SwiftlyLoginText(c.waitLine, SwiftlyLoginTextRole.Hint, look = AppLogin.look)
                 }
-                Text(c.remaining, style = Theme.small.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet,
-                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            } else if (c != null) {
-                PrimaryButton(translated("Neuen Code holen")) { send(LoginFlowIntent.UseQuickConnect) }
-            }
-        }
-        LoginFlowStep.SIGN_IN_AGAIN -> ProblemCard(Glyph.Person, s.user, s.address)
-        else -> Unit  // Plex pages and Hello: not reached on this page (Plex has its own)
-    }
-}
-
-@Composable
-private fun LoginLabel(text: String) {
-    Text(text.uppercase(), style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = Theme.fontQuiet, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
-}
-
-/** The round person: the profile colour and the first letter, the picture on top when there is one. */
-@Composable
-private fun LoginAvatar(name: String, size: Dp, modifier: Modifier = Modifier, image: String? = null) {
-    Box(modifier.size(size).clip(CircleShape).background(Theme.profileBrush(name)), contentAlignment = Alignment.Center) {
-        Text(name.trim().take(1).uppercase(), style = TextStyle(fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.SemiBold), color = Theme.font)
-        if (image != null) AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
-    }
-}
-
-/** The small capsule with the brand's own wordmark that tells which server the page is about. */
-@Composable
-internal fun KindPill(kind: ServerKind, name: String? = null) {
-    Row(Modifier.height(36.dp).clip(CircleShape).background(Theme.groupsArea).padding(horizontal = 14.dp)
-            .semantics { contentDescription = kind.displayName }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        when (kind) {
-            ServerKind.Jellyfin -> Image(painterResource(R.drawable.brand_jellyfin), null, Modifier.height(26.dp))
-            ServerKind.Plex -> { Image(painterResource(R.drawable.brand_plex), null, Modifier.height(20.dp))
-                if (name != null) Text(name, style = Theme.buttonText.copy(fontSize = 14.sp), color = Theme.fontQuiet, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
-            ServerKind.Emby -> { Image(painterResource(R.drawable.brand_emby), null, Modifier.height(18.dp)); Text("Emby", style = Theme.buttonText.copy(fontSize = 14.sp), color = Theme.font) }
-        }
-    }
-}
-
-@Composable
-private fun Plate(glyph: Glyph, size: Dp = 56.dp) {
-    Box(Modifier.size(size).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.raised), contentAlignment = Alignment.Center) {
-        Symbol(glyph, size * 0.42f, color = Theme.fontQuiet, filled = false)
-    }
-}
-
-@Composable
-private fun Chip(glyph: Glyph, text: String, warn: Boolean = false) {
-    Row(Modifier.height(26.dp).clip(CircleShape).background(Theme.area).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        val c = if (warn) Theme.warning else Theme.fontQuiet
-        Symbol(glyph, 13.dp, color = c)
-        Text(text, style = Theme.small.copy(fontWeight = FontWeight.Medium), color = c)
-    }
-}
-
-/** The server card: placeholders while the server is checked, name, version and chips when the answer is there. */
-@Composable
-private fun ServerCardView(info: ServerCardInfo?, typed: String) {
-    Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Plate(Glyph.Server)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (info != null) {
-                    Text(info.name, style = Theme.categoryLarge, color = Theme.font)
-                    Text(listOfNotNull(info.kind.toShell().displayName, info.version).joinToString(" "), style = Theme.small.copy(fontSize = 13.sp), color = Theme.fontQuiet)
-                } else {
-                    Box(Modifier.size(140.dp, 16.dp).clip(smoothRoundedShape(4.dp)).background(Theme.raised).breathing(true))
-                    Text(typed, style = Theme.small.copy(fontSize = 13.sp), color = Theme.fontQuiet, maxLines = 1)
+                // `.buttonStyle(.secondary())` with "doc.on.doc", a block gap under the code (LoginPages.swift:449).
+                if (c.code != null) Box(Modifier.padding(top = Gap.block).fillMaxWidth()) {
+                    LoginDock.Secondary(translated("Code kopieren"), Glyph.Rectangles) { clip.setText(AnnotatedString(c.code.orEmpty())) }
                 }
-            }
+            } else SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.padding(top = Gap.block), SwiftlyStatusPlacement.Card,
+                                     symbol = AppLogin.glyph(Glyph.CircleAlert), title = s.title, text = s.error, look = AppLogin.status)
         }
-        if (info != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (info.https) Chip(Glyph.Padlock, translated("Verschlüsselt"))
-            if (info.insecureBadge) Chip(Glyph.Warning, translated("Nicht verschlüsselt"), warn = true)
-            Chip(if (info.reachedLocal) Glyph.Wlan else Glyph.Globe, translated(if (info.reachedLocal) "im WLAN" else "über das Internet"))
+    }
+
+    /**
+     * "Hallo, <Name>": the one moment after sign-in, then the core hands the session over. [h] is the state as it stood on the greeting,
+     * [image] the person's picture (the initial stays under it while it loads or when there is none).
+     */
+    @Composable
+    fun Hello(h: LoginFlowState, picture: androidx.compose.ui.graphics.painter.Painter?) {
+        // Only what the core names: no kind fallback, so a greeting without server facts has no line (iOS `LoginHelloPage.line`).
+        val line = h.line?.takeIf { it.isNotEmpty() } ?: listOfNotNull(h.serverCard?.name, (h.serverCard?.kind ?: h.kind)?.toShell()?.displayName)
+            .joinToString(" \u00b7 ").takeIf { it.isNotEmpty() }
+        Subpage(app, form = chromeTitle, glow = LookGlow.Bright, centered = true) {
+            SwiftlyLoginAvatar(h.user, image = picture?.let { drawn -> { m -> Image(drawn, null, m, contentScale = ContentScale.Crop) } },
+                               size = 128f, look = AppLogin.look)
+            SwiftlyLoginTitle(h.title.takeIf { it != chromeTitle }, Modifier.padding(top = Gap.big), line, h.account, h.note, AppLogin.look)
+        }
+    }
+
+    /** "Anmelden" again after the server dropped the sign-in. */
+    @Composable
+    fun SignInAgain() {
+        Subpage(app, form = chromeTitle, back = leave, dock = { LoginDock.Primary(translated("Anmelden")) { send(LoginFlowIntent.Continue) } }) {
+            KindPill(kind)
+            Title(modifier = Modifier.padding(top = Gap.title))
+            SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.padding(top = Gap.block), SwiftlyStatusPlacement.Card,
+                              symbol = AppLogin.glyph(Glyph.Person), title = s.user, text = s.address, look = AppLogin.status)
         }
     }
 }
 
-/** A card with a cause: icon, what it is about, and the core's sentence. */
-@Composable
-private fun ProblemCard(glyph: Glyph, head: String, text: String?) {
-    Column(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Plate(glyph)
-            Text(head, style = Theme.categoryLarge, color = Theme.font)
-        }
-        if (!text.isNullOrEmpty()) Text(text, style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet)
-    }
-}
+/** The greeting as it stood when it opened: the state and the person's picture, already decoded. */
+private class HelloShot(val state: LoginFlowState, val picture: androidx.compose.ui.graphics.painter.Painter?)
 
-@Composable
-private fun ServerRow(title: String, under: String, glyph: Glyph, perform: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea).pressRow(perform).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Plate(glyph, 48.dp)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = Theme.categoryLarge, color = Theme.font, maxLines = 1)
-            if (under.isNotEmpty()) Text(under, style = Theme.small.copy(fontSize = 13.sp), color = Theme.fontQuiet, maxLines = 1)
-        }
-        Symbol(Glyph.AngleRight, 13.dp, color = Theme.fontQuiet, strength = Strength.Semibold)
-    }
-}
-
-/** The http question: dimmed page, one dialog, two equal buttons (`InsecureDialog` on iOS). */
-@Composable
-private fun InsecureDialog(s: de.paulherter.swiftly.rustcore.LoginFlowState, send: (LoginFlowIntent) -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).tapOn {}, contentAlignment = Alignment.Center) {
-        Column(Modifier.padding(horizontal = 24.dp).widthIn(max = 320.dp).clip(smoothRoundedShape(26.dp)).background(Theme.groupsArea).padding(22.dp),
-               horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(s.title, style = Theme.categoryLarge.copy(textAlign = TextAlign.Center), color = Theme.font)
-            s.error?.takeIf { it.isNotEmpty() }?.let { Text(it, style = Theme.body.copy(textAlign = TextAlign.Center), color = Theme.fontQuiet) }
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) { de.paulherter.swiftly.shared.SecondaryButton(translated("Abbrechen")) { send(LoginFlowIntent.Answer(false)) } }
-                Box(Modifier.weight(1f)) { PrimaryButton(translated("Verbinden")) { send(LoginFlowIntent.Answer(true)) } }
-            }
-        }
-    }
-}
-
-/** Which server (LG-01): Jellyfin wide, Plex and Emby (Beta) below, with the brands' own marks. */
-@Composable
-private fun KindTiles(pick: (ServerKind) -> Unit) {
-    @Composable fun Tile(kind: ServerKind, h: Dp, modifier: Modifier, mark: @Composable () -> Unit) {
-        Box(modifier.height(h).clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea).pressRow { pick(kind) }
-                .semantics { contentDescription = kind.displayName }, contentAlignment = Alignment.Center) {
-            mark()
-            if (kind != ServerKind.Jellyfin) Text("Beta", style = Theme.small.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = Theme.fontQuiet,
-                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).height(22.dp).clip(CircleShape).background(Theme.raised).padding(horizontal = 8.dp).wrapContentHeight())
-        }
-    }
-    Tile(ServerKind.Jellyfin, 120.dp, Modifier.fillMaxWidth()) { Image(painterResource(R.drawable.brand_jellyfin), null, Modifier.height(46.dp)) }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Tile(ServerKind.Plex, 112.dp, Modifier.weight(1f)) { Image(painterResource(R.drawable.brand_plex), null, Modifier.height(35.dp)) }
-        Tile(ServerKind.Emby, 112.dp, Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Image(painterResource(R.drawable.brand_emby), null, Modifier.height(38.dp)); Text("Emby", style = Theme.categoryLarge.copy(fontSize = 22.sp), color = Theme.font)
-            }
-        }
-    }
-}
+/** The welcome tile's mark against the pill's height: the brands keep their weight against each other, a little larger (iOS `AppParts.tileMarkScale`). */
+private const val TILE_MARK_SCALE = KIND_MARK_SCALE

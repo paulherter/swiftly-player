@@ -388,6 +388,24 @@ impl SeerrHubVm {
         self.version += 1;
     }
 
+    /// A round of counts where each read may have gone unanswered (`None`): an unanswered count keeps the value it had,
+    /// so a server that stops answering never turns "3 Anfragen · 1 Problem" into nothing.
+    pub fn counts_answered(
+        &mut self,
+        my_running: Option<i64>,
+        my_issues: Option<i64>,
+        pending: Option<i64>,
+        issues_open: Option<i64>,
+    ) {
+        let old = self.counts;
+        self.counts_loaded(HubCounts {
+            my_running: my_running.unwrap_or(old.my_running),
+            my_issues: my_issues.unwrap_or(old.my_issues),
+            pending: pending.unwrap_or(old.pending),
+            issues_open: issues_open.unwrap_or(old.issues_open),
+        });
+    }
+
     /// The user id (0 before sign-in).
     pub fn user_id(&self) -> i64 {
         self.me.as_ref().map_or(0, |m| m.id)
@@ -2278,6 +2296,20 @@ mod tests {
         let info = again.info(&cache);
         assert!(info.arrivals.is_empty() && info.arrival.is_none());
         assert_eq!(info.state, SeerrHomeState::Hidden);
+    }
+
+    #[test]
+    fn an_unanswered_count_keeps_the_admin_line() {
+        let mut hub = SeerrHubVm::new(Locale::parse(DE));
+        hub.loaded(Ok(me(2)), None, None);
+        hub.counts_answered(Some(3), Some(0), Some(3), Some(1));
+        assert_eq!(hub.info().admin_line.as_deref(), Some("3 Anfragen · 1 Problem"));
+        // The server stops answering: no count comes back, the line stays as it was.
+        hub.counts_answered(None, None, None, None);
+        assert_eq!(hub.info().admin_line.as_deref(), Some("3 Anfragen · 1 Problem"));
+        // An answered zero is a real zero.
+        hub.counts_answered(None, None, Some(0), Some(0));
+        assert_eq!(hub.info().admin_line, None);
     }
 
     #[test]

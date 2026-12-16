@@ -470,6 +470,14 @@ pub fn rule_begun(position_ticks: Option<i64>) -> bool {
     swiftly_rules::resume_label::begun(position_ticks)
 }
 
+/// The second playback resumes at, or nothing for "from the start" (`ResumePoint.since` on Apple): under a minute in,
+/// or within a minute of the end, does not count. The tile menu words "Fortsetzen"/"Abspielen" from it as iOS
+/// `TileMenu` does with `item.resumeFrom`.
+#[uniffi::export]
+pub fn rule_resume_from(position_seconds: Option<f64>, runtime_seconds: Option<f64>) -> Option<f64> {
+    swiftly_playback::resume_point::since(position_seconds, runtime_seconds)
+}
+
 /// Whole hours and minutes left for "noch ...", or nothing without runtime or position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct RuleRemaining {
@@ -566,6 +574,11 @@ mod display_rule_tests {
     #[test]
     fn resume_and_age() {
         assert!(rule_begun(Some(5)) && !rule_begun(None));
+        // A 2 min clip stopped at 30 s or at 1:30 plays from the start; 20 min into an hour resumes.
+        assert_eq!(rule_resume_from(Some(30.0), Some(120.0)), None);
+        assert_eq!(rule_resume_from(Some(90.0), Some(120.0)), None);
+        assert_eq!(rule_resume_from(Some(1200.0), Some(3600.0)), Some(1200.0));
+        assert_eq!(rule_resume_from(Some(1200.0), None), Some(1200.0));
         assert_eq!(
             rule_remaining(Some(3600.0), Some(3000.0)),
             Some(RuleRemaining {

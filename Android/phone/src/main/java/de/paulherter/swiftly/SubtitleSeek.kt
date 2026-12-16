@@ -83,6 +83,18 @@ class CaptionScreen(private val table: SubtitleCueTable, private val draw: (List
         if (own) { own = false; set(emptyList()) }
     }
 
+    /**
+     * A seek to `posUs`: the cue that is active there is drawn at once. Media3's text renderer clears its output on every
+     * seek and hands out nothing for a cue that began before the target, so waiting for it leaves the line off for the
+     * length of the settle delay. No cue at the new position: the screen is cleared, as for [seeked].
+     */
+    fun seekedTo(trackId: String?, posUs: Long) {
+        val cues = table.activeAt(trackId, posUs)
+        if (cues.isEmpty()) { seeked(); return }
+        own = true
+        set(cues)
+    }
+
     /** A moment after a seek: Media3 gave nothing, the track has a cue at `posUs`: draw it. */
     fun settle(trackId: String?, posUs: Long) {
         if (shown.isNotEmpty()) return

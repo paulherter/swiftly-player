@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -71,7 +73,7 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 
@@ -116,6 +118,7 @@ private data class TvSlot(val level: PlayerMenuLevel, val depth: Int, val tab: P
 /** Back on the remote: one level back inside a box, then closed. Returns false when no menu is open. */
 internal fun PlayerMenuSession.backOrClose(): Boolean {
     if (kind == null || !isOpen) return false
+    if (innerBack?.invoke() == true) return true
     if (stack.size > 1) back() else close()
     return true
 }
@@ -126,7 +129,35 @@ internal fun PlayerMenuSession.backOrClose(): Boolean {
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun TvPlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenus, press: (PlayerMenuAction) -> Unit, modifier: Modifier = Modifier) {
+internal fun TvPlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenus, press: (PlayerMenuAction) -> Unit, modifier: Modifier = Modifier,
+                               snapshot: ((android.graphics.Bitmap?) -> Unit) -> Unit = { it(null) }) {
+    // **Einstellungen is the full-screen sheet of every device** (tvOS `PlayerSettingsContent` in `PlayerOptionsLayer`): the shared
+    // `PlayerSheetMenus` in its TV mode, not a box of its own.
+    if (session.kind == MenuKind.Settings || session.kind == MenuKind.Tracks) {
+        val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as de.paulherter.swiftly.SwiftlyApplication
+        // The full-screen glass (tvOS `swiftlyGlass(.vollbild)`): a still copy of the picture, taken when the sheet opens, smeared
+        // under the glass; dropped once the sheet has faded out.
+        val picture = remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+        LaunchedEffect(session.isOpen) {
+            if (session.isOpen) { if (picture.value == null) snapshot { b -> picture.value = b?.asImageBitmap() } }
+            else { delay(600); picture.value = null }
+        }
+        androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.LocalSheetTv provides true,
+            de.paulherter.swiftly.design.parts.LocalSwiftlyPlayerBackdrop provides picture.value,
+            // The pushed pages (Zeit anpassen, Aussehen, the pickers) are this layer's TV level view.
+            de.paulherter.swiftly.LocalSheetTvLevel provides { spec, act -> TvSheetLevel(spec, act) },
+            // The sheet's own Back goes through the session, so an inner step (the choices) answers first.
+            de.paulherter.swiftly.design.parts.LocalSwiftlyBackHandler provides { enabled, _ ->
+                androidx.activity.compose.BackHandler(enabled) { session.backOrClose() }
+            }) {
+            // Focus stays in the sheet while it is open; once it closes, a card opened from it (watch together) may take the focus.
+            Box(modifier.fillMaxSize().zIndex(8f).focusProperties { exit = { if (session.isOpen) FocusRequester.Cancel else FocusRequester.Default } }.focusGroup()) {
+                de.paulherter.swiftly.PlayerSheetMenus(session, menus, canReport = false, canLock = false, press = press,
+                    subtitleLook = { app.settings.subtitleLook })
+            }
+        }
+        return
+    }
     val shown = remember { Animatable(0f) }
     LaunchedEffect(session.isOpen) {
         if (session.isOpen) shown.animateTo(1f, menuOpenSpring)
@@ -137,15 +168,15 @@ internal fun TvPlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMe
     val hangs = kind == MenuKind.Seasons
     val wide = level is PlayerMenuLevel.Tracks
     Box(modifier.fillMaxSize().zIndex(8f)) {
-        // The season box hangs under the Folgen box's first row, its right edge in line with the Folgen box's (tvOS `TVFolgenBox`).
-        Box(Modifier.align(Alignment.TopEnd)
-                .padding(top = if (hangs) TvTheme.edgeTop - 6.dp + TvFolgenMetric.boxPad + TvFolgenMetric.row + 4.dp else TvTheme.edgeTop - 6.dp,
-                         end = TvTheme.edgePage)
+        // The season list opens under its button in the Folgen sheet (tvOS: "season list under its button"); the other boxes stand top right.
+        val under = if (hangs) TvFolgenAnchor.under.value else null
+        Box((if (under != null) Modifier.align(Alignment.TopStart).offset { androidx.compose.ui.unit.IntOffset(under.x.toInt(), under.y.toInt() + 4.dp.roundToPx()) }
+             else Modifier.align(Alignment.TopEnd).padding(top = TvTheme.edgeTop - 6.dp, end = TvTheme.edgePage))
                 .graphicsLayer {
                     val s = 0.96f + 0.04f * shown.value
                     scaleX = s; scaleY = s
                     alpha = shown.value.coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(1f, 0f)
+                    transformOrigin = if (under != null) TransformOrigin(0f, 0f) else TransformOrigin(1f, 0f)
                 }
                 .width(if (wide) TvMenuMetric.wide else TvMenuMetric.width)
                 .clip(smoothRoundedShape(TvMenuMetric.radius)).background(Theme.raised)
@@ -170,6 +201,23 @@ internal fun TvPlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMe
                 }
             }
         }
+    }
+}
+
+/** A pushed page of the full-screen sheet on Android TV: the box's level view, its presses as the sheet's menu actions. */
+@Composable
+internal fun TvSheetLevel(spec: LevelSpec, act: (de.paulherter.swiftly.design.parts.SwiftlyMenuAction) -> Unit) {
+    val maxH = LocalConfiguration.current.screenHeightDp.dp * 0.78f
+    TvLevelView(spec, Modifier, maxH) { a ->
+        act(when (a) {
+            TvAct.Back -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Back
+            is TvAct.Segment -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Segment(a.id)
+            is TvAct.Select -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Select(a.id)
+            TvAct.Search -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Search
+            is TvAct.Capsule -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Capsule(a.group, a.value)
+            is TvAct.Step -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Step(a.sign)
+            TvAct.Reset -> de.paulherter.swiftly.design.parts.SwiftlyMenuAction.Reset
+        })
     }
 }
 
@@ -287,8 +335,9 @@ private fun TvRowView(spec: RowSpec, landing: (String) -> Modifier, act: (TvAct)
         }
         is RowSpec.Capsules -> Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             MenuText(spec.caption, Theme.fontVeryQuiet, Modifier.padding(start = TvMenuMetric.pad, bottom = 4.dp), size = TvMenuMetric.detail, semibold = false)
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                spec.items.forEach { i -> MenuChip(i.label, i.id == spec.selected, Modifier.widthIn(min = 52.dp).then(landing("${spec.id}:${i.id}"))) { act(TvAct.Capsule(spec.id, i.id)) } }
+            // Every choice takes the same share of the row, whatever its word (tvOS `MenuCapsuleRow`).
+            Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                spec.items.forEach { i -> MenuChip(i.label, i.id == spec.selected, Modifier.weight(1f).then(landing("${spec.id}:${i.id}"))) { act(TvAct.Capsule(spec.id, i.id)) } }
             }
         }
         is RowSpec.Device -> TvMenuItem(landing(spec.id), label = spec.name, enabled = spec.enabled, perform = { act(TvAct.Select(spec.id)) }) { lit ->
@@ -347,35 +396,51 @@ private fun TvStepView(s: StepSpec, landing: Modifier, act: (TvAct) -> Unit) {
 private val scrimGlass = Color.Black.copy(alpha = 0.18f)
 private val glassEdge = Color.White.copy(alpha = 0.10f)
 
-/** One button of the capsule: at rest only the glyph, lit while its menu is open, white when focused. */
+/**
+ * **One labelled glass pill of the row under the time bar** (tvOS `SwiftlyPlayerPill`, the TV size): symbol and name, glass at
+ * rest, white with dark content when focused. 28 dp high, symbol 14, label 13, 86 % white.
+ */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun TvBarHalf(glyph: Glyph, label: String, open: Boolean, focus: FocusRequester, before: FocusRequester?, after: FocusRequester?, perform: () -> Unit) {
-    // Explicit left / right order over the capsule's buttons; at either end Left / Right stay put (Cancel), so the row never leaks into
-    // the geometric search of Compose.
-    FocusArea(Modifier.focusRequester(focus).focusProperties {
+internal fun TvPlayerPill(glyph: Glyph, label: String, focus: FocusRequester, before: FocusRequester?, after: FocusRequester?,
+                          modifier: Modifier = Modifier, perform: () -> Unit) {
+    // Explicit left / right order over the row; at either end Left / Right stay put (Cancel), so the row never leaks into the
+    // geometric search of Compose.
+    FocusArea(modifier.focusRequester(focus).focusProperties {
             left = before ?: FocusRequester.Cancel
             right = after ?: FocusRequester.Cancel
-        }.semantics { contentDescription = label }, magnifier = TvTheme.focusMagnifierSmall, perform = perform) { lit ->
-        Box(Modifier.size(56.dp, 40.dp).clip(smoothRoundedShape(20.dp))
-                .background(if (lit) Color.White else if (open) Color.White.copy(alpha = 0.16f) else Color.Transparent), contentAlignment = Alignment.Center) {
-            Symbol(glyph, 22.dp, color = if (lit) Theme.reason else Theme.font, strength = Strength.Medium)
+        }, magnifier = TvTheme.focusMagnifierSmall, perform = perform) { lit ->
+        val ink = if (lit) Theme.reason else Theme.font.copy(alpha = 0.86f)
+        Row(Modifier.height(TvPlayerPillMetric.height).clip(CircleShape)
+                .background(if (lit) Color.White else scrimGlass).border(BorderStroke(1.dp, if (lit) Color.Transparent else glassEdge), CircleShape)
+                .padding(start = 12.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Symbol(glyph, TvPlayerPillMetric.glyph, color = ink, strength = Strength.Medium)
+            Text(label, style = TvTheme.tile.copy(fontSize = 13.sp), color = ink, maxLines = 1)
         }
     }
 }
 
+internal object TvPlayerPillMetric {
+    val height = 28.dp
+    val glyph = 14.dp
+    /** Room between the pills (`playerControlGap` 8 pt x the TV sheet step 2). */
+    val gap = 8.dp
+    /** Under the time bar (`PlayerMetric.rowTop` 32 pt) and above the screen edge (`rowBottom` 60 pt). */
+    val top = 16.dp
+    val bottom = 30.dp
+}
+
+/** One entry of the pill row. */
+internal class TvPill(val glyph: Glyph, val label: String, val focus: FocusRequester, val perform: () -> Unit)
+
+/** The pill row under the time bar (tvOS `buttonRow`): Folgen / Senderliste, Untertitel & Ton, Einstellungen, from the left. */
 @Composable
-internal fun TvBarCapsule(showFolgen: Boolean, folgenOpen: Boolean, session: PlayerMenuSession, focusFolgen: FocusRequester,
-                          focusTracks: FocusRequester, focusSettings: FocusRequester, folgen: () -> Unit, modifier: Modifier = Modifier) {
-    val open = session.kind.takeIf { session.isOpen }
-    // The focus order of the row: Folgen (when shown), Untertitel, Einstellungen.
-    val order = if (showFolgen) listOf(focusFolgen, focusTracks, focusSettings) else listOf(focusTracks, focusSettings)
-    fun before(r: FocusRequester) = order.getOrNull(order.indexOf(r) - 1)
-    fun after(r: FocusRequester) = order.getOrNull(order.indexOf(r) + 1)
-    Row(modifier.clip(CircleShape).background(scrimGlass).border(BorderStroke(1.dp, glassEdge), CircleShape).padding(2.dp).focusGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (showFolgen) TvBarHalf(Glyph.Pile, translated("Folgen"), folgenOpen, focusFolgen, before(focusFolgen), after(focusFolgen), folgen)
-        TvBarHalf(Glyph.Subtitle, translated("Audio & Untertitel"), open == MenuKind.Tracks, focusTracks, before(focusTracks), after(focusTracks)) { session.open(MenuKind.Tracks) }
-        TvBarHalf(Glyph.SliderControl, translated("Einstellungen"), open == MenuKind.Settings, focusSettings, before(focusSettings), after(focusSettings)) { session.open(MenuKind.Settings) }
+internal fun TvPlayerPills(pills: List<TvPill>, modifier: Modifier = Modifier) {
+    val order = pills.map { it.focus }
+    Row(modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(TvPlayerPillMetric.gap), verticalAlignment = Alignment.CenterVertically) {
+        pills.forEachIndexed { i, p ->
+            TvPlayerPill(p.glyph, p.label, p.focus, order.getOrNull(i - 1), order.getOrNull(i + 1), perform = p.perform)
+        }
     }
 }

@@ -47,6 +47,10 @@ pub struct LegacyGridTile {
     pub mark_count: i64,
     #[serde(rename = "buchstabe", skip_serializing_if = "Option::is_none")]
     pub letter: Option<String>,
+    /// The line under the hold menu's preview for a film or series: year, runtime and genre (`Item.secondaryLine`, iOS
+    /// `TitlePreviewPane.row`). Episodes have none: their menu line is built from the code and the name.
+    #[serde(rename = "menuezeile", skip_serializing_if = "Option::is_none")]
+    pub menu_row: Option<String>,
 }
 
 /// `GridPagesResponse` (without the index strip: only the section page sends it).
@@ -103,6 +107,9 @@ pub fn grid_tile_sorted(
         mark,
         mark_count: count,
         letter: Some(AlphabetIndex::key_of(&index_item(item), sorting, false)),
+        menu_row: (!episode)
+            .then(|| words.secondary_line(item))
+            .filter(|l| !l.is_empty()),
     }
 }
 
@@ -315,6 +322,22 @@ pub fn legacy_count_text(locale: swiftly_l10n::Locale, art: &str, count: i64) ->
         art,
         count,
         &Words::new(locale),
+    )
+}
+
+/// The hold menu's preview line of a film or series tile from the tile's facts: year and runtime ("2015 · 2 Min.",
+/// `Item.secondaryLine` of an item built from `TileFacts`, as iOS `RustHome.swift` does). Empty when neither is known.
+pub fn legacy_tile_menu_row(
+    locale: swiftly_l10n::Locale,
+    year: Option<i64>,
+    run_time_ticks: Option<i64>,
+) -> String {
+    let translator = swiftly_l10n::Translator::new(locale);
+    let seconds = run_time_ticks.map(|t| t as f64 / 10_000_000.0);
+    swiftly_rules::info_line::secondary_line(
+        year,
+        crate::title_text::runtime_line_words(&translator, seconds).as_deref(),
+        &[],
     )
 }
 

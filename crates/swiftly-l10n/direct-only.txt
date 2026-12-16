@@ -1,7 +1,7 @@
 # Texts of the direct distribution only (the supporter key and the website link; the Apple key hand-out that points to
 # them). **The texts themselves are in `direct-only.xcstrings` next to this file, not in the Apple catalogue**: the Apple
-# apps are store builds and must not compile them (`Werkzeuge/store-guard.py`). `Noch mal` stays in the Apple catalogue
-# (the Plex sign-in says it). Read by `l10n generate` and the tests, never compiled into a binary. Every entry listed under [keys] is emitted into
+# apps are store builds and must not compile them (`Werkzeuge/store-guard.py`). `Noch mal` is not listed: the Plex sign-in says it
+# in every build, so it lives in the app group (translations/*/app.json). Read by `l10n generate` and the tests, never compiled into a binary. Every entry listed under [keys] is emitted into
 # `src/catalog_data.rs` behind `#[cfg(feature = "supporter-key")]`, so a core built without that feature (the Play core)
 # does not contain the text at all. Google Play refuses an app that points to payment outside Play Billing and
 # `Werkzeuge/store-guard-android.py` looks for these words in the built package.
@@ -32,7 +32,6 @@ Im TestFlight-Test gibt es keinen Schlüssel.
 Keine Verbindung. Versuch es gleich noch mal.
 Kopieren
 Mit deinem Unterstützer-Schlüssel bekommst du ein Herz in „Über“ und zusätzliche App-Icons.
-Noch mal
 Schlüssel für Windows, Linux und Android
 Schlüssel verloren? Schreib uns an
 Schlüssel wird geholt …

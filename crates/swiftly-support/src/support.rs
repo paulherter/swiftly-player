@@ -196,6 +196,31 @@ pub mod storage_key {
     pub const LAUNCHES: &str = "support.launches";
 }
 
+/// The profile's welcome sheet ("Swiftly ist kostenlos.") comes only once the app was started this often on the device
+/// (Apple `SupportModel.introAfterLaunches`).
+pub const PROFILE_INTRO_AFTER_LAUNCHES: u32 = 10;
+
+/// Whether the profile's welcome sheet may show now: never shown before (`shown`), not to a supporter, not in the very
+/// first session (`used_before_this_launch`), and only from the [`PROFILE_INTRO_AFTER_LAUNCHES`]th start on (Apple
+/// `SupportProfileIntro`, SupportProfileParts.swift:139).
+pub fn profile_intro_due(launches: u32, used_before_this_launch: bool, is_supporter: bool, shown: bool) -> bool {
+    !shown && !is_supporter && used_before_this_launch && launches >= PROFILE_INTRO_AFTER_LAUNCHES
+}
+
+#[cfg(test)]
+mod profile_intro_tests {
+    use super::*;
+
+    #[test]
+    fn intro_waits_for_the_tenth_start() {
+        assert!(!profile_intro_due(9, true, false, false));
+        assert!(profile_intro_due(10, true, false, false));
+        assert!(!profile_intro_due(15, false, false, false));
+        assert!(!profile_intro_due(15, true, true, false));
+        assert!(!profile_intro_due(15, true, false, true));
+    }
+}
+
 /// Typed access to the records over a [`KeyValueStore`]. A record that is missing or
 /// unreadable reads as its empty value; nothing here fails because of a damaged record.
 pub struct SupportStore<S: KeyValueStore> {

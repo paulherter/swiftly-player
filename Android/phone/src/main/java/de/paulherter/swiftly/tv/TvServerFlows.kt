@@ -45,7 +45,7 @@ fun TvFirstStartFlow(app: SwiftlyApplication, connected: (String, String) -> Uni
     /** An address Emby recognised as Jellyfin: the Jellyfin page starts with it. */
     var carried by rememberSaveable { mutableStateOf<String?>(null) }
     when (chosen?.let { ServerKind.from(it) }) {
-        // The core's sign-in flow draws the welcome and every Jellyfin step (`TvLoginFlowPage`); Plex and Emby keep their pages.
+        // The core's sign-in flow draws the welcome and every Jellyfin and Emby step (`TvLoginFlowPage`); Plex keeps its page.
         null, ServerKind.Jellyfin -> TvLoginFlowPage(app, de.paulherter.swiftly.rustcore.LoginFlowEntry.FirstRun,
             otherKind = { chosen = it.raw }, back = {}, finished = finished)
         ServerKind.Emby -> TvEmbySignInPage(app, address = null, finished = finished, back = { chosen = null },

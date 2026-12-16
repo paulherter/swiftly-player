@@ -1,8 +1,7 @@
 package de.paulherter.swiftly.tv
 
-import androidx.compose.ui.graphics.graphicsLayer
 import de.paulherter.swiftly.shared.FieldContent
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.sheetListFade
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
@@ -268,7 +267,8 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
 /** Opens the request panel on the right edge: the core's rows, quota line, choices and button, drawn as remote rows. */
 fun tvSeerrSheetShow(app: SwiftlyApplication, screen: SeerrTitleScreen, season: Long?, afterwards: () -> Unit) {
     val first = screen.openSheet(season)
-    app.sheet.value = SheetRequest(first.title, emptyList(), null, content = { close -> TvSeerrSheetContent(screen, first, close, afterwards) }) {}
+    // No title row: tvOS `requestPanel` is the rows and the request row only.
+    app.sheet.value = SheetRequest("", emptyList(), null, content = { close -> TvSeerrSheetContent(screen, first, close, afterwards) }) {}
 }
 
 @Composable
@@ -283,29 +283,19 @@ private fun ColumnScope.TvSeerrSheetContent(screen: SeerrTitleScreen, first: See
     val list = rememberScrollState()
     Column(Modifier.heightIn(max = 380.dp).sheetListFade(list).verticalScroll(list)) {
         sheet.rows.forEachIndexed { n, r ->
-            TvRow(r.title + (r.episodes?.let { " · $it" } ?: ""), right = if (r.selectable) null else r.badge.line, checkmark = r.selected,
-                  modifier = if (n == firstOpen) Modifier.focusRequester(start) else Modifier) { if (r.selectable) sheet = screen.toggle(r.number) }
+            TvMenuRow(r.title + (r.episodes?.let { " · $it" } ?: ""), check = r.selected, right = if (r.selectable) null else r.badge.line,
+                      modifier = if (n == firstOpen) Modifier.focusRequester(start) else Modifier) { if (r.selectable) sheet = screen.toggle(r.number) }
         }
-        sheet.fourK?.let { f -> TvRow(f.label, checkmark = f.on) { sheet = screen.setFourK(!f.on) } }
-        sheet.quality?.let { q ->
-            TvRow(q.label, right = q.value) {
-                val at = q.options.indexOfFirst { it.id == q.selected }
-                q.options.getOrNull((at + 1) % q.options.size.coerceAtLeast(1))?.let { sheet = screen.chooseQuality(it.id.toLong()) }
-            }
-        }
-        sheet.folder?.let { f ->
-            TvRow(f.label, right = f.value) {
-                val at = f.options.indexOfFirst { it.id == f.selected }
-                f.options.getOrNull((at + 1) % f.options.size.coerceAtLeast(1))?.let { sheet = screen.chooseFolder(it.id) }
-            }
-        }
+        // 4K, quality and folder are the administrator's choices: they stay out on the TV (tvOS `requestPanel`).
     }
-    // The quota line's space is reserved: it fades in inside it, so the button below never moves.
-    Text(sheet.quotaLine ?: " ", style = TvTheme.small, color = if (sheet.quotaWarning) Theme.warning else Theme.fontQuiet,
-         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).graphicsLayer { alpha = if (sheet.quotaLine == null) 0f else 1f })
+    // The quota line only when the server sets a limit: without one the card is the rows and the request row (tvOS `requestPanel`).
+    sheet.quotaLine?.let { Text(it, style = TvTheme.small, color = if (sheet.quotaWarning) Theme.warning else Theme.fontQuiet,
+         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
     sheet.error?.let { Text(it, style = TvTheme.small, color = Theme.warning, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-    TvRow(if (sending) translated("Wird angefragt…") else sheet.primary.text, Glyph.Plus, modifier = if (firstOpen < 0) Modifier.focusRequester(start) else Modifier) {
-        if (!sheet.primary.enabled || sending) return@TvRow
+    // The request row as every focused row: a white surface with dark words (tvOS `.tvRow()`).
+    TvMenuRow(if (sending) translated("Wird angefragt…") else sheet.primary.text, symbol = Glyph.Plus, selected = sheet.primary.enabled && !sending,
+              modifier = if (firstOpen < 0) Modifier.focusRequester(start) else Modifier) {
+        if (!sheet.primary.enabled || sending) return@TvMenuRow
         sending = true
         run.launch {
             val result = withContext(Dispatchers.IO) { try { screen.confirm() } catch (e: CancellationException) { throw e } catch (_: Exception) { SeerrRequestResult.NotSent } }

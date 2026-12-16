@@ -64,7 +64,7 @@ fn the_page_lists_ask_for_placeholders_only_while_the_switch_is_on() {
     block_on(c.seasons_listing("s1")).expect("ok");
     assert_eq!(
         asked(&c),
-        "https://tv.example.de/Shows/s1/Seasons?userId=u1&Fields=Overview"
+        "https://tv.example.de/Shows/s1/Seasons?userId=u1&Fields=Overview,ChildCount,RecursiveItemCount"
     );
     block_on(c.episodes_listing("s1", Some("se2"))).expect("ok");
     assert_eq!(
@@ -78,7 +78,7 @@ fn the_page_lists_ask_for_placeholders_only_while_the_switch_is_on() {
     block_on(c.seasons("s1")).expect("ok");
     assert_eq!(
         asked(&c),
-        "https://tv.example.de/Shows/s1/Seasons?userId=u1&isMissing=false&Fields=Overview"
+        "https://tv.example.de/Shows/s1/Seasons?userId=u1&isMissing=false&Fields=Overview,ChildCount,RecursiveItemCount"
     );
     block_on(c.first_episode("s1")).expect("ok");
     assert!(asked(&c).contains("isMissing=false"));

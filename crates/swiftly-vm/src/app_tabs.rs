@@ -283,13 +283,20 @@ pub fn reduce(state: AppTabsState, intent: TabsIntent) -> AppTabsState {
     }
 }
 
-/// Where the last known "the server offers Live TV" is kept (one small value per server). A host
+/// Where the last known "the server offers Live TV" is kept (one small value per server and user). A host
 /// store with plain bytes fits; the value survives a restart, so a cold start offline still knows.
 pub trait OfferStore {
     /// The bytes under `key`, `None` if never set.
     fn get(&self, key: &str) -> Option<Vec<u8>>;
     /// Stores (replaces) the bytes under `key`.
     fn set(&self, key: &str, value: Vec<u8>);
+}
+
+/// The scope the remembered Live TV answer is kept under: server and user. Live TV is a right of the
+/// user (Jellyfin `EnableLiveTvAccess`), so a second profile on the same server must not read the
+/// first one's answer when the server cannot be reached.
+pub fn live_offer_scope(server: &str, user_id: &str) -> String {
+    format!("{server}#{user_id}")
 }
 
 /// Whether the server offers Live TV, given the answer of the availability check.

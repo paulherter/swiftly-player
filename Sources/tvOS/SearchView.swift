@@ -9,7 +9,10 @@ import SwiftlyDesign
 /// Whoever types a word sees the hits after every letter and confirms nothing. The remote jumps from
 /// the keyboard straight into the hits.
 ///
-/// Apple's own `.searchable` bar and keyboard (always listen to Apple); the custom A-Z grid is gone on this screen.
+/// Deliberately not `.searchable`: on tvOS it brings Apple's own bar with keyboard and placement,
+/// which fits neither the top bar nor the flat backdrop, and Android TV has nothing like it. The
+/// keyboard is `TVSearchKeyboard`, the same grid on both TVs. The system keyboard only opens for the
+/// mic key, because the remote's microphone belongs to it.
 ///
 /// The full reasoning, the focus map and the states are in `Notizen/Mehrserver/TV-SUCHE-ENTWURF.md`.
 struct SearchView: View {
@@ -80,11 +83,19 @@ struct SearchView: View {
     private var hitIds: [String] { hit.map { "\($0.id)" } + seerrTiles.map(\.id) }
 
     var body: some View {
-        // The system's own search bar and keyboard (as in the Apple TV app); the hits fill the page under it.
-        results
+        // Design: keyboard card 80..540, hits and history from 620.
+        HStack(alignment: .top, spacing: SearchLayout.historyLeft - Theme.edgePage - SearchLayout.keyboardWidth - SearchLayout.columnTrim) {
+            TVSearchKeyboard(term: $term, focus: $focused)
+                .focusSection()
+                .defaultFocus($focused, .key(lastKey), priority: .userInitiated)
+                .padding(.top, Theme.contentTop - Theme.edgeTop)
+
+            results
+        }
         .padding(.leading, Theme.edgePage)
         .frame(maxWidth: .infinity, alignment: .leading)
         .focusSection()
+        .defaultFocus($focused, .key(lastKey), priority: .userInitiated)
         // Whoever goes to "Search" wants to type, not first navigate to a key. So focus goes to the
         // last key at once.
         //
@@ -95,6 +106,11 @@ struct SearchView: View {
         .task(id: active) {
             guard active else { return }
             historyLoad()
+            focused = .key(lastKey)
+            // Once more, after tvOS has made its own move.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard active, !isKey(focused) else { return }
+            focused = .key(lastKey)
         }
         .onChange(of: focused) { old, new in
             switch new {
@@ -105,6 +121,9 @@ struct SearchView: View {
             // Remembered is whoever leaves the keyboard with hits. Search runs while typing; a submit
             // like on the iPhone never happens: one types, sees the hits and goes right. That is
             // the moment something was searched for. "Ga", "Gam" on the way don't count.
+            if isKey(old), case .hit = new, !hit.isEmpty {
+                historySet(SearchHistory.remember(term, in: lastRaw))
+            }
         }
         // One attempt per keystroke, but only the last counts. Every key press changes the term;
         // without a pause and cancellation each one sent a query to server and Seerr and the answers
@@ -156,14 +175,27 @@ struct SearchView: View {
         }
         .onAppear { historyLoad() }
         .tvFocusGuard("search", key: active)
+        // The look's glow behind the **whole page**, centred on the screen like Start, Filme and Merkliste. Hung on the
+        // hits column it was centred on that column and stood right of the others'.
+        .background(alignment: .top) {
+            LookGlowLayer(scrolled: glowScrolled, image: hit.first.flatMap { model.gridTileImageURL($0) } ?? StartGlow.image)
+        }
         // The discover rails follow the connection (and are read again when the page opens).
         .task(id: "\(model.seerr.connected)-\(active)") { if active { await seerr.loadDiscover() } }
-        .searchable(text: $term, prompt: Text("Titel, Serie oder Name"))  // lint-components: allow tv system search (always listen to Apple), the iPhone SearchField has no tvOS twin
-        .onSubmit(of: .search) { historySet(SearchHistory.remember(term, in: lastRaw)) }
-        // The tab bar floats over the top; the system search bar starts below it.
-        .safeAreaPadding(.top, Theme.barBottom - Theme.edgeTop + 24)
         .ignoresSafeArea(edges: .horizontal)
+        // **The page arrives as one.** The keyboard stood at once and the history faded in after its load, so the
+        // field came first and the rest a moment later. Now the whole page waits for its first
+        // content (at most a quarter second) and fades in together.
+        .opacity(arrived ? 1 : 0)
+        .task(id: active) {
+            guard active else { arrived = false; return }
+            for _ in 0..<5 where screen == .blank { try? await Task.sleep(for: .milliseconds(50)) }
+            withAnimation(Theme.reveal) { arrived = true }
+        }
     }
+
+    @State private var arrived = false
+    @State private var glowScrolled: CGFloat = 0
 
     private func isKey(_ target: SearchTarget?) -> Bool {
         if case .key = target { return true }
@@ -189,15 +221,16 @@ struct SearchView: View {
             .frame(width: SearchLayout.resultsWidth)
             .scrollIndicators(.hidden)
             .scrollClipDisabled()
-            .fadesUnderHeader(24)
             // The soft shade under the tabs, the one Filme and Serien have (`MainView`, `LibraryScroll`): it
             // shows once the hits have moved under the bar. The scroll area starts below the bar, so the inset
             // counts: at rest the offset is minus the top inset.
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 4 } action: { _, now in
                 if active { LibraryScroll.shared.scrolled = now }
             }
-            // The look's glow, the same on every main page; goes up with the content.
-            .lookGlow()
+            // How far the hits have scrolled: the page's glow (drawn behind the whole page, below) goes up with them.
+            .onScrollGeometryChange(for: CGFloat.self) { min(max($0.contentOffset.y + $0.contentInsets.top, 0), 300).rounded() } action: { _, new in
+                if new != glowScrolled { glowScrolled = new }
+            }
             // Safe area, not padding and not `contentMargins`. Padding belongs to the content, which tvOS
             // scrolls away. What decides is how far tvOS pushes on a focus change, and only the scroll
             // area's safe area counts for that. Without it the scroll went just far enough for the tile
@@ -215,22 +248,13 @@ struct SearchView: View {
             // rule of all areas holds (`backStart` in `MainView`), because this handler only runs
             // while focus stands in this column.
             .onExitCommand {
+                focused = .key(lastKey)
                 withAnimation(Motion.change) { proxy.scrollTo(top, anchor: .top) }
             }
             // A new list while typing starts at the top. Standing in the hits it stays where the
             // tile is (the list then only changes through `listenRefresh`).
-            .onChange(of: TVFocusMemory.shared.returned) { _, _ in
-                guard let id = lastHit else { return }
-                Task { @MainActor in
-                    // The pop animates and the system search settles on its field after it: ask again, not just once.
-                    for wait in [150, 300, 350, 400] {
-                        try? await Task.sleep(for: .milliseconds(wait))
-                        if focused != .hit(id) { focused = .hit(id) }
-                    }
-                }
-            }
             .onChange(of: hitIds) { _, _ in
-                if case .hit = focused { return }
+                guard isKey(focused) else { return }
                 withAnimation(Motion.change) { proxy.scrollTo(top, anchor: .top) }
             }
         }
@@ -246,12 +270,8 @@ struct SearchView: View {
             Color.clear.frame(height: 1)
 
         case .loading:
-            // No spinner: the grid keeps its shape.
-            VStack(alignment: .leading, spacing: Theme.titleSpacing) {
-                SwiftlySkeleton(corner: Theme.cornerBar).frame(width: 300, height: 30)
-                SwiftlySkeletonPosterGrid(columns: TVSpec.searchColumns, rails: 1)
-            }
-            .transition(.opacity)
+            // No spinner and no grey grid on the TV: the results fade in when they are there.
+            Color.clear.frame(height: 1)
 
         case .history:
             VStack(alignment: .leading, spacing: Theme.railsSpacing) {
@@ -358,12 +378,8 @@ struct SearchView: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: Theme.titleSpacing) {
                 if titles { blockTitle(title, items.count) }
-                // Rows are built whole, not lazily: a lazy grid does not realise the block below the keyboard, and the focus
-                // engine cannot move Down to a tile that does not exist yet.
-                VStack(alignment: .leading, spacing: Theme.latticeRow) {
-                  ForEach(Array(stride(from: 0, to: items.count, by: TVSpec.searchColumns)), id: \.self) { start in
-                    HStack(alignment: .top, spacing: Theme.gridColumn) {
-                    ForEach(items[start ..< min(start + TVSpec.searchColumns, items.count)]) { item in
+                LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.latticeRow) {
+                    ForEach(items) { item in
                         NavigationLink(value: item) {
                             SwiftlyTile(image: model.portraitURL(item),
                                          title: item.name,
@@ -382,9 +398,6 @@ struct SearchView: View {
                         .tileMenu(item, model: model)
                         .focused($focused, equals: .hit("\(item.id)"))
                     }
-                    Spacer(minLength: 0)
-                    }
-                  }
                 }
             }
             .transition(.opacity)
@@ -477,6 +490,7 @@ struct SearchView: View {
                         historySet(SearchHistory.remember(word, in: lastRaw))
                         immediate = true
                         term = word
+                        focused = .key(lastKey)
                     } label: {
                         HStack(spacing: SettingsLook.rowGap) {
                             historySymbol("clock.arrow.circlepath")
@@ -491,6 +505,7 @@ struct SearchView: View {
                 }
                 Button {
                     historySet("")
+                    focused = .key(lastKey)
                 } label: {
                     HStack(spacing: SettingsLook.rowGap) {
                         historySymbol("trash")

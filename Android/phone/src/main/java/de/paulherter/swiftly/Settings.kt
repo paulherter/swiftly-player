@@ -1,6 +1,14 @@
 package de.paulherter.swiftly
 
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.material3.LocalContentColor
+import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.design.parts.SwiftlyGlyphSlot
+import de.paulherter.swiftly.design.parts.SwiftlyRow
+import de.paulherter.swiftly.design.parts.SwiftlyRowLook
+import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.design.parts.SwiftlySettingGroup
+import de.paulherter.swiftly.design.parts.SwiftlySwitch
 import androidx.compose.ui.unit.Dp
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
@@ -37,7 +45,7 @@ import androidx.compose.ui.zIndex
 import de.paulherter.swiftly.shared.Theme
 import androidx.compose.animation.core.Animatable
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.launch
 import de.paulherter.swiftly.shared.translated
 import org.json.JSONArray
@@ -132,6 +140,8 @@ class Settings(store: SettingsBacking) {
         set(value) { nextAutomaticSelection = if (value) "1" else "0" }
     /** "Skip intro and outro automatically"; off by default (iOS: `introAbspannAuto`). The pick is in the core (`SectionLogic.automatic`). */
     var introOutroAutomatic by remembered("introAbspannAuto", { bool("introAbspannAuto", false) }, yesNo)
+    /** The Start page switch of the "Läuft gerade" row (`startLive`, synced, on by default; iOS `HomeView.liveRowOn`). */
+    var startLive by remembered("startLive", { bool("startLive", true) }, yesNo)
     /** "Live TV" tab on or off (core key `liveAktiv`, default on, synced); the core decides the tab from it and the server (`LiveStore.setEnabled`). */
     var liveActive by remembered("liveAktiv", { bool("liveAktiv", true) }, yesNo)
     var newAccessDisconnected by remembered("neuGetrennt", { bool("neuGetrennt", true) }, yesNo)
@@ -279,7 +289,8 @@ class Settings(store: SettingsBacking) {
         // Music: per-user switches, kept so they travel; the Music screens read them from the same keys.
         for (n in listOf("playback.loudness_levelling", "playback.lyrics", "playback.lyrics_online", "playback.scrobble", "appearance.cover_tint")) bool(n)?.let { a.remember(n, if (it) "1" else "0") }
         // Live TV: the screens come with the Live TV UI; the values are kept so they travel and apply later.
-        for (n in listOf("liveFavoritenZuerst", "startLive")) bool(n)?.let { a.remember(n, if (it) "1" else "0") }
+        bool("liveFavoritenZuerst")?.let { a.remember("liveFavoritenZuerst", if (it) "1" else "0") }
+        bool("startLive")?.let { startLive = it }
         bool("liveAktiv")?.let { liveActive = it }
         // Music: the DroppedNeedle connection travels as one JSON value; the Music screens read it from the same key.
         text("droppedneedleServer")?.let { a.remember("droppedneedleServer", it) }
@@ -375,6 +386,17 @@ fun offeredFilters(filters: List<String>, watchlist: Boolean): List<String> =
 @Composable
 fun SubpageHeader(title: String, back: () -> Unit, bottom: Dp = 18.dp, top: Boolean = true,
                     right: @Composable RowScope.() -> Unit = {}) {
+    // The first page of a place sheet: the big title left and the X right, no way back (iOS `PushedTitle.opensPlace`).
+    LocalPlaceClose.current?.let { close ->
+        Row(Modifier.fillMaxWidth().then(if (top) Modifier.statusBarsPadding() else Modifier)
+                .padding(start = Theme.edgeSpacing, end = Theme.edgeSpacing - 2.dp, top = de.paulherter.swiftly.design.SwiftlyTokens.Spacing.lg.dp, bottom = bottom),
+            verticalAlignment = Alignment.CenterVertically) {
+            de.paulherter.swiftly.design.parts.SwiftlyHeaderTitle(title, modifier = Modifier.weight(1f))
+            right()
+            PlaceCloseButton(close)
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().then(if (top) Modifier.statusBarsPadding() else Modifier)
             .padding(start = Theme.backInset, end = 12.dp, bottom = bottom),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -387,264 +409,257 @@ fun SubpageHeader(title: String, back: () -> Unit, bottom: Dp = 18.dp, top: Bool
     }
 }
 
-/** A subpage: header, scrolling content below it down to the gesture bar. */
+/**
+ * A subpage on the `Subpage` frame: the pushed header (stacked; the first page of a place sheet is the tab-like row with the X),
+ * the rows scrolling under its glass. [trimFirstGroup]: a group title brings `groupTop` above it, which right under the page
+ * title is too much (`firstGroupTrim`).
+ */
 @Composable
-fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    // Mirrors `fadingUnderSubpageHeader`: the content runs under the header and fades there, 118 high
-    // from the top edge (35 % up to 62 % of it, then to full), instead of ending in a hard edge below the title.
-    var headerHeight by remember { mutableStateOf(0) }
+fun SettingPage(title: String, back: () -> Unit, trimFirstGroup: Boolean = false, trimInColumn: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    Box(Modifier.fillMaxSize().background(Theme.reason)) {
-        // `firstGroupTrim`: a group title brings `groupTop` above it, which right under the page title is too much.
-        val trim = if (trimFirstGroup) Theme.firstGroupTrim else 0.dp
-        Column(Modifier.fillMaxSize()
-                   .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                   .drawWithContent {
-                       drawContent()
-                       val fade = 118.dp.toPx()
-                       drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
-                           0f to Color.Black.copy(alpha = 0.35f), 0.62f to Color.Black.copy(alpha = 0.35f), 1f to Color.Black,
-                           startY = 0f, endY = fade), size = androidx.compose.ui.geometry.Size(size.width, fade),
-                           blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
-                   }
-                   .verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 40.dp)
+    val offset by remember { derivedStateOf { scroll.value / density.density } }
+    // A page in a column of the split profile (wide window) stands its first group directly under the title: every page there.
+    val padColumn = LocalPadColumn.current
+    val trim = if (trimFirstGroup || padColumn) Theme.firstGroupTrim else 0.dp
+    // [trimInColumn] = false: the page's first group keeps its full gap under the column title (the iPad's "Konto").
+    val columnTrim = if (trimInColumn) trim else 0.dp
+    Subpage(PushedTitle(title, back, opensPlace = true), { offset }) { top ->
+        Column(Modifier.fillMaxSize().background(Theme.reason)
+                   .verticalScroll(scroll).navigationBarsPadding().padding(bottom = 40.dp)
                    .layout { m, c ->
-                       val pl = m.measure(c)
-                       val cut = trim.roundToPx()
-                       layout(pl.width, (pl.height - cut).coerceAtLeast(0)) { pl.place(0, -cut) }
+                       // Measured without the scroll's minimum height: a page shorter than the screen otherwise reports a size below
+                       // that minimum, and the layout centres it, which moved its first group down by half the trim.
+                       val pl = m.measure(c.copy(minHeight = 0))
+                       val cut = if (padColumn) 0 else trim.roundToPx()
+                       layout(pl.width, (pl.height - cut).coerceAtLeast(c.minHeight)) { pl.place(0, -cut) }
                    }) {
-            Spacer(Modifier.height(with(density) { headerHeight.toDp() }))
+            Spacer(Modifier.height(if (padColumn) (top - columnTrim).coerceAtLeast(0.dp) else top))
             content()
         }
-        Box(Modifier.onSizeChanged { headerHeight = it.height }) { SubpageHeader(title, back) }
     }
 }
 
 /**
- * Mirrors `CardView`: the one allowed surface on settings pages, corner 14 (`cornerCard`) and fill
- * `groupsArea`.
- *
- * `area` (#262626) is for buttons: small objects that must stand out from the ground. A
- * settings card is the opposite, a large calm block, and the same tone looks much brighter on
- * it.
+ * What the app adds to the package's one row family (`SwiftlyRow`, `SwiftlySettingGroup`, `SwiftlySwitch`), twin of `AppRow` in
+ * `Sources/Shared/RowApp.swift`: the user's colours, the app's icons. No row of its own: every row is a `SwiftlyRow`, picked by mode.
+ */
+object AppRow {
+    /** The user's look: accent and text tones follow the chosen look. */
+    val look: SwiftlyRowLook
+        @Composable get() = SwiftlyRowLook(title = Theme.font, value = Theme.fontQuiet, under = Theme.fontVeryQuiet, accent = Theme.accent,
+            group = Theme.groupsArea, onFocus = Theme.reason, line = Theme.line, warning = Theme.warning, glyph = ::glyph)
+
+    /** The icon of a name the part asks for ("chevron.right", "checkmark" ...). */
+    fun glyph(name: String): SwiftlyGlyphSlot {
+        val glyph = when (name) {
+            "chevron.right" -> Glyph.AngleRight
+            "chevron.up" -> Glyph.AngleUp
+            "chevron.down" -> Glyph.AngleDown
+            "arrow.up.right" -> Glyph.External
+            "arrow.clockwise" -> Glyph.Reload
+            "checkmark" -> Glyph.Checkmark
+            "heart.fill" -> Glyph.HeartFilled
+            else -> Glyph.Heart
+        }
+        return { Symbol(glyph, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current, strength = Strength.Semibold) }
+    }
+
+    /** The icon column's glyph at the size and in the tone the row gives it; [tint] keeps its own colour (Quick Connect's accent). */
+    fun icon(glyph: Glyph, tint: Color? = null): SwiftlyGlyphSlot =
+        // iOS rows name outline symbols ("play", "forward.end"); only a glyph named `…Filled` is drawn solid.
+        { Symbol(glyph, LocalSwiftlyGlyphSize.current.dp, color = tint ?: LocalContentColor.current, filled = glyph.name.endsWith("Filled")) }
+}
+
+/** Inside a [CardView] or [SettingGroup]: the rows draw their own hairline, so a [SeparatorLine] draws nothing there. */
+private val LocalRowsInGroup = compositionLocalOf { false }
+
+/**
+ * Mirrors `CardView`: one card for rows (the package's `SwiftlySettingGroup` without a heading and without the gap above; the
+ * caller sets the gap between cards).
  */
 @Composable
 fun CardView(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).clip(smoothRoundedShape(Theme.cornerCard))
-               .background(Theme.groupsArea), content = content)
+    SwiftlySettingGroup(top = 0.dp, look = AppRow.look) {
+        CompositionLocalProvider(LocalRowsInGroup provides true) { content() }
+    }
 }
 
-/**
- * Mirrors `Gruppentitel`: 20 semibold in normal case, `lockRail`, `schriftLeise`.
- *
- * The uppercase level still exists (`Theme.group`) but only for badges: an uppercase heading
- * reads like an alarm on a page of calm rows. 10 instead of 8 below, since a gap that suits an
- * 11 pt line sticks to a 20 pt one.
- */
+/** Mirrors `Einstellungsgruppe`/`SettingGroup`: the heading and the card below it, in the package's group. */
 @Composable
-fun GroupsTitle(text: String, modifier: Modifier = Modifier) {
-    // Same size and color as a section title on every other page (`section`, white): same role, same look.
-    Text(text, style = Theme.section,
-         color = Theme.font, modifier = modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 10.dp))
-}
-
-/** Mirrors `Einstellungsgruppe`: group title, the card below it. */
-@Composable
-fun SettingGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column {
-        // `groupTop` above, 10 + 2 below.
-        GroupsTitle(title, Modifier.padding(top = Theme.groupTop, bottom = 2.dp))
-        CardView(content)
+fun SettingGroup(title: String, headerAction: (@Composable () -> Unit)? = null, titleFromEdge: Boolean = false, emptyLine: Boolean = false,
+                 content: @Composable ColumnScope.() -> Unit) {
+    // iOS `SettingGroup(title: "")` reserves an empty heading line above its card, `SettingGroup { }` none. In a wide window an empty
+    // title reserves it; [emptyLine] reserves it on every width (the groups that are `title: ""` on iOS).
+    val reserved = title.isEmpty() && (LocalWide.current || emptyLine)
+    SwiftlySettingGroup(title = if (reserved) " " else title.ifEmpty { null }, look = AppRow.look, headerAction = headerAction, titleFromEdge = titleFromEdge) {
+        CompositionLocalProvider(LocalRowsInGroup provides true) { content() }
     }
 }
 
 /**
- * The line between a card's rows: `SheetLine`, full width from card edge to card edge. On
- * iPhone settings cards carry the full-width line because the rounded card itself is already the
- * group.
+ * The line between rows. In a card the rows draw it themselves (the hairline above each row, in the text column), so there it
+ * draws nothing; outside a card (a list of its own) it is the full-width line.
  */
 @Composable
 fun SeparatorLine() {
+    if (LocalRowsInGroup.current) return
     Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
+}
+
+/** A heading above a list of its own (outside a card): 20 semibold in normal case, like a section title on every other page. */
+@Composable
+fun GroupsTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = Theme.section,
+         color = Theme.font, modifier = modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(bottom = 10.dp))
 }
 
 /** Mirrors `Footer` under a group: 12 (`small`), very quiet. 13 Regular is not in the type scale. */
 @Composable
 fun Footer(text: String) {
+    // In a wide window the page's rows already stand at the card edge (as the version line), so the footer needs no second indent.
+    val indent = if (LocalWide.current) Theme.edgeSpacing else Theme.edgeSpacing * 2
     Text(text, style = Theme.small.copy(lineHeight = 17.sp), color = Theme.fontVeryQuiet,
-         modifier = Modifier.padding(horizontal = Theme.edgeSpacing * 2).padding(top = 8.dp))
+         modifier = Modifier.padding(horizontal = indent).padding(top = 8.dp))
 }
 
-/**
- * Mirrors `Schalter`: custom instead of `Switch`, since the platform one brings its own
- * dimensions and motion and looks foreign next to flat surfaces. 46 x 28, white knob 22.
- */
+/** A switch on its own (a sheet's option, a row with other content): the package's `SwiftlySwitch` in the user's accent. */
 @Composable
 fun ToggleSwitch(an: Boolean, change: (Boolean) -> Unit) {
-    val status by animateFloatAsState(if (an) 1f else 0f, tween(100, easing = androidx.compose.animation.core.EaseOut), label = "schalter")
-    // Off: surface `rand` (white 12 %), on: `accent`; the knob is white in both states (`ToggleSwitch`, Style.swift).
-    Box(Modifier.size(46.dp, 28.dp).clip(CircleShape).background(lerp(Theme.margin, Theme.accent, status))
-            // For TalkBack a switch with state, not a nameless surface.
-            .toggleable(an, remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null,
-                role = androidx.compose.ui.semantics.Role.Switch) { change(it) }.padding(3.dp)) {
-        Box(Modifier.offset(x = 18.dp * status).size(22.dp).clip(CircleShape).background(Color.White))
-    }
+    val jerk = rememberJerk()
+    SwiftlySwitch(isOn = an, onChange = change, onFill = Theme.accent, label = translated("Ein"), tick = { jerk(Jerk.Lightweight) })
 }
 
-/**
- * Mirrors `RowsLayout`: icon 17 in a 20-wide column, title 15 semibold, subtitle 12
- * `schriftSehrLeise`, 14 spacing, 14 vertical.
- *
- * Title 16 and subtitle 13 are on no scale. White at 45 % for the subtitle is replaced by the
- * full value `schriftSehrLeise`, which does not tip over a poster and measures 5.78:1 on the
- * group surface.
- */
-@Composable
-fun RowsLayout(symbol: Glyph, title: String, under: String?, color: Color, modifier: Modifier,
-                         verticalRight: Int = -1, drawColor: Color = Theme.font, right: @Composable RowScope.() -> Unit) {
-    // Every row: 14 above and below, 18 left and right (`space.row-pad-v`, `space.row-pad-h`); a caller may still pass its own vertical.
-    Row(modifier.fillMaxWidth().heightIn(min = Theme.rowHeight)
-            .padding(horizontal = Theme.rowPadH, vertical = if (verticalRight >= 0) verticalRight.dp else Theme.rowPadV),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // The icon stays white even when the title is dimmed, like `RowsLayout` on iPhone.
-        Box(Modifier.width(Theme.rowIconWidth), contentAlignment = Alignment.Center) { Symbol(symbol, Theme.rowSymbolSize, color = drawColor) }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = Theme.listTitle.copy(fontSize = Theme.rowTitleSize, fontWeight = FontWeight.Medium), color = color)
-            under?.let { Text(it, style = Theme.small, color = Theme.fontVeryQuiet) }
-        }
-        right()
-    }
-}
-
-/**
- * The chevron on the right of a row: `schriftSehrLeise`, as on Apple.
- *
- * White at 28 % measures 2.47:1, which fails even for a control glyph (3:1). Size stays 20:
- * Apple's chevron is a 13 pt glyph, while Material's `KeyboardArrowRight` includes its own
- * padding and at 20 dp draws a mark of the same height.
- */
-@Composable
-private fun Arrow(external: Boolean = false) {
-    Symbol(if (external) Glyph.External else Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
-}
-
-/**
- * Mirrors `ChoiceRow`: toggles something; the whole row takes the tap. `locked`: the server
- * decides, not the switch, like "Immer Direct Play" when the server does not transcode.
- */
+/** Mirrors `ChoiceRow`: a `SwiftlyRow(.toggle)`. `locked`: the server decides, not the switch ("Immer Direct Play" when the server does not transcode). */
 @Composable
 fun ChoiceRow(symbol: Glyph, title: String, under: String? = null, an: Boolean, locked: Boolean = false, change: (Boolean) -> Unit) {
-    // Locked means dimmed text, not transparent: white at 40 % over our ground gives a strong gray,
-        // which looks like a button that does not respond rather than one that is still waiting.
-    val color = if (locked) Theme.fontVeryQuiet else Theme.font
-    RowsLayout(symbol, title, under, color, if (locked) Modifier else Modifier.pressRow { change(!an) }, drawColor = color) {
-        ToggleSwitch(an, if (locked) { _: Boolean -> } else change)
-    }
+    val jerk = rememberJerk()
+    SwiftlyRow(SwiftlyRowMode.Toggle, title, icon = AppRow.icon(symbol), under = under, isOn = an, onIsOnChange = change,
+               dimmed = locked, enabled = !locked, look = AppRow.look, tick = { jerk(Jerk.Lightweight) })
 }
 
-/** Mirrors `ValueRow`: shows a value and, if tappable, leads to its picker. Dimmed when it does not apply. */
+/**
+ * Mirrors `ValueRow`: shows a value and, if tappable, leads to its picker (`.navigation`). Dimmed when it does not apply, and
+ * then it is no button and carries no chevron. `inPlace`: the row acts on this page and shows the reload mark instead of a chevron.
+ */
 @Composable
 fun ValueRow(symbol: Glyph, title: String, under: String? = null, value: String? = null, dimmedDown: Boolean = false,
-             inPlace: Boolean = false, chevron: Boolean = false, perform: (() -> Unit)? = null) {
-    val color = if (dimmedDown) Theme.fontVeryQuiet else Theme.font
-    // A button gives way (`Theme.PressButton`); dimmed it is none and carries no chevron.
+             inPlace: Boolean = false, chevron: Boolean = false, shows: String? = null, perform: (() -> Unit)? = null) {
     val active = perform != null && !dimmedDown
-    RowsLayout(symbol, title, under, color, if (active) Modifier.pressRow(perform!!) else Modifier, drawColor = color) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            value?.let { Text(it, style = Theme.body, color = if (dimmedDown) Theme.fontVeryQuiet else Theme.font, maxLines = 1) }
-            // A row that acts in place shows the reload mark instead of a chevron (`inPlace`).
-            if ((active && !inPlace) || chevron) Arrow()
-            if (inPlace && active) Symbol(Glyph.Reload, 13.dp, color = Theme.font, strength = Strength.Semibold)
-        }
+    val mode = when {
+        active && inPlace -> SwiftlyRowMode.Action
+        (active && !inPlace) || chevron -> SwiftlyRowMode.Navigation
+        else -> SwiftlyRowMode.Value
     }
+    SwiftlyRow(mode, title, shownMark(shows), icon = AppRow.icon(symbol), under = under, value = value?.ifEmpty { null }, dimmed = dimmedDown,
+               trailingIcon = if (active && inPlace) AppRow.glyph("arrow.clockwise") else null,
+               look = AppRow.look, action = if (active) perform else null)
 }
+
+/** The page type that stands in the split profile's right column (iOS `profileShown`); `null` outside the split. */
+val LocalProfileShown = compositionLocalOf<String?> { null }
+
+/** The row whose page stands in the column is marked like the sidebar's chosen area: the whole row on the selected surface (iOS `ProfileLink`). */
+@Composable
+fun shownMark(type: String?): Modifier =
+    if (type != null && LocalProfileShown.current == type) Modifier.background(de.paulherter.swiftly.design.SwiftlyTokens.Colors.surfaceSelected.color) else Modifier
 
 /** What a profile row shows at its right end (`ProfileTrailing`): a chevron leads on, an arrow leaves the app, nothing runs in place. */
 enum class Trailing { Chevron, None, External }
 
 /**
- * Mirrors `ProfileRow`: leads elsewhere, 14 vertical like every list row. `characterAccent`: only
- * the icon in accent, the title stays white (Quick Connect); a profile page without a colored
- * dot reads lifeless.
+ * Mirrors `ProfileRow`: leads elsewhere. `characterAccent`: only the icon in accent, the title stays white (Quick Connect).
+ * `count` is the mark of what waits for a manager (`SeerrCountMark`), in the warning colour.
  */
 @Composable
 fun ProfileRow(symbol: Glyph, title: String, under: String? = null, characterAccent: Boolean = false,
-                 trailing: Trailing = Trailing.Chevron, count: Int = 0, perform: () -> Unit) {
-    // `PressRow`: the row is edge to edge, so it colors the surface instead of shrinking.
-    RowsLayout(symbol, title, under, Theme.font, Modifier.pressRow(perform),
-                 drawColor = if (characterAccent) Theme.accent else Theme.font) {
-        // The count mark (`SeerrCountMark`): what waits for a manager, in the warning color.
+               trailing: Trailing = Trailing.Chevron, count: Int = 0, shows: String? = null, perform: () -> Unit) {
+    SwiftlyRow(if (trailing == Trailing.None) SwiftlyRowMode.Action else SwiftlyRowMode.Navigation, title, shownMark(shows),
+               icon = AppRow.icon(symbol, if (characterAccent) Theme.accent else null), under = under,
+               external = trailing == Trailing.External, look = AppRow.look, action = perform) {
         if (count > 0) Text(count.toString(), style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = Theme.reason,
                             modifier = Modifier.clip(CircleShape).background(Theme.warning).padding(horizontal = 8.dp, vertical = 2.dp))
-        if (trailing != Trailing.None) Arrow(external = trailing == Trailing.External)
     }
 }
 
 /**
- * Reorder with a handle on the right, the counterpart of the list in edit mode on iOS. The row
- * follows the finger; when it crosses half the height of its neighbor, the two swap.
+ * Reorder with a handle at the end of the row, the counterpart of the list in edit mode on iOS. The row follows the finger; when it
+ * crosses half the height of its neighbour, the two swap. [row] builds the `SwiftlyRow` and puts [handle] into its end slot, so the
+ * row's own hairline runs the full width.
  */
 @Composable
 fun <T> SortBar(entries: List<T>, key: (T) -> String, move: (T, Int) -> Unit,
-                     row: @Composable (T) -> Unit) {
+                row: @Composable (entry: T, handle: @Composable () -> Unit) -> Unit) {
     val current by rememberUpdatedState(entries)
     var dragged by remember { mutableStateOf<String?>(null) }
     var pull by remember { mutableFloatStateOf(0f) }
     val jerk = rememberJerk()
     val run = rememberCoroutineScope()
     Column {
-        entries.forEachIndexed { i, entryRecord ->
+        entries.forEach { entryRecord ->
             val identifier = key(entryRecord)
-            if (i > 0) SeparatorLine()
             key(identifier) {
                 var height by remember { mutableIntStateOf(1) }
+                val index = entries.indexOfFirst { key(it) == identifier }
                 // A row that swaps places without being dragged glides to the new one: the swap is the
-                                // feedback of this gesture, and a jump would look like a bug.
+                // feedback of this gesture, and a jump would look like a bug.
                 val offset = remember { Animatable(0f) }
-                var before by remember { mutableIntStateOf(i) }
-                LaunchedEffect(i) {
-                    if (i != before && dragged != identifier) {
-                        offset.snapTo((before - i) * height.toFloat())
-                        before = i
+                var before by remember { mutableIntStateOf(index) }
+                LaunchedEffect(index) {
+                    if (index != before && dragged != identifier) {
+                        offset.snapTo((before - index) * height.toFloat())
+                        before = index
                         offset.animateTo(0f, tween(150, easing = Motion.soft))
-                    } else before = i
+                    } else before = index
                 }
-                Row(Modifier.fillMaxWidth().onSizeChanged { height = it.height }
+                Box(Modifier.fillMaxWidth().onSizeChanged { height = it.height }
                         .zIndex(if (dragged == identifier) 1f else 0f)
                         .graphicsLayer { translationY = if (dragged == identifier) pull else offset.value }
-                        .background(if (dragged == identifier) Theme.raised else Color.Transparent),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { row(entryRecord) }
-                    Box(Modifier.size(44.dp).padding(end = 6.dp)
-                            .pointerInput(identifier) {
-                                fun release() {
-                                    val rest = pull
-                                    dragged = null
-                                    pull = 0f
-                                    // Releasing also glides into place instead of jumping.
-                                    run.launch { offset.snapTo(rest); offset.animateTo(0f, tween(150, easing = Motion.soft)) }
-                                }
-                                detectVerticalDragGestures(
-                                    onDragStart = { dragged = identifier; pull = 0f },
-                                    onDragEnd = { release() },
-                                    onDragCancel = { release() },
-                                    onVerticalDrag = { change, d ->
-                                        change.consume()
-                                        pull += d
-                                        val list = current
-                                        val spot = list.indexOfFirst { key(it) == identifier }
-                                        if (pull > height / 2f && spot in 0 until list.lastIndex) {
-                                            move(list[spot], 1); pull -= height; jerk(Jerk.Lightweight)
-                                        } else if (pull < -height / 2f && spot > 0) {
-                                            move(list[spot], -1); pull += height; jerk(Jerk.Lightweight)
-                                        }
-                                    })
-                            },
-                        contentAlignment = Alignment.Center) {
-                        Symbol(Glyph.Handle, 17.dp, color = Theme.fontVeryQuiet)
+                        .background(if (dragged == identifier) Theme.raised else Color.Transparent)) {
+                    row(entryRecord) {
+                        Box(Modifier.size(40.dp, de.paulherter.swiftly.design.SwiftlyTokens.Size.switchHeight.dp)
+                                .pointerInput(identifier) {
+                                    fun release() {
+                                        val rest = pull
+                                        dragged = null
+                                        pull = 0f
+                                        // Releasing also glides into place instead of jumping.
+                                        run.launch { offset.snapTo(rest); offset.animateTo(0f, tween(150, easing = Motion.soft)) }
+                                    }
+                                    detectVerticalDragGestures(
+                                        onDragStart = { dragged = identifier; pull = 0f },
+                                        onDragEnd = { release() },
+                                        onDragCancel = { release() },
+                                        onVerticalDrag = { change, d ->
+                                            change.consume()
+                                            pull += d
+                                            val list = current
+                                            val spot = list.indexOfFirst { key(it) == identifier }
+                                            if (pull > height / 2f && spot in 0 until list.lastIndex) {
+                                                move(list[spot], 1); pull -= height; jerk(Jerk.Lightweight)
+                                            } else if (pull < -height / 2f && spot > 0) {
+                                                move(list[spot], -1); pull += height; jerk(Jerk.Lightweight)
+                                            }
+                                        })
+                                },
+                            contentAlignment = Alignment.CenterEnd) {
+                            ReorderGrip(Theme.fontVeryQuiet)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** The reorder handle of the system lists: three thin, dimmed lines, 21 wide (what the iPhone's list shows at the row end). */
+@Composable
+private fun ReorderGrip(color: androidx.compose.ui.graphics.Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(21.dp, 11.dp)) {
+        val stroke = 1.5.dp.toPx()
+        for (i in 0..2) {
+            val y = stroke / 2f + i * (size.height - stroke) / 2f
+            drawLine(color.copy(alpha = color.alpha * 0.5f), androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), stroke)
         }
     }
 }

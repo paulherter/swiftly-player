@@ -40,7 +40,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,12 +57,13 @@ import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.ValueRow
 import de.paulherter.swiftly.pressRow
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.PrimaryButton
+import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
+import androidx.compose.ui.text.font.FontWeight
 import de.paulherter.swiftly.shared.SecondaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.tapOn
 import kotlinx.coroutines.delay
@@ -252,21 +252,20 @@ private var heartHasBeaten = false
 @Composable
 fun SupportHomeCard(app: SwiftlyApplication) {
     val support = app.support
-    if (!support.noticeOpen.value) return
-    CardView {
-        Box(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(translated("Swiftly ist kostenlos. Wenn es dir gefällt, kannst du es freiwillig unterstützen."),
-                     style = Theme.body, color = Theme.font, modifier = Modifier.padding(end = 52.dp))
-                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryButton(translated("Unterstützen"), stretches = false) { supportSheetShow(app) }
-                }
-            }
-            Box(Modifier.align(Alignment.TopEnd).size(48.dp).semantics { role = Role.Button }.tapOn { support.noticeOpen.value = false }, contentAlignment = Alignment.Center) {
-                Symbol(Glyph.Cross, 17.dp, color = Theme.fontVeryQuiet, description = translated("Ausblenden"))
-            }
-        }
-    }
+    val decision = remember(support.changed.intValue, app.play.value == null, support.channel.available.value) { support.decide() }
+    // Decided again after the quiet minute, when the page has been open that long.
+    var late by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { delay(61_000); late += 1 }
+    val now = remember(late, decision) { if (late > 0) support.decide() else decision }
+    if (!now.showsCard) return
+    // The quiet card (`SupportAsk`): the package's ask card, two buttons, no menu.
+    SwiftlyPlanCard.Ask(AppLook.colors, texts = {
+        Text(translated("Du hast mit Swiftly %lld Stunden geschaut.", now.watchedHours), style = giftFont(15f, FontWeight.SemiBold), color = Theme.font)
+        Text(translated("Wenn es dir einen Kaffee wert ist, freuen wir uns sehr."), style = giftFont(15f), color = Theme.fontQuiet)
+    }, buttons = {
+        Box(Modifier.weight(1f)) { GiftButton(translated("Unterstützen"), primary = true) { supportSheetShow(app) } }
+        Box(Modifier.weight(1f)) { GiftButton(translated("Nicht jetzt"), primary = false) { support.answer("snooze") } }
+    })
 }
 
 // MARK: - Settings, About

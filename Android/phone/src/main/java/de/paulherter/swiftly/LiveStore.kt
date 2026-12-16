@@ -24,8 +24,10 @@ import de.paulherter.swiftly.rustcore.LiveGuideState
 import de.paulherter.swiftly.rustcore.LiveGuideVm
 import de.paulherter.swiftly.rustcore.LiveGuideWindowPart
 import de.paulherter.swiftly.rustcore.LiveHandoffPart
+import de.paulherter.swiftly.rustcore.LiveHomeRail
 import de.paulherter.swiftly.rustcore.LiveListView
 import de.paulherter.swiftly.rustcore.LiveNotice
+import de.paulherter.swiftly.rustcore.LivePageState
 import de.paulherter.swiftly.rustcore.LiveOnNowCard
 import de.paulherter.swiftly.rustcore.LivePhase
 import de.paulherter.swiftly.rustcore.LiveRulerTick
@@ -79,6 +81,8 @@ class LiveStore private constructor(
     var notices by mutableStateOf<List<LiveNotice>>(emptyList()); private set
     var onNow by mutableStateOf<List<LiveOnNowCard>>(emptyList()); private set
     var lastChannel by mutableStateOf<LiveChannelCard?>(null); private set
+    /** The shelf "Läuft gerade" on Home (`channelsVm.homeRail()`, as iOS `LiveStore.homeRail`): the core's title and tiles, empty = draw nothing. */
+    var homeRail by mutableStateOf(LiveHomeRail(title = "", tiles = emptyList())); private set
     var hidden by mutableStateOf<List<LiveChannelCard>>(emptyList()); private set
     var hits by mutableStateOf(LiveSearchHits(emptyList(), emptyList(), emptyList())); private set
     var tracks by mutableStateOf<PlayerTracks?>(null); private set
@@ -140,7 +144,7 @@ class LiveStore private constructor(
         val waiting: Boolean, val notices: List<LiveNotice>, val onNow: List<LiveOnNowCard>, val last: LiveChannelCard?,
         val hidden: List<LiveChannelCard>, val hits: LiveSearchHits, val tracks: PlayerTracks?, val previous: LiveChannelCard?,
         val menu: List<LiveChannelCard>, val tabs: List<AppTab>, val handoff: LiveHandoffPart, val updated: String?,
-        val dayTitle: String, val dayFootnote: String, val nowLabel: String,
+        val dayTitle: String, val dayFootnote: String, val nowLabel: String, val page: LivePageState?, val homeRail: LiveHomeRail,
     )
 
     private var refreshing = false
@@ -182,7 +186,8 @@ class LiveStore private constructor(
             channelsVm.miniList(active), vm.state().tabs.tabs, runCatching { vm.handoffState() }.getOrDefault(LiveHandoffPart.Unavailable),
             runCatching { channelsVm.updatedText() }.getOrNull(),
             runCatching { guideVm.daySheetTitle() }.getOrDefault(""), runCatching { guideVm.daySheetFootnote() }.getOrDefault(""),
-            runCatching { guideVm.nowLabel() }.getOrDefault(""),
+            runCatching { guideVm.nowLabel() }.getOrDefault(""), runCatching { vm.page() }.getOrNull(),
+            runCatching { channelsVm.homeRail() }.getOrDefault(LiveHomeRail(title = "", tiles = emptyList())),
         )
     }
 
@@ -192,8 +197,14 @@ class LiveStore private constructor(
         if (n.phase != phase || n.waiting != waitingForPicture) AppLog.writeOut("[LiveTV] session phase=${n.phase::class.simpleName} waitingForPicture=${n.waiting}")
         phase = n.phase; waitingForPicture = n.waiting; notices = n.notices; onNow = n.onNow; lastChannel = n.last; hidden = n.hidden
         hits = n.hits; tracks = n.tracks; previousCard = n.previous; menu = n.menu; tabs = n.tabs; handoff = n.handoff; updatedText = n.updated
-        daySheetTitle = n.dayTitle; daySheetFootnote = n.dayFootnote; nowLabel = n.nowLabel
+        daySheetTitle = n.dayTitle; daySheetFootnote = n.dayFootnote; nowLabel = n.nowLabel; page = n.page; homeRail = n.homeRail
     }
+
+    /** The core's page state with its words (iOS `LivePageState`): the whole-page notices come from here. */
+    var page by mutableStateOf<LivePageState?>(null); private set
+
+    /** The page has no channel to show at all: the chips and the time rail have nothing to choose from (iOS `noChannelsToChoose`). */
+    val noChannelsToChoose: Boolean get() = listView == LiveListView.NoChannels || listView == LiveListView.AllHidden
 
     /** The day sheet's title and footnote, as the core words them. */
     var daySheetTitle by mutableStateOf(""); private set

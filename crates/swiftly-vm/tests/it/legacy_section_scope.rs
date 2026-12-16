@@ -54,3 +54,20 @@ fn the_title_menu_skips_libraries_that_are_off() {
         assert_eq!(s.section_offering("movies", "").await.unwrap(), all);
     });
 }
+
+#[test]
+fn the_settings_page_gets_every_library_with_its_type() {
+    futures_executor::block_on(async {
+        let s = LegacySection::new(&server(), &host(), &account("T")).unwrap();
+        // A library that is switched off is still listed: its switch has to stay reachable.
+        s.set_libraries_off(vec!["f2".into()]);
+        let all = s.library_views().await.unwrap();
+        assert_eq!(
+            all,
+            vec![
+                ("f1".to_owned(), "Filme".to_owned(), "movies".to_owned()),
+                ("f2".to_owned(), "Filme 4K".to_owned(), "movies".to_owned()),
+            ]
+        );
+    });
+}

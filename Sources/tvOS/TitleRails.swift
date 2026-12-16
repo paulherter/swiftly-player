@@ -20,6 +20,7 @@ import SwiftUI
 /// Home, movie and series pages use the same function. Copying it lets the
 /// pages drift apart, as already happened with `loadMore()`.
 func railsSection<Header: View, ContentBody: View>(
+    tuck: CGFloat = 0,
     @ViewBuilder header: () -> Header,
     @ViewBuilder content: () -> ContentBody
 ) -> some View {
@@ -30,7 +31,7 @@ func railsSection<Header: View, ContentBody: View>(
         header()
             .padding(.horizontal, Theme.edgePage)
             .padding(.top, Theme.railsHeaderPadding)
-            .padding(.bottom, Theme.titleSpacing - Theme.railsPadding)
+            .padding(.bottom, Theme.titleSpacing - Theme.railsPadding - tuck)
     }
 }
 
@@ -80,16 +81,12 @@ func strip<ContentBody: View>(state: Binding<String?>? = nil,
     // background is tinted, and a #0B0B0D surface would show as a patch. So a
     // mask as wide as the margin. It costs nothing when not scrolled: the first
     // tile starts at `edgePage`, exactly where the mask is fully opaque.
-    .mask {
-        HStack(spacing: 0) {
-            // glass-check: allow an alpha mask, not a sheen.
-            LinearGradient(colors: [.clear, .white],
-                           startPoint: .leading, endPoint: .trailing)
-                .frame(width: Theme.edgePage)
-            Color.white
-        }
-    }
+    // **No mask at the left**: rows run under the side margin to the screen edge, as in Apple's TV app. The hard edge
+    // cut the focus shadow and the tiles scrolling past it.
     .scrollClipDisabled()
+    // A page that holds itself still (`scrollDisabled` on the series page) must not freeze its rows: the modifier is
+    // inherited, and later episodes would not scroll into view.
+    .scrollDisabled(false)
     .scrollIndicators(.hidden)
     // **The side margin is a content margin, not padding.**
     // As `padding` on the stack it was *inside* the scroll surface, and
@@ -168,22 +165,27 @@ struct TitleStrip: View {
     let items: [Item]
     /// Extras do not open a page, they play at once.
     var start: ((Item) -> Void)?
-    /// The core's wording and picture of the tiles, by title id (portrait strips only).
+    /// The core's wording and picture of the tiles, by title id.
     var looks: [String: RustTileLook]? = nil
     /// A tile came into view (the person page loads the next page at the end).
     var more: ((String) -> Void)? = nil
+    /// Played tiles (extras): the page's focus binding, so focus comes back to the tile after the player closes.
+    var focus: FocusState<String?>.Binding? = nil
 
     var body: some View {
         strip {
             ForEach(items) { item in
                 if let start {
                     Button { start(item) } label: {
-                        SwiftlyTile(image: model.landscapeImageURL(for: item, width: 900)
+                        // The core's picture first, as the iPad's ExtraEntry: an extra often has no landscape image.
+                        SwiftlyTile(image: looks?[item.id]?.image
+                                           ?? model.landscapeImageURL(for: item, width: 900)
                                            ?? model.imageURL(for: item, maxHeight: 600),
-                                     title: item.name, landscape: true,
+                                     title: looks?[item.id]?.title ?? item.name, landscape: true,
                                      symbolText: item.tileCharacter)
                     }
                     .buttonStyle(TileStyle())
+                    .modifier(StripFocus(focus: focus, id: item.id))
                 } else {
                     NavigationLink(value: item) {
                         SwiftlyTile(image: looks?[item.id]?.image ?? model.portraitURL(item),
@@ -221,6 +223,10 @@ struct EpisodesStrip: View {
     /// sharp still replaces it in place; the stills fill in index order (`ArrivalOrder`).
     var blurs: [String: String] = [:]
     /// The episodes the server lists without a file (the missing-episodes switch): dimmed, a press does nothing, no menu.
+    /// The core's episode titles ("2. Folge 2", the iPad's words), by episode id.
+    var titles: [String: String] = [:]
+    /// The core's second line ("Noch 12 Min." or "52 Min."), the iPad's `remaining ?? runtime`, by episode id.
+    var sublines: [String: String] = [:]
     var missing: Set<String> = []
     @State private var order = ArrivalOrder(limit: 4)
     /// Reports which episode is under focus and receives the initial focus.
@@ -229,6 +235,8 @@ struct EpisodesStrip: View {
     /// (``TileMenu``): watched/unwatched, Gemeinsam schauen. In the player
     /// without Play and Gemeinsam; see `TileMenu.inPlayer`.
     var inPlayer = false
+    /// The running episode in the player: it carries "Läuft" at its top left, as the iPad's episode sheet does.
+    var running: String? = nil
     /// After a change to the watch state, so check mark and bar catch up.
     var afterwards: (() async -> Void)? = nil
 
@@ -259,15 +267,21 @@ struct EpisodesStrip: View {
     init(model: AppModel, episodes: [Item], nextWith: String?,
          atEpisode: FocusState<String?>.Binding,
          inPlayer: Bool = false,
+         running: String? = nil,
          blurs: [String: String] = [:],
+         titles: [String: String] = [:],
+         sublines: [String: String] = [:],
          missing: Set<String> = [],
          afterwards: (() async -> Void)? = nil,
          start: @escaping (Item) -> Void) {
         self.model = model
         self.episodes = episodes
         self.blurs = blurs
+        self.titles = titles
+        self.sublines = sublines
         self.missing = missing
         self.inPlayer = inPlayer
+        self.running = running
         self.afterwards = afterwards
         self.start = start
         self._atEpisode = atEpisode
@@ -278,9 +292,9 @@ struct EpisodesStrip: View {
         // **No fixed height.** Tried once with 80 pt for the two label lines, but
         // measured it is about 122. The frame was too small for its content and the
         // horizontal strip centers inside it, so it got worse, not better.
-        strip(state: $ahead,
-                 // The last episode may sit at the front; see `runOut`.
-                 runOut: Theme.screenWidth - Theme.edgePage - Theme.landscapeWidth) {
+        // The row ends at the right margin, as in Apple's TV app: the last episodes do not slide to the front and
+        // leave the right side empty. A resume episode near the end stands where the row stops.
+        strip(state: $ahead) {
             ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
                 Button { if !missing.contains(episode.id) { start(episode) } } label: {
                     // `landscapeImageURL` builds the address from `seriesId ?? id`; for an episode
@@ -289,8 +303,8 @@ struct EpisodesStrip: View {
                     // `imageTags["Primary"]`.
                     SwiftlyTile(image: model.imageURL(for: episode, maxHeight: 360)
                                        ?? model.landscapeImageURL(for: episode, width: 640),
-                                 title: episode.stripHeaderLine,
-                                 subline: episode.stripDurationLine,
+                                 title: titles[episode.id] ?? episode.stripHeaderLine,
+                                 subline: sublines[episode.id] ?? episode.stripDurationLine,
                                  landscape: true,
                                  // A full bar **and** a check mark would give the same information twice.
                                  progress: episode.isWatched ? nil : episode.watchedShare,
@@ -298,7 +312,9 @@ struct EpisodesStrip: View {
                                  watched: episode.isWatched,
                                  symbolText: episode.tileCharacter,
                                  blur: blurs[episode.id],
-                                 slot: ArrivalSlot(order: order, index: index))
+                                 slot: ArrivalSlot(order: order, index: index),
+                                 // On the picture, not over the tile: it grows and moves with the focused picture.
+                                 leadingCorner: running == episode.id ? AnyView(RunningMark()) : nil)
                     .opacity(missing.contains(episode.id) ? 0.55 : 1)
                     .animation(SwiftlyMotion.select, value: missing.contains(episode.id))
                     .accessibilityValue(missing.contains(episode.id) ? Text("Nicht auf dem Server") : Text(verbatim: ""))
@@ -341,6 +357,10 @@ struct EpisodesStrip: View {
     /// Scrolls the episode where playback continues to the first position.
     private func approach() async {
         guard !alreadyShown, let target = nextWith else { return }
+        // **Only scroll when the next episode would be off screen.** Moving F2 to the front hid F1, and Staffel 1
+        // showed one episode where the iPad shows both. Focus still lands on it (`defaultFocus`).
+        let shown = Int((Theme.screenWidth - 2 * Theme.edgePage + Theme.tileSpacing) / (Theme.landscapeWidth + Theme.tileSpacing))
+        if let index = episodes.firstIndex(where: { $0.id == target }), index < shown { return }
         // Wait one pass: then the scroll surface exists, and the binding change
         // scrolls instead of being discarded like an initial value.
         await Task.yield()
@@ -362,7 +382,7 @@ struct EpisodesStrip: View {
 extension EpisodesStrip: @MainActor Equatable {
     static func == (left: EpisodesStrip, right: EpisodesStrip) -> Bool {
         left.episodes == right.episodes && left.inPlayer == right.inPlayer
-            && left.nextWith == right.nextWith && left.blurs == right.blurs && left.missing == right.missing
+            && left.nextWith == right.nextWith && left.blurs == right.blurs && left.titles == right.titles && left.sublines == right.sublines && left.missing == right.missing
             && left.model === right.model
     }
 }
@@ -373,11 +393,13 @@ struct EpisodesStripPlaceholder: View {
     var count = 4
 
     var body: some View {
-        strip(runOut: Theme.screenWidth - Theme.edgePage - Theme.landscapeWidth) {
+        strip {
             ForEach(0 ..< count, id: \.self) { _ in
                 SwiftlyTile(image: nil, title: " ", subline: " ", landscape: true)
             }
         }
+        // The strip's place without grey tiles: the episodes fade in when they are there.
+        .hidden()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Lädt")
     }
@@ -385,3 +407,98 @@ struct EpisodesStripPlaceholder: View {
 
 // MARK: - Part of the collection
 
+/// **The "Teil der Sammlung" row on the movie page**: the other titles of
+/// the collection, in order. Same rule as on the iPhone (`Sammlungsreihe` in
+/// `CollectionDetailPage.swift`): membership comes from the ``CollectionDirectory``,
+/// only the posters are fetched fresh; at most two rows; no collection, no
+/// row.
+/// **The way to the collection page is a capsule next to the heading.** On
+/// the iPhone the heading itself is the button; on TV a heading is no focus
+/// target, and a path focus cannot reach is none. The capsule carries the
+/// collection's name, the same detail the iPhone shows below.
+/// **Loading happens on the movie page, not here**, as on the iPhone. The row
+/// used to fetch its titles itself and arrived after everything else; now
+/// the movie page waits for it like for extras and similar and fades
+/// everything in together.
+struct CollectionRail: View {
+    let model: AppModel
+    let title: Item
+    let rails: [AppModel.CollectionRailsData]
+
+    private var art: String? { LibraryGenre.art(toType: title.type) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rails, id: \.collection.id) { rail in
+                railsSection {
+                    // **The iPad's heading**: "Teil der Sammlung ›", the collection's name below it, the whole block the way
+                    // to the collection page. On the TV it is a focus target with the same white plate
+                    // as "Staffel 1 ▾"; its padding hangs out to the left so the words stay on the headings' line.
+                    NavigationLink(value: CollectionRoute(collection: rail.collection.item, art: art)) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.xs)) {
+                                Text("Teil der Sammlung").font(Theme.rail).lineLimit(1)
+                                Image(icon: "chevron.right")
+                                    .font(.app(size: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.TypeScale.labelGroup.size), weight: .semibold))
+                            }
+                            Text(verbatim: rail.collection.item.name)
+                                .font(Theme.body)
+                                .opacity(0.6)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(SwiftlyButtonStyle(.quiet, stretches: false, tinted: true,
+                                                    look: SwiftlyButtonLook(accent: SwiftlyTokens.Colors.textPrimary.color),
+                                                    radius: SwiftlyTokens.TV.Radius.button))
+                    .padding(.leading, -SwiftlyButtonStyle.horizontalPadding(.quiet))
+                    .focusSection()
+                } content: {
+                    TitleStrip(model: model, items: rail.title)
+                }
+            }
+        }
+    }
+}
+
+/// Binds a tile to the page's focus state when the page asks for it.
+private struct StripFocus: ViewModifier {
+    let focus: FocusState<String?>.Binding?
+    let id: String
+    func body(content: Content) -> some View {
+        if let focus { content.focused(focus, equals: id) } else { content }
+    }
+}
+
+/// **A page that holds its header while focus is in the first section**, scrolled by the system otherwise. A scroll
+/// target less than `hold` below the top goes to the top: stepping into the episodes (or the first row under a Seerr
+/// title) leaves the page where it is, and coming back up shows the whole header again; anything further down is the
+/// system's own scroll.
+struct HoldsHeader: ScrollTargetBehavior {
+    let hold: CGFloat
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        if target.rect.minY < hold { target.rect.origin.y = 0 }
+    }
+}
+
+/// **"Läuft" on the running episode's picture**, the iPad's mark (`runningMark` in the iPad player) at the TV's factor.
+struct RunningMark: View {
+    var body: some View {
+        let type = SwiftlyPending.playerTileNow
+        let tv = Double(SwiftlyPending.sheetTV)
+        HStack(spacing: SwiftlyTokens.Spacing.xs * SwiftlyPending.sheetTV) {
+            Image(icon: "play.fill", size: SwiftlyPending.playerTileNowGlyph * SwiftlyPending.sheetTV)
+                .font(.system(size: SwiftlyPending.playerTileNowGlyph * SwiftlyPending.sheetTV, weight: .bold))
+            Text("Läuft").partFont(TypeToken(size: Double(type.size) * tv, weight: type.weight, tracking: Double(type.tracking),
+                                             lineHeight: Double(type.lineHeight) * tv))
+        }
+        .foregroundStyle(SwiftlyPending.playerTileNowInk.color)
+        .padding(.horizontal, SwiftlyTokens.Spacing.sm * SwiftlyPending.sheetTV)
+        .frame(height: 20 * SwiftlyPending.sheetTV)
+        .background(Theme.accent, in: Capsule())
+        // A soft shadow lifts it off a bright still.
+        .shadow(color: .black.opacity(0.45), radius: 14 * SwiftlyPending.sheetTV, y: 3 * SwiftlyPending.sheetTV)
+        .padding(SwiftlyPending.playerTileNowInset * SwiftlyPending.sheetTV)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

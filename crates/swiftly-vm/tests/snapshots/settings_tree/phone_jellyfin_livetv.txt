@@ -8,7 +8,7 @@
 - abmelden | "Abmelden" | under=None | action Some(SignOut) None | destructive
 ## "Funktionen" footer=None badge=None
 - downloadsAn | "Downloads" | under=Some("Titel offline schauen") | switch false
-- liveAktiv | "Live TV" | under=None | switch true
+- liveAktiv | "Live TV (Beta)" | under=None | switch true
 ## "" footer=None badge=None
 - look | "Dein Look" | under=None | LookCard(NoLook)
 ## "" footer=None badge=None

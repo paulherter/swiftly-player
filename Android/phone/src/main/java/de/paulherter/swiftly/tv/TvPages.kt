@@ -63,7 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -147,7 +147,7 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
     Box(Modifier.fillMaxSize()) {
     TvGlow(glowApp, scrolled = {
         if (lattice.firstVisibleItemIndex > 0) TV_GLOW_SCROLL_MAX else lattice.firstVisibleItemScrollOffset / glowDensity
-    })
+    }, image = tiles.firstOrNull()?.poster ?: tvStartGlowImage(glowApp))
     LazyVerticalGrid(PosterColumns, state = lattice, modifier = Modifier.fillMaxSize(),
                      contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, bottom = 40.dp),
                      horizontalArrangement = Arrangement.spacedBy(TvTheme.gridColumn),
@@ -169,7 +169,8 @@ fun TvGrid(tiles: List<GridTile>, loadMore: () -> Unit = {}, focus: FocusRequest
                 // **No year under the title in Library/Watchlist** (`withUnderRow: false` on tvOS). Search keeps
                 // it, where it reads "Series · 2008" instead of a year.
                 val menu = de.paulherter.swiftly.LocalTileMenu.current
-                TvTile(k.poster, k.title, if (withUnderRow) k.subline else null,
+                // The progress on every portrait tile (tvOS `LibraryView`: `progress: playedPercentage`).
+                TvTile(k.poster, k.title, if (withUnderRow) k.subline else null, progress = k.progress,
                          mark = k.mark, markCount = k.markCount,
                          lengthy = menu?.let { m -> { m(de.paulherter.swiftly.TileMenuRequest(k.id, k.title, k.type, k.poster, false, k.subline)) } },
                          modifier = (if (i == landing && focus != null) Modifier.focusRequester(focus) else Modifier)
@@ -304,15 +305,15 @@ fun TvDisturbNotice(app: SwiftlyApplication, loads: Boolean, modifier: Modifier 
 fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: (Destination) -> Unit) {
     val state = remember { app.libraries.getOrPut(art) { LibraryState(art, app.store) } }
     val run = rememberCoroutineScope()
-    LaunchedEffect(state.sorting, state.filter) { state.load(app.rk) }
+    LaunchedEffect(state) { state.adopt(app.rk) }
+    // One load per appearance: a pick of order or filter reloads inside the core's grid (`LibraryVm`).
+    LaunchedEffect(state.adopted) { if (state.adopted) state.load(app.rk) }
     // A filter the panel no longer offers (the watchlist, switched off) falls back to "all".
-    LaunchedEffect(filter) { if (app.rk.filterStatus(state.filter) !in filter) state.filterSet("alle") }
+    LaunchedEffect(filter) { if (app.rk.filterStatus(state.filter) !in filter) state.filterReset() }
     // The filter panel draws the core's rows (decades, languages, status); they are re-read whenever the value or the scope
     // changes, so the panel is current when it opens (the years and languages are fetched when it opens).
-    LaunchedEffect(state.filter, state.choice) { state.sheetRead(app.rk, filter) }
+    LaunchedEffect(state.filter, state.choice) { state.sheetRead(filter) }
     de.paulherter.swiftly.WatchStateChange(app) { state.load(app.rk) }
-    // The reloads the core starts by itself (another device, the link back, a delete): the tiles patch in, the grid stays.
-    LaunchedEffect(state) { de.paulherter.swiftly.followListsStale(app, { state.runs > 0 }) { state.load(app.rk) } }
     val collections = state.listSelected
     val focus = firstFocus(!state.loads || collections)
     val lattice = rememberLazyGridState()
@@ -352,8 +353,8 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
                         val rows = state.sheetRows
                         TvCapsuleWithPanel(state.pill(app.rk), Glyph.Filter, rows?.entries.orEmpty(), "",
                                          categories = rows?.headings.orEmpty(), ticked = rows?.ticked, inactive = rows?.inactive.orEmpty(),
-                                         onOpened = { run.launch { state.sheetOpened(app.rk, filter) {} } }) { value ->
-                            rows?.let { state.sheetPick(app.rk, it, value) }
+                                         onOpened = { run.launch { state.sheetOpened(filter) {} } }) { value ->
+                            rows?.let { state.sheetPick(it, value) }
                         }
                         TvCapsuleWithPanel(Choices.text(Choices.sortings, state.sorting), Glyph.Sort,
                                          Choices.sortings, state.sorting) { state.sortingSet(it) }
@@ -379,7 +380,7 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
                     if (state.filter == "alle") TvEmpty(translated("Hier ist noch nichts"), translated("Sobald in dieser Bibliothek etwas liegt, taucht es hier auf."),
                         symbol = Glyph.Store, button = translated("Aktualisieren") to { run.launch { state.load(app.rk) } }, buttonModifier = Modifier.focusRequester(focus))
                     else TvEmpty(translated("Nichts gefunden"), translated("Unter diesem Filter liegt gerade nichts."),
-                        symbol = Glyph.Filter, button = translated("Filter zurücksetzen") to { state.filterSet("alle") }, buttonModifier = Modifier.focusRequester(focus))
+                        symbol = Glyph.Filter, button = translated("Filter zurücksetzen") to { state.filterReset() }, buttonModifier = Modifier.focusRequester(focus))
                 }
             }
         }, more = {
@@ -399,7 +400,7 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
         // grid of titles). The grid's first item is the header, so tile i is item i + 1.
         if (app.settings.alphabet && !collections && state.letters.size > 1) {
             val current by remember(state) {
-                derivedStateOf { state.items.getOrNull(maxOf(0, lattice.firstVisibleItemIndex - 1))?.letter }
+                derivedStateOf { state.letterAt(maxOf(0, lattice.firstVisibleItemIndex - 1)) }
             }
             TvAlphabetRail(state.letters, current,
                            Modifier.align(Alignment.TopEnd)
@@ -433,9 +434,12 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
                              /** Rows that show but do nothing (the filter panel's "loading" line). */
                              inactive: Set<String> = emptySet(),
                              /** The panel is about to open. */
-                             onOpened: () -> Unit = {}, select: (String) -> Unit) {
+                             onOpened: () -> Unit = {},
+                             /** The trigger is the season title (`TvSeasonTitle`) instead of a pill; [canFocus] as there. */
+                             seasonTitle: Boolean = false, canFocus: Boolean = true,
+                             /** The trigger's own requester, so a row below can send Up to it. */
+                             capsule: FocusRequester = remember { FocusRequester() }, select: (String) -> Unit) {
     var opened by remember { mutableStateOf(false) }
-    val capsule = remember { FocusRequester() }
     // `exit = Cancel` also blocks programmatic `requestFocus` to the outside; `sharing` opens the
     // exit exactly for the way back to the capsule.
     val sharing = remember { booleanArrayOf(false) }
@@ -447,9 +451,9 @@ internal fun TvCapsuleWithPanel(text: String, symbol: Glyph?, entries: List<Choi
     val margin = with(LocalDensity.current) { TvTheme.edgePage.roundToPx() }
     val padding = with(LocalDensity.current) { 8.dp.roundToPx() }
     Box {
-        TvCapsule(text, Modifier.focusRequester(capsule), symbol = symbol, active = opened) {
-            if (opened) close() else { sharing[0] = false; onOpened(); opened = true }
-        }
+        val toggle = { if (opened) close() else { sharing[0] = false; onOpened(); opened = true } }
+        if (seasonTitle) TvSeasonTitle(text, Modifier.focusRequester(capsule), active = opened, canFocus = canFocus || opened, perform = toggle)
+        else TvCapsule(text, Modifier.focusRequester(capsule), symbol = symbol, active = opened, perform = toggle)
         if (opened) {
             BackHandler(onBack = { close() })
             val first = remember { FocusRequester() }
@@ -516,13 +520,16 @@ fun TvWatchlist(app: SwiftlyApplication, open: (Destination) -> Unit) {
     val focus = firstFocus(!state.loads)
     TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, loads = state.loads, withUnderRow = false, header = {
         Column(Modifier.padding(top = headerBottom + 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                genres.forEach { g -> TvChip(g.text, state.genre == g.value) { state.genreSet(g.value) } }
-                Spacer(Modifier.weight(1f))
-                if (state.total > 0) Text(translated("%lld · sortiert nach", state.total), style = TvTheme.small, color = Theme.fontQuiet)
-                TvButton(Choices.text(Choices.sortings, state.sorting), Glyph.AngleDown, height = TvTheme.chipHeight + 6.dp, symbolToText = true) {
-                    app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) { state.sortingSet(it) }
-                }
+            // Built as on Filme and Serien (tvOS `WatchlistView.chipRail`): the kind as a capsule with its menu, the rule,
+            // then sorting with its glyph, left; only the count on the right.
+            Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvCapsuleWithPanel(genres.firstOrNull { it.value == state.genre }?.text ?: genres.firstOrNull()?.text.orEmpty(), null,
+                                   genres.map { Choice(it.value, it.text) }, state.genre) { state.genreSet(it) }
+                Box(Modifier.size(1.dp, TvTheme.chipHeight * 0.6f).background(Theme.margin))
+                TvCapsuleWithPanel(Choices.text(Choices.sortings, state.sorting), Glyph.Sort,
+                                   Choices.sortings, state.sorting) { state.sortingSet(it) }
+                Spacer(Modifier.weight(1f).widthIn(min = 20.dp))
+                if (state.total > 0) Text(translated("%lld Titel", state.total), style = TvTheme.small, color = Theme.fontVeryQuiet)
             }
             // No way-out button here, unlike in Library: tvOS' `WatchlistView.empty` has none either. There is
             // nothing to refresh or reset, only the hint where to add titles.

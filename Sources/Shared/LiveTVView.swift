@@ -612,29 +612,6 @@ struct LivePortraitRow: View {
     }
 }
 
-struct LiveLogoImage: View {
-    let channel: LiveChannelCard
-    let serverURL: URL?
-    var width: CGFloat = 56
-    var height: CGFloat = 40
-    /// The logo's request came back without a picture: the initials tile stands in, like for a channel without a logo.
-    @State private var logoMissing = false
-    var body: some View {
-        // **The logo sits freely on the page.** Channel logos are transparent PNGs; a colour plate behind them was the
-        // design's placeholder for a missing logo, never meant for a real one. Only initials get a quiet surface.
-        Group {
-            if let logo = channel.logo, let url = URL(string: logo.url), !logoMissing {
-                NetworkImage(url: url, art: .fit, displayEdge: max(width, height), onWithoutImage: { logoMissing = $0 })
-            } else {
-                Text(channel.initials).font(.app(size: width > 48 ? 13 : 11, weight: .semibold)).foregroundStyle(Theme.fontQuiet)
-                    .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, SwiftlyTokens.Spacing.xs)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            }
-        }
-        .frame(width: width, height: height)
-    }
-}
 
 /// **Home row "Läuft gerade"**, built like the "Weiterschauen" row (`Rail` + `Tile` in HomeView): `RailTitle` with
 /// "Alle ›" to the Live TV tab, landscape tiles in the rail's sizes and corner, the progress bar on the tile's bottom

@@ -6,7 +6,7 @@
 - serverHinzufuegen | "Server hinzufügen" | under=None | action None None
 - abmelden | "Abmelden" | under=None | action Some(SignOut) None | destructive
 ## "Funktionen" footer=None badge=None
-- liveAktiv | "Live TV" | under=Some("Dieser Server hat kein Live TV.") | switch false | dimmed
+- liveAktiv | "Live TV (Beta)" | under=Some("Dieser Server hat kein Live TV.") | switch false | dimmed
 ## "" footer=None badge=None
 - startseite | "Startseite" | under=None | link Home Some("5 Reihen") None
 - wiedergabe | "Wiedergabe" | under=None | link Playback Some("Original") None

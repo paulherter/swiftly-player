@@ -68,6 +68,7 @@ struct ProfilePicker: View {
     @FocusState private var focus: Spot?
     @State private var lastAvatar: String
     @State private var shown = false
+    @State private var ready = false
     @State private var circles = CircleStore()
     @AppStorage(ProfilePickerRule.key) private var asks = true
 
@@ -122,41 +123,42 @@ struct ProfilePicker: View {
         .ignoresSafeArea()
         .accessibilityElement(children: .contain)
         .onAppear {
-            focus = .profile(lastAvatar)
             shown = true
+            // The switch stays out of the first focus passes, so focus starts on the avatars. The shared switcher's
+            // tiles are not bound to `focus`, so nothing may move focus back "to an avatar" by state any more
+            // (that bounced every Down press onto the switch straight back).
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.9))
+                ready = true
+            }
         }
         // The picker is the first thing the window shows at launch: tvOS's first focus pass runs against it; see `TVFocusGuard`.
         .tvFocusGuard("picker", key: shown)
-        .onChange(of: focus) { old, new in
-            // The first focus pass ran while the avatars still faded in (opacity 0: not focusable, so the `focus = ...` of
-            // `onAppear` went nowhere) and handed focus to the switch, the only thing focusable. The first profile is where focus starts.
-            if old == nil, new == .askSwitch {
-                focus = .profile(lastAvatar)
-                return
-            }
-            guard case let .profile(key)? = new else { return }
-            // Coming up from the switch: back to the avatar we left, not to whichever lies
-            // geometrically above.
-            if old == .askSwitch, key != lastAvatar {
-                focus = .profile(lastAvatar)
-                return
-            }
-            lastAvatar = key
-        }
     }
 
     // MARK: Avatars
 
-    @ViewBuilder private var profiles: some View {
-        if model.accounts.count > 5 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                row.padding(.horizontal, Theme.edgePage)
-            }
-            .padding(.leading, -Theme.edgePage)
-            .scrollClipDisabled()
-        } else {
-            row
-        }
+    /// The shared switcher, the iPad's "Wer schaut?" at the TV's size.
+    private var profiles: some View {
+        let twice: Set<String> = {
+            var seen: Set<String> = [], twice: Set<String> = []
+            for a in model.accounts where !seen.insert(a.userName).inserted { twice.insert(a.userName) }
+            return twice
+        }()
+        return SwiftlySwitcher(.screen,
+                               people: model.accounts.map { account in
+                                   SwiftlySwitcherPerson(id: account.accountKey, name: account.userName,
+                                                         under: twice.contains(account.userName) ? model.profileServerName(for: account) : nil,
+                                                         image: model.userImageURL(for: account),
+                                                         active: account.accountKey == model.session?.accountKey)
+                               },
+                               accent: Theme.accent, line: Theme.line,
+                               pick: { key in
+                                   guard !waits, let account = model.accounts.first(where: { $0.accountKey == key }) else { return }
+                                   choose(account)
+                               })
+            .appParts()
+            .modifier(entrance(1))
     }
 
     private var row: some View {
@@ -225,18 +227,17 @@ struct ProfilePicker: View {
                     Text("Immer fragen")
                     SwiftlySwitchGlyph(isOn: asks, onFill: Theme.accent, size: .tv)
                 }
-                .frame(minHeight: SwiftlyTokens.TV.Size.primaryHeight - 2 * SwiftlyTokens.TV.Spacing.xs)
             }
             .buttonStyle(.tvRow(quiet: true, compact: true))
             .focused($focus, equals: .askSwitch)
-            .disabled(waits)
+            .disabled(waits || !ready)
             .accessibilityRepresentation {
                 Toggle(isOn: .constant(asks)) { Text("Immer fragen") }
             }
 
         }
-        // The section spans the page's width, so a press down from any account circle finds the switch.
-        .frame(maxWidth: .infinity)
+        // Full width: the section must lie below the centred avatars, or Down from them finds no target.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .focusSection()
         .modifier(entrance(model.accounts.count + 1))
     }

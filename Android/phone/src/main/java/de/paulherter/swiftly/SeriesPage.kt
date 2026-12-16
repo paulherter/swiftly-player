@@ -3,6 +3,7 @@ package de.paulherter.swiftly
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.IntrinsicSize
 import de.paulherter.swiftly.shared.Glyph
+import androidx.compose.material3.LocalContentColor
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
 import android.content.Intent
@@ -64,7 +65,7 @@ import androidx.compose.animation.core.MutableTransitionState
 import coil3.compose.AsyncImage
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class Season(val id: String, val name: String, val number: Int? = null)
+
+/**
+ * A season's name as the page shows it: the server's name read through the core's catalogue, as iOS hands it to its tab and list as a
+ * localised key (a server's "Staffel 2" reads "Season 2" in English, through the numbered key); a name the catalogue does not know
+ * stays as the server wrote it.
+ */
+internal fun seasonLabel(name: String): String =
+    Regex("Staffel (\\d+)").matchEntire(name)?.let { translated("Staffel %d", it.groupValues[1].toInt()) } ?: translated(name)
 data class EpisodesState(val id: String, val resume: Boolean, val remainingTime: String?, val progress: Double?,
                        val season: Int?, val episode: Int?, val since: Double? = null,
                        /** The player top bar facts of this episode (the core's `kopf`). */
@@ -98,7 +107,7 @@ data class Episode(val id: String, val title: String, val subline: String?, val 
 
 /** Reply from `Kern.series`; button text, season preselection and cast are already fixed there. */
 data class Series(
-    val id: String, val name: String, val year: String?, val seasonRow: String?, val seasonCount: Int?,
+    val id: String, val name: String, val year: String?, val seasonCount: Int?,
     val genres: String?, val headerImage: String?, val rating: Double?, val sharing: String?,
     val description: String?, val remembered: Boolean, val watched: Boolean,
     val planPresent: Boolean, val lossless: Boolean, val method: String?,
@@ -118,17 +127,15 @@ data class Series(
     val proofStored: Boolean = false,
     /** The season button shows its chevron: the core's rule (`SeasonsPart.chevron`), always. */
     val seasonChevron: Boolean = true,
+    /** The series' public page (TMDB, else IMDb) for the share button, from the core (`teilenLink`). */
+    val shareLink: String? = null,
 ) {
     /** The proof chip has an answer to show: the fresh plan's, or the stored one of an earlier visit. */
     val proofShown: Boolean get() = planPresent || proofStored
 
-    /**
-     * Year · seasons · genres. **A single season is shown by its name**, not as "1 season"; next
-     * to "Play S2 · E1" that read like a contradiction.
-     */
+    /** Year · seasons · genres. One season is counted like any other number ("1 Staffel"), the core's rule (`staffelzahl`). */
     val secondaryLine: String
-        get() = listOfNotNull(year, seasonRow ?: seasonCount?.let { translated("%lld Staffeln", it) }, genres)
-            .joinToString(" · ")
+        get() = listOfNotNull(year, seasonCount?.let { translated("%lld Staffeln", it) }, genres).joinToString(" · ")
 }
 
 /** Frame 1 of a series page (see `titleSeed`): the head, the seasons and the viewer's state the core stored. */
@@ -140,7 +147,7 @@ internal fun episodesSeed(app: SwiftlyApplication, series: String, season: Strin
     app.rk.episodesSeed(series, season).takeIf { it.isNotEmpty() }?.let { runCatching { episodesRead(it) }.getOrNull() }.orEmpty()
 
 internal fun seriesRead(json: String): Series = JSONObject(json).let { o ->
-    Series(o.getString("id"), o.getString("name"), o.fieldText("jahr"), o.fieldText("staffelzeile"),
+    Series(o.getString("id"), o.getString("name"), o.fieldText("jahr"),
           if (o.isNull("staffelzahl")) null else o.getInt("staffelzahl"),
           o.fieldText("gattungen"), o.fieldText("kopfbild"), o.fieldNumber("bewertung"), o.fieldText("freigabe"),
           o.fieldText("beschreibung"), o.optBoolean("gemerkt"), o.optBoolean("gesehen"),
@@ -156,7 +163,7 @@ internal fun seriesRead(json: String): Series = JSONObject(json).let { o ->
           o.fieldList("darsteller") { WithAct(it.getString("id"), it.getString("name"), it.fieldText("rolle"), it.fieldText("bild"), it.optString("row_key").ifEmpty { it.getString("id") }) },
           if (o.has("kulisse")) o.fieldText("kulisse") else null, o.fieldText("logo"),
           o.optBoolean("vorab"), o.fieldText("kachelbild"), if (o.has("tmdb") && !o.isNull("tmdb")) o.getLong("tmdb") else null,
-          o.has("beleg"), o.optBoolean("staffelpfeil", true))
+          o.has("beleg"), o.optBoolean("staffelpfeil", true), o.fieldText("teilenLink"))
 }
 
 internal fun episodesRead(json: String): List<Episode> = JSONArray(json).let { a ->
@@ -343,20 +350,26 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
 
     // **The header image's colour under the page**, as on the film page (`MoodReason`).
     val mood = rememberImageAudio(s?.headerImage)
+    val heroTop = de.paulherter.swiftly.design.parts.rememberHeroTop(scroll)
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
+        // The page is the header's haze source (`HeaderAndContent`): the detail header blurs what runs under it.
+        HeaderAndContent(header = { DetailHeader(name, { detailStrength(scroll.value.toFloat(), density) }, back, right = shareRight(name, s?.shareLink)) }) { _ ->
         CompositionLocalProvider(LocalImageColor provides true, LocalImageAudio provides mood.tones) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll).moodReason(mood, Theme.heroHeightValue)) {
             Hero(s?.headerImage, name, s?.secondaryLine.orEmpty(), mood,
-                 logo = if (app.settings.titleAsLogo) s?.logo else null, tile = s?.tileImage)
+                 logo = if (app.settings.titleAsLogo) s?.logo else null, tile = s?.tileImage, top = heroTop)
 
-            Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 14.dp),
-                   verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // iOS `SeriesPageFrame`: `Spacing.xs` on top, `blockGap` between the blocks, `actionGap` between button and row (the
+            // film page's values; pruefer runde5 s05 measured the head 20 pt short with 14/8).
+            val wide = LocalWide.current
+            Column(Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 4.dp).titleColumn(wide),
+                   verticalArrangement = Arrangement.spacedBy(Theme.blockGap)) {
                 ProofRow(s != null, s?.proofShown == true, s?.lossless == true, s?.method, s?.rating, s?.sharing, planPending = s != null && !planLoaded)
 
                 // Always exactly one button. While loading it looks ready and says "Loading…"; disabled only
                 // once it is certain there is no episode. The player follows.
-                // Button and action row form one block: 8 between them, 14 to everything else.
-                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Button and action row form one block: `actionGap` between them, `blockGap` to everything else.
+                Column(Modifier.padding(bottom = 8.dp).titleActionBlock(wide), verticalArrangement = Arrangement.spacedBy(Theme.actionGap)) {
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     PlayButton(Glyph.Play, s?.buttonText ?: translated("Lädt…"),
                                an = s == null || s.state != null || s.seed, main = true,
@@ -377,29 +390,23 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                         retry = { seriesDisturbed = false; section.launch { load() } })
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (app.settings.watchlist) {
-                        ActionButton(if (remembered) Glyph.BookmarkFilled else Glyph.Bookmark, translated("Merkliste"), remembered, translated(if (remembered) "Gemerkt" else "Merken")) {
-                            toggle(!remembered, { remembered = it }) { id, an -> app.rk.remember(id, an).await() }
-                        }
-                    }
-                    // **Download sits in the row, not in a hidden chip**, between Save and Watched, and always via
-                    // the load selection, also for a season: single episodes must always be selectable. The trailer
-                    // moves to the More sheet for it. With downloads off, it keeps its place.
-                    if (app.settings.downloadButtonShow) {
-                        ActionButton(Glyph.ArrowDown, translated("Laden"), false, translated("Laden")) {
-                            s?.let { loadSelectionShow(app, it.id, it.name, it.seasons) }
-                        }
-                    } else {
-                        ActionButton(Glyph.PlayRectangle, translated("Trailer"), false, translated("Trailer")) { trailerStart() }
-                    }
-                    ActionButton(if (watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, translated("Gesehen"), watched, translated("Gesehen")) {
+                // The package's action row (`titleActionRow` on iOS): Merken, Gesehen, Laden, Mehr. Download sits in the row, always
+                // via the load selection, also for a season: single episodes must always be selectable. The trailer is never in the row
+                // (iOS `SeriesView.moreActions`): the Mehr menu lists it.
+                val reportWords by produceState<String?>(null, app.seerrStored()) { value = seerrReportEntry(app) }
+                val deleteWords by produceState<String?>(null, app.seerrStored()) { value = seerrDeleteEntry(app) }
+                TitleActionRow(listOfNotNull(
+                    if (app.settings.watchlist) actionField(if (remembered) Glyph.BookmarkFilled else Glyph.Bookmark, translated("Merkliste"),
+                        translated(if (remembered) "Gemerkt (Aktionszeile)" else "Merken (Aktionszeile)"), remembered) { // caption keys of TitleActionRow.swift:35
+                        toggle(!remembered, { remembered = it }) { id, an -> app.rk.remember(id, an).await() }
+                    } else null,
+                    actionField(if (watched) Glyph.CheckmarkCircleFilled else Glyph.CheckmarkCircle, translated("Gesehen"), translated("Gesehen"), watched) {
                         toggle(!watched, { watched = it }) { id, an -> app.rk.watched(id, an).await() }
-                    }
-                    // Seerr's entry of the Mehr menu (the core's title menu rule); none without a connection or the right.
-                    val reportWords by produceState<String?>(null, app.seerrStored()) { value = seerrReportEntry(app) }
-                    val deleteWords by produceState<String?>(null, app.seerrStored()) { value = seerrDeleteEntry(app) }
-                    ActionButton(Glyph.More, translated("Mehr"), false, translated("Mehr")) {
+                    },
+                    if (app.settings.downloadButtonShow) actionField(Glyph.TrayArrowDown, translated("Laden"), translated("Laden"), false) { // the film page's tray (iOS `DownloadGlyph` without entries)
+                        s?.let { loadSelectionShow(app, it.id, it.name, it.seasons) }
+                    } else null,
+                    actionField(Glyph.More, translated("Mehr"), translated("Mehr"), false) {
                         // The core's list (`DetailVm::more_menu`): the trailer (when Download has the row's place), "Abspielen auf ...",
                         // "Folge von vorn", "Gemeinsam schauen" or "Nächste Folge" (the core rule), shuffle, metadata.
                         val more = phoneMore(app, series = true, planKnown = s?.state != null, begun = false,
@@ -408,7 +415,7 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                         // also in German.
                         val abbreviation = s?.state?.let { st -> if (st.season != null && st.episode != null) " · " + translated("S%d F%d", st.season, st.episode) else "" }.orEmpty()
                         app.sheet.value = SheetRequest(name + abbreviation, more.choices + listOfNotNull(reportWords?.let { Choice(MORE_REPORT, it) }, deleteWords?.let { Choice(MORE_DELETE, it) }), null,
-                                more.icons + (MORE_REPORT to Glyph.Exclamation) + (MORE_DELETE to Glyph.Papierkorb),
+                                more.icons + (MORE_REPORT to Glyph.ReportBubble) + (MORE_DELETE to Glyph.Papierkorb),
                                 cautionary = setOf(MORE_DELETE)) { choice ->
                             if (s?.state?.let { st -> app.playOnChosen(choice, st.id) } == true) return@SheetRequest
                             if (choice == MORE_DELETE) {
@@ -450,8 +457,8 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                                 }
                             }
                         }
-                    }
-                }
+                    },
+                ))
                 }
                 if (s?.description == null && (s == null || s.seed)) DescriptionSlot()
                 s?.description?.let { CollapsibleText(it) }
@@ -474,12 +481,12 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                 if (seasons.isEmpty() && picker.isEmpty()) return
                 val screen = seerrScreen
                 if (picker.isEmpty() || screen == null) {
-                    app.sheet.value = SheetRequest(translated("Staffel wählen"), seasons.map { Choice(it.id, it.name) }, season, accentCheck = true) { new -> pick(new) }
+                    app.sheet.value = SheetRequest(translated("Staffel wählen"), seasons.map { Choice(it.id, seasonLabel(it.name)) }, season) { new -> pick(new) }
                     return
                 }
                 // The core's rows: seasons the server has switch the page, the others ask for a request (grey, with their state).
-                app.sheet.value = SheetRequest(translated("Staffel wählen"), emptyList(), null, content = { close ->
-                    SeerrSeasonPicker(picker, seasons, season, select = { close(); pick(it) }) { number ->
+                app.sheet.value = SheetRequest(translated("Staffel wählen"), emptyList(), null, carrier = true, content = { close ->
+                    SeerrSeasonPicker(picker, seasons, season, select = { close(); pick(it) }, cancel = close, request = { number ->
                         close()
                         seerrSheetShow(app, screen, number) {
                             section.launch {
@@ -487,12 +494,13 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                                 picker = screen.seasonPicker()
                             }
                         }
-                    }
+                    })
                 }) {}
             }
             PageTab(listOfNotNull(translated("Folgen"), translated("Besetzung"), translated("Ähnliches"), if (extras.isNotEmpty()) translated("Extras") else null), tab,
-                firstLabel = if (seasons.isEmpty()) null else (seasons.firstOrNull { it.id == season }?.name ?: translated("Staffel")),
-                firstChevron = s?.seasonChevron ?: true, onReselect = { seasonSheet() }) { tab = it }
+                firstLabel = if (seasons.isEmpty()) null else (seasons.firstOrNull { it.id == season }?.name?.let { seasonLabel(it) } ?: translated("Staffel")),
+                firstChevron = s?.seasonChevron ?: true, chevronOpen = app.sheet.value?.title == translated("Staffel wählen"),
+                onReselect = { seasonSheet() }) { tab = it }
 
             Crossfade(tab, animationSpec = tween(160), label = "reiter") { r ->
                 when (r) {
@@ -502,7 +510,7 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                         if (episodesDisturbed) DisturbHint(app.serverAddress(), retry = { s?.id?.let { id -> season?.let { st -> section.launch { episodesLoad(id, st) } } } })
                         else if (episodes.isEmpty() && !episodesLoads && s != null && s.seasons.isNotEmpty()) EmptyHint(translated("Keine Folgen in dieser Staffel"))
                         val episodesVisibility by animateFloatAsState(if (episodes.isNotEmpty()) 1f else 0f, Motion.reveal(), label = "folgen")
-                        Column(Modifier.alpha(episodesVisibility)) { episodes.forEachIndexed { i, f ->
+                        val episodeRow: @Composable (Episode) -> Unit = { f ->
                             // Swipe toggles watched; `SwipeRow` with tick or back arrow.
                             key(f.id) {
                                 if (f.missing) {
@@ -521,7 +529,19 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                                     EpisodesRow(f, lengthy = lengthy) { playDefault(app, f.id, f.since, f.head) }
                                 }
                             }
-                        } }
+                        }
+                        Column(Modifier.alpha(episodesVisibility).readColumn(wide, Theme.margin(wide))) {
+                            if (wide) {
+                                // Two columns, 32 apart (each row carries the margin on both sides, the pair takes it back).
+                                episodes.chunked(2).forEach { pair ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(de.paulherter.swiftly.design.SwiftlyTokens.Spacing.cardGap.dp - Theme.margin(true) * 2),
+                                        verticalAlignment = Alignment.Top) {
+                                        Box(Modifier.weight(1f)) { episodeRow(pair[0]) }
+                                        Box(Modifier.weight(1f)) { if (pair.size > 1) episodeRow(pair[1]) }
+                                    }
+                                }
+                            } else episodes.forEach { f -> episodeRow(f) }
+                        }
                     }
                     1 -> {
                         val folks = s?.actors.orEmpty()
@@ -539,7 +559,7 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
                         val list = similar
                         if (similarDisturbed && list.isNullOrEmpty() && seerrSimilar.isEmpty()) DisturbHint(app.serverAddress())
                         else if (list != null && list.isEmpty() && seerrSimilar.isEmpty()) EmptyHint(translated("Nichts Ähnliches gefunden."))
-                        else Grid(list.orEmpty() + seerrSimilar, columns = { Theme.columns(it) }, spacing = 12) { k ->
+                        else Grid(list.orEmpty() + seerrSimilar, columns = { Theme.columns(it, wide) }, spacing = 12) { k ->
                             when (k) {
                                 is GridTile -> GridTileView(k) { open(Destination(k.id, k.title, k.type)) }
                                 is SeerrTileCard -> SeerrCardTile(k) { section.launch { openSeerrCard(app, k, open) } }
@@ -554,42 +574,23 @@ fun SeriesPage(app: SwiftlyApplication, target: Destination, open: (Destination)
             Spacer(Modifier.navigationBarsPadding().height(24.dp))
         }
         }
-
-        DetailHeader(name, { detailStrength(scroll.value.toFloat(), density) }, back, mood = mood, scrollPx = { scroll.value.toFloat() })
+        }
         HintStrip(message, Modifier.align(Alignment.BottomCenter)) { message = null }
     }
 }
 
-/** Mirrors `Reiter` in `Style.swift`: spacing 26, 15 pt, active semibold with 2 pt accent below, hairline at the bottom. */
+/** `PageTab` of `Style.swift`: the package's page tabs, inset by the page margin so the hairline starts where the text does. */
 @Composable
-private fun PageTab(title: List<String>, selected: Int, firstLabel: String? = null, firstChevron: Boolean = false,
+internal fun PageTab(title: List<String>, selected: Int, firstLabel: String? = null, firstChevron: Boolean = false, chevronOpen: Boolean = false,
                     onReselect: () -> Unit = {}, select: (Int) -> Unit) {
-    Box(Modifier.fillMaxWidth().drawBehind {
-        drawRect(Theme.line, topLeft = Offset(0f, size.height - 1.dp.toPx()), size = Size(size.width, 1.dp.toPx()))
-    }) {
-        Row(Modifier.padding(horizontal = Theme.edgeSpacing), horizontalArrangement = Arrangement.spacedBy(26.dp)) {
-            title.forEachIndexed { i, t0 ->
-                val t = if (i == 0 && firstLabel != null) firstLabel else t0
-                val an = i == selected
-                // **Selected means white, no weight change:** semibold is wider than regular, and in a
-                // **horizontal** row every neighbour to the right would shift. The accent line below stays;
-                // it carries state.
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                     modifier = Modifier.tapOn { if (an) onReselect() else select(i) }
-                         .semantics { this.selected = an; role = Role.Tab }
-                         .drawBehind {
-                             // White, not accent: selected is ranking, not state.
-                             if (an) drawRect(Theme.font, topLeft = Offset(0f, size.height - 2.dp.toPx()), size = Size(size.width, 2.dp.toPx()))
-                         }
-                         .padding(bottom = 11.dp)) {
-                    Text(t, style = Theme.listTitle, color = if (an) Theme.font else Theme.fontQuiet, maxLines = 1,
-                         overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
-                    if (i == 0 && firstChevron) Symbol(Glyph.AngleDown, 11.dp, color = if (an) Theme.font else Theme.fontQuiet,
-                        strength = Strength.Semibold, description = translated("Staffel wählen"))
-                }
-            }
-        }
-    }
+    de.paulherter.swiftly.design.parts.SwiftlyPageTabs(
+        items = title.mapIndexed { i, t -> if (i == 0 && firstLabel != null) firstLabel else t },
+        selected = selected, onSelect = select, modifier = Modifier.padding(horizontal = Theme.edgeSpacing),
+        chevron = { Symbol(Glyph.AngleDown, 11.dp, color = LocalContentColor.current, strength = Strength.Semibold) },
+        chevronShown = firstChevron, chevronOpen = chevronOpen, firstHint = translated("Staffel wählen"), onReselect = { onReselect() },
+    )
+    // Nothing between the tabs and the content: iOS puts the episode rows (and each tab's own top padding) right under
+    // `PageTab` (SeriesView.swift:159-186); the 10 dp here put the first episode 10 dp lower than on the iPhone (runde9 cell 5).
 }
 
 /**
@@ -619,7 +620,7 @@ internal fun SeasonHeader(seasons: List<Season>, selected: String?, opened: Bool
              else Modifier.tapOn { if (multiple && android.os.SystemClock.uptimeMillis() - closedAround[0] > 300) setOpen(!opened) }.padding(vertical = 7.dp).heightIn(min = 30.dp))
                 .then(if (compact) Modifier else Modifier.clip(androidx.compose.foundation.shape.CircleShape).background(buttonArea(LocalImageColor.current)).padding(horizontal = 12.dp)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(seasons.firstOrNull { it.id == selected }?.name ?: translated("Staffel"),
+            Text(seasons.firstOrNull { it.id == selected }?.name?.let { seasonLabel(it) } ?: translated("Staffel"),
                  style = if (compact) Theme.small.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold) else Theme.listTitle,
                  color = Theme.font)
             if (multiple) Symbol(Glyph.AngleDown, 11.dp, Modifier.graphicsLayer { rotationZ = rotation },
@@ -637,8 +638,8 @@ internal fun SeasonHeader(seasons: List<Season>, selected: String?, opened: Bool
             Popup(offset = IntOffset(-margin, bottom - margin), onDismissRequest = { closedAround[0] = android.os.SystemClock.uptimeMillis(); setOpen(false) },
                   properties = PopupProperties(focusable = false)) {
                 AnimatedVisibility(condition, Modifier.padding(16.dp),
-                    enter = fadeIn(Motion.leap()) + scaleIn(Motion.leap(), initialScale = 0.94f, transformOrigin = TransformOrigin(0f, 0f)),
-                    exit = fadeOut(Motion.leap()) + scaleOut(Motion.leap(), targetScale = 0.94f, transformOrigin = TransformOrigin(0f, 0f))) {
+                    enter = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), fadeIn(Motion.leap()) + scaleIn(Motion.leap(), initialScale = 0.94f, transformOrigin = TransformOrigin(0f, 0f))),
+                    exit = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), fadeOut(Motion.leap()) + scaleOut(Motion.leap(), targetScale = 0.94f, transformOrigin = TransformOrigin(0f, 0f)))) {
                 // **As wide as the longest name, at least 180**; a fixed 200 left a gap on the right.
                 // Corner 10, no shadows.
                 // **Over an image colour, in the page's colour:** opaque because episodes sit below, but in the
@@ -709,7 +710,7 @@ internal fun EpisodesRow(f: Episode, end: (@Composable () -> Unit)? = null, leng
 
 /** Mirrors iOS `EpisodesRowsLayout`, the layout of an episode row; on iOS the season view's placeholder shares it. */
 @Composable
-private fun EpisodesRowsLayout(modifier: Modifier, title: String, subline: String?, titleColor: Color,
+internal fun EpisodesRowsLayout(modifier: Modifier, title: String, subline: String?, titleColor: Color,
                                end: (@Composable () -> Unit)? = null, rating: String? = null, overview: String? = null,
                                image: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().then(modifier).padding(horizontal = Theme.edgeSpacing, vertical = 14.dp),

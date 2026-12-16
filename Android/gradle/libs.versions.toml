@@ -1,16 +1,19 @@
 # Versions follow the official swift-android-examples state the toolchain was checked against.
 # Raise only once this still builds.
 [versions]
-agp = "8.13.0"
-kotlin = "2.0.21"
+# Backdrop blur and glass for the bars, sheets and player (the iOS EdgeBlur/Glass twins); 2.x needs Compose 1.12+.
+haze = "2.2.0"
+navigation3 = "1.2.2"
+agp = "9.5.3"
+kotlin = "2.4.21"
 coreKtx = "1.16.0"
 lifecycleRuntimeKtx = "2.9.2"
-activityCompose = "1.10.1"
-composeBom = "2024.09.00"
+activityCompose = "1.13.0"
+composeBom = "2026.12.00"
 coroutines = "1.10.2"
 # The same engine as on Apple, Linux and Windows, so Direct Play behaves the same.
 # 3.0.4 matches Kotlin 2.0.21; newer Coil versions require newer Kotlin metadata.
-coil = "3.0.4"
+coil = "3.7.0"
 # Google's in-app review dialog, counterpart of `requestReview` on iOS.
 playReview = "2.0.2"
 # For the Watch Next row on Android TV (`TvContractCompat`), counterpart of Top Shelf on tvOS.
@@ -29,7 +32,21 @@ media3 = "1.9.4"
 # QR code of the Plex sign-in page on Android TV (counterpart of the CoreImage generator on tvOS). Apache-2.0, encoder only.
 zxing = "3.5.3"
 
+# Screenshots of Compose parts on the JVM (Robolectric native graphics), for the 1:1 check against iOS without the emulator.
+roborazzi = "1.81.0"
+robolectric = "4.14.1"
+
+# Baseline profile install on the first start, and jank per frame (logged per screen under the tag Swiftly).
+profileinstaller = "1.4.1"
+metricsPerformance = "1.0.0"
+
 [libraries]
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
+androidx-metrics-performance = { group = "androidx.metrics", name = "metrics-performance", version.ref = "metricsPerformance" }
+haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "haze" }
+androidx-navigation3-ui = { group = "androidx.navigation3", name = "navigation3-ui", version.ref = "navigation3" }
+androidx-navigation3-runtime = { group = "androidx.navigation3", name = "navigation3-runtime", version.ref = "navigation3" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
@@ -49,9 +66,13 @@ androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exop
 androidx-media3-decoder = { group = "androidx.media3", name = "media3-decoder", version.ref = "media3" }
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
+roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
+roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
 billing = { group = "com.android.billingclient", name = "billing", version.ref = "billing" }
 
 [plugins]
+roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

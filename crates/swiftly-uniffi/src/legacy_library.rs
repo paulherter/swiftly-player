@@ -30,6 +30,17 @@ impl LegacyLibrary {
     pub fn set_libraries_off(&self, off: Vec<String>) {
         self.inner.set_libraries_off(off);
     }
+    /// All libraries of the server, for the facts of the settings VM (the libraries page).
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn library_views(&self) -> Result<Vec<crate::settings::SettingsLibrary>, CoreError> {
+        Ok(self
+            .inner
+            .library_views()
+            .await?
+            .into_iter()
+            .map(|(id, name, kind)| crate::settings::SettingsLibrary { id, name, kind })
+            .collect())
+    }
     /// `Kern.startSelection`: libraries and collections still offered as own home rows.
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn start_selection(&self, selected: String) -> Result<String, CoreError> {
@@ -43,6 +54,15 @@ impl LegacyLibrary {
         remembered: String,
     ) -> Result<String, CoreError> {
         Ok(self.inner.section_offering(&art, &remembered).await?)
+    }
+    /// The source the library grid (`LibraryVm`) reads for the page's choice; `None` when the choice shows cards.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn section_source(
+        &self,
+        art: String,
+        choice: String,
+    ) -> Result<Option<swiftly_library::ShelfSource>, CoreError> {
+        Ok(self.inner.section_source(&art, &choice).await?)
     }
     /// `Kern.sectionPage`.
     #[uniffi::method(async_runtime = "tokio")]
@@ -165,6 +185,16 @@ impl LegacyLibrary {
 #[uniffi::export]
 pub fn legacy_collection_count_text(art: String, count: i64, locale: String) -> String {
     swiftly_vm::legacy_count_text(swiftly_l10n::Locale::parse(&locale), &art, count)
+}
+
+/// The hold menu's preview line of a film or series tile ("2015 · 2 Min."), from the tile's facts.
+#[uniffi::export]
+pub fn legacy_tile_menu_row(
+    year: Option<i64>,
+    run_time_ticks: Option<i64>,
+    locale: String,
+) -> String {
+    swiftly_vm::legacy_tile_menu_row(swiftly_l10n::Locale::parse(&locale), year, run_time_ticks)
 }
 
 /// The order a library page starts on until the viewer picked another (the core's rule, raw value).

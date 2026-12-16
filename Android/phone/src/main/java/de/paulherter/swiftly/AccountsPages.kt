@@ -1,7 +1,10 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.parts.SwiftlySwitcher
+import de.paulherter.swiftly.design.parts.SwiftlySwitcherMode
+import de.paulherter.swiftly.design.parts.SwiftlySwitcherPerson
 import de.paulherter.swiftly.shared.FieldContent
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.support.SupporterAvatarHeart
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.draw.alpha
@@ -48,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
+import de.paulherter.swiftly.design.parts.swiftlySheetListFade
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.InputField
 import de.paulherter.swiftly.shared.PrimaryButton
@@ -60,6 +64,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyCode
+import de.paulherter.swiftly.design.parts.SwiftlyLoginText
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTextRole
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTitle
+import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
+import de.paulherter.swiftly.design.parts.SwiftlyStatusPage
+import de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -170,60 +182,29 @@ fun QuickConnectLogin(app: SwiftlyApplication, newServer: Boolean, back: () -> U
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Theme.reason)) {
-        SubpageHeader(translated("Quick Connect"), back)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Theme.edgeSpacing).widthIn(max = Theme.formWidth)) {
-            Text(translated("Gib diesen Code in Jellyfin auf einem Gerät ein, an dem du schon angemeldet bist."),
-                 style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 10.dp))
-            val c = code
-            when {
-                // `error`, not `warning`: the code did not arrive, that went wrong rather than something
-                // waiting on someone.
-                error != null -> Text(error.orEmpty(), style = Theme.body.copy(textAlign = TextAlign.Center), color = Theme.error,
-                                       modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
-                c == null -> Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) {
-                    LoadField(Modifier.size(260.dp, 60.dp), 12.dp)
-                }
-                else -> {
-                    // One field per digit; with an even length a small gap in the middle. Tapping copies.
-                    Row(Modifier.fillMaxWidth().padding(top = 34.dp).tapOn { store.setText(AnnotatedString(c)) },
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                        c.forEachIndexed { i, symbolText ->
-                            if (c.length % 2 == 0 && i == c.length / 2) Spacer(Modifier.width(6.dp))
-                            // **No border**: a field is a filled surface.
-                            // 28 is the page title step: here the code *is* the page.
-                            Box(Modifier.size(46.dp, 60.dp).clip(smoothRoundedShape(Theme.cornerField)).background(Theme.area),
-                                contentAlignment = Alignment.Center) {
-                                Text(symbolText.toString(), style = Theme.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, fontFeatureSettings = "tnum"),
-                                     color = Theme.font)
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 22.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(Theme.accent))
-                        Text(translated("Warte auf Freigabe · noch %lld:%@", rest / 60, "%02d".format(rest % 60)),
-                             style = Theme.tile.copy(fontFeatureSettings = "tnum"), color = Theme.fontQuiet)
-                    }
-                }
-            }
-            Column(Modifier.padding(top = 38.dp)) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Theme.line))
-                // Group title: 20 Semibold in normal case, `schriftLeise`.
-                Text(translated("So gehts"), style = Theme.rail,
-                     color = Theme.fontQuiet, modifier = Modifier.padding(top = 16.dp, bottom = 10.dp))
-                listOf("Jellyfin im Browser öffnen und anmelden", "Oben rechts aufs Profil, dann Quick Connect",
-                       "Code eingeben, dann geht es hier von selbst weiter").forEachIndexed { i, step ->
-                    Row(Modifier.padding(top = 10.dp)) {
-                        Text("${i + 1}", style = Theme.body, color = Theme.fontVeryQuiet, modifier = Modifier.width(Theme.characterColumn))
-                        Text(translated(step), style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet)
-                    }
-                }
-            }
+    val c = code
+    // Twin of `LoginCodePage`: the code in the middle, the wait line below, the buttons in the dock.
+    Subpage(app, form = null, glow = LookGlow.Bright, back = back, centered = true, dock = {
+        if (error != null) LoginDock.Primary(translated("Neuen Code holen")) { run++ }
+        else {
+            if (c != null) LoginDock.Secondary(translated("Code kopieren"), Glyph.Document) { store.setText(AnnotatedString(c)) }
+            LoginDock.Quiet(translated("Neuen Code holen")) { run++ }
         }
-        Box(Modifier.padding(horizontal = Theme.edgeSpacing).navigationBarsPadding().padding(bottom = 24.dp)) {
-            // `SecondaryButtonStyle()` without icon and without accent.
-            de.paulherter.swiftly.shared.SecondaryButton(translated("Neuen Code holen")) { run++ }
+    }) {
+        KindPill(ServerKind.Jellyfin)
+        SwiftlyLoginTitle(translated("Quick Connect"), Modifier.padding(top = SwiftlyTokens.Spacing.blockGap.dp), look = AppLogin.look,
+            line = if (error == null) translated("Gib diesen Code in Jellyfin auf einem Gerät ein, an dem du schon angemeldet bist.") else null)
+        when {
+            // `error`, not `warning`: the code did not arrive, that went wrong rather than something waiting on someone.
+            error != null -> SwiftlyStatusPage(SwiftlyStatusMode.Error, Modifier.padding(top = SwiftlyTokens.Spacing.cardGap.dp), SwiftlyStatusPlacement.Card,
+                symbol = AppLogin.glyph(Glyph.Exclamation), title = translated("Quick Connect"), text = error, look = AppLogin.status)
+            else -> Column(Modifier.padding(top = SwiftlyTokens.Spacing.cardGap.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                           verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.blockGap.dp)) {
+                // Empty cells while the code is on its way, the digits when it is there.
+                SwiftlyCode(c.orEmpty().toList(), slots = 6, split = 3, look = AppLogin.look)
+                if (c != null) SwiftlyLoginText(translated("Warte auf Freigabe · noch %lld:%@", rest / 60, "%02d".format(rest % 60)),
+                                                SwiftlyLoginTextRole.Hint, look = AppLogin.look)
+            }
         }
     }
 }
@@ -389,6 +370,103 @@ fun AccountCards(app: SwiftlyApplication, server: Pair<String, String>?, open: (
             }
         }
     }
+}
+
+/**
+ * **The list of every account** (iOS `AccountSwitchList`, the "Konten" group of "Konto"): a row per person with the kind and the server, the check on the
+ * account in use; a tap switches to it.
+ */
+@Composable
+fun AccountList(app: SwiftlyApplication) {
+    val bundle = app.store.accounts.orEmpty()
+    val people = remember(bundle, app.accountSwitch.intValue) {
+        JSONArray(KernRules.bundleOverview(bundle)).let { a ->
+            (0 until a.length()).flatMap { i ->
+                val card = a.getJSONObject(i)
+                val kind = ServerKind.from(card.optString("art"))
+                // The connected server by its name, every other by its address (iOS `serverLabel(for:)`).
+                val host = if (card.getBoolean("aktiv")) app.serverName.value.orEmpty().ifEmpty { card.getString("host") } else card.getString("host")
+                val konten = card.getJSONArray("konten")
+                (0 until konten.length()).map { j ->
+                    val e = konten.getJSONObject(j)
+                    SwiftlySwitcherPerson(e.getString("kennung"), e.getString("name"), "${kind.shownName} \u00b7 $host",
+                        image = if (e.isNull("bild")) null else e.getString("bild"), active = card.getBoolean("aktiv") && e.getBoolean("aktiv"))
+                }
+            }
+        }
+    }
+    SwiftlySwitcher(SwiftlySwitcherMode.List, people,
+        checkGlyph = { Symbol(Glyph.Checkmark, 16.dp, color = Theme.accent, strength = Strength.Semibold) }, accent = Theme.accent, line = Theme.line,
+        pick = { id -> if (people.firstOrNull { it.id == id }?.active != true) AccountSwitchTransition.start(app, id, "", null, androidx.compose.ui.geometry.Rect.Zero, Theme.groupsArea, 1f, true) })
+}
+
+/**
+ * The profile's account card (iOS `AccountPane(compact: true)`): only the header line, name and server, with the chevron; a tap
+ * opens "Konto", where the accounts and every account action live. With several accounts "Wechseln" opens the same page.
+ */
+@Composable
+fun AccountCardCompact(app: SwiftlyApplication, server: Pair<String, String>?, open: (Destination) -> Unit) {
+    val bundle = app.store.accounts.orEmpty()
+    val servers = remember(bundle) {
+        JSONArray(KernRules.bundleOverview(bundle)).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+    }
+    val active = servers.firstOrNull { it.getBoolean("aktiv") } ?: servers.firstOrNull() ?: return
+    val accounts = active.getJSONArray("konten").let { k -> (0 until k.length()).map { k.getJSONObject(it) } }
+    val front = accounts.firstOrNull { it.getBoolean("aktiv") } ?: accounts.firstOrNull() ?: return
+    val kind = ServerKind.from(active.optString("art"))
+    val name = front.getString("name")
+    val image = if (front.isNull("bild")) null else front.getString("bild")
+    // The ring marks the signed-in person once there is more than one server; "Wechseln" shows with more than one account.
+    val several = servers.sumOf { it.getJSONArray("konten").length() } > 1
+    CardView {
+        Row(Modifier.fillMaxWidth().then(shownMark("Konto")), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).pressRow { open(Destination("konto", translated("Konto"), "Konto")) }.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box {
+                    ProfileCharacter(name, image, 56.dp, highlighted = servers.size > 1)
+                    SupporterAvatarHeart(app, 56.dp)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(name, style = Theme.categoryLarge, color = Theme.font, maxLines = 1)
+                    val row = server?.first?.takeIf { it.isNotEmpty() } ?: app.serverName.value.orEmpty()
+                    val sub = server?.second?.takeIf { it.isNotEmpty() }?.let { "${kind.shownName} $it" } ?: ""
+                    Text(row.ifEmpty { " " }, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
+                    Text(sub.ifEmpty { " " }, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
+                }
+                if (!several) Symbol(Glyph.AngleRight, 12.dp, color = Theme.font, strength = Strength.Semibold)
+            }
+            if (several) {
+                Box(Modifier.padding(end = Theme.edgeSpacing)) { de.paulherter.swiftly.design.parts.SwiftlyButton(translated("Wechseln"),
+                    de.paulherter.swiftly.design.parts.SwiftlyButtonStyle(de.paulherter.swiftly.design.parts.SwiftlyButtonMode.Secondary,
+                        size = de.paulherter.swiftly.design.parts.SwiftlyButtonSize.Compact, stretches = false, look = AppLogin.buttons),
+                    { accountSwitchSheetShow(app, servers) }) }
+            }
+        }
+    }
+}
+
+/** "Konto wechseln" (iOS `AccountSwitchSheet`): every account in the bundle as a row, the signed-in one ticked. */
+private fun accountSwitchSheetShow(app: SwiftlyApplication, servers: List<JSONObject>) {
+    val people = servers.flatMap { server ->
+        // The connected server by its name, every other by its address (iOS `serverLabel(for:)`).
+        val host = if (server.getBoolean("aktiv")) app.serverName.value.orEmpty().ifEmpty { server.optString("host") } else server.optString("host")
+        val kind = ServerKind.from(server.optString("art")).shownName
+        server.getJSONArray("konten").let { k -> (0 until k.length()).map { k.getJSONObject(it) } }.map { e ->
+            de.paulherter.swiftly.design.parts.SwiftlySwitcherPerson(e.getString("kennung"), e.getString("name"), under = "$kind · $host",
+                image = if (e.isNull("bild")) null else e.getString("bild"), active = e.getBoolean("aktiv") && server.getBoolean("aktiv"))
+        }
+    }
+    app.sheet.value = SheetRequest(translated("Konto wechseln"), emptyList(), null, carrier = true, content = { close ->
+        val list = rememberScrollState()
+        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp)
+            .swiftlySheetListFade(list).verticalScroll(list)) {
+            de.paulherter.swiftly.design.parts.SwiftlySwitcher(de.paulherter.swiftly.design.parts.SwiftlySwitcherMode.List, people,
+                checkGlyph = AppLogin.glyph(Glyph.Checkmark, 16f), accent = Theme.accent, line = Theme.line,
+                pick = { id -> close(); if (!people.first { it.id == id }.active) app.switchAccount(id) })
+        }
+        de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+        de.paulherter.swiftly.design.parts.SwiftlySheetCancel(perform = close)
+    }) {}
 }
 
 @Composable

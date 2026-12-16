@@ -20,7 +20,7 @@ import SwiftlyDesign
 /// does on every other tile: on the episode in the row below.
 /// No back arrow and no tab bar: the page is pushed, not a level of the home
 /// page. Back is the Menu button on tvOS.
-struct TVDetailHeader<Buttons: View>: View {
+struct DetailHeader<Buttons: View>: View {
     let model: AppModel
     let item: Item
     let plan: PlaybackPlan?
@@ -42,50 +42,54 @@ struct TVDetailHeader<Buttons: View>: View {
     /// The playback mark is not final yet: a skeleton of its size stands in its place and the real mark replaces it in
     /// the same frame (`proof.phase` of the core).
     var proofWaiting = false
+    /// The core's facts line (the iPad's words).
+    var facts: String? = nil
+    /// "Regie …" under the description, as on the iPad.
+    var directors: [String] = []
+    /// The page's description state: the page's "Mehr" menu offers "Beschreibung" while the text is cut off.
+    var descriptionCut: Binding<Bool>? = nil
+    var descriptionOpen: Binding<Bool>? = nil
+    /// A picture from elsewhere (a Seerr title the own server does not have); `nil` = the item's own backdrop.
+    var backdrop: URL? = nil
+    /// A status in the mark's place (a Seerr title: "Angefragt", "Verfügbar"), in the same badge as the playback mark.
+    var mark: AnyView? = nil
     @ViewBuilder var buttons: () -> Buttons
 
-    /// The description is cut off and so a focus target; select opens the whole text.
-    @State private var descriptionCut = false
-    @State private var descriptionOpen = false
+    @State private var ownCut = false
+    @State private var ownOpen = false
+    private var cutBinding: Binding<Bool> { descriptionCut ?? $ownCut }
+    private var openBinding: Binding<Bool> { descriptionOpen ?? $ownOpen }
 
     @ViewBuilder
     var body: some View {
         Group {
             if focusable { shell.focusSection() } else { shell }
         }
-        .fullScreenCover(isPresented: $descriptionOpen) {  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
+        .fullScreenCover(isPresented: openBinding) {  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
             DescriptionFullView(title: item.name, text: item.description ?? "")
         }
     }
 
+    /// **The header is as tall as its text**, then one section gap (the iPad's rail gap at the TV factor): a short or
+    /// long description, a wrapped title or a "Regie" line never leave a different hole above the first section
+    ///. The backdrop hangs behind and does not size the header. Same top veil as the home page.
     private var shell: some View {
-        ZStack(alignment: .topLeading) {
-            Backdrop(url: model.landscapeImageURL(for: item, width: 1600)
-                         ?? model.headerImageURL(for: item),
-                     blur: blur, stand: stand)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-
-            // **Same header shadow as the home page.**
-            // It has no bar to carry here, but stays anyway: it was the last layer that
-            // existed on only one of the two pages. On opening it faded out, which was
-            // the brightening at the top that looked like a crossfade though image and
-            // mesh did not change. Same rule as for the header block, the backdrop fade
-            // and the tinted background: what should look the same on both pages must be
-            // the same layer, or the difference shows in the transition.
-            HeaderShadow()
-
-            block
-                .padding(.leading, Theme.edgePage)
-                // 140 from the layout, plus the offset that clears the undrawn header bar;
-                // see `Theme.headerOffsetDetail`. Together 196, the same line as the home
-                // page's title.
-                .padding(.top, Theme.contentTop)
-        }
-        // Not clipped: the backdrop is 700 high and may overhang downward, its own
-        // gradient ends it. The first row draws over it as the next sibling.
-        // 566 instead of 510: the zone grows by the same offset as the text inside,
-        // else the gap to the first row would be 56 smaller than in the layout.
-        .frame(height: Theme.heroHeightDetail - heroTrim, alignment: .topLeading)
+        block
+            .padding(.leading, Theme.edgePage)
+            .padding(.top, Theme.contentTop)
+            .padding(.bottom, SwiftlyTokens.TV.Spacing.railGap - Theme.railsHeaderPadding - heroTrim)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    Backdrop(url: backdrop ?? model.landscapeImageURL(for: item, width: 1600)
+                                 ?? model.headerImageURL(for: item),
+                             blur: blur, stand: stand)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    // No veil and no black top gradient: a detail page has no bar and no scroll title on the TV.
+                }
+                // The picture keeps its one size and reaches under the first section; only the text sets the gap.
+                .frame(height: Theme.heroHeightDetail, alignment: .top)
+            }
     }
 
     // **The whole header is one focus section, not just the button row.**
@@ -99,13 +103,14 @@ struct TVDetailHeader<Buttons: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             // **Same component as on the home page.** The header is identical there and
             // here; only the button row is added. See `HeaderInfo`.
-            HeaderInfo(item: item, logoModel: model, onMore: { descriptionOpen = true }, cut: $descriptionCut) {
+            HeaderInfo(item: item, logoModel: model, part: .head, facts: facts) {
                 // **The mark stands in its place from frame 1.** It hangs on `plan`, which comes from the server; until
                 // then a skeleton of its size holds the place, and the real mark replaces it in the same frame: no fade,
                 // no slide, nothing next to it moves (it is the last in the line).
-                // **The normal case says nothing**, as on the iPhone (`ProofRow`: the Direct Play sign is
-                // gone): only a title the server converts gets the quiet "Umgewandelt".
-                if let proof, proof.phase == .settled {
+                // **The normal case says nothing**, as on the iPhone (`ProofRow`: the Direct Play sign is gone): only a title the server converts gets the quiet "Umgewandelt".
+                if let mark {
+                    mark
+                } else if let proof, proof.phase == .settled {
                     if proof.visible, !proof.directPlay, proof.hint != nil { ConvertedMark() }
                 } else if let plan {
                     if !plan.isLossless { ConvertedMark() }
@@ -122,13 +127,25 @@ struct TVDetailHeader<Buttons: View>: View {
             // on the text, not on the whole block; once it sat outside and every label
             // was cut off. 36 from the layout. Since `infoHeight` is fixed, the row
             // sits at 490 on **every** detail page.
+            // The description under title and facts, above the buttons, in the place it has on Start.
+            HeaderInfo(item: item, cut: cutBinding, part: .description) { EmptyView() }
+                .padding(.top, Theme.spacingAboveButtons)
+            if !directors.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: SwiftlyPartsTheme.tvSpaced(SwiftlyTokens.Spacing.xs)) {
+                    Text("Regie").foregroundStyle(Theme.fontQuiet)
+                    Text(verbatim: directors.joined(separator: ", ")).foregroundStyle(Theme.font).lineLimit(1)
+                }
+                .frame(width: Theme.detailWidth, alignment: .leading)
+                .font(Theme.markFont)
+                .frame(height: Theme.markHeight, alignment: .leading)
+                .padding(.top, Theme.badgesPadding)
+            }
             buttons()
                 .padding(.top, Theme.spacingAboveButtons)
         }
     }
 
 }
-
 
 /// "Umgewandelt" in the facts line: the server converts this title (the iPhone's `ProofRow` word).
 private struct ConvertedMark: View {
@@ -217,7 +234,9 @@ struct DetailView: View {
     /// The page stays mounted during playback, only `disabled`, which resets
     /// `atPrimaryButton`/`atMoreButton` to `false`; without this memory tvOS lands on the
     /// first tab of the header bar.
-    private enum FocusTarget { case primaryButton, moreButton }
+    private enum FocusTarget: Equatable { case primaryButton, moreButton, extra(String) }
+    /// The extra that was played, so focus returns to it when the player closes.
+    @FocusState private var atExtra: String?
     @State private var lastFocus: FocusTarget = .primaryButton
 
     @State private var prepares = false
@@ -259,36 +278,37 @@ struct DetailView: View {
                 Group {
                     if bottom?.ready == true {
                         VStack(alignment: .leading, spacing: 0) {
-                            WatchersStrip(model: model, item: item,
-                                          fromCore: (bottom?.watchers ?? []).map(Watcher.init(core:)))
-
-                            // Above "Ähnliche Filme": the collection is the closer relation. Only for
-                            // titles that belong to one.
-                            CollectionRail(model: model, title: item, rails: collectionRails)
-
-                            if !similar.isEmpty {
-                                railsSection {
-                                    RailTitle(text: "Ähnliche Filme")
-                                } content: {
-                                    TitleStrip(model: model, items: similar)
-                                }
-                            }
-                            if !extras.isEmpty {
-                                // **The trailer lives here**, not as a sixth pill: a trailer is something
-                                // to play, and the shelf is the place for it.
-                                railsSection {
-                                    RailTitle(text: "Extras")
-                                } content: {
-                                    TitleStrip(model: model, items: extras) { extra in
-                                        launchExtra(extra)
-                                    }
-                                }
-                            }
+                            // The iPad's order (BrowseViews): cast, watched by, extras, collection, similar.
                             if !actors.isEmpty {
                                 railsSection {
                                     RailTitle(text: "Besetzung")
                                 } content: {
                                     CastStrip(model: model, folks: actors, origin: item.name)
+                                }
+                            }
+
+                            WatchersStrip(model: model, item: item,
+                                          fromCore: (bottom?.watchers ?? []).map(Watcher.init(core:)))
+
+                            if !extras.isEmpty {
+                                railsSection {
+                                    RailTitle(text: "Extras")
+                                } content: {
+                                    TitleStrip(model: model, items: extras, start: { extra in
+                                        launchExtra(extra)
+                                    }, looks: Dictionary((bottom?.extras ?? []).map { ($0.id, RustTileLook($0)) },
+                                                         uniquingKeysWith: { a, _ in a }),
+                                       focus: $atExtra)
+                                }
+                            }
+
+                            CollectionRail(model: model, title: item, rails: collectionRails)
+
+                            if !similar.isEmpty {
+                                railsSection {
+                                    RailTitle(text: "Ähnliche Titel")
+                                } content: {
+                                    TitleStrip(model: model, items: similar)
                                 }
                             }
                         }
@@ -313,7 +333,7 @@ struct DetailView: View {
                         ?? model.headerImageURL(for: current), title: .movie)
         // The tint belongs to the header: it enters with it, or stays when Home's hero already drew it.
         .entersWhole(entersWhole, revealed: revealed)
-        .revealsOnAppear($revealed)
+        .revealsWhenReady($revealed, ready: bottom?.ready == true)
         .defaultFocus($atPrimaryButton, true, priority: .userInitiated)
         .onChange(of: moreOpen) { _, opened in if !opened { atMoreButton = true } }
         .onChange(of: atPrimaryButton) { _, an in if an { lastFocus = .primaryButton } }
@@ -332,7 +352,7 @@ struct DetailView: View {
         .disabled(moreOpen)
         // Under the More button, at its edge; see `PanelAnchor`.
         .panel(under: moreOpen ? "mehr" : nil) {
-            TVActionPanel(actions: moreActions, opened: $moreOpen)
+            ActionPanel(actions: moreActions, opened: $moreOpen)
                 .transition(.opacity)
         }
         .animation(Theme.motion(.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)), value: moreOpen)
@@ -370,50 +390,43 @@ struct DetailView: View {
     private var header: some View {
         let watchlist = actions?.favorite ?? false
         let hero = page?.model.hero
-        return TVDetailHeader(model: model, item: current, plan: page?.plan(app: model),
+        return DetailHeader(model: model, item: current, plan: page?.plan(app: model),
                             proof: actions?.proof,
                             blur: hero?.imageBlurHash,
                             stand: hero?.tileImages.compactMap { URL(string: $0.address) } ?? [],
-                            proofWaiting: actions?.proof.phase != .settled) {
-            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-                if current.resumeFrom != nil {
-                    Button { launch(page?.pressPlay(), since: nil, picked: nil) } label: {
-                        Label("Fortsetzen", icon: "play.fill")
-                    }
-                    .buttonStyle(.tv(progress: actions?.play.progress.map(Double.init)))
-                    .disabled(prepares)
-                    .focused($atPrimaryButton)
-                    .versionMenu(page?.versions() ?? []) { version in
-                        launch(page?.pressPlay(pick: version.id), since: nil, picked: version.id)
-                    }
-
-                } else {
-                    Button { launch(page?.pressPlay(), since: nil, picked: nil) } label: {
-                        Label("Abspielen", icon: "play.fill")
-                    }
-                    .buttonStyle(.tv())
-                    .disabled(prepares)
-                    .focused($atPrimaryButton)
-                    .versionMenu(page?.versions() ?? []) { version in
-                        launch(page?.pressPlay(pick: version.id), since: nil, picked: version.id)
-                    }
+                            proofWaiting: actions?.proof.phase != .settled,
+                            facts: hero?.secondaryLine,
+                            directors: hero?.directors ?? [],
+                            descriptionCut: $descriptionCut, descriptionOpen: $descriptionOpen) {
+            // **The iPad's block, the same parts at the TV size**: the white play button with its triangle, under it the action row (Merken, Gesehen,
+            // Mehr) as glyph-over-word fields.
+            TVActionBlock {
+                Button { launch(page?.pressPlay(), since: nil, picked: nil) } label: {
+                    Text(current.resumeFrom != nil ? "Fortsetzen" : "Abspielen")
                 }
-
-                // Switched off in Appearance, the bookmark is gone; the favourite itself stays on the server.
-                if model.watchlistShown {
-                    Button { page?.model.setWatchlist(!watchlist) } label: {
-                        Image(icon: watchlist ? "bookmark.fill" : "bookmark").font(Theme.button)
-                    }
-                    .buttonStyle(.tv(onlySymbol: true, active: watchlist))
-                    .accessibilityLabel(Text("Merkliste"))
-                    .accessibilityAddTraits(watchlist ? [.isButton, .isSelected] : .isButton)
+                .buttonStyle(.play(stretches: false, progress: current.resumeFrom != nil ? actions?.play.progress.map(Double.init) : nil))
+                .disabled(prepares)
+                .focused($atPrimaryButton)
+                .versionMenu(page?.versions() ?? []) { version in
+                    launch(page?.pressPlay(pick: version.id), since: nil, picked: version.id)
                 }
-
-                // **Main button, watchlist, "…", nothing else** (element-28 Änderungen 1, as in v1.1.1): from
-                // start, watched and watch together are entries of the "…" panel, under the trailer.
-                MoreAction(opened: $moreOpen)
-                    .focused($atMoreButton)
-                    .panelTrigger("mehr")
+            } row: {
+                HStack(spacing: TVActionBlock<EmptyView, EmptyView>.gap) {
+                    // Switched off in Appearance, the bookmark is gone; the favourite itself stays on the server.
+                    if model.watchlistShown {
+                        SwiftlyButton("Merkliste", glyph: Image(icon: watchlist ? "bookmark.fill" : "bookmark"), selected: watchlist,
+                                      style: .icon(on: watchlist, size: .large)) { page?.model.setWatchlist(!watchlist) }
+                    }
+                    let watched = actions?.watched ?? false
+                    SwiftlyButton("Gesehen", glyph: Image(icon: watched ? "checkmark.circle.fill" : "checkmark.circle"),
+                                  selected: watched, style: .icon(on: watched, size: .large)) {
+                        page?.model.setWatched(!watched)
+                    }
+                    SwiftlyButton("Mehr", glyph: Image(icon: "ellipsis"),
+                                  style: .icon(open: moreOpen, size: .large)) { moreOpen.toggle() }
+                        .focused($atMoreButton)
+                        .panelTrigger("mehr")
+                }
             }
         }
     }
@@ -426,15 +439,19 @@ struct DetailView: View {
         switch lastFocus {
         case .primaryButton: atPrimaryButton = true
         case .moreButton: atMoreButton = true
+        case .extra(let id): atExtra = id
         }
     }
 
     /// The core's whole menu, with "Gesehen" (the host's toggle, not in the core's menu) before "Gemeinsam schauen"; the
     /// host runs what only it can.
+    @State private var descriptionCut = false
+    @State private var descriptionOpen = false
+
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
         let watched = actions?.watched ?? false
-        return TitleAction.withWatched(page.model.moreMenu(), watched: watched,
+        return TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }) + TitleAction.withWatched(page.model.moreMenu(), watched: watched,
                                        toggle: { page.model.setWatched(!watched) }) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 switch entry.kind {
@@ -497,6 +514,7 @@ struct DetailView: View {
 
     /// An extra plays at once.
     private func launchExtra(_ extra: Item) {
+        lastFocus = .extra(extra.id)
         PlayRequest.start(extra, since: 0, model: model, prepares: $prepares,
                           missing: { message = String(localized: "Der Server hat keine Datei zu diesem Titel.") },
                           play: { play.wrappedValue = $0 })

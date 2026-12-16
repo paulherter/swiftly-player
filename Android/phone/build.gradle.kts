@@ -1,7 +1,6 @@
 // Swiftly for Android phones. Mirrors Sources/Shared + Sources/iOS.
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -50,6 +49,13 @@ android {
             isShrinkResources = r8
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        // **Frame measurement build** (`Werkzeuge/android-frames.sh`): the release build (R8, baseline profile) signed with the debug key
+        // and profileable, so `dumpsys gfxinfo` and the profile compile see what a store build does. Never uploaded.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
     // **Two ways to say thanks, two builds** (`Notizen/Supporter/PLAN-APPS.md`), same applicationId,
     // same versionCode:
@@ -64,14 +70,19 @@ android {
         create("play") { dimension = "distribution" }
         create("direct") { dimension = "distribution" }
     }
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "de.paulherter.swiftly"
+        // **Preview build for a test phone** (`-Pvorschau=true`, `Werkzeuge/android-handy-apk.sh`): own applicationId and
+        // label, so it installs next to the Play version and never touches its login or downloads. Same build types (R8).
+        val vorschau = findProperty("vorschau") == "true"
+        if (vorschau) applicationIdSuffix = ".vorschau"
+        manifestPlaceholders["appLabel"] = if (vorschau) "Swiftly Vorschau" else "Swiftly"
         minSdk = 28
         targetSdk = 36
         // `versionCode` only rises (Google Play) and is never shown; bump it with `Werkzeuge/bump-version.sh`.
         versionCode = 47
-        versionName = "1.1.2"
+        versionName = "1.2.0"
         // The number people see: "Build N" = CURRENT_PROJECT_VERSION in project.yml, which restarts at 1 for every new
         // version (same as the Apple apps and the desktop apps).
         buildConfigField("int", "BUILD_NUMBER", swiftlyBuildNumber().toString())
@@ -83,12 +94,13 @@ android {
         // armeabi-v7a for TVs with 32-bit Android: without it the app was invisible in the store there.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") + (findProperty("extraAbi")?.toString()?.split(",").orEmpty()) }
+        // -PonlyAbi=x86_64: dev/emulator builds package that one ABI only (Werkzeuge/android-build-linux.sh, ONLY_ABI); release and bundle never pass it.
+        findProperty("onlyAbi")?.toString()?.split(",")?.let { only -> ndk { abiFilters.clear(); abiFilters += only } }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     // `buildConfig` for the version line: it reads `versionName` and `versionCode` from here
     // instead of maintaining them a second time by hand.
     buildFeatures { compose = true; buildConfig = true }
@@ -106,6 +118,7 @@ dependencies {
     // The Rust core and its Kotlin hosts; the Swift core above stays until the last screen group has moved.
     implementation(project(":rustcore"))
     implementation(project(":shared"))
+    implementation(project(":design"))
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.core.ktx)
@@ -124,6 +137,9 @@ dependencies {
     implementation(libs.play.review.ktx)
     implementation(libs.androidx.tvprovider)
     implementation(libs.androidx.browser)
+    // Installs the baseline profile (`src/main/baseline-prof.txt`) on the first start; JankStats logs jank per screen (`SwiftlyJank`).
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.androidx.metrics.performance)
     // Only the play flavor: the direct build must not even declare the BILLING permission
     // (the library's manifest adds it).
     "playImplementation"(libs.billing)

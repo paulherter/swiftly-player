@@ -706,7 +706,7 @@ fn the_share_log_row_is_on_every_platform_including_tv() {
 fn the_live_tv_switch_is_in_the_profile_group_funktionen_and_dims_without_live_tv() {
     let with = tree(&input(Platform::Phone, ServerKind::Jellyfin, true), "de");
     let row = find(&with, PageId::Profile, "liveAktiv").unwrap();
-    assert_eq!(row.title, "Live TV");
+    assert_eq!(row.title, "Live TV (Beta)");
     assert!(row.enabled && row.under.is_none());
     assert!(matches!(row.control, RowControl::Switch { on: true }));
 
@@ -842,4 +842,58 @@ fn a_plex_account_on_tv_gets_the_seerr_row() {
             .any(|(page, key)| page == PageId::ServerSync && key == PageId::Seerr.key());
         assert!(seerr, "{kind:?}: no Seerr row on the TV server page");
     }
+}
+
+/// The new layout: with Live TV on, the narrow bar's Downloads tab gives way, so the list opens from a row right under the
+/// account card, on the phone and in the tablet's profile column alike (the tablet sidebar has no Downloads entry). The running
+/// count stands as badge and line under the title; with nothing loading the value is the stored size. Without Live TV or with
+/// Downloads off the row is absent.
+#[test]
+fn the_new_profile_opens_the_downloads_list_while_live_tv_holds_the_tab() {
+    let s = Settings::new(MemoryStore::new());
+    s.set(&swiftly_settings::keys::DOWNLOADS_AN, true).unwrap();
+    let t = Translator::new(Locale::parse("de"));
+    let mut i = TreeInput {
+        layout: ProfileLayout::New,
+        ..input(Platform::Phone, ServerKind::Jellyfin, true)
+    };
+    i.downloads_running = Some(2);
+    i.ctx.stored_downloads = 1;
+    i.ctx.stored_bytes = 1_400_000;
+    let top = |i: &TreeInput| {
+        let profile = &build_tree(&s, &t, i)[0];
+        // right under the account card, not above it
+        assert_eq!(profile.sections[0].rows[0].key, "konto");
+        let top = profile.sections[1].rows[0].clone();
+        assert_eq!(top.key, "downloadsListe");
+        match top.control {
+            RowControl::Link { page: PageId::DownloadsList, value, badge } => (value, badge, top.under),
+            other => panic!("not the list link: {other:?}"),
+        }
+    };
+    assert_eq!(top(&i), (None, Some(2), Some("2 laden gerade".to_owned())));
+    i.downloads_running = Some(1);
+    assert_eq!(top(&i), (None, Some(1), Some("1 lädt gerade".to_owned())));
+    i.downloads_running = None;
+    assert_eq!(top(&i), (Some("1,4 MB".to_owned()), None, None));
+    i.ctx.stored_downloads = 0;
+    i.ctx.stored_bytes = 0;
+    assert_eq!(top(&i), (None, None, None));
+    let mut tablet = TreeInput {
+        layout: ProfileLayout::New,
+        ..input(Platform::Tablet, ServerKind::Jellyfin, true)
+    };
+    tablet.downloads_running = Some(2);
+    assert_eq!(top(&tablet), (None, Some(2), Some("2 laden gerade".to_owned())));
+    let without = |i: &TreeInput| {
+        build_tree(&s, &t, i)[0]
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .all(|r| r.key != "downloadsListe")
+    };
+    assert!(without(&TreeInput { live_tv: false, ..i.clone() }));
+    s.set(&swiftly_settings::keys::DOWNLOADS_AN, false).unwrap();
+    assert!(without(&i));
+    assert!(without(&tablet));
 }

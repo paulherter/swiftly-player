@@ -23,18 +23,19 @@ pub enum Sorting {
 }
 
 #[uniffi::remote(Enum)]
-pub enum RememberGenre {
-    All,
-    Movies,
-    SeriesList,
-}
-
-#[uniffi::remote(Enum)]
 pub enum LibraryFilter {
     All,
     Begun,
     Watchlist,
     Unwatched,
+}
+
+/// The kind the Merkliste page shows: both, films or series.
+#[uniffi::remote(Enum)]
+pub enum RememberGenre {
+    All,
+    Movies,
+    SeriesList,
 }
 
 #[uniffi::remote(Record)]

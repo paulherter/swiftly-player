@@ -97,9 +97,13 @@ final class TVLiveModel {
         self.channelsVm = vm.channels()
         self.guideVm = vm.guide()
         self.tabs = vm.state().tabs
-        Task { [weak self] in
+        let accountKey = app.session.map { AppModel.liveTvKey($0) }
+        Task { [weak self, weak app] in
             // The server decides whether the tab exists; the tab rule itself lives in `AppTabsVm`.
             let on = (try? await live.availability())?.enabled ?? false
+            // The settings' "Funktionen" switch shows when the server offers Live TV, also while the switch is off.
+            app?.liveTvOffered = on
+            if let accountKey { UserDefaults.standard.set(on, forKey: accountKey) }
             self?.vm.sendTabs(intent: .liveAvailability(on: on))
             self?.refresh()
         }
@@ -116,21 +120,34 @@ final class TVLiveModel {
         let seenFacade = vm.version()
         tasks = [
             Task { @MainActor [weak self] in
-                await follow(from: seenGuide, changed: { try await guide.changed(seen: $0) }) { _ in self?.refresh() }
+                await follow(from: seenGuide, changed: { try await guide.changed(seen: $0) }) { _ in self?.scheduleRefresh() }
             },
             Task { @MainActor [weak self] in
-                await follow(from: seenChannels, changed: { try await channels.changed(seen: $0) }) { _ in self?.refresh() }
+                await follow(from: seenChannels, changed: { try await channels.changed(seen: $0) }) { _ in self?.scheduleRefresh() }
             },
             Task { @MainActor [weak self] in
-                await follow(from: seenSession, changed: { try await vm.sessionChanged(seen: $0) }) { _ in self?.refresh() }
+                await follow(from: seenSession, changed: { try await vm.sessionChanged(seen: $0) }) { _ in self?.scheduleRefresh() }
             },
             Task { @MainActor [weak self] in
-                await follow(from: seenFacade, changed: { try await vm.changed(seen: $0) }) { _ in self?.refresh() }
+                await follow(from: seenFacade, changed: { try await vm.changed(seen: $0) }) { _ in self?.scheduleRefresh() }
             },
         ]
     }
 
     func stopObserving() { tasks.forEach { $0.cancel() }; tasks = [] }
+
+    /// The four observe loops fire together when the guide fills in (a change of the guide, the channels and the session at once):
+    /// each used to rebuild every row on its own, on the main thread, so the grid stalled whenever something new came in. They now mark the model dirty and one refresh runs 40 ms after the first of the burst.
+    private var refreshQueued = false
+    private func scheduleRefresh() {
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            self?.refreshQueued = false
+            self?.refresh()
+        }
+    }
 
     func refresh() {
         guideState = guideVm.state().state

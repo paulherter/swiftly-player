@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.Display
 import android.view.Gravity
 import android.view.SurfaceView
+import androidx.compose.ui.graphics.asImageBitmap
 import android.view.View
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -167,6 +168,7 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
         val e = exo ?: return@Runnable
         if (cueText.isNotEmpty() || cueBitmaps > 0) return@Runnable
         captionScreen.settle(selectedTextId(e) ?: return@Runnable, captionPositionUs(e))
+        if (captionScreen.own && e.isPlaying) mainHandler.post(fallbackExpire)
     }
 
     /** While playing with one of our own cues up: take it down when its time is over. */
@@ -240,6 +242,37 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
     }
 
     fun isAttached(): Boolean = frame?.parent != null
+
+    /** A small copy (an eighth of the size) of the picture on the video surface for the glass to smear; `null` when none is up. */
+    fun snapshot(done: (android.graphics.Bitmap?) -> Unit) = surfaceSnapshot(frame?.getChildAt(0) as? SurfaceView, done)
+
+    /** Three buffers taken in turn: a copy is never written while the frame before it may still be drawn from it. */
+    private val glassBuffers = arrayOfNulls<android.graphics.Bitmap>(3)
+    private var glassNext = 0
+
+    /**
+     * A quarter-size live copy of the video surface for the glass over it, with the surface's place in the window; `null` when no
+     * picture is up or the copy came back black (a surface the system will not read). Main thread.
+     */
+    suspend fun glassCopy(): de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture? = kotlinx.coroutines.suspendCancellableCoroutine { k ->
+        val view = frame?.getChildAt(0) as? SurfaceView
+        if (view == null || view.width < 8 || view.height < 8 || !view.holder.surface.isValid) { k.resumeWith(Result.success(null)); return@suspendCancellableCoroutine }
+        val w = view.width / 4; val h = view.height / 4
+        val bitmap = glassBuffers[glassNext]?.takeIf { it.width == w && it.height == h }
+            ?: android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also { glassBuffers[glassNext] = it }
+        glassNext = (glassNext + 1) % glassBuffers.size
+        val at = IntArray(2).also { view.getLocationInWindow(it) }
+        val area = androidx.compose.ui.geometry.Rect(at[0].toFloat(), at[1].toFloat(), (at[0] + view.width).toFloat(), (at[1] + view.height).toFloat())
+        runCatching {
+            android.view.PixelCopy.request(view, bitmap, { result ->
+                val lit = result == android.view.PixelCopy.SUCCESS && (0 until 16).any { i ->
+                    val c = bitmap.getPixel((i % 4) * w / 4 + w / 8, (i / 4) * h / 4 + h / 8)
+                    maxOf(android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c)) > 8
+                }
+                if (k.isActive) k.resumeWith(Result.success(if (lit) de.paulherter.swiftly.design.parts.SwiftlyPlayerPicture(bitmap.asImageBitmap(), area) else null))
+            }, Handler(Looper.getMainLooper()))
+        }.onFailure { if (k.isActive) k.resumeWith(Result.success(null)) }
+    }
 
     fun detach() { removeFrame() }
 
@@ -482,14 +515,18 @@ class PlayerEngine(private val context: Context, private val isTv: Boolean, priv
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason != Player.DISCONTINUITY_REASON_SEEK) return
-            captionScreen.seeked()
+            // Media3 clears its cues on a seek and does not hand out a cue that began before the target: draw that one now.
+            val e = exo
+            val text = e?.let { selectedTextId(it) }
+            if (e != null && text != null) captionScreen.seekedTo(text, (newPosition.positionMs - (renderers?.subtitleDelayMs ?: 0)) * 1000L) else captionScreen.seeked()
+            if (captionScreen.own && e?.isPlaying == true) mainHandler.post(fallbackExpire)
             mainHandler.removeCallbacks(fallbackCheck)
             mainHandler.postDelayed(fallbackCheck, 250)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (!isPlaying) return
-            mainHandler.removeCallbacks(fallbackCheck)
+            // The check after a seek stays queued while playing: a seek into the middle of a cue hands out no cue even then.
             mainHandler.removeCallbacks(fallbackExpire)
             if (captionScreen.own) mainHandler.post(fallbackExpire)
         }
@@ -880,4 +917,21 @@ internal object PhoneFrameRate {
         }?.let { return it }
         return low.lastOrNull() ?: 60f
     }
+}
+
+/** A small copy (an eighth of the size) of the picture on a video surface for the glass to smear; `null` when none is up. */
+internal fun surfaceSnapshot(view: SurfaceView?, done: (android.graphics.Bitmap?) -> Unit) {
+    if (view == null || view.width < 8 || view.height < 8 || !view.holder.surface.isValid) { done(null); return }
+    val bitmap = android.graphics.Bitmap.createBitmap(view.width / 8, view.height / 8, android.graphics.Bitmap.Config.ARGB_8888)
+    runCatching {
+        android.view.PixelCopy.request(view, bitmap, { result ->
+            // A copy that came back black (a surface the system cannot read) would only darken the glass: treat it as none.
+            val sample = if (result == android.view.PixelCopy.SUCCESS) (0 until 64).maxOf { i ->
+                val c = bitmap.getPixel((i % 8) * bitmap.width / 8, (i / 8) * bitmap.height / 8)
+                maxOf(android.graphics.Color.red(c), android.graphics.Color.green(c), android.graphics.Color.blue(c))
+            } else -1
+            android.util.Log.i("Swiftly", "[Glass] snapshot result=$result brightest=$sample size=${bitmap.width}x${bitmap.height}")
+            done(if (sample > 8) bitmap else null)
+        }, Handler(Looper.getMainLooper()))
+    }.onFailure { done(null) }
 }

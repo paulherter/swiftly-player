@@ -1,0 +1,20 @@
+# Hand-written baseline profile for :phone (startup, scrolling Start, opening a title, the player menu).
+# A generated profile needs a signed-in release build on a Gradle-managed device; until then these wildcard rules
+# precompile the app's own code and the libraries its journeys run through. AGP packages this file for every
+# minified build and R8 rewrites the names; `profileinstaller` installs it on the first start.
+HSPLde/paulherter/swiftly/**;->**(**)**
+Lde/paulherter/swiftly/**;
+HSPLde/paulherter/swiftly/design/**;->**(**)**
+HSPLde/paulherter/swiftly/shared/**;->**(**)**
+HSPLde/paulherter/swiftly/rustcore/**;->**(**)**
+HSPLdev/chrisbanes/haze/**;->**(**)**
+Ldev/chrisbanes/haze/**;
+HSPLcoil3/**;->**(**)**
+Lcoil3/**;
+HSPLandroidx/media3/ui/**;->**(**)**
+# Title zoom and player open + menu run through these (Compose layers, animation, lazy lists; Media3 playback).
+HSPLandroidx/media3/exoplayer/**;->**(**)**
+HSPLandroidx/compose/ui/**;->**(**)**
+HSPLandroidx/compose/animation/**;->**(**)**
+HSPLandroidx/compose/foundation/**;->**(**)**
+HSPLandroidx/compose/runtime/**;->**(**)**

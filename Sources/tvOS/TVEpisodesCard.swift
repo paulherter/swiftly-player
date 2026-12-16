@@ -65,7 +65,7 @@ struct TVEpisodesPane: View {
                     .accessibilityHidden(true)
             }
             .opacity(present ? 1 : 0)
-            .scaleEffect(zoom > 0 ? 1 : (present ? 1 : EpisodeCard.startMetric),
+            .scaleEffect(zoom > 0 || Theme.motionReduced ? 1 : (present ? 1 : EpisodeCard.startMetric),
                          anchor: UnitPoint(x: card.midX / max(g.size.width, 1),
                                            y: card.midY / max(g.size.height, 1)))
             .offset(x: present || Theme.motionReduced ? 0 : EpisodeCard.offset * 2)

@@ -132,6 +132,9 @@ pub struct LegacyHomeOptions {
     pub libraries_off: Vec<String>,
     /// Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row.
     pub one_row: bool,
+    /// The titles downloaded to this device, newest first, each as the server's item JSON; the first row while the
+    /// server does not answer.
+    pub downloaded: Vec<String>,
 }
 
 /// What `legacy_library_page` takes besides the account and the language.
@@ -930,6 +933,7 @@ impl Core {
             next_up_skip_rewatched: options.next_up_skip_rewatched,
             next_up_max_days: options.next_up_max_days,
             one_row: options.one_row,
+            downloaded: options.downloaded,
             disconnected: options.disconnected,
             stored: options.stored,
             from: options.hidden,
@@ -1787,6 +1791,80 @@ mod stale_tests {
             core.settings_tree_input_now(facts(), "en".into()).sync,
             SettingsSyncLine::Idle { .. }
         ));
+    }
+
+    struct NoEngine;
+    impl crate::PlayerEngine for NoEngine {
+        fn load(&self, _: crate::PlayerLoad) {}
+        fn play(&self) {}
+        fn pause(&self) {}
+        fn seek(&self, _: f64) {}
+        fn set_rate(&self, _: f32) {}
+        fn set_volume(&self, _: u8) {}
+        fn set_audio_delay(&self, _: i32) {}
+        fn set_subtitle_delay(&self, _: i32) {}
+        fn select_audio(&self, _: i32) -> bool {
+            true
+        }
+        fn select_subtitle(&self, _: i32) -> crate::PlayerSubtitleRoute {
+            crate::PlayerSubtitleRoute::Cues
+        }
+        fn set_fill(&self, _: bool) {}
+        fn set_picture(&self, _: crate::PlayerPictureMode) {}
+        fn place(&self, _: crate::PlayerRect) {}
+        fn stop(&self, _: bool) {}
+        fn pip(&self, _: crate::PlayerPip) {}
+        fn live_edge(&self) {}
+    }
+
+    /// A restart keeps the channel watched last: what a tune stored for this server (the session store's record) is the
+    /// channel list's last channel when Live TV is built again from the same store, so the guide opens on it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_keeps_the_channel_watched_last() {
+        let kv = Arc::new(Memory::default());
+        kv.set(
+            "liveSession.last.https://one.example".into(),
+            br#"{"last":"ch7"}"#.to_vec(),
+        );
+        let core = Core::new(
+            Arc::new(Quiet),
+            Arc::new(Empty),
+            Arc::clone(&kv) as Arc<dyn KeyValueStore>,
+            Arc::new(Offline),
+        );
+        let tv = core.live_tv(account("u1"), "de".into(), 0).unwrap();
+        let vm = tv.live_tv_vm(
+            Arc::new(NoEngine),
+            swiftly_vm::PlayerPrefs {
+                back_seconds: 10,
+                forward_seconds: 10,
+                auto_skip: false,
+                next_automatic: false,
+                network_favorable: true,
+                direct_play: true,
+                bitrate_limit: 0,
+                convert_allowed: true,
+            },
+            "s1".into(),
+            crate::livetv::AppTabInputs {
+                live_available: true,
+                live_enabled: true,
+                wide: false,
+                watchlist: true,
+                downloads_on: true,
+                hidden: vec![],
+                active_downloads: 0,
+            },
+            vec![],
+            vec![],
+        );
+        let channels = vm.channels();
+        let tune = |id: &str| swiftly_livetv::TuneRef::Jellyfin { item_id: id.to_owned() };
+        channels.loaded_for_test(vec![
+            swiftly_livetv::Channel::new("ch1", "101", "One", tune("ch1")),
+            swiftly_livetv::Channel::new("ch7", "107", "Seven", tune("ch7")),
+        ]);
+        assert_eq!(channels.last_channel().map(|c| c.id), Some("ch7".to_owned()));
     }
 
     /// The live player reports through the real reporter: one `Start` with the stream id, and the server's answer

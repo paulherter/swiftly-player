@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,20 +84,14 @@ fun GenrePage(app: SwiftlyApplication, target: Destination, open: (Destination) 
     val offset by remember {
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
-    // The header sits in the `BlurHeader`, not fixed above the grid, otherwise posters run past
-    // a hard edge. On the right the count badge, since "am I through here?" applies here too.
-    HeaderAndContent(header = {
-        RootHeader({ offset }, margin = false) {
-            SubpageHeader(target.name, back, bottom = 0.dp, top = false) {
-                title?.takeIf { it.isNotEmpty() }?.let { CountMark(it.size) }
-            }
-        }
-    }) { headerDp ->
+    // The `Subpage` frame owns the header (posters run under its glass). On the right the count badge, since "am I through here?" applies here too.
+    Subpage(PushedTitle(target.name, back), { offset },
+        right = { title?.takeIf { it.isNotEmpty() }?.let { CountMark(it.size) } }) { headerDp ->
         BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
-            val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value)
-            LazyVerticalGrid(GridCells.Fixed(count), state = grid,
+            val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value, LocalWide.current)
+            LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
                 contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 40.dp),
-                horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
+                horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
                 modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 val list = title

@@ -70,7 +70,7 @@ import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.support.LookTileView
 import de.paulherter.swiftly.support.Looks
@@ -114,10 +114,23 @@ const val TV_GLOW_SCROLL_MAX = 150f
  * support page show it soft, as on tvOS). Nothing with the Original look's "off".
  */
 @Composable
-fun TvGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, strength: Float? = null, scrolled: () -> Float = { 0f }) {
+fun TvGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, strength: Float? = null, scrolled: () -> Float = { 0f },
+           /** The page's first picture: where the look has no glow of its own, the glow takes its colour from it, weaker
+               (`LookGlowLayer(image:)`, `Glow.content`). `null`: no glow then. */
+           image: String? = null) {
     val p = app.looks.palette.value
-    val c by animateColorAsState(p.glowColor, Motion.change(), label = "schein")
-    val s by animateFloatAsState(strength ?: p.glowOpacity, Motion.change(), label = "staerke")
+    val fromImage = strength == null && p.glow != "none" && p.glowOpacity <= 0f && image != null
+    val context = LocalContext.current
+    var tones by remember(image) { mutableStateOf(image?.let { de.paulherter.swiftly.ImageTone.remembered(it) }.orEmpty()) }
+    LaunchedEffect(image, fromImage) { if (fromImage && image != null && tones.isEmpty()) tones = de.paulherter.swiftly.ImageTone.tones(context, image) }
+    val hue = tones.firstOrNull()
+    val tone = if (fromImage && hue != null)
+        Color.hsv(hue.toFloat().mod(360f), de.paulherter.swiftly.design.SwiftlyTokens.Backdrop.glowContentSaturation, 1f) else p.glowColor
+    val c by animateColorAsState(tone, Motion.change(), label = "schein")
+    val s by animateFloatAsState(when {
+        fromImage -> if (hue == null) 0f else de.paulherter.swiftly.design.SwiftlyTokens.Glow.content
+        else -> strength ?: p.glowOpacity
+    }, Motion.change(), label = "staerke")
     val tint = p.glowTint
     val density = LocalDensity.current
     Box(modifier.fillMaxWidth().height((GLOW_REACH * 2).dp).drawBehind {
@@ -133,6 +146,10 @@ fun TvGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, strength: Flo
             0f to c.copy(alpha = s), 0.35f to c.copy(alpha = 0.62f * s), 0.7f to c.copy(alpha = 0.22f * s), 1f to c.copy(alpha = 0f))
     })
 }
+
+/** Start's first picture (tvOS `StartGlow.image`): the glow colour of pages without a picture of their own. */
+fun tvStartGlowImage(app: SwiftlyApplication): String? =
+    app.startRails?.firstOrNull { it.tiles.isNotEmpty() }?.tiles?.firstOrNull()?.let { it.poster ?: it.landscape }
 
 /** The soft strength (`LookGlow.soft`) for the looks and support pages. */
 fun tvSoftGlow(app: SwiftlyApplication): Float = app.looks.glowOpacity["soft"] ?: 0.2f

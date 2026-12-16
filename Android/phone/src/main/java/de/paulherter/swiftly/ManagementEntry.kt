@@ -51,4 +51,9 @@ object ManagementEntry {
     fun tabLabel(s: HubSection): String = if (s.count > 0) "${s.title} ${s.count}" else s.title
 
     val destination = Destination("verwaltung", "Verwaltung", "Verwaltung")
+
+    /** Set by Start's "Wartet auf dich" before it opens [destination]: the page shows the admin queue (iOS `SeerrAdminRoute`), not the hub. */
+    @Volatile private var queueNext = false
+    fun openQueue(open: (Destination) -> Unit) { queueNext = true; open(destination) }
+    fun takeQueue(): Boolean = queueNext.also { queueNext = false }
 }

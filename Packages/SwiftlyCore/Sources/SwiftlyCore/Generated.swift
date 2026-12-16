@@ -8664,6 +8664,12 @@ public func FfiConverterTypeHelloVm_lower(_ value: HelloVm) -> UInt64 {
 public protocol HomeVmProtocol: AnyObject, Sendable {
     
     /**
+     * The details the last `tile_details_many` answered, from the store without the network (the TV header's facts
+     * in the first frame after a start); empty when there are none.
+     */
+    func cachedTileDetails()  -> [TileDetails]
+    
+    /**
      * Returns at once when the view model is newer than `seen`, else waits (changes coalesce).
      * Cancelling the Swift `Task` drops this future.
      */
@@ -8811,6 +8817,19 @@ open class HomeVm: HomeVmProtocol, @unchecked Sendable {
 
     
 
+    
+    /**
+     * The details the last `tile_details_many` answered, from the store without the network (the TV header's facts
+     * in the first frame after a start); empty when there are none.
+     */
+open func cachedTileDetails() -> [TileDetails]  {
+    return try!  FfiConverterSequenceTypeTileDetails.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_homevm_cached_tile_details(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
     
     /**
      * Returns at once when the view model is newer than `seen`, else waits (changes coalesce).
@@ -11348,6 +11367,11 @@ public protocol LegacyLibraryProtocol: AnyObject, Sendable {
     func filterStatus(filter: String)  -> String
     
     /**
+     * All libraries of the server, for the facts of the settings VM (the libraries page).
+     */
+    func libraryViews() async throws  -> [SettingsLibrary]
+    
+    /**
      * Fetches collections, shares and playlists (valid for one minute); the calls below do it themselves.
      */
     func offeringLoad() async throws 
@@ -11381,6 +11405,11 @@ public protocol LegacyLibraryProtocol: AnyObject, Sendable {
      * `Kern.sectionPage`.
      */
     func sectionPage(art: String, choice: String, sorting: String, filter: String, since: Int64, count: Int64) async throws  -> String
+    
+    /**
+     * The source the library grid (`LibraryVm`) reads for the page's choice; `None` when the choice shows cards.
+     */
+    func sectionSource(art: String, choice: String) async throws  -> ShelfSource?
     
     /**
      * The libraries that are switched off (`bibliothekenAus`): the title menu and the pages leave them out.
@@ -11610,6 +11639,26 @@ open func filterStatus(filter: String) -> String  {
 }
     
     /**
+     * All libraries of the server, for the facts of the settings VM (the libraries page).
+     */
+open func libraryViews()async throws  -> [SettingsLibrary]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_legacylibrary_library_views(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeSettingsLibrary.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * Fetches collections, shares and playlists (valid for one minute); the calls below do it themselves.
      */
 open func offeringLoad()async throws   {
@@ -11737,6 +11786,26 @@ open func sectionPage(art: String, choice: String, sorting: String, filter: Stri
             freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * The source the library grid (`LibraryVm`) reads for the page's choice; `None` when the choice shows cards.
+     */
+open func sectionSource(art: String, choice: String)async throws  -> ShelfSource?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_legacylibrary_section_source(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(art),FfiConverterString.lower(choice)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterOptionTypeShelfSource.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -32334,6 +32403,17 @@ public func FfiConverterTypeSyncPlayModel_lower(_ value: SyncPlayModel) -> UInt6
 public protocol TakeoverCallsProtocol: AnyObject, Sendable {
     
     /**
+     * Pauses (`pause`) or continues the playback of another device's session. Answer `{"grund": ""}` or the
+     * sentence why the command did not go out.
+     */
+    func foreignPause(session: String, pause: Bool) async  -> String
+    
+    /**
+     * Moves the playback of another device's session to `seconds`. Answer as `foreign_pause`.
+     */
+    func foreignSeek(session: String, seconds: Double) async  -> String
+    
+    /**
      * Take over as on Apple: check a plan exists, hint to the giver, stop it, then read the saved position
      * up to 15 times. Answer `{"grund": "", "ab": seconds}`; a non-empty reason (`keinPlan`, `nichtVerbunden`,
      * an error text) means: do not start here.
@@ -32342,7 +32422,8 @@ public protocol TakeoverCallsProtocol: AnyObject, Sendable {
     
     /**
      * What runs on another device of the account and can be taken over, as the old
-     * `[{"id","itemID","geraet","art","titelzeile","stelle","stelleText","bild","name","serie","staffelNr","folgeNr"}]`.
+     * `[{"id","itemID","geraet","art","titelzeile","stelle","stelleText","bild","name","serie","staffelNr","folgeNr"}]`
+     * plus `"hochkant"` (the upright cover, the series poster for an episode), `"pausiert"` (bool) and `"laufzeit"` (seconds, 0 when unknown) of that playback.
      * An error is no error here: there is simply no offer (`[]`).
      */
     func offerings() async  -> String
@@ -32423,6 +32504,49 @@ open class TakeoverCalls: TakeoverCallsProtocol, @unchecked Sendable {
 
     
     /**
+     * Pauses (`pause`) or continues the playback of another device's session. Answer `{"grund": ""}` or the
+     * sentence why the command did not go out.
+     */
+open func foreignPause(session: String, pause: Bool)async  -> String  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_takeovercalls_foreign_pause(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(session),FfiConverterBool.lower(pause)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: nil
+            
+        )
+}
+    
+    /**
+     * Moves the playback of another device's session to `seconds`. Answer as `foreign_pause`.
+     */
+open func foreignSeek(session: String, seconds: Double)async  -> String  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_swiftly_uniffi_fn_method_takeovercalls_foreign_seek(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(session),FfiConverterDouble.lower(seconds)
+                )
+            },
+            pollFunc: ffi_swiftly_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_swiftly_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_swiftly_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_swiftly_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: nil
+            
+        )
+}
+    
+    /**
      * Take over as on Apple: check a plan exists, hint to the giver, stop it, then read the saved position
      * up to 15 times. Answer `{"grund": "", "ab": seconds}`; a non-empty reason (`keinPlan`, `nichtVerbunden`,
      * an error text) means: do not start here.
@@ -32447,7 +32571,8 @@ open func handedOver(session: String, itemId: String, spot: Double, ownName: Str
     
     /**
      * What runs on another device of the account and can be taken over, as the old
-     * `[{"id","itemID","geraet","art","titelzeile","stelle","stelleText","bild","name","serie","staffelNr","folgeNr"}]`.
+     * `[{"id","itemID","geraet","art","titelzeile","stelle","stelleText","bild","name","serie","staffelNr","folgeNr"}]`
+     * plus `"hochkant"` (the upright cover, the series poster for an episode), `"pausiert"` (bool) and `"laufzeit"` (seconds, 0 when unknown) of that playback.
      * An error is no error here: there is simply no offer (`[]`).
      */
 open func offerings()async  -> String  {
@@ -42950,6 +43075,11 @@ public struct LegacyHomeOptions: Equatable, Hashable {
      * Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row.
      */
     public var oneRow: Bool
+    /**
+     * The titles downloaded to this device, newest first, each as the server's item JSON; the first row while the
+     * server does not answer.
+     */
+    public var downloaded: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -42974,7 +43104,11 @@ public struct LegacyHomeOptions: Equatable, Hashable {
          */librariesOff: [String], 
         /**
          * Setting `weiterschauenEineReihe`: Continue Watching and Next Up as one row.
-         */oneRow: Bool) {
+         */oneRow: Bool, 
+        /**
+         * The titles downloaded to this device, newest first, each as the server's item JSON; the first row while the
+         * server does not answer.
+         */downloaded: [String]) {
         self.disconnected = disconnected
         self.stored = stored
         self.hidden = hidden
@@ -42987,6 +43121,7 @@ public struct LegacyHomeOptions: Equatable, Hashable {
         self.nextUpMaxDays = nextUpMaxDays
         self.librariesOff = librariesOff
         self.oneRow = oneRow
+        self.downloaded = downloaded
     }
 
     
@@ -43016,7 +43151,8 @@ public struct FfiConverterTypeLegacyHomeOptions: FfiConverterRustBuffer {
                 nextUpSkipRewatched: FfiConverterBool.read(from: &buf), 
                 nextUpMaxDays: FfiConverterOptionInt64.read(from: &buf), 
                 librariesOff: FfiConverterSequenceString.read(from: &buf), 
-                oneRow: FfiConverterBool.read(from: &buf)
+                oneRow: FfiConverterBool.read(from: &buf), 
+                downloaded: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -43033,6 +43169,7 @@ public struct FfiConverterTypeLegacyHomeOptions: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.nextUpMaxDays, into: &buf)
         FfiConverterSequenceString.write(value.librariesOff, into: &buf)
         FfiConverterBool.write(value.oneRow, into: &buf)
+        FfiConverterSequenceString.write(value.downloaded, into: &buf)
     }
 }
 
@@ -73926,6 +74063,16 @@ public enum HandoffEffect: Equatable, Hashable {
     case offer(sessionIds: [String]
     )
     /**
+     * These sessions were offered by the answer before and are not any more: their playback ended, or the session left
+     * the server. A host that shows one of them in a player closes it. Only an answer names sessions here, a failed
+     * poll does not.
+     */
+    case ended(
+        /**
+         * The sessions that are gone from the offer.
+         */sessionIds: [String]
+    )
+    /**
      * The last answer is the list for "play on".
      */
     case publishSessions
@@ -74001,32 +74148,35 @@ public struct FfiConverterTypeHandoffEffect: FfiConverterRustBuffer {
         case 3: return .offer(sessionIds: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 4: return .publishSessions
-        
-        case 5: return .preload(sessionIds: try FfiConverterSequenceString.read(from: &buf)
+        case 4: return .ended(sessionIds: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 6: return .log(line: try FfiConverterString.read(from: &buf)
+        case 5: return .publishSessions
+        
+        case 6: return .preload(sessionIds: try FfiConverterSequenceString.read(from: &buf)
         )
         
-        case 7: return .prepare(itemId: try FfiConverterString.read(from: &buf)
+        case 7: return .log(line: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .sendHint(sessionId: try FfiConverterString.read(from: &buf)
+        case 8: return .prepare(itemId: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .sendStop(sessionId: try FfiConverterString.read(from: &buf)
+        case 9: return .sendHint(sessionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .readPosition(itemId: try FfiConverterString.read(from: &buf)
+        case 10: return .sendStop(sessionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .play(itemId: try FfiConverterString.read(from: &buf), since: try FfiConverterDouble.read(from: &buf), positionUnreported: try FfiConverterBool.read(from: &buf), sessionPoint: try FfiConverterDouble.read(from: &buf)
+        case 11: return .readPosition(itemId: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .noPlan
+        case 12: return .play(itemId: try FfiConverterString.read(from: &buf), since: try FfiConverterDouble.read(from: &buf), positionUnreported: try FfiConverterBool.read(from: &buf), sessionPoint: try FfiConverterDouble.read(from: &buf)
+        )
         
-        case 13: return .showError(text: try FfiConverterString.read(from: &buf)
+        case 13: return .noPlan
+        
+        case 14: return .showError(text: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -74050,42 +74200,47 @@ public struct FfiConverterTypeHandoffEffect: FfiConverterRustBuffer {
             FfiConverterSequenceString.write(sessionIds, into: &buf)
             
         
-        case .publishSessions:
+        case let .ended(sessionIds):
             writeInt(&buf, Int32(4))
+            FfiConverterSequenceString.write(sessionIds, into: &buf)
+            
+        
+        case .publishSessions:
+            writeInt(&buf, Int32(5))
         
         
         case let .preload(sessionIds):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterSequenceString.write(sessionIds, into: &buf)
             
         
         case let .log(line):
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
             FfiConverterString.write(line, into: &buf)
             
         
         case let .prepare(itemId):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(itemId, into: &buf)
             
         
         case let .sendHint(sessionId):
-            writeInt(&buf, Int32(8))
-            FfiConverterString.write(sessionId, into: &buf)
-            
-        
-        case let .sendStop(sessionId):
             writeInt(&buf, Int32(9))
             FfiConverterString.write(sessionId, into: &buf)
             
         
-        case let .readPosition(itemId):
+        case let .sendStop(sessionId):
             writeInt(&buf, Int32(10))
+            FfiConverterString.write(sessionId, into: &buf)
+            
+        
+        case let .readPosition(itemId):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(itemId, into: &buf)
             
         
         case let .play(itemId,since,positionUnreported,sessionPoint):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(itemId, into: &buf)
             FfiConverterDouble.write(since, into: &buf)
             FfiConverterBool.write(positionUnreported, into: &buf)
@@ -74093,11 +74248,11 @@ public struct FfiConverterTypeHandoffEffect: FfiConverterRustBuffer {
             
         
         case .noPlan:
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
         
         
         case let .showError(text):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(text, into: &buf)
             
         }
@@ -87156,6 +87311,9 @@ public func FfiConverterTypeRailKind_lower(_ value: RailKind) -> RustBuffer {
 
 
 
+/**
+ * The kind the Merkliste page shows: both, films or series.
+ */
 
 public enum RememberGenre: Equatable, Hashable {
     
@@ -97524,6 +97682,30 @@ fileprivate struct FfiConverterOptionTypeSettingsPage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeShelfSource: FfiConverterRustBuffer {
+    typealias SwiftType = ShelfSource?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeShelfSource.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeShelfSource.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSignInHint: FfiConverterRustBuffer {
     typealias SwiftType = SignInHint?
 
@@ -105091,6 +105273,19 @@ public func legacyDefaultPageSorting() -> String  {
 })
 }
 /**
+ * The hold menu's preview line of a film or series tile ("2015 · 2 Min."), from the tile's facts.
+ */
+public func legacyTileMenuRow(year: Int64?, runTimeTicks: Int64?, locale: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_legacy_tile_menu_row(
+        FfiConverterOptionInt64.lower(year),
+        FfiConverterOptionInt64.lower(runTimeTicks),
+        FfiConverterString.lower(locale),uniffiCallStatus
+    )
+})
+}
+/**
  * How far from the bottom of the picture the subtitles stand while the controls show (`swiftly_rules::subtitle_lift`): one rule for every
  * host. `controls_top` is where the controls start, measured from the picture's top edge; pass the look's margin as `base_margin`, or 0 to get
  * the clearance alone. Negative `controls_top` means "not measured" (the base margin).
@@ -105810,6 +106005,18 @@ public func titleMarkSize(pagesRatio: Double, density: Double, row: Double, maxW
 })
 }
 /**
+ * Counts one app start: takes the stored start count (`support.launches`, decimal text, empty when none) and returns
+ * the new one. Apple counts the same in `SupportStore.record_launch`.
+ */
+public func legacySupportCountLaunch(launches: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_legacy_support_count_launch(
+        FfiConverterString.lower(launches),uniffiCallStatus
+    )
+})
+}
+/**
  * `Kern.supportDecide`: `{"showsHeart","showsCard","watchedHours","isSupporter"}`.
  */
 public func legacySupportDecide(status: String, usage: String, history: String, isPlaying: Bool, secondsSinceLaunch: Double, tv: Bool, nowMs: Int64, utcOffset: Int64) -> String  {
@@ -105837,6 +106044,21 @@ public func legacySupportHistoryAfter(history: String, answer: String, nowMs: In
         FfiConverterString.lower(history),
         FfiConverterString.lower(answer),
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether the profile's welcome sheet may show now (`swiftly_support::support::profile_intro_due`): from the 10th
+ * start, once, not in the first session, not to a supporter. `launches` is the stored count as text.
+ */
+public func legacySupportProfileIntroDue(launches: String, usedBeforeThisLaunch: Bool, isSupporter: Bool, shown: Bool) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_legacy_support_profile_intro_due(
+        FfiConverterString.lower(launches),
+        FfiConverterBool.lower(usedBeforeThisLaunch),
+        FfiConverterBool.lower(isSupporter),
+        FfiConverterBool.lower(shown),uniffiCallStatus
     )
 })
 }
@@ -106862,6 +107084,20 @@ public func ruleRemaining(totalSeconds: Double?, sinceSeconds: Double?) -> RuleR
     uniffi_swiftly_uniffi_fn_func_rule_remaining(
         FfiConverterOptionDouble.lower(totalSeconds),
         FfiConverterOptionDouble.lower(sinceSeconds),uniffiCallStatus
+    )
+})
+}
+/**
+ * The second playback resumes at, or nothing for "from the start" (`ResumePoint.since` on Apple): under a minute in,
+ * or within a minute of the end, does not count. The tile menu words "Fortsetzen"/"Abspielen" from it as iOS
+ * `TileMenu` does with `item.resumeFrom`.
+ */
+public func ruleResumeFrom(positionSeconds: Double?, runtimeSeconds: Double?) -> Double?  {
+    return try!  FfiConverterOptionDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_rule_resume_from(
+        FfiConverterOptionDouble.lower(positionSeconds),
+        FfiConverterOptionDouble.lower(runtimeSeconds),uniffiCallStatus
     )
 })
 }
@@ -108114,6 +108350,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_legacy_default_page_sorting() != 39131) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_tile_menu_row() != 19379) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_subtitle_bottom_margin() != 59012) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -108282,10 +108521,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_title_mark_size() != 38876) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_support_count_launch() != 29175) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_support_decide() != 11078) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_support_history_after() != 24) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_support_profile_intro_due() != 54009) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_support_record_launch() != 49147) {
@@ -108544,6 +108789,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_rule_remaining() != 5919) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_rule_resume_from() != 8235) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_rule_secondary_line() != 25681) {
@@ -109494,6 +109742,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_hellovm_waiters() != 6032) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_homevm_cached_tile_details() != 22922) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_homevm_changed() != 18741) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -109713,6 +109964,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_filter_status() != 32021) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_library_views() != 26756) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_offering_load() != 31999) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -109732,6 +109986,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_section_page() != 45976) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_section_source() != 34025) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_legacylibrary_set_libraries_off() != 18721) {
@@ -111606,10 +111863,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_method_takeovermodel_tapped() != 21420) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_foreign_pause() != 44552) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_foreign_seek() != 26476) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_handed_over() != 40450) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_offerings() != 63454) {
+    if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_offerings() != 50325) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_takeovercalls_play_hand_over() != 4329) {

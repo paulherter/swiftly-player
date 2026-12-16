@@ -1,0 +1,226 @@
+package de.paulherter.swiftly
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.widthIn
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyLibraryRow
+import de.paulherter.swiftly.design.parts.SwiftlySearchField
+import de.paulherter.swiftly.design.parts.SwiftlySearchFieldMode
+import de.paulherter.swiftly.design.parts.SwiftlyTabBar
+import de.paulherter.swiftly.design.parts.SwiftlyTabBarMode
+import de.paulherter.swiftly.design.parts.SwiftlyTabItem
+import de.paulherter.swiftly.design.parts.SwiftlyTabLook
+import de.paulherter.swiftly.design.parts.SwiftlyTabSection
+import de.paulherter.swiftly.design.parts.partText
+import de.paulherter.swiftly.shared.Glyph
+import de.paulherter.swiftly.shared.Symbol
+import de.paulherter.swiftly.shared.Theme
+import de.paulherter.swiftly.shared.translated
+
+// The tablet's window parts, twin of `Sources/Shared/PadChrome.swift` and the sidebar in `StylePlayer.swift`: the sidebar with the
+// areas and the bookmarks under them, and the row at the top of every root page (search field and profile picture). The page frames
+// switch to these when the window is wide; below that width the phone's bottom bar and header stand as before.
+
+/** The window is wide: sidebar instead of bottom bar, wide margins, pad-sized tiles (iOS `EnvironmentValues.wide`). */
+val LocalWide = compositionLocalOf { false }
+
+/** Width from which a window counts as wide (Compose window size class `Medium`; iOS: a regular horizontal size class). */
+private const val WideFromDp = 600
+
+/**
+ * Whether the window is wide: a pad whose window is at least [WideFromDp] across, so a pad keeps the sidebar upright as well as sideways
+ * (iOS `RootView.wide`: regular size class on a pad). A phone and a TV never are. Follows rotation and split screen (the activity handles size changes itself).
+ */
+@Composable
+fun rememberWide(app: SwiftlyApplication): Boolean {
+    val config = LocalConfiguration.current
+    return !app.isTv && config.smallestScreenWidthDp >= WideFromDp && config.screenWidthDp >= WideFromDp
+}
+
+/** The bookmark whose title page is open on top of [section] at stack depth [depth] (iOS `SidebarMark`): its row stands marked and its page has no way back. */
+class SidebarMark(val id: String, val section: Region, val depth: Int) { var armed = false }
+
+/** The page in front hides its way back (a title opened from the sidebar). */
+val LocalBackHidden = compositionLocalOf { false }
+
+/** Picks an area from anywhere in the window (the top row's search field opens the Search area). */
+val LocalSectionSelect = compositionLocalOf<(Region) -> Unit> { {} }
+
+/** Room between the status bar and the wide layout's top row (the tablet's safe area is taller than the status bar alone). */
+val PadTopRowGap = 8.dp
+
+/** Room between the top row and the title line of a wide root page (iOS `Theme.padTitleTop`). */
+val PadTitleTop = 18.dp
+
+/** Extra room under a wide page's title line before its count, chips and grid (measured on the iPad against the title glyphs). */
+val PadTitleRowExtra = 2.dp
+
+/** Room above the first card of the split profile's list column, on top of the column pages' shared pull-up under the title. */
+val PadProfileListGap = 27.dp
+
+/**
+ * The cells of a poster grid: [count] stretching columns on every width, the count from `Theme.columns` (iOS: every title grid is
+ * `GridItem(.flexible())` repeated `Theme.columns(usableNow:wide:)` times).
+ */
+@Suppress("UNUSED_PARAMETER")
+fun posterCells(count: Int, wide: Boolean): androidx.compose.foundation.lazy.grid.GridCells = androidx.compose.foundation.lazy.grid.GridCells.Fixed(count)
+
+/** The space between the cells of a poster grid: `Theme.tileSpacing` on every width. */
+@Suppress("UNUSED_PARAMETER")
+fun posterGap(wide: Boolean): Dp = Theme.tileSpacing
+
+/** Room under the top row on a page without a title line: the first row of the page starts this far below the field. */
+val PadTitlelessBottom = 16.dp
+
+/**
+ * **The sidebar** (iOS `Sidebar.padBar`): Start, Movies, Series, Live TV where the server has it, Requests while Seerr is connected (an area like the others);
+ * under them the bookmarks. Search and the profile stand in the page's top row.
+ */
+@Composable
+fun PadSidebar(app: SwiftlyApplication, section: Region, away: Boolean, marked: String?, liveOn: Boolean, select: (Region) -> Unit, open: (Destination) -> Unit,
+               modifier: Modifier = Modifier) {
+    val rows = buildList {
+        add(Region.Start); add(Region.Movies); add(Region.Series)
+        if (liveOn) add(Region.LiveTv)
+        if (app.seerrConnected.value) add(Region.Requests)
+    }
+    val items = rows.map { b ->
+        val on = b == section && !away
+        SwiftlyTabItem(id = b.name, title = translated(b.title),
+            glyph = { Symbol(b.symbol, 24.dp, color = LocalContentColor.current, filled = on) }, identifier = "side-${b.name}")
+    }
+    // The first row stands where the page's own header starts, under the status bar.
+    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + PadTopRowGap + Theme.headerTop
+    SwiftlyTabBar(
+        SwiftlyTabBarMode.Sidebar, listOf(SwiftlyTabSection(items = items)),
+        selected = if (away || marked != null || section == Region.Search || section == Region.Downloads || section == Region.Watchlist) null else section.name,
+        modifier = modifier, look = SwiftlyTabLook(accent = Theme.accent, ground = Theme.reason), topInset = top,
+        below = if (app.settings.watchlist) { { PadBookmarks(app, marked, open) } } else null,
+        select = { id -> select(Region.valueOf(id)) },
+    )
+}
+
+/** The bookmarks under the sidebar's rows (iOS `SidebarBookmarks`): the heading opens the whole list, then the newest titles as library rows. */
+@Composable
+private fun PadBookmarks(app: SwiftlyApplication, marked: String?, open: (Destination) -> Unit) {
+    val list = app.watchlist
+    LaunchedEffect(app.accountId()) { list.adopt(app.rk) }
+    Column(Modifier.padding(horizontal = SwiftlyTokens.Spacing.sm.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(SwiftlyTokens.Size.controlHeight.dp)
+                .tapOn { open(Destination("merkliste", translated("Merkliste"), "Merkliste")) }
+                .padding(horizontal = SwiftlyTokens.Spacing.sm.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(translated("Merkliste"), Modifier.weight(1f),
+                style = partText(SwiftlyTokens.TypeScale.labelGroup).copy(color = SwiftlyTokens.Colors.textTertiary.color))
+            Symbol(Glyph.AngleRight, 14.dp, color = SwiftlyTokens.Colors.textTertiary.color)
+        }
+        if (list.items.isEmpty() && !list.loads) {
+            BasicText(translated("Noch nichts gemerkt"), Modifier.padding(horizontal = SwiftlyTokens.Spacing.sm.dp, vertical = SwiftlyTokens.Spacing.xs.dp),
+                style = partText(SwiftlyTokens.TypeScale.captionDefault).copy(color = SwiftlyTokens.Colors.textTertiary.color))
+        }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            list.items.take(12).forEach { t ->
+                SwiftlyLibraryRow(t.title, padLine(t), onClick = { open(Destination(t.id, t.title, t.type)) }, marked = marked == t.id) {
+                    TileCover(t.poster, if (t.type == "Series") Glyph.Tv else Glyph.Film)
+                }
+            }
+        }
+    }
+}
+
+/** "Film · 2015": the kind and the year under a bookmark's title. */
+private fun padLine(t: GridTile): String {
+    val kind = when (t.type) {
+        "Series" -> translated("Serie"); "Season" -> translated("Staffel"); "Episode" -> translated("Folge")
+        "BoxSet" -> translated("Sammlung"); "Playlist" -> translated("Playlist"); else -> translated("Film")
+    }
+    return listOfNotNull(kind, t.year?.toString()).joinToString(" · ")
+}
+
+/** The Search area's own live field in the top row: the term and the focus belong to the page (iOS `PadTopSearch(live:)`). */
+class PadSearch(val term: String, val change: (String) -> Unit, val focused: Boolean, val focus: (Boolean) -> Unit, val submit: () -> Unit)
+
+/**
+ * **The top row of a wide root page** (iOS `PadTopSearch`): the search field and the profile picture. The field is the entry to the
+ * Search area: the first letter typed carries over to its page, which takes the focus and goes on from there. On the Search area the
+ * row holds the live field itself ([live]), with "Abbrechen" beside it while it has the focus.
+ */
+@Composable
+fun PadTopSearch(app: SwiftlyApplication, openSearch: () -> Unit, open: (Destination) -> Unit, live: PadSearch? = null) {
+    var typed by remember { mutableStateOf("") }
+    Row(
+        Modifier.fillMaxWidth().height(SwiftlyTokens.Size.searchField.dp),
+        horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            SwiftlySearchField(live?.term ?: typed, { new ->
+                if (live != null) live.change(new)
+                else if (new.isEmpty()) typed = new else { app.search.term = new; typed = ""; openSearch() }
+            }, translated("Filme, Serien und Folgen"), translated("Eingabe löschen"),
+                icon = { Symbol(Glyph.Magnifier, 17.dp, color = LocalContentColor.current) },
+                clearIcon = { Symbol(Glyph.CrossCircleFilled, 17.dp, color = LocalContentColor.current) },
+                mode = SwiftlySearchFieldMode.Floating,
+                focused = live?.focused ?: false, onFocusedChange = { live?.focus?.invoke(it) }, onSubmit = { live?.submit?.invoke() })
+        }
+        if (live != null && (live.focused || live.term.isNotEmpty())) {
+            BasicText(translated("Abbrechen"), Modifier.tapOn { live.change(""); live.focus(false) },
+                style = partText(SwiftlyTokens.TypeScale.labelField).copy(color = Theme.accent))
+        }
+        val transition = AccountSwitchTransition.transition
+        Box(Modifier.size(PadAvatar).tapOn { open(Destination("profil", translated("Profil"), "Profil")) }
+            .onGloballyPositioned { AccountSwitchTransition.targetReport(it.boundsInRoot(), (it.findRootCoordinates().size.width).toFloat()) }
+            .graphicsLayer { alpha = if (transition != null && !transition.replaced) 0f else 1f }) {
+            ProfileImage(app, PadAvatar)
+            val moved = LocalDownloadsMoved.current
+            if (moved > 0) de.paulherter.swiftly.design.parts.SwiftlyBadge(
+                de.paulherter.swiftly.design.parts.SwiftlyBadgeKind.Counter, moved.toString(),
+                Modifier.align(Alignment.TopEnd).offset(11.dp, (-7).dp), fill = Theme.accent, compact = true)
+        }
+    }
+}
+
+/** The profile picture in the top row is as tall as the search field's visible body (iOS `SwiftlyTopSearch.avatarTopBar`). */
+private val PadAvatar = 42.dp
+
+
+/** The title page's text column: 420 wide in the wide layout (`titleColumn(wide:)`). */
+fun Modifier.titleColumn(wide: Boolean): Modifier = if (wide) widthIn(max = 420.dp) else this
+
+/** The play button and action row as one block: half the reading column in the wide layout (`titleActionBlock(wide:)`). */
+fun Modifier.titleActionBlock(wide: Boolean): Modifier = if (wide) widthIn(max = Theme.readWidth * 0.5f) else this
+
+/** Running content stops at the reading width in the wide layout (`readColumn(wide:inset:)`); `inset` is padding inside the frame. */
+fun Modifier.readColumn(wide: Boolean, inset: Dp = 0.dp): Modifier = if (wide) widthIn(max = Theme.readWidth + inset * 2) else this

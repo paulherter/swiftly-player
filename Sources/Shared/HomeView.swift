@@ -16,7 +16,6 @@ struct HomeView: View {
     }
 
     @Environment(\.wide) private var wide
-    @Environment(\.duoColumn) private var duoColumn
     @Environment(\.windowButtons) private var windowButtons
     @Environment(\.scenePhase) private var lifeStatus
     /// The home tab is the one in front.

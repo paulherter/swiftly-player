@@ -46,11 +46,20 @@ import de.paulherter.swiftly.shared.PrimaryButton
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Texts
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.swiftlySheetListFade
+import de.paulherter.swiftly.design.parts.SwiftlyPartsTheme
+import de.paulherter.swiftly.design.parts.SwiftlyStatusAction
+import de.paulherter.swiftly.design.parts.SwiftlyStatusMode
+import de.paulherter.swiftly.design.parts.SwiftlyStatusPage
+import de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement
+import de.paulherter.swiftly.design.parts.posterLineIndent
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -125,6 +134,35 @@ class AndroidSeerrLibrary(private val app: SwiftlyApplication) : SeerrLibrary {
         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }
 
+    /**
+     * A collection or person of the Seerr search that the own library has (iOS `ownTarget(for:)`, `JellyfinClient.itemID(tmdb:kind:title:)`):
+     * the item of that kind with the TMDB id; it opens the library's own page. The server's search by name comes first (a server
+     * that ignores the provider filter answers with the whole library), every answer is checked against the TMDB id.
+     * `null` on Plex or when the server has none.
+     */
+    private suspend fun ownItem(kind: String, tmdb: Long, title: String?): GridTile? = withContext(Dispatchers.IO) {
+        if (app.kind() == ServerKind.Plex.raw) return@withContext null
+        fun find(extra: String, limit: Int): JSONObject? {
+            val items = call("GET", "/Items?Recursive=true&IncludeItemTypes=$kind&Fields=ProviderIds&EnableImages=false&Limit=$limit$extra")
+                ?.optJSONArray("Items") ?: return null
+            return (0 until items.length()).map { items.getJSONObject(it) }.firstOrNull { o ->
+                o.optString("Type", kind) == kind &&
+                    o.optJSONObject("ProviderIds")?.let { it.optString("Tmdb").ifEmpty { it.optString("tmdb") } } == tmdb.toString()
+            }
+        }
+        try {
+            val named = title?.takeIf { it.isNotBlank() }?.let { find("&searchTerm=" + java.net.URLEncoder.encode(it, "UTF-8"), 50) }
+            val o = named ?: find("&AnyProviderIdEquals=tmdb.$tmdb", 200) ?: return@withContext null
+            val id = o.optString("Id").takeIf { it.isNotEmpty() } ?: return@withContext null
+            GridTile(id, o.optString("Name"), kind, null, cover(id), null, null, 0)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
+
+    suspend fun ownCollection(tmdb: Long, title: String? = null): GridTile? = ownItem("BoxSet", tmdb, title)
+
+    /** A person of the Seerr search that the own library has; the tile carries the library's portrait. */
+    suspend fun ownPerson(tmdb: Long, title: String?): GridTile? = ownItem("Person", tmdb, title)
+
     /** The library item's own cover; the "ist da" banner shows it before the TMDB poster. */
     override suspend fun cover(id: String): String? {
         if (app.kind() == ServerKind.Plex.raw) return null
@@ -150,55 +188,97 @@ fun tmdbImage(path: String?, width: Int): String? =
 
 /** The colour and glyph of a status, one table for tiles, rows and pages (the core decides the words). */
 object SeerrBadgeMark {
-    private val amber = Color(0.85f, 0.60f, 0.17f)
-    private val blue = Color(0.29f, 0.56f, 0.85f)
-
+    // iOS `BadgeKind.tint` (SeerrBridge+Title.swift:13-20): warning where someone must act, accent for what is in progress,
+    // the quiet tone for what can be asked for or is blocked; declined and failed keep the error tone.
     fun color(kind: BadgeKind): Color = when (kind) {
-        BadgeKind.WAITS, BadgeKind.SEARCHING, BadgeKind.SOON -> amber
-        BadgeKind.FETCHING -> blue
+        BadgeKind.WAITS -> Theme.warning
+        BadgeKind.AVAILABLE -> Theme.font
+        BadgeKind.REQUESTABLE, BadgeKind.BLOCKED -> Theme.fontQuiet
         BadgeKind.DECLINED, BadgeKind.FAILED -> Theme.error
-        BadgeKind.BLOCKED -> Theme.fontQuiet
-        BadgeKind.REQUESTABLE, BadgeKind.PARTIAL, BadgeKind.AVAILABLE -> Theme.accent
+        BadgeKind.SEARCHING, BadgeKind.SOON, BadgeKind.FETCHING, BadgeKind.PARTIAL -> Theme.accent
     }
 
     fun glyph(kind: BadgeKind): Glyph = when (kind) {
-        BadgeKind.REQUESTABLE -> Glyph.PlusCircle
-        BadgeKind.WAITS, BadgeKind.SOON -> Glyph.Clock
+        BadgeKind.REQUESTABLE -> Glyph.Plus
+        BadgeKind.WAITS -> Glyph.Clock
+        BadgeKind.SOON -> Glyph.Calendar
         BadgeKind.SEARCHING -> Glyph.Magnifier
         BadgeKind.FETCHING -> Glyph.LoadCircle
         BadgeKind.PARTIAL -> Glyph.Contrast
         BadgeKind.AVAILABLE -> Glyph.Checkmark
         BadgeKind.DECLINED -> Glyph.Cross
-        BadgeKind.FAILED, BadgeKind.BLOCKED -> Glyph.CrossCircle
+        // iOS: `exclamationmark.triangle` for a failed fetch (`seerr_title.rs`), `nosign` for blocked (no twin glyph: the circled cross).
+        BadgeKind.FAILED -> Glyph.Warning
+        BadgeKind.BLOCKED -> Glyph.CrossCircle
     }
 }
 
-/** A poster tile of the core's list: faded, the capsule says the state (`SeerrTile` on Apple). */
+/**
+ * A poster tile of the core's list for a title the server does not have: the part's tile, faded, with the state at its top right
+ * (iOS `SwiftlyTile(card:)`). Without a picture the face is the colour plate with the title on it (`PicturePlate`).
+ */
 @Composable
 fun SeerrCardTile(k: SeerrTileCard, modifier: Modifier = Modifier, perform: () -> Unit) {
-    Column(modifier.reveal().tapOn(perform), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-            AsyncImage(model = tmdbImage(k.poster, 342), contentDescription = k.title, contentScale = ContentScale.Crop,
-                       modifier = Modifier.fillMaxSize().alpha(if (k.onServer) 1f else 0.45f))
-            k.badge?.takeIf { !k.onServer }?.let { b -> Capsule(b, Modifier.align(Alignment.BottomStart).padding(6.dp)) }
+    val art = translated(if (k.art == "tv") "Serie" else "Film")
+    val badge = k.badge?.takeIf { !k.onServer }
+    de.paulherter.swiftly.design.parts.SwiftlyTile(
+        mode = de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
+        size = de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+        title = k.title, modifier = modifier.reveal(), subtitle = listOfNotNull(k.year?.toString(), art).joinToString(" · "), fills = true,
+        faded = !k.onServer, fadesIn = true, progress = badge?.progress?.toFloat(), look = rememberTileLook(),
+        // The core's line already starts with the title ("Nordstern, Wird geholt · 62 %").
+        accessibilityLabel = k.announcement.takeIf { it.isNotEmpty() },
+        corner = badge?.let { b -> { SeerrBadgeCapsule(b) } },
+        onClick = perform,
+    ) {
+        val address = tmdbImage(k.poster, 342)
+        var missing by remember(address) { mutableStateOf(address == null) }
+        if (missing) PicturePlate(k.title)
+        else AsyncImage(model = address, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(), onError = { missing = true })
+    }
+}
+
+/** The face of a tile without a picture: a colour surface with the title on it (up to two lines), the colour from the title (iOS `PicturePlate`). */
+@Composable
+fun PicturePlate(title: String) {
+    // `Picture.swift` PicturePlate: two lines at most; the size steps 17, 15, 13, 12, 11 until the longest word fits a line.
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(Theme.profileBrush(title)), contentAlignment = Alignment.Center) {
+        val pad = SwiftlyTokens.Spacing.sm.dp
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val base = Theme.categoryLarge
+        val room = with(androidx.compose.ui.platform.LocalDensity.current) { (maxWidth - pad * 2).toPx() }
+        val scale = remember(title, room, base) {
+            val steps = listOf(17f, 15f, 13f, 12f, 11f).map { it / 17f }
+            steps.firstOrNull { sc ->
+                title.split(' ', '\n', '-').all { w -> measurer.measure(w, base.copy(fontSize = base.fontSize * sc)).size.width <= room }
+            } ?: steps.last()
         }
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(k.title, style = Theme.tile, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(k.year?.toString(), translated(if (k.art == "tv") "Serie" else "Film")).joinToString(" · "),
-                 style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1)
+        Text(title, style = base.copy(fontSize = base.fontSize * scale), color = Theme.font, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(pad))
+    }
+}
+
+/**
+ * The mark a Seerr badge becomes on a tile (iOS `SeerrBadgeCapsule`): the tile's badge plate with a dot in the state colour and the
+ * core's short word (`wartet`, `62 %`, `28. Nov.`); without a word, or for "+", the state's symbol stands instead.
+ */
+@Composable
+fun SeerrBadgeCapsule(b: SeerrBadge) {
+    val hasWord = b.word.isNotEmpty() && b.word != "+"
+    de.paulherter.swiftly.design.parts.SwiftlyTileBadgePlate(1f) {
+        if (hasWord) {
+            Box(Modifier.size((SwiftlyTokens.Spacing.xs + 2).dp).background(SeerrBadgeMark.color(b.kind), CircleShape))
+            Text(b.word, style = de.paulherter.swiftly.design.parts.partText(SwiftlyTokens.TypeScale.captionStrong), color = Theme.font, maxLines = 1)
+        } else {
+            Symbol(SeerrBadgeMark.glyph(b.kind), 13.dp, color = SeerrBadgeMark.color(b.kind), strength = Strength.Bold)
         }
     }
 }
 
-/** The status capsule: symbol and the core's short word ("wartet", "62 %", "28. Nov."). */
+/** The status mark of a season row: the same capsule as on the tiles. */
 @Composable
-fun Capsule(b: SeerrBadge, modifier: Modifier = Modifier) {
-    Row(modifier.clip(CircleShape).background(SeerrBadgeMark.color(b.kind)).padding(horizontal = 7.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Symbol(SeerrBadgeMark.glyph(b.kind), 10.dp, color = Theme.reason, strength = Strength.Semibold)
-        Text(b.word, style = Theme.badge.copy(letterSpacing = 0.sp), color = Theme.reason, maxLines = 1)
-    }
-}
+fun Capsule(b: SeerrBadge, modifier: Modifier = Modifier) { Box(modifier) { SeerrBadgeCapsule(b) } }
 
 /** A tile on the server (or partly) opens the library's own page, any other the Seerr page. */
 suspend fun openSeerrCard(app: SwiftlyApplication, card: SeerrTileCard, open: (Destination) -> Unit) {
@@ -210,26 +290,64 @@ suspend fun openSeerrCard(app: SwiftlyApplication, card: SeerrTileCard, open: (D
     open(Destination(card.key, card.title, "Seerrtitel"))
 }
 
-/** "Seerr antwortet gerade nicht. Deine Bibliothek läuft normal." with one way out. */
+/** "Seerr antwortet gerade nicht. Deine Bibliothek läuft normal." with one way out: the package's status card (iOS `SwiftlyNotice`). */
 @Composable
 fun SeerrOfflineBox(retry: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(translated("Seerr antwortet gerade nicht. Deine Bibliothek läuft normal."), style = Theme.body.copy(lineHeight = 21.sp),
-             color = Theme.fontQuiet, modifier = Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.corner)).background(Theme.area).padding(14.dp))
-        de.paulherter.swiftly.shared.SecondaryButton(translated("Erneut versuchen")) { retry() }
-    }
+    SwiftlyStatusPage(SwiftlyStatusMode.Offline, Modifier.padding(bottom = SwiftlyTokens.Spacing.md.dp), SwiftlyStatusPlacement.Card,
+                      symbol = AppLogin.glyph(Glyph.WlanDisruption), title = translated("Seerr antwortet gerade nicht."),
+                      text = translated("Deine Bibliothek läuft normal."), look = AppLogin.status,
+                      secondary = SwiftlyStatusAction(translated("Erneut versuchen"), perform = retry))
 }
 
-/** The rails of the empty search page (trending, popular, upcoming): the core's order and titles. */
+/**
+ * The rails of the empty search page (trending, popular, upcoming): the core's order and titles. A title the own server has (or has
+ * in part) is a normal poster tile of the library and opens its normal page; every other one is a Seerr tile (iOS `SeerrDiscoverView.tile`,
+ * `SeerrSearchFlow.resolve`).
+ */
 @Composable
 fun SeerrDiscoverBlock(app: SwiftlyApplication, rails: SeerrDiscoverRails?, open: (Destination) -> Unit) {
     val run = rememberCoroutineScope()
+    // The library's tile of a Seerr card (by `SeerrTileCard.key`), looked up side by side; a card without one stays a Seerr tile.
+    val own = remember { androidx.compose.runtime.mutableStateMapOf<String, GridTile>() }
+    LaunchedEffect(rails) {
+        val todo = rails?.rails.orEmpty().flatMap { it.tiles }.filter {
+            (it.art == "movie" || it.art == "tv") && (it.onServer || it.badge?.kind == BadgeKind.PARTIAL) && it.key !in own
+        }.distinctBy { it.key }.take(24)
+        kotlinx.coroutines.coroutineScope {
+            todo.forEach { card ->
+                launch {
+                    val tile: GridTile? = try {
+                        val id = app.seerr.library.find(card.art, card.tmdb)
+                        if (id == null) null else {
+                            val json = withContext(Dispatchers.IO) { app.rk.search(card.title).await() }
+                            val hits = JSONArray(json)
+                            (0 until hits.length()).map { gridTileRead(hits.getJSONObject(it)) }.firstOrNull { it.id == id }
+                        }
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    // The search line starts with the kind and ends with seasons or runtime; a library tile of a rail says the year (iOS `SwiftlyTile`).
+                    if (tile != null) own[card.key] = tile.copy(subline = tile.subline?.split(" \u00b7 ")?.firstOrNull { p -> p.length == 4 && p.all(Char::isDigit) })
+                }
+            }
+        }
+    }
     // One column: the caller is a single grid item, and several roots in an item are drawn on top of each other.
-    Column {
+    // iOS SeerrDiscoverView.swift:19-24: `Spacing.sm` above the first rail and `railsSpacing` between them (not above each, as
+    // `Segment` does: the first rail stood 32 too low, runde9 cell 9); title to row `Spacing.md`.
+    val wide = LocalWide.current
+    val margin = Theme.margin(wide)
+    val poster = Theme.railsWidth(wide)
+    Column(Modifier.padding(top = SwiftlyTokens.Spacing.sm.dp), verticalArrangement = Arrangement.spacedBy(Theme.railsSpacing)) {
         rails?.rails?.filter { it.tiles.isNotEmpty() }?.forEach { rail ->
-            Segment(rail.title, Theme.tileSpacing) {
-                tilesWithKey(rail.tiles, { it.key }) { t ->
-                    SeerrCardTile(t, Modifier.width(Theme.tileWidth)) { run.launch { openSeerrCard(app, t, open) } }
+            Column(verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+                de.paulherter.swiftly.design.parts.SwiftlyRailHeader(rail.title, titleColor = Theme.font, linkColor = Theme.fontQuiet,
+                    modifier = Modifier.padding(horizontal = margin))
+                androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = margin),
+                    horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
+                    tilesWithKey(rail.tiles, { it.key }) { t ->
+                        val tile = own[t.key]
+                        if (tile != null) GridTileView(tile, Modifier.width(poster)) { open(Destination(tile.id, tile.title, tile.type)) }
+                        else SeerrCardTile(t, Modifier.width(poster)) { run.launch { openSeerrCard(app, t, open) } }
+                    }
                 }
             }
         }
@@ -240,65 +358,101 @@ fun SeerrDiscoverBlock(app: SwiftlyApplication, rails: SeerrDiscoverRails?, open
 
 /** Opens the request sheet of a title page or season chooser: the core's rows, quota line, choices and button. */
 fun seerrSheetShow(app: SwiftlyApplication, screen: SeerrTitleScreen, season: Long?, afterwards: () -> Unit) {
-    val first = screen.openSheet(season)
-    app.sheet.value = SheetRequest(first.title, emptyList(), null, content = { close ->
-        SeerrSheetContent(screen, first, close, afterwards)
-    }) {}
+    app.sheet.value = seerrSheetRequest(app, screen, screen.openSheet(season), afterwards)
 }
 
+/** The request sheet in the package's sheet card (iOS `RequestSheet`): title, rows, one text action and the cancel row. */
+private fun seerrSheetRequest(app: SwiftlyApplication, screen: SeerrTitleScreen, first: SeerrSheetInfo, afterwards: () -> Unit): SheetRequest =
+    SheetRequest(first.title, emptyList(), null, carrier = true, content = { close ->
+        SeerrSheetContent(app, screen, first, close, afterwards)
+    }) {}
+
+/** The pick list of quality or folder: the same card, the options as list entries, the cancel row leads back to the request. */
+private fun seerrChoiceRequest(app: SwiftlyApplication, screen: SeerrTitleScreen, title: String, options: List<Pair<String, String>>, selected: String,
+                               choose: (String) -> SeerrSheetInfo, afterwards: () -> Unit): SheetRequest =
+    SheetRequest(title, emptyList(), null, carrier = true, content = { _ ->
+        val back = { app.sheet.value = seerrSheetRequest(app, screen, screen.info().sheet, afterwards) }
+        val list = rememberScrollState()
+        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp).swiftlySheetListFade(list).verticalScroll(list)) {
+            options.forEach { (id, name) ->
+                de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, name, selected = id == selected,
+                    size = de.paulherter.swiftly.design.parts.sheetRowSize(), look = de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook.current.rowLook,
+                    action = { app.sheet.value = seerrSheetRequest(app, screen, choose(id), afterwards) })
+            }
+        }
+        de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+        de.paulherter.swiftly.design.parts.SwiftlySheetCancel(perform = back)
+    }) {}
+
 @Composable
-private fun SeerrSheetContent(screen: SeerrTitleScreen, first: SeerrSheetInfo, close: () -> Unit, afterwards: () -> Unit) {
+private fun SeerrSheetContent(app: SwiftlyApplication, screen: SeerrTitleScreen, first: SeerrSheetInfo, close: () -> Unit, afterwards: () -> Unit) {
     var sheet by remember { mutableStateOf(first) }
     var sending by remember { mutableStateOf(false) }
     val run = rememberCoroutineScope()
+    val rowPick = SwiftlyTokens.Size.rowPick.dp
     // The quota line and the admin's choices fill in a moment later (`load_sheet`); the sheet is already there.
     LaunchedEffect(Unit) { sheet = withContext(Dispatchers.IO) { try { screen.loadSheet() } catch (e: CancellationException) { throw e } catch (_: Exception) { screen.info().sheet } } }
-    Column(Modifier.padding(bottom = 12.dp)) {
+    if (sheet.rows.isNotEmpty()) {
         val list = rememberScrollState()
-        Column(Modifier.heightIn(max = 320.dp).sheetListFade(list).verticalScroll(list)) {
+        Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp).sheetListFade(list).verticalScroll(list)) {
             sheet.rows.forEach { r -> SheetSeason(r) { sheet = screen.toggle(r.number) } }
-            sheet.fourK?.let { f ->
-                Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow { sheet = screen.setFourK(!f.on) }.padding(horizontal = Theme.edgeSpacing),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(f.label, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
-                    Symbol(if (f.on) Glyph.CheckboxFilled else Glyph.Checkbox, 17.dp, color = if (f.on) Theme.accent else Theme.fontVeryQuiet)
-                }
-            }
-            sheet.quality?.let { q -> ChoiceLine(q.label, q.value, q.options.map { it.id to it.name }, q.selected) { id -> sheet = screen.chooseQuality(id.toLong()) } }
-            sheet.folder?.let { f -> ChoiceLine(f.label, f.value, f.options.map { it.id to it.name }, f.selected) { id -> sheet = screen.chooseFolder(id) } }
-        }
-        // The line's space is there only while it can still fill in (reading, or showing a line): it fades in inside it, so the
-        // button below never moves. Without a limit nothing ever comes into it, and an empty reserve was a dead gap above the action.
-        if (sheet.quotaLoading || sheet.quotaLine != null) {
-            Text(sheet.quotaLine ?: " ", style = Theme.small, color = if (sheet.quotaWarning) Theme.error else Theme.fontQuiet,
-                 modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)
-                     .graphicsLayer { alpha = if (sheet.quotaLine == null) 0f else 1f })
-        }
-        sheet.error?.let { Text(it, style = Theme.small, color = Theme.error, modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)) }
-        PrimaryButton(if (sending) translated("Wird angefragt…") else sheet.primary.text, released = sheet.primary.enabled && !sending,
-                      modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 12.dp)) {
-            sending = true
-            run.launch {
-                val result = withContext(Dispatchers.IO) { try { screen.confirm() } catch (e: CancellationException) { throw e } catch (_: Exception) { SeerrRequestResult.NotSent } }
-                sending = false
-                when (result) {
-                    is SeerrRequestResult.Requested, is SeerrRequestResult.Exists -> { close(); afterwards() }
-                    else -> sheet = screen.info().sheet
-                }
-            }
         }
     }
+    sheet.fourK?.let { f ->
+        Row(Modifier.fillMaxWidth().heightIn(min = rowPick).padding(horizontal = Theme.edgeSpacing), verticalAlignment = Alignment.CenterVertically) {
+            Text(f.label, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
+            ToggleSwitch(f.on) { sheet = screen.setFourK(it) }
+        }
+    }
+    sheet.quality?.let { q ->
+        ChoiceLine(q.label, q.value, q.options.isNotEmpty()) {
+            app.sheet.value = seerrChoiceRequest(app, screen, q.label, q.options.map { it.id to it.name }, q.selected, { id -> screen.chooseQuality(id.toLong()) }, afterwards)
+        }
+    }
+    sheet.folder?.let { f ->
+        ChoiceLine(f.label, f.value, f.options.isNotEmpty()) {
+            app.sheet.value = seerrChoiceRequest(app, screen, f.label, f.options.map { it.id to it.name }, f.selected, { id -> screen.chooseFolder(id) }, afterwards)
+        }
+    }
+    // The line's space is there only while it can still fill in (reading, or showing a line, or the refusal): it fades in inside it, so the
+    // button below never moves. Without a limit nothing ever comes into it, and an empty reserve was a dead gap above the action.
+    if (sheet.quotaLoading || sheet.quotaLine != null || sheet.error != null) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing).padding(top = if (sheet.rows.isEmpty()) 0.dp else 12.dp, bottom = 12.dp),
+               verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+            Text(sheet.quotaLine ?: " ", style = Theme.small, color = if (sheet.quotaWarning) Theme.warning else Theme.fontQuiet,
+                 modifier = Modifier.graphicsLayer { alpha = if (sheet.quotaLine == null) 0f else 1f })
+            sheet.error?.let { Text(it, style = Theme.small, color = Theme.warning) }
+        }
+    }
+    de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+    val enabled = sheet.primary.enabled && !sending
+    Box(Modifier.fillMaxWidth().heightIn(min = rowPick).then(if (enabled) Modifier.pressRow {
+        sending = true
+        run.launch {
+            val result = withContext(Dispatchers.IO) { try { screen.confirm() } catch (e: CancellationException) { throw e } catch (_: Exception) { SeerrRequestResult.NotSent } }
+            sending = false
+            when (result) {
+                is SeerrRequestResult.Requested, is SeerrRequestResult.Exists -> { close(); afterwards() }
+                else -> sheet = screen.info().sheet
+            }
+        }
+    } else Modifier), contentAlignment = Alignment.Center) {
+        Text(sheet.primary.text, style = Theme.body.copy(fontWeight = FontWeight.SemiBold), color = if (enabled) Theme.accent else Theme.fontVeryQuiet)
+    }
+    de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+    de.paulherter.swiftly.design.parts.SwiftlySheetCancel(perform = close)
 }
 
 @Composable
 private fun SheetSeason(r: SeerrSeasonRowInfo, toggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).then(if (r.selectable) Modifier.pressRow(toggle) else Modifier).padding(horizontal = Theme.edgeSpacing),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = SwiftlyTokens.Size.rowPick.dp).then(if (r.selectable) Modifier.pressRow(toggle) else Modifier).padding(horizontal = Theme.edgeSpacing),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
         Text(r.title, style = Theme.body, color = if (r.selectable) Theme.font else Theme.fontVeryQuiet)
         r.episodes?.let { Text("· $it", style = Theme.small, color = Theme.fontVeryQuiet) }
         Spacer(Modifier.weight(1f))
-        if (!r.selectable) Text(r.badge.line, style = Theme.small, color = Theme.fontVeryQuiet)
-        else Symbol(if (r.selected) Glyph.CheckboxFilled else Glyph.Checkbox, 17.dp, color = if (r.selected) Theme.accent else Theme.fontVeryQuiet)
+        // Round like the Downloads edit mode's pick circle; what is already there or on its way says so in the row's end.
+        if (!r.selectable) Text(r.badge.word.ifEmpty { r.badge.line }, style = Theme.small, color = Theme.fontVeryQuiet)
+        else Symbol(if (r.selected) Glyph.CheckmarkCircleFilled else Glyph.Ring, 20.dp, color = if (r.selected) Theme.accent else Theme.fontVeryQuiet)
     }
 }
 
@@ -309,41 +463,36 @@ private fun SheetSeason(r: SeerrSeasonRowInfo, toggle: () -> Unit) {
  */
 @Composable
 fun ColumnScope.SeerrSeasonPicker(rows: List<SeerrSeasonRowInfo>, library: List<Season>, selected: String?,
-                                  select: (String) -> Unit, request: (Long) -> Unit) {
+                                  select: (String) -> Unit, request: (Long) -> Unit, cancel: () -> Unit = {}) {
+    // `SeasonPickerHost`: the package's list-entry rows (check on the left, the chosen one bold), a hairline and the cancel row.
     val list = rememberScrollState()
-    Column(Modifier.heightIn(max = 360.dp).sheetListFade(list).verticalScroll(list)) {
+    Column(Modifier.heightIn(max = de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp)
+        .swiftlySheetListFade(list).verticalScroll(list)) {
         rows.forEach { r ->
             val own = if (r.onServer) library.firstOrNull { it.number?.toLong() == r.number } else null
             if (own != null) {
-                Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).pressRow { select(own.id) }.padding(horizontal = Theme.edgeSpacing),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(own.name, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
-                    if (own.id == selected) Symbol(Glyph.Checkmark, 17.dp, color = Theme.accent)
-                }
+                de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, seasonLabel(own.name), // the page tab's name (iOS passes it as a localised key)
+                    selected = own.id == selected, size = de.paulherter.swiftly.design.parts.sheetRowSize(), look = de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook.current.rowLook, action = { select(own.id) })
             } else {
-                Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).then(if (r.selectable) Modifier.pressRow { request(r.number) } else Modifier)
-                        .padding(horizontal = Theme.edgeSpacing),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(r.title, style = Theme.body, color = Theme.fontVeryQuiet)
-                    r.episodes?.let { Text("· $it", style = Theme.small, color = Theme.fontVeryQuiet) }
-                    Spacer(Modifier.weight(1f))
-                    Capsule(r.badge)
-                }
+                de.paulherter.swiftly.design.parts.SwiftlyRow(de.paulherter.swiftly.design.parts.SwiftlyRowMode.ListEntry, r.title,
+                    dimmed = true, enabled = r.selectable, size = de.paulherter.swiftly.design.parts.sheetRowSize(), look = de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook.current.rowLook,
+                    action = { request(r.number) }, custom = { SeerrBadgeCapsule(r.badge) })
             }
         }
     }
+    de.paulherter.swiftly.design.parts.SwiftlySheetLine()
+    de.paulherter.swiftly.design.parts.SwiftlySheetCancel(perform = cancel)
 }
 
-/** A choice row of the admin's sheet ("Qualität", "Ordner"): the value cycles through the options on a tap. */
+/** A choice row of the admin's sheet ("Qualität", "Ordner"): the value and a chevron; it opens the options. */
 @Composable
-private fun ChoiceLine(label: String, value: String, options: List<Pair<String, String>>, selected: String, choose: (String) -> Unit) {
-    // A reserved row (the choices are still being read, no options yet) stands but does nothing.
-    Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight).then(if (options.isEmpty()) Modifier else Modifier.pressRow {
-        val at = options.indexOfFirst { it.first == selected }
-        options.getOrNull((at + 1) % options.size.coerceAtLeast(1))?.let { choose(it.first) }
-    }).padding(horizontal = Theme.edgeSpacing), verticalAlignment = Alignment.CenterVertically) {
+private fun ChoiceLine(label: String, value: String, open: Boolean, perform: () -> Unit) {
+    // A reserved row (the choices are still being read, no options yet) stands but does not open an empty list.
+    Row(Modifier.fillMaxWidth().heightIn(min = SwiftlyTokens.Size.rowPick.dp).then(if (open) Modifier.pressRow(perform) else Modifier)
+            .padding(horizontal = Theme.edgeSpacing), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp)) {
         Text(label, style = Theme.body, color = Theme.font, modifier = Modifier.weight(1f))
-        Text(value, style = Theme.body, color = Theme.fontQuiet, maxLines = 1)
+        Text(value, style = Theme.small, color = Theme.fontQuiet, maxLines = 1)
+        Symbol(Glyph.AngleRight, 11.dp, color = Theme.fontVeryQuiet, strength = Strength.Semibold)
     }
 }
 
@@ -396,18 +545,15 @@ fun ColumnScope.SeerrRequestsContent(app: SwiftlyApplication, open: (Destination
     val i = info
     when {
         i == null || i.load == ListLoad.LOADING || i.load == ListLoad.IDLE -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { Spinner(26.dp) }
-        i.load == ListLoad.OFFLINE || i.load == ListLoad.FAILED -> Text(i.error ?: translated("Seerr antwortet gerade nicht."), style = Theme.body,
-            color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+        i.load == ListLoad.OFFLINE || i.load == ListLoad.FAILED ->
+            SeerrOffline(i.error) { run.launch { info = withContext(Dispatchers.IO) { try { app.seerr.lists().loadRequests() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } } ?: info } }
         else -> {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Theme.edgeSpacing), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                i.pills.forEach { p ->
-                    Text(p.title + " " + p.count, style = Theme.small, color = if (p.selected) Theme.reason else Theme.font,
-                         modifier = Modifier.clip(CircleShape).background(if (p.selected) Theme.font else Theme.area)
-                             .tapOn { info = app.seerr.lists().selectPill(p.pill) }.padding(horizontal = 12.dp, vertical = 7.dp))
-                }
+            AppChipRow {
+                i.pills.forEach { p -> AppChip(p.title + " " + p.count, selected = p.selected) { info = app.seerr.lists().selectPill(p.pill) } }
             }
-            i.quotaSummary?.let { Text(it, style = Theme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = Theme.edgeSpacing)) }
-            if (i.rows.isEmpty()) Text(translated("Noch nichts angefragt."), style = Theme.body, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
+            i.quotaSummary?.let { Text(it, style = Theme.small, color = Theme.fontQuiet, modifier = Modifier.padding(horizontal = Theme.margin(LocalWide.current)).padding(bottom = SwiftlyTokens.Spacing.xs.dp)) }
+            if (i.rows.isEmpty()) AppStatus(SwiftlyStatusMode.Empty, Glyph.Pile, translated("Noch nichts angefragt"),
+                                            translated("Was du bei Seerr anfragst, steht hier mit seinem Stand."))
             i.rows.forEach { r -> RequestRow(r, open = { open(Destination(r.id.toString(), r.title, "Anfrage")) },
                 withdraw = { run.launch { info = withContext(Dispatchers.IO) { app.seerr.lists().withdraw(r.id) } } }) }
         }
@@ -416,16 +562,11 @@ fun ColumnScope.SeerrRequestsContent(app: SwiftlyApplication, open: (Destination
 
 @Composable
 private fun RequestRow(r: SeerrRequestRow, open: () -> Unit, withdraw: () -> Unit) {
-    Row(Modifier.fillMaxWidth().pressRow(open).padding(horizontal = Theme.edgeSpacing, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        AsyncImage(model = tmdbImage(r.poster, 185), contentDescription = r.title, contentScale = ContentScale.Crop,
-                   modifier = Modifier.size(48.dp, 72.dp).clip(smoothRoundedShape(6.dp)).background(Theme.area))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(listOfNotNull(r.title, r.year?.let { "($it)" }).joinToString(" "), style = Theme.listTitle, color = Theme.font, maxLines = 2)
-            Text(r.badge.line, style = Theme.small, color = SeerrBadgeMark.color(r.badge.kind))
-            r.detail?.let { Text(it, style = Theme.small, color = Theme.fontQuiet) }
-            r.workText?.let { Text(it, style = Theme.small, color = Theme.fontQuiet) }
-            if (r.canWithdraw) Text(translated("Zurückziehen"), style = Theme.small.copy(fontWeight = FontWeight.SemiBold), color = Theme.accent,
-                                    modifier = Modifier.padding(top = 4.dp).tapOn(withdraw))
+    Column(Modifier.fillMaxWidth().padding(horizontal = Theme.margin(LocalWide.current)), verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.xs.dp)) {
+        // The poster and the words open the request; "Zurückziehen" is a sibling of that tap (`RequestEntry`).
+        RequestPosterRow(r.title, r.poster, requestMeta(r.art, r.detail), r.badge, Modifier.pressRow(open))
+        if (r.canWithdraw) Box(Modifier.padding(start = SwiftlyPartsTheme.posterLineIndent.dp)) {
+            AppChip(translated("Zurückziehen"), glyph = Glyph.Undo, perform = withdraw)
         }
     }
 }

@@ -389,18 +389,19 @@ struct Status {
 }
 
 fn status(live: &Live, sections: &[Segment], has_next: bool) -> Status {
-    let offering = SectionLogic::offering_with_tail(
-        live.snap.position,
-        live.snap.duration,
-        sections,
-        has_next,
-    );
+    let presentation = live.layer.display();
+    // The closing-seconds rule (`offering_with_tail`) belongs to the card and button the layer shows. With nothing shown, the
+    // offer the controls carry is the plain rule: a file of five minutes or less (`MIN_RUNTIME`) has no "Next episode" there.
+    let offering = if matches!(presentation, OfferingPresentation::Nothing) {
+        SectionLogic::offering(live.snap.position, live.snap.duration, sections, has_next)
+    } else {
+        SectionLogic::offering_with_tail(live.snap.position, live.snap.duration, sections, has_next)
+    };
     let art = core_words::angebot::of(&offering);
     let to = match offering {
         ButtonOffering::Skip { to, .. } => Some(to),
         ButtonOffering::Nobody | ButtonOffering::NextEpisode => None,
     };
-    let presentation = live.layer.display();
     let overlay = core_words::einblendung::of(&presentation);
     let share = match presentation {
         OfferingPresentation::Card { share } => share,

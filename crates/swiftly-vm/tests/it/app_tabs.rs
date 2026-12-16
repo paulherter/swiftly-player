@@ -602,7 +602,7 @@ mod remembered_offer {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use swiftly_livetv::GuideFailure;
-    use swiftly_vm::app_tabs::{OfferStore, resolve_live_offer};
+    use swiftly_vm::app_tabs::{OfferStore, live_offer_scope, resolve_live_offer};
 
     #[derive(Default)]
     struct Mem(Mutex<BTreeMap<String, Vec<u8>>>);
@@ -669,5 +669,27 @@ mod remembered_offer {
             &Err(GuideFailure::Offline)
         ));
         assert!(!resolve_live_offer(&kv, "http://a", &Ok(false)));
+    }
+
+    #[test]
+    fn memory_is_per_user_on_one_server() {
+        // Profile one has Live TV; profile two (same server) does not. When the server cannot be reached,
+        // profile two must not inherit profile one's "offered".
+        let kv = Mem::default();
+        let one = live_offer_scope("http://a", "u1");
+        let two = live_offer_scope("http://a", "u2");
+        assert!(resolve_live_offer(&kv, &one, &Ok(true)));
+        assert!(!resolve_live_offer(
+            &kv,
+            &two,
+            &Err(GuideFailure::Offline)
+        ));
+        assert!(!resolve_live_offer(&kv, &two, &Ok(false)));
+        // And profile one keeps its own answer.
+        assert!(resolve_live_offer(
+            &kv,
+            &one,
+            &Err(GuideFailure::Offline)
+        ));
     }
 }

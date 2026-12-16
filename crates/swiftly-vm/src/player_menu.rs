@@ -181,15 +181,12 @@ fn key(k: &'static str) -> Words {
 }
 
 /// A season's name in the device language. The server names its seasons in its own language ("Staffel 1" on a German
-/// server), so the plain "Season N" / "Staffel N" names are rebuilt from the number through the catalogue; a named
-/// season (a title, "Specials") stays as the server wrote it.
+/// server), so every numbered season is rebuilt from the number through the catalogue, a titled one too; only specials
+/// and unnumbered seasons keep the server's words.
 fn season_words(s: &SeasonRow) -> Words {
     match s.number {
-        Some(n)
-            if n > 0 && (s.name == format!("Staffel {n}") || s.name == format!("Season {n}")) =>
-        {
-            Words::Count("Staffel %lld", n)
-        }
+        // Every numbered season by its number, also one the server titled ("Only Murders in London" is season 6).
+        Some(n) if n > 0 => Words::Count("Staffel %lld", n),
         Some(0) if s.name == "Specials" => Words::Key("Specials"),
         _ => lit(s.name.clone()),
     }

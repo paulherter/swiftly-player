@@ -13,7 +13,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
+import de.paulherter.swiftly.design.parts.SwiftlyChip
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -36,9 +38,10 @@ import java.text.NumberFormat
 /**
  * **Counterpart to `WatchlistModel`:** a library bounded by the watchlist flag, built like
  * the library page instead of its own grammar. Kind and sort order survive a restart under the
- * same keys as on iOS.
+ * same keys as on iOS (`gattung.merkliste`, `sortierung.merkliste`), and **the core's `LibraryVm` is their only owner**: `sorting` and
+ * `genre` only show what it remembers and every pick is handed to it.
  */
-class WatchlistState(private val store: Store) {
+class WatchlistState {
     var items by mutableStateOf<List<GridTile>>(emptyList()); private set
     var total by mutableIntStateOf(0); private set
     var loads by mutableStateOf(true); private set
@@ -49,55 +52,88 @@ class WatchlistState(private val store: Store) {
      */
     var disrupted by mutableStateOf(false); private set
     /** Default "Recent": a watchlist is an intention, not a shelf; A–Z would be shelf order. */
-    var sorting by mutableStateOf(store.rememberValue("sortierung.merkliste") ?: "neueste"); private set
+    var sorting by mutableStateOf("neueste"); private set
     /** Empty means films **and** series, no third case. */
-    var genre by mutableStateOf(store.rememberValue("gattung.merkliste").orEmpty()); private set
-    private var loadsPost = false
-    private var loadedFor: String? = null
+    var genre by mutableStateOf(""); private set
+    /** The core's remembered values are in; the page waits for it (without a core the defaults stand). */
+    var adopted by mutableStateOf(false); private set
+    private var vm: de.paulherter.swiftly.rustcore.LibraryVm? = null
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+    private var follower: kotlinx.coroutines.Job? = null
+    private var moreAvailable = false
+    private var loadingMore = false
+    /** The first load of this page object belongs to the core's `set_remember_kind`; the page asks for none of its own. */
+    private var started = false
 
-    val stillMorePresent: Boolean get() = items.size < total
+    val stillMorePresent: Boolean get() = moreAvailable
 
-    fun sortingSet(value: String) { sorting = value; store.remember("sortierung.merkliste", value) }
-    fun genreSet(value: String) { genre = value; store.remember("gattung.merkliste", value) }
-    fun forget() { items = emptyList(); total = 0; loads = true; disrupted = false; loadedFor = null }
-
-    suspend fun load(kern: RustKern) {
-        loads = items.isEmpty()
-        disrupted = false
-        try {
-            // Refreshing fetches as much as is already shown (up to 300), as in `WatchlistModel.load`.
-            val of = "$sorting|$genre"
-            val reach = if (loadedFor == of) minOf(300, maxOf(60, items.size)) else 60
-            val (new, figure) = page(kern, 0, reach)
-            items = new
-            loadedFor = of
-            total = figure
-        } catch (e: CancellationException) {
-            // A cancellation is not a failure: the successor is already loading.
-            throw e
-        } catch (_: Exception) {
-            // What is already shown stays; only whoever has nothing to show counts as failed.
-            disrupted = items.isEmpty()
+    /**
+     * Takes the core's remembered order and kind over, once, and lets the core turn its grid into the Merkliste page: that starts the
+     * one load. Nothing is picked and nothing is written.
+     */
+    suspend fun adopt(kern: RustKern) {
+        if (adopted) return
+        val core = withContext(Dispatchers.IO) { kern.libraryVm(null, "merkliste") }
+        if (core != null) {
+            vm = core
+            // Off the main thread: the core's calls take its lock.
+            started = withContext(Dispatchers.IO) {
+                val kind = core.rememberedKind()
+                genre = RememberedWords.kindRaw(kind)
+                core.setRememberKind(kind)
+            }
+            follower = scope.followVm(core) { show(core) }
+        } else {
+            // No core: nothing will load, which is a failure to show, not an empty list.
+            disrupted = true; loads = false
         }
-        loads = false
+        adopted = true
     }
 
-    suspend fun loadMore(kern: RustKern) {
-        if (!stillMorePresent || loadsPost || loads) return
-        loadsPost = true
-        try {
-            val (new, figure) = page(kern, items.size)
-            val known = items.mapTo(HashSet()) { it.id }
-            items = items + new.filter { known.add(it.id) }
-            total = figure
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-        } finally { loadsPost = false }
+    /** Shows what the core's grid stands on now. */
+    private fun show(core: de.paulherter.swiftly.rustcore.LibraryVm) {
+        val status = core.status()
+        val grid = core.grid()
+        sorting = RememberedWords.sortingRaw(status.sorting)
+        genre = RememberedWords.kindRaw(core.rememberedKind())
+        moreAvailable = status.moreAvailable
+        loadingMore = status.loadingMore
+        items = grid.tiles.map(::gridTileOf)
+        total = grid.total.toInt()
+        val shows = vmShows(core.load().load, items.isNotEmpty())
+        loads = shows == VmShows.Waiting
+        disrupted = shows == VmShows.Disrupted
     }
 
-    private suspend fun page(kern: RustKern, since: Int, count: Int = 60): Pair<List<GridTile>, Int> {
-        val o = JSONObject(withContext(Dispatchers.IO) { kern.watchlist(genre, sorting, since.toLong(), count.toLong()).await() })
-        val a = o.getJSONArray("titel")
-        return (0 until a.length()).map { gridTileRead(a.getJSONObject(it)) } to o.getInt("gesamt")
+    /** An order was picked: handed to the core, which remembers it and reloads. */
+    fun sortingSet(value: String) {
+        val core = vm
+        if (core == null) { sorting = value; return }
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.SetSorting(RememberedWords.sorting(value)))
+    }
+
+    /** A kind was picked: handed to the core, which remembers it and reloads. */
+    fun genreSet(value: String) {
+        val core = vm
+        if (core == null) { genre = value; return }
+        scope.launch { core.setRememberKind(RememberedWords.kind(value)) }
+    }
+    fun forget() {
+        follower?.cancel(); follower = null; vm = null; started = false; adopted = false
+        items = emptyList(); total = 0; loads = true; disrupted = false
+    }
+
+    /** The page came back, or the watched state changed: the core loads again (a standing grid keeps its size). The first call after `adopt` has loaded already. */
+    suspend fun load(kern: RustKern) {
+        adopt(kern)
+        if (started) { started = false; return }
+        vm?.send(de.paulherter.swiftly.rustcore.LibraryIntent.Load)
+    }
+
+    /** A tile of the last rows appeared: the core fetches the next page. */
+    fun loadMore(kern: RustKern) {
+        if (!stillMorePresent || loadingMore || loads) return
+        vm?.send(de.paulherter.swiftly.rustcore.LibraryIntent.LoadMore)
     }
 }
 
@@ -111,8 +147,9 @@ class WatchlistState(private val store: Store) {
 @Composable
 fun WatchlistPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: () -> Unit) {
     val state = app.watchlist
-    // Fresh on every arrival; what was removed on a title page is gone then.
-    LaunchedEffect(state.sorting, state.genre) { state.load(app.rk) }
+    // Fresh on every arrival; what was removed on a title page is gone then. ONE load per arrival: the core's grid does it
+    // (the first one starts inside `adopt`); a pick of order or kind reloads inside it.
+    LaunchedEffect(state, state.adopted) { if (!state.adopted) state.adopt(app.rk) else state.load(app.rk) }
     WatchStateChange(app) { state.load(app.rk) }
     val genres = remember { selectionRead(KernRules.savedGenres()) }
     val grid = rememberLazyGridState()
@@ -123,32 +160,35 @@ fun WatchlistPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ()
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
 
-    // **Content runs under the header**, like `safeAreaInset(edge: .top) { header }` on iPhone.
-    HeaderAndContent(header = {
-        // The arrow sits at the edge as on every subpage, the value row below it in the page margin.
-        RootHeader({ offset }, margin = false) {
-            SubpageHeader(translated("Merkliste"), back, bottom = 0.dp, top = false)
-            ValueRail({ offset }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
-                ValuePill(Glyph.Filter, Choices.text(genres, state.genre)) {
-                    app.sheet.value = SheetRequest(translated("Merkliste"), genres, state.genre) { state.genreSet(it) }
-                }
-                ValuePill(Glyph.Sort, Choices.text(Choices.sortings, state.sorting)) {
-                    app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) { state.sortingSet(it) }
-                }
-                Spacer(Modifier.weight(1f))
-                if (state.total > 0) CountMark(state.total)
-            }
+    val wide = LocalWide.current
+    val margin = Theme.margin(wide)
+    // The `Subpage` frame owns the header (iOS `TabPage(pushed: PushedTitle(opensPlace: true))`): the big title and the X inside the
+    // place sheet, the posters run under its glass. The value rail (two chips and the count) is the page's row under the title.
+    // On a wide window the list is an area, so the root frame carries it, with the count up in the title row like the libraries.
+    val rows: @Composable (Float) -> Unit = { distance ->
+        // No side padding: the place header's column already stands on the page margin (iOS `pillsRow`).
+        ValueRail({ distance }) {
+            // `AppParts.chip(label, symbol:)`: the package's chip with the app's glyph at 11.
+            SwiftlyChip(Choices.text(genres, state.genre), {
+                app.sheet.value = SheetRequest(translated("Gattung"), genres, state.genre) { state.genreSet(it) }
+            }, icon = { Symbol(Glyph.Filter, chipGlyphSize(), color = LocalContentColor.current) })
+            SwiftlyChip(Choices.text(Choices.sortings, state.sorting), {
+                app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) { state.sortingSet(it) }
+            }, icon = { Symbol(Glyph.Sort, chipGlyphSize(), color = LocalContentColor.current) })
+            if (state.total > 0 && !wide) CountMark(state.total)
+            Spacer(Modifier.weight(1f))
         }
-    }) { headerDp ->
+    }
+    val body: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { headerDp ->
         BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
-            val count = Theme.columns((maxWidth - Theme.edgeSpacing * 2).value)
+            val count = Theme.columns((maxWidth - margin * 2).value, wide)
             LaunchedEffect(grid, count) {
                 snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to state.items.size }
                     .collect { (lastOne, loaded) -> if (loaded > 0 && lastOne >= loaded - count * 3) state.loadMore(app.rk) }
             }
-            LazyVerticalGrid(GridCells.Fixed(count), state = grid,
-                contentPadding = PaddingValues(start = Theme.edgeSpacing, end = Theme.edgeSpacing, top = headerDp + 8.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
+            LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
+                contentPadding = PaddingValues(start = margin, end = margin, top = headerDp + 8.dp, bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
                 modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }) {
@@ -168,4 +208,7 @@ fun WatchlistPage(app: SwiftlyApplication, open: (Destination) -> Unit, back: ()
             }
         }
     }
+    if (wide) TabPage(app, translated("Merkliste"), { offset }, open, below = rows,
+                      trailing = { if (state.total > 0) CountMark(state.total) }, content = body)
+    else Subpage(PushedTitle(translated("Merkliste"), back, opensPlace = true), { offset }, below = rows, content = body)
 }

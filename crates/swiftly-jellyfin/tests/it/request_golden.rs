@@ -648,7 +648,7 @@ fn seasons_and_episodes() {
     block_on(c.seasons("s1")).expect("ok"); // :898
     assert_get(
         &last(&c),
-        "https://tv.example.de/Shows/s1/Seasons?userId=u1&isMissing=false&Fields=Overview",
+        "https://tv.example.de/Shows/s1/Seasons?userId=u1&isMissing=false&Fields=Overview,ChildCount,RecursiveItemCount",
     );
     block_on(c.episodes("s1", None)).expect("ok"); // :909
     assert_get(

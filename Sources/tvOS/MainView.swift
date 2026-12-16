@@ -92,11 +92,27 @@ struct MainView: View {
         // `onExitCommand`, but only receives it if this handler does not intercept the command
         // first. `nil` lets it through.
         guard !panelOpen else { return nil }
-        guard paths[section.rawValue].isEmpty, play == nil else { return nil }
-        // Apple: Menu in the content goes up to the tab bar; Menu in the bar falls through to the Apple TV home.
-        guard !inBar else { return nil }
-        return { tabFocus += 1 }
+        guard section != .start, paths[section.rawValue].isEmpty,
+              play == nil, !livePlaying else { return nil }
+        // **A Back right after a page closed stays in the section.** The press that closes the page and a second one
+        // that lands while the stack is still taking it away arrived here as "leave Search", and the next look was
+        // Start.
+        // Read when the press comes, not when the body ran: the handler SwiftUI keeps can be the one of an earlier pass.
+        return {
+            if Date().timeIntervalSince(PageEntry.closedAt) < Self.backHold { return }
+            // Live TV keeps Back while its own page holds the focus (grid, chips, day box): there Back closes what is open
+            // or returns to now, and never leaves the page. From the tab bar it goes to Start as everywhere.
+            if section == .live, LiveBack.pageHasFocus {
+                // The page closes what is open (day box, search); with nothing open the focus goes up to the "Live TV" tab.
+                if LiveBack.press?() != true { tabFocus += 1 }
+                return
+            }
+            section = .start
+        }
     }
+
+    /// How long after a page closed Back still belongs to that page.
+    private static let backHold: TimeInterval = 0.8
 
     /// Starts a title from the Top Shelf directly. `false` if that is not possible; the
     /// caller then opens the title page as on select.
@@ -126,7 +142,7 @@ struct MainView: View {
     private func badgePressed() {
         if groupsOfferings.isEmpty {
             if takeover.multiplePresent { fromEmblem = true; selectionOpen = true }
-            else if let a = takeover.offering { remoteOpen = a }
+            else if let a = takeover.offering { hereContinueWatching(a) }
         } else if takeover.offerings.isEmpty, groupsOfferings.count == 1,
                   let g = groupsOfferings.first {
             fromEmblem = true
@@ -140,7 +156,7 @@ struct MainView: View {
     /// The sheet grows out of the badge's center, otherwise it fades. `fromEmblem` holds
     /// until after closing, so it shrinks back there too.
     private var panelEntrance: AnyTransition {
-        fromEmblem ? .outPoint(BadgeOrigin.point) : .opacity
+        fromEmblem && !Theme.motionReduced ? .outPoint(BadgeOrigin.point) : .opacity
     }
 
     /// Groups one could join; only while in none.
@@ -193,8 +209,6 @@ struct MainView: View {
     @State private var panelOpen = false
     /// What is playing on another device.
     @State private var takeover = TakeoverModel()
-    /// The session whose remote player is open (the badge's second step: see it, steer it, or continue here).
-    @State private var remoteOpen: RemoteSession?
     /// If something plays on several devices, ask instead of guessing.
     @State private var selectionOpen = false
     /// The running takeover; only one counts. Choosing twice before the first answer
@@ -211,9 +225,8 @@ struct MainView: View {
     /// Counts up when focus belongs on the profile image at the top after an account
     /// switch; see `Kopfleiste`.
     @State private var profileFocus = 0
+    /// Bumped to put the focus on the open section's tab (Live TV: Back from the guide).
     @State private var tabFocus = 0
-    @State private var fromProfileButton = false
-    @State private var inBar = false
 
     // The bar deliberately does not scroll away. Apple's guideline allows it ("people can
     // scroll the tab bar offscreen when the current tab contains a single main view") and it
@@ -244,20 +257,13 @@ struct MainView: View {
                 Color.black.opacity(0.72)
                     .ignoresSafeArea()
                     .transition(.opacity)
-                    .zIndex(2.9)
-            }
-
-            if let session = remoteOpen {
-                RemotePlayerScreen(model: model, takeover: takeover, sessionID: session.id, first: session,
-                                   close: { remoteOpen = nil },
-                                   here: { remoteOpen = nil; hereContinueWatching(session) })
-                    .transition(panelEntrance)
-                    .zIndex(3.5)
+                    // Over the player too when the card was opened from it.
+                    .zIndex(sharedPanel && play != nil ? 10.9 : 2.9)
             }
 
             if selectionOpen {
                 TVTakeoverSelection(sessions: takeover.offerings,
-                                  select: { selectionOpen = false; remoteOpen = $0 },
+                                  select: { hereContinueWatching($0) },
                                   cancel: { selectionOpen = false })
                     .transition(panelEntrance)
                     .zIndex(3)
@@ -270,7 +276,9 @@ struct MainView: View {
                                   hereContinueWatching: { hereContinueWatching($0) },
                                   gemeinsam: gemeinsam)
                     .transition(panelEntrance)
-                    .zIndex(4)
+                    // Opened from the player ("Gemeinsam schauen" in its settings): above the player, or it opened unseen
+                    // under it and the press seemed to do nothing.
+                    .zIndex(play != nil ? 11 : 4)
             }
 
             // "Leave movie night / Rejoin" after the player closes. Not over the player, where one
@@ -282,7 +290,7 @@ struct MainView: View {
             }
 
             if livePlaying, let live {
-                TVLivePlayerView(live: live) { livePlaying = false }
+                TVLivePlayerView(live: live, app: model) { livePlaying = false }
                     .transition(.opacity)
                     .zIndex(5)
             }
@@ -294,6 +302,8 @@ struct MainView: View {
                 // player changes size or position on entry or exit (safe area, video area) would
                 // otherwise open and close with the fade.
                 .transaction(value: play?.id) { $0.animation = nil }
+                // While the "Gemeinsam schauen" card stands over it, the player takes no focus.
+                .disabled(sharedPanel)
                 .transition(.opacity)
                 // Without a fixed layer it did not fade out. A child in a ZStack without `zIndex` slips
                 // behind its siblings on removal; the fade ran invisibly behind the home page and the
@@ -321,14 +331,6 @@ struct MainView: View {
             if play == nil { badgeFocus += 1 }
         }
         .task { gemeinsam.start(model) }
-        #if DEBUG
-        // Proof hook (`-SwiftlyProofRemote`): opens the remote player on the first session the server lists.
-        .task {
-            guard ProcessInfo.processInfo.arguments.contains("-SwiftlyProofRemote") else { return }
-            try? await Task.sleep(for: .seconds(4))
-            if let first = try? await model.remoteServer?.remoteSessionAnswer().sessions.first { remoteOpen = first }
-        }
-        #endif
         // The group starts the player, not the page: whoever creates, whoever joins, and when
         // someone in the group sets a new title, it always arrives as a queue from the server.
         // What a tile menu orders: "Play" and "Resume" start here in the frame, like any other
@@ -382,7 +384,7 @@ struct MainView: View {
         .task(id: model.session?.accountKey) { live = TVLiveModel.make(app: model) }
         // Only a tab that was shown and went away sends the page home; a freshly made model starts without
         // the tab list, which must not undo a jump to Live TV.
-        .onChange(of: live?.showsTab) { was, shown in if was == true, shown == false, section == .liveTv { section = .start } }
+        .onChange(of: live?.showsTab) { was, shown in if was == true, shown == false, section == .live { section = .start } }
         #if DEBUG
         .task { await debugJump() }
         .task {
@@ -407,16 +409,6 @@ struct MainView: View {
             guard LiveRun.resignInRoute != nil else { return }
             try? await Task.sleep(for: .seconds(6))
             paths[section.rawValue].append(ProfileRoute())
-        }
-        // Proof hook: `-SwiftlyLiveOpenGenre <name>` / `-SwiftlyLiveOpenPlaylist <id>` push those pages on Start.
-        .task {
-            let args = ProcessInfo.processInfo.arguments
-            try? await Task.sleep(for: .seconds(5))
-            if let at = args.firstIndex(of: "-SwiftlyLiveOpenGenre"), at + 1 < args.count {
-                paths[Region.start.rawValue].append(GenreRoute(name: args[at + 1]))
-            } else if args.contains("-SwiftlyLiveOpenPlaylist") {
-                paths[Region.start.rawValue].append(PlaylistRoute(playlist: Item(id: "pl1", name: "Abendprogramm", type: "Playlist"), art: nil))
-            }
         }
         // Proof hook: `-SwiftlyLiveOpenDetail <item id>` opens that title's detail page once the home page stands.
         .task {
@@ -570,19 +562,22 @@ struct MainView: View {
                 // The strong stepped curve (.9 down to the tab strip's bottom edge): a poster title that scrolls
                 // under the tabs must not stay readable next to the tab names. The soft curve left it at about
                 // half and the titles ran through the tab labels. It only shows once the grid has moved.
-                HeaderHistory().zIndex(1)
+                // The shared top veil, as on iPhone/iPad; full once the grid has moved.
+                // Like the iPad's wide veil: it comes at one point and fades in by time, shade and blur together.
+                TVTopVeil(on: anRoot && barPresent && LibraryScroll.shared.scrolled)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .allowsHitTesting(false)
+                    .zIndex(1)
                     .accessibilityIdentifier("top-scrim")
+                    .frame(width: section == .search
+                           ? Theme.screenWidth - (SearchLayout.historyLeft - SearchLayout.columnTrim) : nil)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    // On Search the system's field and keyboard scroll with the hits, so the veil is full width and always on.
-                    .opacity(barPresent && (section == .search || LibraryScroll.shared.scrolled) ? 1 : 0)
-                    .animation(Theme.motion(SwiftlyMotion.select), value: LibraryScroll.shared.scrolled)
             }
 
             if barPresent || anRoot {
                 HeaderBar(section: $section, model: model,
                            liveShown: live?.showsTab ?? false,
                            onProfile: {
-                               fromProfileButton = true
                                paths[section.rawValue].append(ProfileRoute())
                            },
                            takeover: takeover.offerings,
@@ -590,37 +585,24 @@ struct MainView: View {
                            badgePressed: { badgePressed() },
                            badgeFocus: badgeFocus,
                            profileFocus: profileFocus,
-                           tabFocus: tabFocus,
-                           inBar: $inBar)
+                           tabFocus: tabFocus)
                 // Without its own section, focus does not jump cleanly from the content into the bar
                 // but looks for the horizontally nearest button.
                 .focusSection()
                 // tvOS lifts the focused view above its siblings. The bar lies on top anyway, but that
                 // should not be relied on.
                 .zIndex(2)
-                .opacity(barPresent ? 1 : 0)
+                // **Gone in the same frame the page opens**, not one animation later: in that frame the bar was still a
+                // focus target, tvOS put focus on "Start" (white, top left) and the bar then faded out over the new
+                // page. Coming back it still fades in with `barPresent`.
+                .opacity(anRoot && barPresent ? 1 : 0)
                 // Hidden, it is no longer a target: focus should not jump into something that is
                 // disappearing. Likewise while a sheet is open; see `panelOpen`.
-                .disabled(!barPresent || panelOpen || livePlaying)
+                .disabled(!anRoot || !barPresent || panelOpen || livePlaying)
             }
         }
         // The change runs here in its own transaction; the path itself is deliberately set
         // without animation, see `stack`.
-        .onChange(of: anRoot) { _, now in
-            guard now else { return }
-            // Back from the settings (opened with the profile button): focus returns to that button, not to a tile.
-            if fromProfileButton {
-                fromProfileButton = false
-                TVFocusMemory.shared.last = ""
-                profileFocus += 1
-            } else {
-                TVFocusMemory.shared.returned += 1
-            }
-        }
-        // Closing the player: the page below asks its remembered element (episode tile, play button) for focus again.
-        .onChange(of: play == nil) { _, closed in
-            if closed, !anRoot { TVFocusMemory.shared.returned += 1 }
-        }
         .onChange(of: anRoot, initial: true) { _, now in
             withAnimation(Theme.motion(SwiftlyMotion.standard)) { barPresent = now }
         }
@@ -678,7 +660,7 @@ struct MainView: View {
             case "filme":  section = .movies
             case "serien": section = .seriesList
             case "suche":  section = .search
-            case "live":   section = .liveTv
+            case "live":   section = .live
             default:       break
             }
             visited.insert(section)
@@ -891,6 +873,7 @@ struct MainView: View {
                 // whether the push starts at Home's root, where the hero above already shows the header.
                 let old = paths[b.rawValue]
                 if new.count > old.count { PageEntry.fromHomeRoot = b == .start && old.isEmpty }
+                if new.count < old.count { PageEntry.closedAt = Date() }
                 UIView.setAnimationsEnabled(false)
                 var without = Transaction()
                 without.disablesAnimations = true
@@ -902,12 +885,11 @@ struct MainView: View {
             Group {
                 switch b {
                 case .start:
-                    // The system keeps 80 free on each side; the page adds its own margin, so it steps out of it.
-                    HomeView(model: model).ignoresSafeArea(.container, edges: .horizontal)
+                    HomeView(model: model)
                 case .movies:
                     LibraryView(model: model, art: "movies")
-                case .liveTv:
-                    if let live { TVLiveGuideView(live: live, onTune: { livePlaying = true }, playing: livePlaying).ignoresSafeArea(.container, edges: .horizontal) }
+                case .live:
+                    if let live { TVLiveGuideView(live: live, onTune: { livePlaying = true }, playing: livePlaying) }
                 case .seriesList:
                     // Without "Unwatched": the server filter works at episode level there and hides
                     // partly watched series. "Watchlist" is back, as on iPhone, since it no longer has its
@@ -915,11 +897,9 @@ struct MainView: View {
                     LibraryView(model: model, art: "tvshows",
                                    filter: [.all, .begun, .watchlist])
                 case .watchlist:
-                    WatchlistView(model: model).padding(.horizontal, -80)
+                    WatchlistView(model: model)
                 case .search:
                     SearchView(model: model, active: section == .search)
-                default:
-                    EmptyView() // downloads and requests have no place on the TV
                 }
             }
             .targetPlace(model: model)
@@ -951,36 +931,34 @@ extension View {
             // already show.
             .navigationDestination(for: Item.self) { item in
                 if item.type == "Series" {
-                    SeriesDetailView(model: model, series: item).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                    SeriesView(model: model, series: item)
                 } else if item.type == "Episode" {
                     SeasonTarget(model: model, episode: item)
                 } else if item.type == "Playlist" {
-                    PlaylistView(model: model, playlist: item, art: nil).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                    PlaylistView(model: model, playlist: item, art: nil)
                 } else if item.opensCollection {
                     // A collection from search or watchlist: without a section, so everything in it, as on
                     // iPhone.
                     LibraryView(model: model, collection: item)
                 } else {
-                    ItemDetailView(model: model, item: item)
-                        .environment(\.swiftlyTypeScale, TVSpec.typeScale)
-                        .ignoresSafeArea()
+                    DetailView(model: model, item: item)
                 }
             }
             .navigationDestination(for: SeasonRoute.self) { route in
-                SeriesDetailView(model: model, series: route.series,
-                                 startSeasonID: route.season.id).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                SeriesView(model: model, series: route.series,
+                           startSeasonID: route.season.id)
             }
             .navigationDestination(for: ProfileRoute.self) { _ in
                 ProfileView(model: model)
             }
             .navigationDestination(for: PersonRoute.self) { route in
-                PersonView(model: model, route: route).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                PersonView(model: model, route: route)
             }
             .navigationDestination(for: GenreRoute.self) { route in
-                GenreView(model: model, name: route.name).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                GenreView(model: model, name: route.name)
             }
             .navigationDestination(for: PlaylistRoute.self) { route in
-                PlaylistView(model: model, playlist: route.playlist, art: route.art).environment(\.swiftlyTypeScale, TVSpec.typeScale).ignoresSafeArea()
+                PlaylistView(model: model, playlist: route.playlist, art: route.art)
             }
             .navigationDestination(for: CollectionRoute.self) { route in
                 LibraryView(model: model, art: route.art, collection: route.collection)
@@ -1078,3 +1056,25 @@ struct SeasonTarget: View {
 }
 
 
+
+
+/// The shared top veil at a strength SwiftUI animates, faded in and out by time (the iPad's `TimedTopVeil`).
+private struct TVTopVeil: View {
+    let on: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Color.clear.modifier(TVTimedVeil(strength: on ? 1 : 0))
+            // lint-components: allow lint debt after beta 3, replace with token/component (Design-Arbeit NACH-REDESIGN.md)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: on)
+    }
+}
+
+private struct TVTimedVeil: ViewModifier, Animatable {
+    var strength: Double
+    nonisolated var animatableData: Double {
+        get { strength }
+        set { strength = newValue }
+    }
+    // top-veil: allow lint debt after beta 3, TV veil moves into the page frames (Design-Arbeit NACH-REDESIGN.md)
+    func body(content: Content) -> some View { SwiftlyTopVeil(strength: strength, together: true) }
+}

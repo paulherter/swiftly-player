@@ -80,7 +80,10 @@ import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.SwiftlyPending
+import de.paulherter.swiftly.design.parts.LocalSwiftlyMenuLook
+import de.paulherter.swiftly.design.parts.SwiftlyPlayerNextCard
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -136,10 +139,13 @@ data class CardsMetrics(
  * The card with lines, ring, gradient and zoom, phone and TV. `card` is its frame in px,
  * computed from the area (`BoxWithConstraints`). On TV `focus` carries the card and a click
  * starts; on the phone a tap starts, the X and a swipe dismiss.
+ *
+ * `parts` (phone): the glass card with its two lines and two pills is the design part `SwiftlyPlayerNextCard`; `card` is then the
+ * glass card's frame and this draws only the still that zooms into the picture, over the part's empty space (iOS `thumb(card)`).
  */
 @Composable
 fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, height: Float, density: Float) -> Rect,
-                focus: FocusRequester? = null, cancel: () -> Unit) {
+                focus: FocusRequester? = null, parts: Boolean = false, cancel: () -> Unit) {
     val m = mediaWork.cardsMetrics
     val change = mediaWork.cardsSwitch
     val episode = change?.episode ?: mediaWork.plan?.nextEpisode ?: return
@@ -241,8 +247,12 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
         val density = LocalDensity.current.density
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        val k = card(w, h, density)
-        frameRect[0] = k
+        val cardFrame = card(w, h, density)
+        // The still inside the card: the part that zooms into the picture (`EpisodeCardView.thumb`).
+        val k = if (!parts) cardFrame else Rect(cardFrame.left + SwiftlyPending.playerNextPad * density, cardFrame.top + SwiftlyPending.playerNextPad * density,
+            cardFrame.left + (SwiftlyPending.playerNextPad + SwiftlyPending.playerNextThumbWidth) * density,
+            cardFrame.top + (SwiftlyPending.playerNextPad + SwiftlyPending.playerNextThumbHeight) * density)
+        frameRect[0] = cardFrame
         // The gradient at the bottom right keeps the text legible on any credits. It only fades.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrim }.drawBehind {
             withTransform({ scale(size.width, size.height, pivot = Offset.Zero) }) {
@@ -256,7 +266,7 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
             val e = fadeInValue.value
             val z = zoom.value
             alpha = e
-            val s = if (z > 0f) 1f else m.startMetric + (1f - m.startMetric) * e
+            val s = if (z > 0f || calm) 1f else m.startMetric + (1f - m.startMetric) * e
             scaleX = s; scaleY = s
             transformOrigin = TransformOrigin(k.center.x / w.coerceAtLeast(1f), k.center.y / h.coerceAtLeast(1f))
             val distance = if (calm) 0f else (1f - e) * m.offset * (if (m.tv) 2f else 1f) * density
@@ -265,10 +275,26 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
         }) {
             val z = zoom.value
             val r = Rect(k.left * (1 - z), k.top * (1 - z), k.right + (w - k.right) * z, k.bottom + (h - k.bottom) * z)
-            CardImage(mediaWork, episode, m, r, 1f - z, details, image.value, fillContent, change == null && present, focus)
             val d = LocalDensity.current
+            if (parts) {
+                val rest = mediaWork.countdownRest
+                // Behind the still (drawn above in the order below), fading with the zoom and the details.
+                Box(Modifier.offset { IntOffset(cardFrame.left.roundToInt(), cardFrame.top.roundToInt()) }
+                        .graphicsLayer { alpha = if (z > 0f) 1f - z else details }) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalSwiftlyMenuLook provides rememberPlayerMenuLook()) {
+                        SwiftlyPlayerNextCard(
+                            kicker = translated("Nächste Folge"), title = listOf(episode.abbreviation, episode.name).filter { it.isNotEmpty() }.joinToString(" · "),
+                            endLabel = translated("Abspann"), playLabel = translated("In %lld s", rest), playHint = translated("Startet in %lld Sekunden", rest),
+                            fill = if (detailsPresent) ({ _: Long -> fillContent }) else null,
+                            onEnd = { AppLog.writeOut("[Karte] Abspann gedrückt"); cancel() }, onPlay = { mediaWork.cardStart() },
+                        )
+                    }
+                }
+            }
+            CardImage(mediaWork, episode, m, r, 1f - z, details, image.value, fillContent, change == null && present, focus, parts)
+            if (!parts)
             // Two lines under the card: "S6 · E11 ... in 5 s", below it the title.
-            Column(Modifier.offset { IntOffset(k.left.roundToInt(), (k.bottom + m.spacing * density + (1f - details) * (if (calm) 0f else (if (m.tv) 12f else 6f)) * density).roundToInt()) }
+            if (!parts) Column(Modifier.offset { IntOffset(k.left.roundToInt(), (k.bottom + m.spacing * density + (1f - details) * (if (calm) 0f else (if (m.tv) 12f else 6f)) * density).roundToInt()) }
                     .width(with(d) { k.width.toDp() }).graphicsLayer { alpha = details },
                 verticalArrangement = Arrangement.spacedBy(if (m.tv) 6.dp else 3.dp)) {
                 val small = TextStyle(fontSize = m.small.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
@@ -281,7 +307,7 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // The round X at the card corner: card gone, countdown off, the credits keep playing.
-            if (focus == null) {
+            if (focus == null && !parts) {
                 Box(Modifier.offset { IntOffset((k.right - 18.dp.toPx() - 22.dp.toPx()).roundToInt(), (k.top + 18.dp.toPx() - 22.dp.toPx()).roundToInt()) }
                         .size(44.dp).graphicsLayer { alpha = details }
                         .then(if (detailsPresent) Modifier.clickable(remember { MutableInteractionSource() }, null) {
@@ -300,7 +326,7 @@ fun EpisodeCard(mediaWork: PlayItem, present: Boolean, card: (width: Float, heig
 /** The card itself: preview on black; ring, corner and shadow fade with the zoom (`CardsShape`). */
 @Composable
 private fun CardImage(mediaWork: PlayItem, episode: CardsEpisode, m: CardsMetrics, r: Rect, rest: Float, details: Float,
-                       image: Float, fillContent: Float, operable: Boolean, focus: FocusRequester?) {
+                       image: Float, fillContent: Float, operable: Boolean, focus: FocusRequester?, parts: Boolean = false) {
     val d = LocalDensity.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -311,11 +337,11 @@ private fun CardImage(mediaWork: PlayItem, episode: CardsEpisode, m: CardsMetric
     val press = if (pressed) 1f - m.clickPress else 1f
     val mass by animateFloatAsState(if (calm) 1f else hoist * press,
         if (focus != null) m.spring(m.appearOmega) else Motion.toggle(), label = "kartenmass")
-    val corner = (m.corner * rest).dp
+    val corner = ((if (parts) SwiftlyPending.playerNextThumbRadius else m.corner) * rest).dp
     Box(Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
             .size(with(d) { r.width.toDp() }, with(d) { r.height.toDp() })
             .graphicsLayer { scaleX = mass; scaleY = mass; alpha = if (focus == null && pressed) 0.85f else 1f }
-            .shadow((17f * rest).dp, smoothRoundedShape(corner), ambientColor = Color.Black, spotColor = Color.Black.copy(alpha = 0.6f * rest))
+            .then(if (parts) Modifier else Modifier.shadow((17f * rest).dp, smoothRoundedShape(corner), ambientColor = Color.Black, spotColor = Color.Black.copy(alpha = 0.6f * rest)))
             .clip(smoothRoundedShape(corner)).background(Color.Black)
             .then(if (focus != null && operable) Modifier.focusRequester(focus) else Modifier)
             .semantics {
@@ -327,7 +353,7 @@ private fun CardImage(mediaWork: PlayItem, episode: CardsEpisode, m: CardsMetric
         contentAlignment = Alignment.Center) {
         AsyncImage(model = episode.image, contentDescription = null, contentScale = ContentScale.Crop,
                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = image })
-        CountdownRing(fillContent, m.ring.dp, Modifier.graphicsLayer { alpha = details })
+        if (!parts) CountdownRing(fillContent, m.ring.dp, Modifier.graphicsLayer { alpha = details })
     }
 }
 

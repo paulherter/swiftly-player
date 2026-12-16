@@ -6,6 +6,13 @@ import SwiftlyDesign
 // with the profile picture at the top of a root page, and the bookmarks under the sidebar rows. Each platform says what a
 // tap does (which section opens, which page the profile is); the look is one.
 
+#if os(macOS)
+extension EnvironmentValues {
+    /// The Mac has one window with one page in front, not a stack of sections (iPad/tvOS set this per section): always active.
+    var sectionActive: Bool { true }
+}
+#endif
+
 /// What was typed into a root page's top-bar field, for the search page to pick up when it opens.
 @MainActor enum PadSearchHandoff { static var term = "" }
 
@@ -65,7 +72,7 @@ struct PadTopSearch: View {
                         focus = true
                     }
                     .onChange(of: focusTick) { _, _ in if live != nil { focus = true } }
-                    #if DEBUG
+                    #if DEBUG && os(iOS)
                     .onAppear { if live == nil { LiveRun.typeTopSearch = { term in focus = true; text.wrappedValue = term } } }
                     // Proof hook: `-SwiftlyProofTopSearch <letters>` goes the Mac's search way through the real text fields, with
                     // no pointer or key on the screen: the top field of the page becomes first responder (the click), each
@@ -103,7 +110,7 @@ struct PadTopSearch: View {
         } picture: {
             Button { openProfile() } label: {
                 // As tall as the search field beside it, on the same centre line.
-                ProfileCharacter(name: model.session?.userName ?? "?", image: model.userImageURL(), size: SwiftlyTopSearch<EmptyView, EmptyView>.fieldHeight)
+                ProfileCharacter(name: model.session?.userName ?? "?", image: model.userImageURL(), size: SwiftlyTopSearch<EmptyView, EmptyView>.avatarTopBar)
                     // „Wer schaut?“ on the Mac: the picked circle flies here and is the one picture until it rests (as the
                     // phone's header, `HeaderTargets`).
                     .opacity(LaunchEntrance.shared.profileHeld ? 0 : 1)
@@ -142,6 +149,7 @@ struct SidebarBookmarks: View {
                     Text("Merkliste").font(.app(size: SwiftlyTokens.TypeScale.labelGroup.size, weight: .semibold))
                     Spacer(minLength: 0)
                     Image(icon: "chevron.right", size: Theme.chevronSize)
+                        .flipsForRightToLeftLayoutDirection(true)
                 }
                 .foregroundStyle(SwiftlyTokens.Colors.textTertiary.color)
                 .padding(.horizontal, SwiftlyTokens.Spacing.sm)
@@ -195,7 +203,7 @@ struct SidebarBookmarks: View {
     }
 }
 
-#if DEBUG
+#if DEBUG && os(iOS)
 /// The proof run of `-SwiftlyProofTopSearch` (see `PadTopSearch`).
 @MainActor enum TopSearchProof {
     static var scrolls = false

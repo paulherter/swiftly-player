@@ -62,7 +62,11 @@ class GcmSealer(private val key: () -> SecretKey) {
         /** The Keystore key of the old app (alias unchanged, so existing installs keep their sign-in). */
         const val KEYSTORE_ALIAS = "de.paulherter.swiftly.sitzung"
 
+        /** Creating the key is check-then-create: under a lock, so two sealers of one process never create it twice (the second would replace the first). */
+        private val creating = Any()
+
         fun keystore(): GcmSealer = GcmSealer {
+            synchronized(creating) {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             (store.getKey(KEYSTORE_ALIAS, null) as? SecretKey) ?: run {
                 val gen = KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -76,6 +80,7 @@ class GcmSealer(private val key: () -> SecretKey) {
                         .build(),
                 )
                 gen.generateKey()
+            }
             }
         }
     }

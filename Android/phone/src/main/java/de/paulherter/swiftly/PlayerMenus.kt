@@ -78,7 +78,7 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.launch
 
@@ -108,6 +108,11 @@ internal class PlayerMenuSession {
      *  (one tap swaps the box for the episode panel) instead of being taken by the closing backdrop. */
     var folgenBounds by mutableStateOf<Rect?>(null)
     var folgenTap: () -> Unit = {}
+    /** Android TV: an inner step of the open sheet that Back answers first (the settings sheet's choices return to their row). */
+    var innerBack: (() -> Boolean)? = null
+    /** Android TV: the tool of "Untertitel & Ton" whose page is open (0 Zeit anpassen, 1 Aussehen, 2 Untertitel suchen); back on
+     *  the sheet, the focus returns to it (a closed page hands the focus back to its trigger). */
+    var tvTool: Int = -1
 
     fun root(k: MenuKind): PlayerMenuLevel? = when (k) {
         MenuKind.Tracks -> PlayerMenuLevel.Tracks(PlayerMenuTrackTab.SUBTITLES)
@@ -318,13 +323,16 @@ private data class Slot(val kind: MenuKind?, val level: PlayerMenuLevel?, val de
  */
 @Composable
 internal fun PlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenus, canReport: Boolean, canLock: Boolean,
-                             press: (PlayerMenuAction) -> Unit, modifier: Modifier = Modifier, sleepDeadlineMs: () -> Long? = { null }) {
+                             press: (PlayerMenuAction) -> Unit, modifier: Modifier = Modifier, sleepDeadlineMs: () -> Long? = { null },
+                             seasonsOnly: Boolean = false) {
     val shown = remember { Animatable(0f) }
     LaunchedEffect(session.isOpen) {
+        if (seasonsOnly && session.kind != MenuKind.Seasons) return@LaunchedEffect
         if (session.isOpen) shown.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f))
         else { shown.animateTo(0f, tween(140, easing = menuCloseCurve)); session.finished() }
     }
     val kind = session.kind ?: return
+    if (seasonsOnly && kind != MenuKind.Seasons) return
     val level = session.stack.lastOrNull() ?: return
     val anchor = session.anchors[kind] ?: return
     val density = LocalDensity.current
@@ -361,18 +369,19 @@ internal fun PlayerMenuLayer(session: PlayerMenuSession, menus: () -> PlayerMenu
                 .clip(smoothRoundedShape(menuRadius)).background(if (Theme.tvMode) Theme.raised else Theme.groupsArea)
                 .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)), smoothRoundedShape(menuRadius))
                 .pointerInput(Unit) { detectTapGestures { } }) {
+            val calmLevels = de.paulherter.swiftly.shared.motionReduced()
             AnimatedContent(targetState = Slot(kind, level, session.stack.size), modifier = Modifier.padding(menuBoxPad),
                 transitionSpec = {
                     val push = targetState.depth > initialState.depth
                     val pop = targetState.depth < initialState.depth
                     val slide = with(density) { 12.dp.roundToPx() }
-                    when {
+                    de.paulherter.swiftly.shared.Motion.orFade(calmLevels, when {
                         push -> (slideInHorizontally(tween(220, easing = menuLevelCurve)) { slide } + fadeIn(tween(220))) togetherWith
                             (slideOutHorizontally(tween(220, easing = menuLevelCurve)) { -slide } + fadeOut(tween(120)))
                         pop -> (slideInHorizontally(tween(220, easing = menuLevelCurve)) { -slide } + fadeIn(tween(220))) togetherWith
                             (slideOutHorizontally(tween(220, easing = menuLevelCurve)) { slide } + fadeOut(tween(120)))
                         else -> fadeIn(tween(200)) togetherWith fadeOut(tween(120))
-                    }.using(SizeTransform(clip = true) { _, _ -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f) })
+                    }).using(SizeTransform(clip = true) { _, _ -> spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 440f) })
                 }, label = "menuLevel") { slot ->
                 val lv = slot.level ?: return@AnimatedContent
                 val built = PlayerMenuSpecs(menus(), session.tab, session.handoffBusy, canReport, canLock, sleepDeadlineMs(), session.tracksArrived()).build(lv, slot.depth == 1)
@@ -629,7 +638,7 @@ internal fun playerMenuPress(app: SwiftlyApplication, mediaWork: PlayItem, sessi
             is de.paulherter.swiftly.rustcore.PlayerIntent.SelectAudio -> { session.audioSelected = i.index.toInt(); mediaWork.audioFromHand(i.index.toInt()) }
             is de.paulherter.swiftly.rustcore.PlayerIntent.SelectSubtitle -> { session.subtitleSelected = i.index.toInt(); mediaWork.subtitleFromHand(i.index.toInt()) }
             is de.paulherter.swiftly.rustcore.PlayerIntent.AudioDelay -> mediaWork.delaySet(true, i.milliseconds.toInt())
-            is de.paulherter.swiftly.rustcore.PlayerIntent.SubtitleOffsetStep -> mediaWork.delayPush(false, if (i.stepMs < 0) -1 else 1)
+            is de.paulherter.swiftly.rustcore.PlayerIntent.SubtitleOffsetStep -> mediaWork.subtitleOffsetStep(i.stepMs)
             de.paulherter.swiftly.rustcore.PlayerIntent.SubtitleOffsetReset -> mediaWork.delaySet(false, 0)
             is de.paulherter.swiftly.rustcore.PlayerIntent.Tempo -> mediaWork.tempoSet(i.tempo)
             is de.paulherter.swiftly.rustcore.PlayerIntent.Fill -> mediaWork.imageFillingSet(i.on)
@@ -666,7 +675,7 @@ internal fun playerMenuPress(app: SwiftlyApplication, mediaWork: PlayItem, sessi
  * `produceState` ends with it). It decides and fires nothing (`Werkzeuge/lint-shell-timers.py` allows exactly this).
  */
 @Composable
-private fun SleepLeftText(deadlineMs: Long) {
+internal fun SleepLeftText(deadlineMs: Long) {
     val text by produceState<String?>(null, deadlineMs) {
         while (true) {
             value = de.paulherter.swiftly.rustcore.playerSleepRemainingText(deadlineMs, System.currentTimeMillis())

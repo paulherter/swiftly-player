@@ -151,6 +151,24 @@ fn kind_name(k: DevicesKind) -> &'static str {
     }
 }
 
+/// Pause state, position and runtime (seconds) of a session as the offerings answer carries them.
+pub(crate) fn live_of(s: &RemoteSession) -> (bool, f64, f64) {
+    let paused = s.state.as_ref().and_then(|p| p.halted).unwrap_or(false);
+    let spot = s.state.as_ref().map_or(0.0, |p| p.spot());
+    let runtime = s
+        .running
+        .as_ref()
+        .and_then(|i| i.runtime_seconds())
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(0.0);
+    (paused, spot, runtime)
+}
+
+/// `{"grund": ""}` when the command went out, else the sentence why not.
+pub(crate) fn command_answer(result: Result<(), String>) -> String {
+    json!({"grund": result.err().unwrap_or_default()}).to_string()
+}
+
 fn handed(reason: &str, since: f64) -> String {
     json!({"grund": reason, "ab": since}).to_string()
 }
@@ -158,7 +176,8 @@ fn handed(reason: &str, since: f64) -> String {
 #[uniffi::export]
 impl TakeoverCalls {
     /// What runs on another device of the account and can be taken over, as the old
-    /// `[{"id","itemID","geraet","art","titelzeile","stelle","stelleText","bild","name","serie","staffelNr","folgeNr"}]`.
+    /// `[{"id","itemID","geraet","art","titelzeile","stelle","stelleText","bild","name","serie","staffelNr","folgeNr"}]`
+    /// plus `"hochkant"` (the upright cover, the series poster for an episode), `"pausiert"` (bool) and `"laufzeit"` (seconds, 0 when unknown) of that playback.
     /// An error is no error here: there is simply no offer (`[]`).
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn offerings(&self) -> String {
@@ -190,12 +209,18 @@ impl TakeoverCalls {
             .into_iter()
             .filter_map(|f| {
                 let title = f.running.as_ref().filter(|t| !t.id.is_empty())?;
-                let spot = f.state.as_ref().map_or(0.0, |s| s.spot());
+                let (paused, spot, runtime) = live_of(f);
                 Some(json!({
                     "id": f.id, "itemID": title.id, "geraet": f.device_name, "art": kind_name(f.devices_kind()),
                     "titelzeile": f.title_line(), "stelle": spot,
+                    "pausiert": paused, "laufzeit": runtime,
                     "stelleText": swiftly_vm::minutes_text(self.host.locale.clone(), spot),
                     "bild": addresses.as_ref().and_then(|a| swiftly_vm::card_image(title, a)),
+                    // The upright cover of the "läuft auf" player: for an episode always the series poster (iOS
+                    // `imageURL(portrait:)`), whatever "Folgenbild in Listen" says for the lists.
+                    "hochkant": addresses.as_ref()
+                        .and_then(|a| swiftly_images::selection::ImageSelection::portrait_with_episode_image(title, a, 900, false))
+                        .map(|u| u.to_string()),
                     "name": title.name, "serie": title.series_name,
                     "staffelNr": title.parent_index_number, "folgeNr": title.index_number,
                 }))
@@ -271,6 +296,32 @@ impl TakeoverCalls {
             }
         }
         handed("", takeover::start_point(session_point, before, afterwards))
+    }
+
+    /// Pauses (`pause`) or continues the playback of another device's session. Answer `{"grund": ""}` or the
+    /// sentence why the command did not go out.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn foreign_pause(&self, session: String, pause: bool) -> String {
+        let command = if pause {
+            ForeignCommand::Halt
+        } else {
+            ForeignCommand::Proceed
+        };
+        let sent = match self.client() {
+            Ok(c) => c.foreign_command(command, &session).await,
+            Err(e) => Err(e),
+        };
+        command_answer(sent.map_err(|e| self.text(&e)))
+    }
+
+    /// Moves the playback of another device's session to `seconds`. Answer as `foreign_pause`.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn foreign_seek(&self, session: String, seconds: f64) -> String {
+        let sent = match self.client() {
+            Ok(c) => c.foreign_seek(&session, seconds).await,
+            Err(e) => Err(e),
+        };
+        command_answer(sent.map_err(|e| self.text(&e)))
     }
 
     /// Where a film can be handed over, from the last offerings answer: `[{"deviceId","name"}]`.
@@ -352,7 +403,30 @@ impl TakeoverCalls {
 
 #[cfg(test)]
 mod live_tests {
-    use super::delivery_result;
+    use super::{command_answer, delivery_result, live_of};
+    use swiftly_jellyfin::RemoteSession;
+
+    fn session(json: &str) -> RemoteSession {
+        serde_json::from_str(json).expect("session")
+    }
+
+    #[test]
+    fn live_state_carries_pause_position_and_runtime() {
+        let s = session(
+            r#"{"Id":"s","PlayState":{"IsPaused":true,"PositionTicks":900000000},
+                "NowPlayingItem":{"Id":"i","Name":"F","Type":"Movie","RunTimeTicks":54000000000}}"#,
+        );
+        assert_eq!(live_of(&s), (true, 90.0, 5400.0));
+        let s = session(r#"{"Id":"s","PlayState":{"PositionTicks":10000000},"NowPlayingItem":{"Id":"i","Name":"F"}}"#);
+        assert_eq!(live_of(&s), (false, 1.0, 0.0));
+        assert_eq!(live_of(&session(r#"{"Id":"s"}"#)), (false, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_command_answer_is_empty_or_the_reason() {
+        assert_eq!(command_answer(Ok(())), r#"{"grund":""}"#);
+        assert_eq!(command_answer(Err("weg".into())), r#"{"grund":"weg"}"#);
+    }
 
     #[test]
     fn a_delivery_answer_is_the_name_or_the_reason() {

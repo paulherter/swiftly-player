@@ -3,20 +3,18 @@
 // `Werkzeuge/rust-kern-android.sh` builds the .so files and generates the bindings into build/android-core.
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.android)
 }
 
 val rustOut = rootProject.layout.projectDirectory.dir("../build/android-core")
 
 android {
     namespace = "de.paulherter.swiftly.rustcore"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig { minSdk = 28; consumerProguardFiles("consumer-rules.pro") }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     // Same flavors as :phone, so each phone flavor takes its own core: Play without the direct-only supporter-key symbols.
     flavorDimensions += "distribution"
     productFlavors {
@@ -25,10 +23,11 @@ android {
     }
     sourceSets {
         // One pure-Kotlin file (CoreWords) that the Rust shell's Gradle project compiles too.
-        getByName("main") { java.srcDir("src/words/kotlin") }
+        // AGP 9 built-in Kotlin compiles only the `kotlin` source dirs: generated Kotlin goes there, not into `java`.
+        getByName("main") { kotlin.srcDir("src/words/kotlin") }
         for (flavor in listOf("play", "direct")) {
             getByName(flavor) {
-                java.srcDir(rustOut.dir("$flavor/kotlin"))
+                kotlin.srcDir(rustOut.dir("$flavor/kotlin"))
                 jniLibs.srcDir(rustOut.dir("$flavor/jniLibs"))
             }
         }

@@ -1,5 +1,6 @@
 import JellyfinKit
 import Observation
+import os
 import SwiftUI
 import SwiftlyDesign
 
@@ -104,9 +105,8 @@ struct TileMenu: ViewModifier {
         // **No preview on TV**: the focused tile already stands large, and tvOS lifts it
         // itself on long press.
         if Self.carries(item) {
-            content.swiftlyContextMenu { TileMenu.TileMenuEntries(menu: self) }
-                // Play/Pause on a focused tile starts it at once (Apple TV rule); a long press opens this menu.
-                .onPlayPauseCommand { play() }
+            // `.equatable()`: see `TileMenuEntries`.
+            content.swiftlyContextMenu { TileMenu.TileMenuEntries(menu: self).equatable() }
                 // If the tile holds focus, `TileStyle` fetches the series' state ahead of time;
                 // see `SeriesCache.nextPreload`.
                 .environment(\.tilePreload, { [item, model] in
@@ -140,9 +140,31 @@ struct TileMenu: ViewModifier {
     /// The menu's rows as their own view: `contextMenu`'s closure runs in every tile's body pass, so what the rows
     /// read (`model.downloads`, `PlayOutputs`, `SharedModel`) tied every tile to those observables. In this struct
     /// the reads happen in ITS body, which SwiftUI runs only when the menu is built.
-    struct TileMenuEntries: View { // lint-components: allow (observation boundary: draws the menu's own rows, no look of its own)
+    ///
+    /// **Equal while what it shows is equal.** The menu carries closures, so SwiftUI counted it changed on every redraw
+    /// of the row around it; the row redraws on the 5 s takeover poll, and an open system menu was rebuilt twice every
+    /// 5 s and flickered (measured in the simulator: two builds every
+    /// 5 s with the menu open). Now it is rebuilt only when a row of it would read differently.
+    struct TileMenuEntries: View, Equatable { // lint-components: allow (observation boundary: draws the menu's own rows, no look of its own)
         let menu: TileMenu
-        var body: some View { menu.entries }
+        var body: some View {
+            #if os(tvOS) && DEBUG
+            let _ = TileMenuLog.log.notice("tile-menu build \(menu.item.id, privacy: .public)")
+            #endif
+            menu.entries
+        }
+
+        nonisolated static func == (a: Self, b: Self) -> Bool {
+            MainActor.assumeIsolated {
+                a.menu.item.id == b.menu.item.id
+                    && a.menu.item.userData?.played == b.menu.item.userData?.played
+                    && a.menu.item.userData?.isFavorite == b.menu.item.userData?.isFavorite
+                    && a.menu.item.resumeFrom == b.menu.item.resumeFrom
+                    && a.menu.continueWatching == b.menu.continueWatching
+                    && a.menu.inPlayer == b.menu.inPlayer
+                    && (a.menu.onRemove == nil) == (b.menu.onRemove == nil)
+            }
+        }
     }
 
     @ViewBuilder
@@ -483,4 +505,9 @@ struct BackdropStandMemo {
     }
 }
 
+#endif
+
+#if os(tvOS) && DEBUG
+/// How often the tile menu is built (the proof of the 5 s rebuild, `app.log` of a tv-ui run).
+enum TileMenuLog { static let log = Logger(subsystem: "de.paulherter.swiftly", category: "kachelmenue") }
 #endif

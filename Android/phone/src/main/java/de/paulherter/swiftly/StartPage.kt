@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.parts.swiftlyZoomSource
 import de.paulherter.swiftly.rustcore.RuleTileTarget
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import de.paulherter.swiftly.design.SwiftlyTokens
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -56,7 +58,7 @@ import coil3.compose.SubcomposeAsyncImage
 import de.paulherter.swiftly.shared.Theme
 import androidx.compose.foundation.layout.wrapContentWidth
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.future.await
@@ -142,6 +144,40 @@ internal object StartPreview {
 
     fun delete(app: SwiftlyApplication) { file(app)?.delete() }
 }
+
+/**
+ * The finished downloads as the server's item JSON, newest first (`HomeVm.setDownloaded` on the core side): the first
+ * row of the Home answer while the server does not answer. Only files that are still on the device.
+ */
+internal fun DownloadManager.homeItems(): Array<String> =
+    entries.value.filter { it.state == "fertig" && file(it.id) != null }
+        .sortedByDescending { it.created }
+        .map { p ->
+            JSONObject().apply {
+                put("Id", p.id)
+                put("Name", p.title)
+                put("Type", if (p.art == "folge") "Episode" else "Movie")
+                p.series?.let { put("SeriesName", it) }
+                p.seriesIdentifier?.let { put("SeriesId", it) }
+                p.season?.let { put("ParentIndexNumber", it) }
+                p.episode?.let { put("IndexNumber", it) }
+                p.runtimeTicks?.let { put("RunTimeTicks", it) }
+            }.toString()
+        }.toTypedArray()
+
+/** The "Geladen" row draws the pictures kept on the device (the server's addresses do not answer offline). */
+internal fun List<Rail>.withDownloadImages(app: SwiftlyApplication): List<Rail> =
+    if (none { it.id == "downloaded" }) this
+    else map { r ->
+        if (r.id != "downloaded") r
+        else r.copy(tiles = r.tiles.map { k ->
+            val p = app.downloads.entries(k.id)
+            val file = p?.let { app.downloads.imageFile(it.id).takeIf { f -> f.exists() }
+                ?: it.seriesIdentifier?.let { s -> app.downloads.imageFile(s).takeIf { f -> f.exists() } } }
+            val address = file?.let { "file://" + it.absolutePath }
+            if (address == null) k else k.copy(poster = address, landscape = address)
+        })
+    }
 
 /** Reads the answer of `Kern.home`; the rows are already finished there. */
 internal fun railsRead(json: String): List<Rail> {
@@ -231,7 +267,7 @@ internal suspend fun continueWatchingAsking(app: SwiftlyApplication, id: String)
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
-              libraryJump: (String, String) -> Unit = { _, _ -> }, toDownloads: (() -> Unit)? = null) {
+              libraryJump: (String, String) -> Unit = { _, _ -> }, toDownloads: (() -> Unit)? = null, toLive: () -> Unit = {}) {
     var rails by remember { mutableStateOf(app.startRails ?: StartPreview.read(app)) }
     val run = rememberCoroutineScope()
     var starts by remember { mutableStateOf(false) }
@@ -243,11 +279,13 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             starts = false
         }
     }
-    // Live TV shelf: the store of this account (built off the main thread), loaded for the shelf only.
+    // Live TV shelf: the store of this account (built off the main thread), opened as the Live TV page opens it (iOS `HomeView`
+    // `store.open()`): the list's now/next and the guide's first rows load with the start, so the Live TV tab shows them even when
+    // the server is gone by the time it is opened.
     val context = androidx.compose.ui.platform.LocalContext.current
     var liveHome by remember { mutableStateOf<LiveStore?>(null) }
     androidx.compose.runtime.DisposableEffect(app.accountId()) {
-        val job = run.launch { liveHome = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.openChannels() } }
+        val job = run.launch { liveHome = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.open() } }
         onDispose { job.cancel() }
     }
     var error by remember { mutableStateOf<String?>(null) }
@@ -266,25 +304,26 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
         run.launch { seerr.load() }
         val key = startKey(e)
         try {
-            val json = withContext(Dispatchers.IO) {
-                app.rk.home(e.newAccessDisconnected, e.startRails.toTypedArray(), e.startOut.toTypedArray(),
-                                    app.store.rememberValue("bibliothek-movies").orEmpty(), app.store.rememberValue("bibliothek-tvshows").orEmpty(),
-                                    e.startGenres.toTypedArray(), e.genreChips, e.startLibrariesJson(),
-                                    !e.nextUpRewatching, e.nextUpMaxDays.toLong(), e.continueAndNextUpOneRow).await()
-            }
+            // The core's `HomeVm`, the model the iPhone reads (`HomeVmFeed`); the rows are finished there.
+            val answer = HomeVmFeed.load(app)
             // A reload the core started (`followListsStale`) never takes an answer that says the server is away: the rows stay.
-            if (quiet && homeDisturbed(json)) return
-            val answered = railsRead(json)
+            if (quiet && answer.disturbed) return
+            val answered = answer.rails.withDownloadImages(app)
             adoptResolvedLibraryNames(e, answered)
-            val why = homeFailure(json)
+            val why = answer.failure
             // **A silent server over rows that are already there**: an answer that says "no answer" has no rows of its own, and
             // taking it blanked the page. The rows stay (the same as the iPhone's stored page) and the notice stands above them.
             val keeps = answered.isEmpty() && homeSilent(why) && !rails.isNullOrEmpty()
             if (!keeps) rails = answered.also { app.startRails = it; app.continueHiddenAfterLoad(it) }
             failure = why
             // An answer that says "no answer" is not fresh: coming back to the page asks again (as `TvStartPage` does).
-            if (failure == null && !keeps && answered.any { it.tiles.isNotEmpty() }) withContext(Dispatchers.IO) { StartPreview.write(app, json) }
+            if (failure == null && !keeps && answered.any { it.tiles.isNotEmpty() })
+                withContext(Dispatchers.IO) { StartPreview.write(app, HomeVmFeed.previewJson(answer.rails)) }
             if (failure == null) { app.startLoaded = System.currentTimeMillis(); app.startKey = key } else app.startKey = ""
+            // The account's libraries and what they offer are asked with the rows while the server answers (iOS `loadViews` on the
+            // home load): the core keeps them, so a library page opened after the server went away still finds its source, its title
+            // menu and what it stored.
+            if (failure == null) run.launch { runCatching { withContext(Dispatchers.IO) { app.rk.offeringLoad().await() } } }
             error = null
         } catch (e: Throwable) {
             if (!quiet) error = errorString(app, e)
@@ -306,6 +345,11 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     val ended = app.playbackEnded.intValue + app.watchStateChanged.intValue
     val endedInitial = remember { ended }
     LaunchedEffect(ended) { if (ended != endedInitial) load() }
+    // **Downloads known while the server does not answer, but no "Geladen" row yet**: ask again (the core shows the row only
+    // then). The core's list arrives a moment after launch, so the first load can run before it; a changed list also lands here.
+    val finishedIds = app.downloads.entries.value.filter { it.state == "fertig" }.joinToString("|") { it.id }
+    val offlineNoRow = failure != null && rails?.none { it.id == "downloaded" } == true
+    LaunchedEffect(finishedIds, failure) { if (finishedIds.isNotEmpty() && offlineNoRow && running == 0) load() }
     // Back in the app: reload if the state is older than the grace period from the package.
     @Suppress("DEPRECATION")
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
@@ -359,8 +403,34 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     // something scrolls beneath it.
     // The look's glow sits behind everything (off in the original, `Looks.palette`).
     Box(Modifier.fillMaxSize()) {
-    if (!app.isTv) de.paulherter.swiftly.support.LookHomeGlow(app, Modifier.align(Alignment.TopCenter)) { kotlin.math.min(offset, 300f) }
-    HeaderAndContent(header = { StartHeader(app, open) { offset } }) { headerDp ->
+    // The page's first picture: the first tile of the first row that has one (iOS `HomeView.glowImage`).
+    val glowImage = rails?.firstNotNullOfOrNull { r -> r.tiles.firstOrNull()?.let { if (r.landscape) it.landscape ?: it.poster else it.poster ?: it.landscape } }
+    LaunchedEffect(glowImage) { if (glowImage != null) StartGlow.image = glowImage }
+    // The system's "fully drawn" mark for the launch: the first time the page stands with its rows (cold-start time to a filled Start).
+    LaunchedEffect(rails.isNullOrEmpty()) {
+        if (!rails.isNullOrEmpty()) {
+            var c = context
+            while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+            (c as? android.app.Activity)?.reportFullyDrawn()
+        }
+    }
+    // What the list shows first, worked out the same way as the items below. A row that appears above the top one (the Seerr
+    // arrival card answering after the cached rows) must not push the page down: iOS keeps a page at the top (runde8 cell 1).
+    val switches = AccountSwitchTransition.waits
+    val shown = if (switches || seerr.holdsPage()) emptyList() else (rails ?: emptyList()).withoutRemoved(app.continueHidden.value)
+    val liveOn = liveHome?.tabs?.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV) == true
+    val layout = if (switches || seerr.holdsPage()) emptyList() else homeLayout(app, shown, seerr, live = liveOn)
+    val headKey: Any? = when {
+        (error != null || failure != null) && rails.isNullOrEmpty() && !switches -> "gestoert"
+        error != null -> "fehler"
+        noticeShown -> "server-notice"
+        rails == null && !switches -> "platzhalter0"
+        app.support.noticeOpen.value && shown.isNotEmpty() -> "unterstuetzen"
+        e.genreChips && e.startGenres.isNotEmpty() && !switches -> "gattungschips"
+        else -> layout.firstOrNull()?.let(::homeRowKey)
+    }
+    KeepTopWhenHeadChanges(list, headKey)
+    TabPage(app, translated(Region.Start.title), { offset }, open, glowImage = glowImage, titleless = true) { headerDp ->
     Box(Modifier.fillMaxSize()) {
         // **Pull to reload** (`.refreshable`). The circle appears under the header, not behind it.
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(pulls, onRefresh = { run.launch { pulls = true; load(); pulls = false } },
@@ -370,8 +440,9 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
                     Modifier.align(Alignment.TopCenter).padding(top = headerDp), containerColor = Theme.raised, color = Theme.accent)
             }) {
         LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(Theme.railsSpacing),
-                   // `contentMargins(.top, 58)` plus 8: 66 below the status area, the header ends at 42.
-                   contentPadding = PaddingValues(top = headerDp + 24.dp, bottom = 12.dp),
+                   // The rows start right under the header plus `Spacing.sm`, like the library pages (iOS HomeView.swift:419
+                   // `.padding(.top, SwiftlyTokens.Spacing.sm)` under the TabPage header inset; the old 24 was the 58-pt margin era).
+                   contentPadding = PaddingValues(top = headerDp + SwiftlyTokens.Spacing.sm.dp, bottom = LocalTabRoom.current),
                    modifier = Modifier.fillMaxSize().areaContent()) {
             // **A server error is not "nothing here", and not a footnote.**
             //
@@ -394,12 +465,13 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
                 val retrying = running > 0
                 Box(Modifier.fillMaxWidth().height(420.dp)) {
                     EmptyState(why.glyph, heading, sentence, loads = retrying,
+                        mode = if (why == PageFailure.Offline) de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Offline else de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Error,
                         primaryButton = if (retrying) null
                             else if (why.offersSignIn) translated("Neu anmelden") to { app.signInAgainFromPage() }
                             else translated("Erneut versuchen") to { run.launch { load() } },
                         quietButton = if (retrying) null
                             else if (why.offersSignIn) translated("Erneut versuchen") to { run.launch { load() } }
-                            else translated("Server wechseln") to { app.signOff() },
+                            else translated("Server wechseln") to { app.askSwitchServer() },
                         secondQuietButton = if (retrying) null else downloadsWay?.let { translated("Downloads") to it })
                 }
             } else error?.let { item { Text(it, color = Theme.error, style = Theme.small, modifier = Modifier.padding(horizontal = Theme.edgeSpacing)) } }
@@ -412,11 +484,9 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             // Placeholder in the shape of the rows, then a crossfade, no ring (`einblenden`).
             // **Not built at all during an account switch**: on tap the old account's rows are gone at once,
             // and what arrives mid-flight is only set after landing, then staggered (`railEntrance`).
-            val switches = AccountSwitchTransition.waits
             if (rails == null && !switches) items(3, key = { "platzhalter$it" }) { i ->
                 RailsPlaceholder(landscape = i == 0, Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = Motion.reveal()))
             }
-            val shown = if (switches || seerr.holdsPage()) emptyList() else (rails ?: emptyList()).withoutRemoved(app.continueHidden.value)
             // The rare support notice at the very top, only when the package says so (`SupportPrompt`); one tap closes it.
             if (app.support.noticeOpen.value && shown.isNotEmpty()) item(key = "unterstuetzen") {
                 Box(Modifier.animateItem(fadeInSpec = androidx.compose.animation.core.tween(200), placementSpec = moveSpec, fadeOutSpec = androidx.compose.animation.core.tween(120))) { de.paulherter.swiftly.support.SupportHomeCard(app) }
@@ -427,18 +497,13 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             }
             // The rows in the core's Home order (`startReihenfolge`): Seerr's two sections stand where the user put them, and the
             // block holds its room (skeleton cards) until Seerr answers, so the rows below never move.
-            val layout = if (switches || seerr.holdsPage()) emptyList() else homeLayout(app, shown, seerr)
-            // "Läuft gerade" / "Weiter auf <Sender>": the Live TV shelf, only where the core's tabs list Live TV.
-            if (liveHome?.tabs?.contains(de.paulherter.swiftly.rustcore.AppTab.LIVE_TV) == true && !switches) item(key = "live-jetzt") {
-                Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) {
-                    LiveNowShelf(liveHome) { id -> liveHome?.select(id); context.startActivity(android.content.Intent(context, LivePlayerActivity::class.java)) }
-                }
-            }
-            items(layout, key = { row -> when (row) {
-                is HomeRowItem.RailRow -> (row.rail.library?.let { "bib$it" } ?: row.rail.title)
-                is HomeRowItem.SeerrRow -> "seerr-${row.part}"
-            } }) { row ->
+            // "Läuft gerade" is a row of the same list (`live:now`, only while the core's tabs list Live TV): behind Continue watching and
+            // Next episode until it is moved on the Startseite page (iOS `HomeView.orderedRows`).
+            items(layout, key = ::homeRowKey) { row ->
                 when (row) {
+                    is HomeRowItem.LiveRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) {
+                        LiveNowRail(liveHome, toLive) { id -> liveHome?.select(id); startLivePlayer(context) }
+                    }
                     is HomeRowItem.SeerrRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) { SeerrHomePartView(app, seerr, row.part, open) }
                     is HomeRowItem.RailRow -> RailView(row.rail, open, libraryJump, { k -> if (KernRules.tileTarget(row.rail.key, k.type) == RuleTileTarget.PLAY) continueWatching(k) else open(Destination(k.id, k.name, k.type)) }, afterwards,
                         Modifier.animateItem(fadeInSpec = Motion.reveal(), placementSpec = moveSpec, fadeOutSpec = null).railEntrance(row.index + 1))
@@ -451,27 +516,36 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
     }
 }
 
+private fun homeRowKey(row: HomeRowItem): Any = when (row) {
+    is HomeRowItem.RailRow -> (row.rail.library?.let { "bib$it" } ?: row.rail.title)
+    is HomeRowItem.SeerrRow -> "seerr-${row.part}"
+    is HomeRowItem.LiveRow -> "live-jetzt"
+}
+
 /**
- * The header of the first page: its name (the label of the first tab) left, `HeaderTargets` right, in the
- * `RootHeader`. The same title, row and scroll behaviour as `LibraryHeader` and the Downloads page; there is no wordmark here.
+ * A LazyColumn anchors on its first visible key: when a row appears above it, the page stays on the old row and the new one sits
+ * above the screen. A SwiftUI ScrollView at the top keeps showing the top. So when the first item changes while the list rests at the
+ * very top, ask for item 0 in the same measure pass (`requestScrollToItem` overrides the key anchoring). A scrolled page is left alone.
  */
 @Composable
-private fun StartHeader(app: SwiftlyApplication, open: (Destination) -> Unit, offset: () -> Float) {
-    RootHeader(offset) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(translated(Region.Start.title), style = Theme.titleLarge, color = Theme.font, modifier = Modifier.weight(1f))
-            HeaderTargets(app, open)
+internal fun KeepTopWhenHeadChanges(list: androidx.compose.foundation.lazy.LazyListState, headKey: Any?) {
+    val seen = remember { arrayOf(headKey) }
+    if (seen[0] != headKey) {
+        seen[0] = headKey
+        val restsAtTop = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+            list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
         }
+        if (restsAtTop) list.requestScrollToItem(0, 0)
     }
 }
 
 @Composable
 private fun RailView(rail: Rail, open: (Destination) -> Unit, libraryJump: (String, String) -> Unit,
                      direct: ((Tile) -> Unit)?, afterwards: () -> Unit, modifier: Modifier = Modifier) {
-    // 12 between title and row; the title is `Theme.section` (22 bold, -0.308), as `RailTitle`.
+    // 12 between title and row; the title is the rail header part (heading.rail), as `RailTitle`.
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // A chosen library or collection: the header opens it (mirrors `Rail` with `target` in HomeView).
-        val header = Modifier.padding(horizontal = Theme.edgeSpacing)
+        val header = Modifier.padding(horizontal = Theme.margin(LocalWide.current))
         // Long rails (new movies / series, libraries) carry a quiet "Alle ›" at the right that opens the same
         // destination as the title (iPhone `RailTitle(all:)`).
         val destination: (() -> Unit)? = when {
@@ -480,80 +554,114 @@ private fun RailView(rail: Rail, open: (Destination) -> Unit, libraryJump: (Stri
             rail.jumpArt != null && rail.jumpSorting != null -> { { libraryJump(rail.jumpArt, rail.jumpSorting) } }
             else -> null
         }
-        Row(header.heightIn(min = 28.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(rail.title, style = Theme.section, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                 modifier = Modifier.weight(1f).then(if (destination != null) Modifier.tapOn { destination() } else Modifier))
-            if (destination != null) {
-                Spacer(Modifier.width(12.dp))
-                Text(translated("Alle ›"), style = Theme.buttonText.copy(fontWeight = FontWeight.Medium), color = Theme.fontVeryQuiet, maxLines = 1,
-                     modifier = Modifier.heightIn(min = 44.dp).wrapContentHeight(Alignment.CenterVertically).tapOn { destination() })
-            }
-        }
-        LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing),
+        RailHead(rail.title, header, destination)
+        LazyRow(contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)),
                 horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
-            items(rail.tiles, key = { it.rowKey }) { k -> TileView(k, rail.landscape, continueWatching = rail.landscape, afterwards) { direct?.invoke(k) ?: open(Destination(k.id, k.name, k.type)) } }
+            items(rail.tiles, key = { it.rowKey }) { k -> TileView(k, rail.landscape, continueWatching = rail.landscape, afterwards, row = rail.title) { direct?.invoke(k) ?: open(Destination(k.id, k.name, k.type)) } }
         }
     }
 }
 
-/** Mirrors `Tile` in `HomeView.swift`: 116×174 portrait, 280×158 landscape (`heroRow`), corner 10, bar 4 at the bottom. */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+/** The row heading with its quiet "Alle ›" (iPhone `RailTitle(all:)`): one for every row of the page, the Live TV row included. */
 @Composable
-private fun TileView(k: Tile, landscape: Boolean, continueWatching: Boolean, afterwards: () -> Unit, perform: () -> Unit) {
-    val width: Dp = if (landscape) Theme.heroRowWidth else Theme.tileWidth
-    val height: Dp = if (landscape) Theme.heroRowHeight else Theme.tileHeight
+private fun RailHead(title: String, modifier: Modifier, destination: (() -> Unit)?) {
+    // The design part, as iOS `RailTitle` (Components.swift:44): heading.rail (20 semibold), "Alle ›" in label.link; the whole row is the tap area.
+    de.paulherter.swiftly.design.parts.SwiftlyRailHeader(
+        title, titleColor = Theme.font, linkColor = Theme.fontVeryQuiet,
+        modifier = modifier.then(if (destination != null) Modifier.tapOn { destination() } else Modifier),
+        link = if (destination != null) translated("Alle ›") else null, linkLabel = if (destination != null) translated("Alle") else null,
+    )
+}
+
+/**
+ * **Home row "Läuft gerade"**, built like "Weiterschauen" (iPhone `LiveNowShelf`): the rail heading with "Alle ›" to the Live TV tab, landscape tiles in the
+ * rail's size, the progress on the tile's bottom edge, title and quiet line under it. The tile shows the channel logo freely on the tile surface
+ * (no live picture: that would open a stream per tile). Draws nothing while the core's shelf is empty.
+ */
+@Composable
+private fun LiveNowRail(store: LiveStore?, all: () -> Unit, tune: (String) -> Unit) {
+    val shelf = store?.homeRail ?: return
+    if (shelf.tiles.isEmpty()) return
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        RailHead(shelf.title, Modifier.padding(horizontal = Theme.margin(LocalWide.current)), all)
+        LazyRow(contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
+            items(shelf.tiles, key = { it.channel.id }) { t ->
+                de.paulherter.swiftly.design.parts.SwiftlyTile(
+                    mode = de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape,
+                    size = if (LocalWide.current) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+                    title = t.title, subtitle = t.sub.ifEmpty { null }, progress = t.progress?.takeIf { it > 0 },
+                    look = rememberTileLook(), accessibilityLabel = listOf(t.title, t.sub).filter { it.isNotEmpty() }.joinToString(", "),
+                    onClick = { tune(t.channel.id) },
+                ) {
+                    // `Theme.area` with the logo at half the tile (iPhone `LiveLogoImage(width: width * 0.5, height: height * 0.5)`).
+                    Box(Modifier.fillMaxSize().background(Theme.area), contentAlignment = Alignment.Center) {
+                        LogoTile(t.channel, 150.dp, 84.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** `SwiftlyTile` (poster 116 x 174, landscape 300 x 169 as the package reads them); the zoom source and the tap's note are the tile's. */
+@Composable
+private fun TileView(k: Tile, landscape: Boolean, continueWatching: Boolean, afterwards: () -> Unit, row: String = "", perform: () -> Unit) {
+    // The page zooms out of this tile (`swiftlyZoomSource`, given as `zoomRow`/`zoomId`); the tap notes which tile of which row it was.
+    val pick = de.paulherter.swiftly.design.parts.swiftlyZoomPick()
     // The quiet line under the name: on Continue Watching with time left, "S2 · E5 · 12 min left".
-    // The picture stays free; the label sits where the abbreviation was anyway.
     val subline = (if (continueWatching) k.continueWatchingRow else null) ?: k.subline
-    val touch = Modifier.tilePress({
-        TileMenuRequest(k.id, k.name, k.type, if (landscape) k.landscape ?: k.poster else k.poster, landscape, k.detailsRow,
-                          continueWatching = continueWatching, resumeSeconds = k.positionSeconds, afterwards = afterwards)
-    }, perform)
-    // **A tile is ONE element for TalkBack**, not picture plus two text lines separately, otherwise
-    // three swipes would be needed to reach the next one.
+        // A film in "Continue watching" has no runtime row yet: the year from the details line stays under it, as iOS shows it.
+        ?: (if (continueWatching) k.detailsRow?.split(" · ", "·", "•")?.map { it.trim() }?.firstOrNull { it.length == 4 && it.all(Char::isDigit) } else null)
+    val address = if (landscape) k.landscape ?: k.poster else k.poster
+    val menu = tilePressMenu(TileMenuRequest(k.id, k.name, k.type, address, landscape, tileMenuRow(k),
+        continueWatching = continueWatching, resumeSeconds = k.positionSeconds, runtimeSeconds = k.runtimeSeconds, afterwards = afterwards,
+        watchKnown = true, watched = k.watched))
+    // **A tile is ONE element for TalkBack**, not picture plus two text lines separately.
     val share = k.progress?.takeIf { it > 0.0 && it < 1.0 }
     val description = listOfNotNull(
         k.name, subline,
         share?.let { translated("%lld Prozent gesehen", (it * 100).toInt()) } ?: if (k.watched) translated("Gesehen") else null
     ).joinToString(", ")
-    Column(Modifier.width(width).reveal().then(touch)
-            .semantics(mergeDescendants = true) { contentDescription = description },
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(width, height).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-            val address = if (landscape) k.landscape ?: k.poster else k.poster
-            // **No `SubcomposeAsyncImage` in rows**: it subcomposes per tile and cost whole images during
-            // fast scrolling (measured: 99th percentile 81 ms).
-            var missing by remember(address) { mutableStateOf(address == null) }
-            if (missing) Fallback(k)
-            // The image is decorative: the tile already speaks its description as a whole.
-            coil3.compose.AsyncImage(model = address, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(), onError = { missing = true })
-            k.progress?.takeIf { it > 0 && LocalProgressShow.current }?.let { ProgressBar(it, Modifier.align(Alignment.BottomStart)) }
-        }
-        // One text block for every tile: title 13 medium on a fixed 16 line, 2 gap, subline on a fixed 15 line;
-        // block 34 high so every card in a row ends at the same height and nothing is cut off.
-        Column(Modifier.height(34.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(k.name, style = Theme.tile.copy(lineHeight = 16.sp), color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            subline?.let { Text(it, style = Theme.small.copy(fontFeatureSettings = "tnum", lineHeight = 15.sp), color = Theme.fontVeryQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        }
-    }
-}
-
-@Composable
-private fun Fallback(k: Tile) {
-    Box(Modifier.fillMaxSize().background(Theme.area), contentAlignment = Alignment.Center) {
-        Symbol(if (k.type == "Episode" || k.type == "Series") Glyph.Tv else Glyph.Film, 22.dp, color = Theme.font)
-    }
+    de.paulherter.swiftly.design.parts.SwiftlyTile(
+        mode = if (landscape) de.paulherter.swiftly.design.parts.SwiftlyTileMode.Landscape else de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
+        size = if (LocalWide.current) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+        width = if (!landscape && LocalWide.current) Theme.railsWidth(true).value else null,
+        title = k.name, modifier = Modifier.reveal(), subtitle = subline,
+        progress = k.progress?.takeIf { it > 0 }?.toFloat(),
+        badge = if (k.watched) de.paulherter.swiftly.design.parts.SwiftlyTileBadge.Watched else null,
+        look = rememberTileLook(), accessibilityLabel = description,
+        onClick = { pick?.note(row, k.id); perform() },
+        menu = menu, zoomRow = row, zoomId = k.id,
+    ) { TileCover(address, if (k.type == "Episode" || k.type == "Series") Glyph.Tv else Glyph.Film) }
 }
 
 /** Mirrors `RailsPlaceholder`: title bar 148 × 18, below it four tiles in the shape that will come. */
 @Composable
 private fun RailsPlaceholder(landscape: Boolean, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        LoadField(Modifier.padding(horizontal = Theme.edgeSpacing).size(148.dp, 18.dp), 4.dp)
-        Row(Modifier.padding(horizontal = Theme.edgeSpacing).wrapContentWidth(Alignment.Start, unbounded = true),
+        LoadField(Modifier.padding(horizontal = Theme.margin(LocalWide.current)).size(148.dp, 18.dp), 4.dp)
+        Row(Modifier.padding(horizontal = Theme.margin(LocalWide.current)).wrapContentWidth(Alignment.Start, unbounded = true),
             horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
             repeat(4) { LoadField(if (landscape) Modifier.size(Theme.heroRowWidth, Theme.heroRowHeight) else Modifier.size(Theme.tileWidth, Theme.tileHeight)) }
         }
     }
+}
+
+/**
+ * The quiet line under the long-press preview, as iOS `TitlePreviewPane.row` builds it: an episode shows its code, its own name and
+ * the runtime ("S2 · E2 · Folge 2 · 45 Min."), no year; everything else the details line.
+ */
+internal fun tileMenuRow(k: Tile): String? {
+    val details = k.detailsRow ?: return k.episodeName
+    // A film or series: year · runtime, iOS `item.secondaryLine` in `TitlePreviewPane` (TileMenu.swift:365), by the core's rule.
+    if (k.type != "Episode") {
+        val year = details.split(" · ", "·").map { it.trim() }.firstOrNull { it.length == 4 && it.all(Char::isDigit) }?.toLongOrNull()
+        return KernRules.tileMenuRow(year, k.runtimeSeconds?.let { (it * 10_000_000.0).toLong() }).ifEmpty { details }
+    }
+    val parts = details.split(" · ").map { it.trim() }.filterNot { it.length == 4 && it.all(Char::isDigit) }.toMutableList()
+    val name = k.episodeName?.takeIf { it.isNotBlank() } ?: return parts.joinToString(" · ")
+    // The name follows the episode code ("S2", "E2"), before the runtime.
+    val code = Regex("^\\p{L}{1,3}\\.?\\s?\\d+$")
+    parts.add(parts.indexOfFirst { !code.matches(it) }.let { if (it < 0) parts.size else it }, name)
+    return parts.joinToString(" · ")
 }

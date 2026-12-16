@@ -319,7 +319,27 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                     })
                     .collect();
                 // What this device lacks of the server's: ids closed elsewhere, an order it never set.
-                let extra = local_gaps(local, &remote);
+                let mut extra = local_gaps(local, &remote);
+                // **A setting another device changed after this one last saw the server stays the server's** (an old
+                // value here must not overwrite a newer one there just because something else changed here later).
+                // The settings with their own merge (closed banners, track memory) are excluded.
+                let times = SettingsSync::key_times(&prefs);
+                let own_merge: Vec<String> = values
+                    .keys()
+                    .filter(|n| n.as_str() == DISMISSED || is_track_memory(n))
+                    .cloned()
+                    .collect();
+                let probe: BTreeMap<String, Value> = values
+                    .iter()
+                    .filter(|(n, _)| !own_merge.contains(n))
+                    .map(|(n, v)| (n.clone(), v.clone()))
+                    .collect();
+                for name in SettingsSync::kept_by_server(&probe, &remote, &times, remote_seen) {
+                    values.remove(&name);
+                    if let Some(theirs) = remote.values.get(&name) {
+                        extra.insert(name, theirs.encoded());
+                    }
+                }
                 // The closed banners of the server stay in what is written.
                 if values.contains_key(DISMISSED) {
                     let union = swiftly_settings::sync::union_dismissed(
@@ -359,6 +379,7 @@ impl<T: HttpTransport + 'static> SettingsSyncCore<T> {
                     })
                     .collect();
                 let mut fields = SettingsSync::fields(&values, stamp);
+                fields.extend(SettingsSync::time_fields(&values, &remote, &times, stamp));
                 fields.extend(seerr_fields);
                 match self.post(copy.merged(&fields)).await {
                     PrefsReply::Ok if extra.is_empty() => {

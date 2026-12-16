@@ -41,6 +41,8 @@ private fun adminScreen(app: SwiftlyApplication): SeerrAdminScreen = SeerrAdminS
 /** The Seerr queue of a manager: approve, decline, retry. */
 class AdminQueueModel(private val app: SwiftlyApplication, private val scope: CoroutineScope) {
     var info by mutableStateOf<SeerrRequestsInfo?>(null)
+    /** The admin screen's own tabs ("Anfragen", "Probleme", each with its count), for the page opened from Start (iOS `flow.tabs`). */
+    var tabs by mutableStateOf<List<de.paulherter.swiftly.rustcore.SeerrTabInfo>>(emptyList())
     private var screen: SeerrAdminScreen? = null
 
     private suspend fun screen(): SeerrAdminScreen? = screen ?: io { adminScreen(app) }?.also { screen = it }
@@ -50,8 +52,9 @@ class AdminQueueModel(private val app: SwiftlyApplication, private val scope: Co
         scope.launch {
             val s = screen() ?: return@launch
             if (info == null) io { s.restoreAll() }?.queue?.let { if (info == null) info = it }
-            val tabs = io { s.loadAll() }
-            info = if (tabs == null) info else s.requests()
+            val loaded = io { s.loadAll() }
+            if (loaded != null) tabs = loaded
+            info = if (loaded == null) info else s.requests()
         }
     }
     fun pill(p: RequestPill) { scope.launch { info = screen()?.let { s -> io { s.selectPill(p) } } ?: info } }

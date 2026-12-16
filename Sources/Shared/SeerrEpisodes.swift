@@ -26,13 +26,15 @@ struct SeerrEpisodes: View {
         if let current = flow.episodeSeasonRow {
             VStack(alignment: .leading, spacing: 0) {
                 #if os(tvOS)
-                // The season button of the series page (`SeasonPill`) next to the title, not a row of chips.
-                HStack(spacing: SwiftlyTokens.Spacing.xl) {
-                    RailTitle(text: "Folgen").accessibilityAddTraits(.isHeader)
+                // The season button of the series page, not a row of chips.
+                // The title IS the season button, as on the series page.
+                Group {
                     if flow.episodeSeasons.count > 1 {
-                        AppParts.seasonPill(name: current.title, opened: $pickerOpen)
+                        AppParts.seasonTitle(name: current.title, opened: $pickerOpen)
                             .focused($atPill)
                             .panelTrigger("staffel")
+                    } else {
+                        RailTitle(name: current.title).accessibilityAddTraits(.isHeader)
                     }
                 }
                 .padding(.horizontal, margin)

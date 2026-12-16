@@ -1,6 +1,10 @@
 package de.paulherter.swiftly
 
 import de.paulherter.swiftly.rustcore.seerrSessionSlot
+import de.paulherter.swiftly.rustcore.SecretException
+import de.paulherter.swiftly.rustcore.host.AndroidSecretStore
+import de.paulherter.swiftly.rustcore.host.GcmSealer
+import de.paulherter.swiftly.rustcore.host.SharedStringPrefs
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersLoad
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersNames
 import de.paulherter.swiftly.rustcore.legacyOwnHeadersRegistered
@@ -99,6 +103,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     /** What is currently playing. The player sits above all pages, below the sheet. */
     val play = androidx.compose.runtime.mutableStateOf<PlayRequest?>(null)
 
+
     /**
      * Counts finished playbacks, **only once the stop report has gone through** (mirrors
      * `AppModel.playbackEnded`). Reloading on close asks before the server knows the position and
@@ -180,6 +185,12 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     val offerings = androidx.compose.runtime.mutableStateOf<List<Offering>>(emptyList())
     /** "Übergeben an …": the TVs a film can be handed to, from the same poll as [offerings] (`PlayOn.kt`). */
     val playTargets = androidx.compose.runtime.mutableStateOf<List<PlayOutputChoice>>(emptyList())
+    /** The state of the first session of [offerings] (paused, place, length), asked every two seconds while the capsule stands. */
+    val remoteLive = androidx.compose.runtime.mutableStateOf<RemoteLive?>(null)
+    /** The play/pause state just asked for, until the next answer says it. */
+    val remoteAsked = androidx.compose.runtime.mutableStateOf<Boolean?>(null)
+    /** The session whose remote sheet is open (pulled up from the capsule); `null` = closed. */
+    val remoteSheet = androidx.compose.runtime.mutableStateOf<String?>(null)
     /** "Where to continue?" is open; the card grows out of the badge (`TakeoverStatus`). */
     val takeoverSelection = androidx.compose.runtime.mutableStateOf<TakeoverSelection?>(null)
 
@@ -433,7 +444,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
     }
 
     /** Kind, sort order and the loaded titles of the watchlist. */
-    val watchlist by lazy { WatchlistState(store) }
+    val watchlist by lazy { WatchlistState() }
 
     /**
      * **The server name, once for all pages**, like `AppModel.serverName`. `null` means "not asked
@@ -509,6 +520,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
             java.io.File("/data/local/tmp/swiftly-public-hosts").takeIf { it.canRead() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
                 ?.let { android.system.Os.setenv("SWIFTLY_TEST_PUBLIC_HOSTS", it, true) }
         }
+        SwiftlyJank.install(this)
         store = Store(this)
         settings = Settings(store)
         settings.serverKey = { activeServer().orEmpty().lowercase().trimEnd('/') }
@@ -876,7 +888,7 @@ class SwiftlyApplication : Application(), coil3.SingletonImageLoader.Factory {
         val BuildConfigVersion: String = BuildConfig.VERSION_NAME
         /** `Version.row` on iOS. */
         val VersionRow: String =
-            "Swiftly Player ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_NUMBER})"
+            "Swiftly Player ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_NUMBER})"
         /** Same key as in `UserDefaults` on iOS. */
         const val PendingReports = "nachmeldungen"
         const val MESSAGE_RIGHT_ASKED = "meldungsrechtGefragt"
@@ -894,48 +906,41 @@ class Store(context: Context) : SettingsBacking {
         .also { de.paulherter.swiftly.rustcore.host.AndroidSettingsStore.migrate(de.paulherter.swiftly.rustcore.host.SharedStringPrefs(it)) }
 
     /**
-     * **Decrypt once, not on every read.** Every access to `accounts` went through the Keystore
-     * (user name, account id, Seerr, server): StrictMode counted 13 such reads on the main thread
-     * at cold start, each a call into the Keystore service. Writes still encrypt immediately; this
-     * holds only what the process already had in plaintext.
+     * **The one secret store of the process.** The core gets this same instance (`RustKern.core`): the account bundle
+     * (`konten.tresor`), the session and the other secrets have one sealer, one Keystore key (created once, under a lock) and one
+     * cache of what was decrypted. Before, `Vault` here and the core's own `AndroidSecretStore` each sealed, each created the key on
+     * first use and each cached its own copy, so one wrote what the other could not read ("Dein Konto … konnte nicht gelesen werden").
+     * Decrypts once, not on every read (a Keystore call each, 13 on the main thread at cold start).
      */
-    private val clearText = HashMap<String, String?>()
+    val secrets = AndroidSecretStore(SharedStringPrefs(prefs), GcmSealer.keystore())
 
-    private fun vaultValue(key: String): String? = synchronized(clearText) {
-        if (clearText.containsKey(key)) return clearText[key]
-        val value = prefs.getString(key, null)?.let { Vault.decrypt(it) }
-        clearText[key] = value
-        value
-    }
+    /** `null` when absent or unreadable (the store keeps an unreadable value as `.defekt` before anything replaces it). */
+    private fun vaultValue(name: String): String? = try { secrets.get(name) } catch (_: SecretException) { null }
 
-    private fun vaultSet(key: String, value: String?) {
-        synchronized(clearText) { clearText[key] = value }
-        val editState = prefs.edit()
-        if (value == null) editState.remove(key) else editState.putString(key, Vault.encrypt(value))
-        editState.apply()
-    }
+    private fun vaultSet(name: String, value: String?) { if (value == null) secrets.remove(name) else secrets.set(name, value) }
 
     /**
      * **Encrypted in the Android Keystore**, counterpart to the keychain. An old plaintext session
-     * is migrated and deleted on first read; nobody has to sign in again.
+     * is migrated and deleted on first read by the secret store; nobody has to sign in again.
      */
     var session: String?
-        get() {
-            prefs.getString("sitzung", null)?.let { clear -> session = clear; return clear }
-            return vaultValue("sitzung.tresor")
-        }
-        set(value) {
-            prefs.edit().remove("sitzung").apply()
-            vaultSet("sitzung.tresor", value)
-        }
+        get() = vaultValue("sitzung")
+        set(value) = vaultSet("sitzung", value)
 
-    /** The account bundle (`AccountBundle`), encrypted like the session. */
+    /**
+     * The app's own account list (the facade's combined text: every kind, `aktiveArt`), encrypted like the session. **Its own key
+     * `kontenGesamt`, not `konten`**: `konten` is where the core keeps the Jellyfin bundle in its own form, and the core read this
+     * combined text there as a damaged bundle ("Dein Konto ... konnte nicht gelesen werden", the text copied to `konten.defekt`).
+     * Older installs hold the combined text under `konten`: moved once, on the first read.
+     */
     var accounts: String?
-        get() = vaultValue("konten.tresor")
-        set(value) = vaultSet("konten.tresor", value)
+        get() = vaultValue("kontenGesamt") ?: vaultValue("konten")?.takeIf { it.contains("\"aktiveArt\"") }?.also {
+            vaultSet("kontenGesamt", it); vaultSet("konten", null); vaultSet("konten.defekt", null)
+        }
+        set(value) = vaultSet("kontenGesamt", value)
 
-    fun vaultRead(key: String): String? = vaultValue("$key.tresor")
-    fun vaultWrite(key: String, value: String?) = vaultSet("$key.tresor", value)
+    fun vaultRead(key: String): String? = vaultValue(key)
+    fun vaultWrite(key: String, value: String?) = vaultSet(key, value)
 
     var lastServer: String?
         get() = prefs.getString("letzterServer", null)
@@ -952,38 +957,4 @@ class Store(context: Context) : SettingsBacking {
 
     fun devicesIdentifier(): String = prefs.getString("de.paulherter.swiftly.deviceID", null)
         ?: UUID.randomUUID().toString().also { prefs.edit().putString("de.paulherter.swiftly.deviceID", it).apply() }
-}
-
-/**
- * AES-GCM with a key that never leaves the Keystore. If something cannot be decrypted (key gone
- * after a restore), the session counts as absent.
- */
-internal object Vault {
-    private const val NAME = "de.paulherter.swiftly.sitzung"
-
-    private fun key(): javax.crypto.SecretKey {
-        val lager = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (lager.getKey(NAME, null) as? javax.crypto.SecretKey)?.let { return it }
-        val creator = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        creator.init(android.security.keystore.KeyGenParameterSpec.Builder(NAME,
-                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
-            .build())
-        return creator.generateKey()
-    }
-
-    fun encrypt(clear: String): String {
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
-        val data = cipher.doFinal(clear.toByteArray(Charsets.UTF_8))
-        return android.util.Base64.encodeToString(cipher.iv + data, android.util.Base64.NO_WRAP)
-    }
-
-    fun decrypt(raw: String): String? = runCatching {
-        val everything = android.util.Base64.decode(raw, android.util.Base64.NO_WRAP)
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, everything, 0, 12))
-        String(cipher.doFinal(everything, 12, everything.size - 12), Charsets.UTF_8)
-    }.getOrNull()
 }

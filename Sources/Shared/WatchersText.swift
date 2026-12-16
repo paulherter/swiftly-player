@@ -26,6 +26,16 @@ extension Watcher {
         return parts.joined(separator: " · ")
     }
 
+    /// The TV's extra line under the row, in words: "demo · 2-mal gesehen · 55 % · vor 11 Monaten". "2 ×" directly
+    /// before "·" read like a typo there; the short caption stays for the narrow places.
+    var line: String {
+        var parts = [name]
+        if playCount > 1 { parts.append(String(format: String(localized: "%lld-mal gesehen"), playCount)) }
+        let rest = caption.components(separatedBy: " · ").filter { !$0.hasSuffix(" ×") }
+        parts.append(contentsOf: rest.filter { !$0.isEmpty })
+        return parts.joined(separator: " · ")
+    }
+
     /// For VoiceOver and tooltips: the name, then the caption.
     var spoken: String { caption.isEmpty ? name : "\(name), \(caption)" }
 

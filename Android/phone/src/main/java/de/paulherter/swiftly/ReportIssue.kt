@@ -43,7 +43,7 @@ import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Texts
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -62,7 +62,9 @@ private const val REPORT_ENTRY = "problem-melden"
 /** The Seerr entry of a title's Mehr menu ("Problem melden", in the core's words), or none without a Seerr connection / the right. */
 internal suspend fun seerrReportEntry(app: SwiftlyApplication): String? = withContext(Dispatchers.IO) {
     try {
-        app.seerr.hub().titleMenu().firstOrNull { it.kind == SeerrMenuKind.REPORT_PROBLEM }?.text
+        // The menu rule needs the account's rights: read them first (single-flight in the core), else the list is empty on a first run.
+        val hub = app.seerr.hub()
+        if (hub.ensureAvailable()) hub.titleMenu().firstOrNull { it.kind == SeerrMenuKind.REPORT_PROBLEM }?.text else null
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 }
 

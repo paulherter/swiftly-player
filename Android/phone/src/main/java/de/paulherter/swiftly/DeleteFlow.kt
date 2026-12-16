@@ -51,7 +51,8 @@ internal const val MORE_DELETE = "vom-server-loeschen"
 /** The delete entry of a title's Mehr menu in the core's words, or none (no Seerr, no right, device lock on). */
 internal suspend fun seerrDeleteEntry(app: SwiftlyApplication): String? = withContext(Dispatchers.IO) {
     try {
-        app.seerr.hub().titleMenu().firstOrNull { it.kind == SeerrMenuKind.DELETE_FROM_SERVER }?.text
+        val hub = app.seerr.hub()
+        if (hub.ensureAvailable()) hub.titleMenu().firstOrNull { it.kind == SeerrMenuKind.DELETE_FROM_SERVER }?.text else null
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 }
 

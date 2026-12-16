@@ -33,6 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import de.paulherter.swiftly.ImageTone
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -63,9 +67,19 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.tapOn
+import de.paulherter.swiftly.design.parts.SwiftlyLookCard
+import de.paulherter.swiftly.design.parts.SwiftlyLookDivider
+import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
+import de.paulherter.swiftly.design.parts.SwiftlyLookGlow
+import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
+import de.paulherter.swiftly.design.parts.SwiftlyPlanMetric
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyLookRow
+import de.paulherter.swiftly.design.parts.SwiftlyLookToggleRow
+import de.paulherter.swiftly.design.parts.swiftlyLookGroup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -107,12 +121,24 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
     val owned = looks.owned.value
     val list = looks.catalog.filter { !it.isGift || it.id in owned || looks.giftAvailable(it.id) }
 
+    Box(Modifier.fillMaxWidth()) {
     Column(Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(rememberScrollState())) {
         Box(Modifier.fillMaxWidth()) {
-            Text(translated("Wähl deinen Look"), style = giftFont(17f, FontWeight.SemiBold), color = Theme.font,
-                 modifier = Modifier.padding(start = SheetInset, end = SheetInset + 40.dp).padding(top = 26.dp - HandleSpace)
-                     .semantics { heading() })
-            LookCloseButton(Modifier.align(Alignment.TopEnd).padding(top = 14.dp - HandleSpace, end = 10.dp), action = close)
+            Text(translated("Wähl deinen Look"), style = giftFont(22f, FontWeight.Bold).copy(letterSpacing = (-0.44f).sp), color = Theme.font,
+                 modifier = Modifier.padding(start = SheetInset, end = SheetInset + 40.dp)
+                     // iOS's content starts about 12 pt below the card's edge, then `panelTop`: the handle's 13 dp here are that room, so `panelTop` stays whole.
+                     .padding(top = SwiftlyLookMetric.panelTop.dp).semantics { heading() })
+        }
+
+        // A look only for supporters says so, quietly. The line's room is always there, so the panel keeps its height
+        // (iOS `LooksPanel`: `panelNoteHeight` minimum, `panelNoteTop` above).
+        Row(Modifier.padding(horizontal = SheetInset).padding(top = SwiftlyLookMetric.panelNoteTop.dp)
+                .heightIn(min = SwiftlyLookMetric.panelNoteHeight.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyLookMetric.panelNoteGap.dp)) {
+            if (!wearable) {
+                Symbol(Glyph.Padlock, 12.dp, color = Theme.fontVeryQuiet, filled = true)
+                Text(translated("Nur für Unterstützer"), style = giftFont(13f), color = Theme.fontVeryQuiet)
+            }
         }
 
         // The strip runs to the sheet's edges; its first look starts on the margin, the chosen one is in view.
@@ -126,9 +152,9 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
                 strip.scrollBy(center - width / 2f)
             }
         }
-        LazyRow(Modifier.fillMaxWidth().padding(top = 12.dp), state = strip,
-                contentPadding = PaddingValues(start = SheetInset, end = SheetInset, top = 6.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(Modifier.fillMaxWidth().padding(top = SwiftlyLookMetric.panelStripTop.dp), state = strip,
+                contentPadding = PaddingValues(start = SheetInset, end = SheetInset, top = SwiftlyLookMetric.stripTop.dp, bottom = SwiftlyLookMetric.stripBottom.dp),
+                horizontalArrangement = Arrangement.spacedBy(SwiftlyLookMetric.stripGap.dp)) {
             items(list, key = { it.id }) { item ->
                 val allowed = looks.mayWear(JSONObject(looks.switching(item.id))) || (item.isGift && item.id !in owned)
                 LookChoice(looks, item, chosen = item.id == look.id, locked = !allowed) {
@@ -142,9 +168,9 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
 
         Settings(app, shown, look, wearable)
 
-        Box(Modifier.padding(horizontal = SheetInset).padding(top = 16.dp, bottom = 16.dp)) {
-            if (wearable) GiftButton(translated("Verwenden"), primary = true) { looks.use(context); close() }
-            else GiftButton(translated("Unterstützer werden"), primary = true) {
+        Box(Modifier.padding(horizontal = SheetInset).padding(top = SwiftlyLookMetric.panelButtonTop.dp, bottom = SwiftlyLookMetric.panelBottom.dp)) {
+            if (wearable) GiftButton(translated("Verwenden"), primary = true, play = true) { looks.use(context); close() }
+            else GiftButton(translated("Unterstützer werden"), primary = true, play = true) {
                 if (looks.keep()) {
                     looks.supportOpening = true
                     supportSheetShow(app, fromLooks = true)
@@ -152,96 +178,58 @@ private fun LooksPanel(app: SwiftlyApplication, tryLook: String?, close: () -> U
             }
         }
     }
+    // iOS `closeCorner`: padding xs, trailing sm, top md around a 44 pt hit area holding the 36 pt disc: 4 + 8 + 4 = 16 from the right edge.
+    // An overlay over the whole panel like on iOS: inside the title's box its 44 dp hit area made that box 12 dp taller than the
+    // title, and the look strip stood 8 dp lower than on the iPhone (round 7, cell 19). The padding sits on a box around it:
+    // the button part puts a caller's modifier inside its own 36 dp size (round 6).
+    Box(Modifier.align(Alignment.TopEnd).padding(top = 16.dp + 4.dp, end = 16.dp)) { LookCloseButton(action = close) }
+    }
 }
 
 /** **The settings under the strip: always the same rows, 52 high**, greyed while a look is only tried on. */
 @Composable
 private fun Settings(app: SwiftlyApplication, shown: JSONObject, look: Looks.LookInfo, wearable: Boolean) {
     val looks = app.looks
-    Column(Modifier.padding(horizontal = SheetInset).padding(top = 14.dp).fillMaxWidth()
-            .clip(smoothRoundedShape(Theme.cornerArea)).background(Theme.raised.copy(alpha = 0.6f))
-            .alpha(if (wearable) 1f else 0.5f)) {
-        val rows = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp)
+    val colors = AppLook.colors
+    Column(Modifier.padding(horizontal = SheetInset).padding(top = SwiftlyLookMetric.panelGroupTop.dp).fillMaxWidth()
+            .swiftlyLookGroup(colors, wearable)) {
         if (looks.seasonActive(look)) {
-            ToggleLine(translated("Fledermäuse und Spinnennetz"), looks.effectsOn.value, wearable, rows) { looks.setEffects(it) }
-            Divider()
+            SwiftlyLookToggleRow(translated("Fledermäuse und Spinnennetz"), looks.effectsOn.value, { looks.setEffects(it) }, colors, enabled = wearable)
+            SwiftlyLookDivider(colors)
         }
-        ToolLine(translated("Startseiten-Schein"), rows) {
+        SwiftlyLookRow(translated("Startseiten-Schein"), colors) {
             val current = shown.optString("glow", look.defaultGlow)
-            Segments(listOf("off" to translated("Aus"), "soft" to translated("Sanft"), "bright" to translated("Kräftig")), current) { glow ->
+            // `AppParts.segments`: a label too long for an equal share (Dynamisch) makes every segment as wide as its label (`fit`).
+            // "Aus", "Dynamisch" (stored as `off`), "Farbe" (stored as `soft`; an old `bright` reads as the colour too).
+            Segments(listOf("none" to translated("Aus"), "off" to translated("Dynamisch"), "soft" to translated("Farbe")),
+                     if (current == "bright") "soft" else current, fit = true, choose = { glow ->
                 if (wearable) looks.change { if (glow == look.defaultGlow) it.remove("glow") else it.put("glow", glow) }
-            }
+            })
         }
-        Divider()
+        SwiftlyLookDivider(colors)
         val hasIcon = look.iconName != null
-        Box(Modifier.alpha(if (hasIcon) 1f else 0.45f)) {
-            ToggleLine(translated("App-Icon zum Look"), hasIcon && shown.optBoolean("icon", true), wearable && hasIcon, rows) { on ->
-                looks.change { if (on) it.remove("icon") else it.put("icon", false) }
-            }
-        }
-        Divider()
-        ToolLine(translated("Akzentfarbe"), rows) {
+        SwiftlyLookToggleRow(translated("App-Icon zum Look"), hasIcon && shown.optBoolean("icon", true), { on ->
+            looks.change { if (on) it.remove("icon") else it.put("icon", false) }
+        }, colors, enabled = wearable && hasIcon)
+        SwiftlyLookDivider(colors)
+        SwiftlyLookRow(translated("Akzentfarbe"), colors) {
             if (app.support.isSupporter) {
                 AccentDots(looks.accents, shown.optString("accent", look.accent.id)) { accent ->
                     if (wearable) looks.change { if (accent.id == look.accent.id) it.remove("accent") else it.put("accent", accent.id) }
                 }
             } else {
-                Box(Modifier.heightIn(min = 44.dp).tapOn { if (wearable) supportSheetShow(app) }, contentAlignment = Alignment.Center) {
-                    Box(Modifier.height(32.dp).background(Theme.area, CircleShape).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                        Text(translated("Unterstützer werden"), style = giftFont(13f, FontWeight.SemiBold), color = Theme.font, maxLines = 1)
-                    }
-                }
+                SwiftlyLookCard.Pill(translated("Unterstützer werden"), colors, { if (wearable) supportSheetShow(app) }, fill = Theme.area)
             }
         }
     }
 }
 
-@Composable
-private fun Divider() {
-    Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Theme.line))
-}
-
-@Composable
-private fun ToolLine(title: String, modifier: Modifier, trailing: @Composable () -> Unit) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = giftFont(15f, FontWeight.SemiBold), color = Theme.font, maxLines = 1, modifier = Modifier.weight(1f))
-        trailing()
-    }
-}
-
-@Composable
-private fun ToggleLine(title: String, on: Boolean, enabled: Boolean, modifier: Modifier, change: (Boolean) -> Unit) {
-    Row(modifier.then(if (enabled) Modifier.toggleable(on, remember { MutableInteractionSource() }, null, role = Role.Switch, onValueChange = change) else Modifier),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = giftFont(15f, FontWeight.SemiBold), color = Theme.font, maxLines = 1, modifier = Modifier.weight(1f))
-        ToggleSwitch(on) { if (enabled) change(it) }
-    }
-}
-
-/** **One look in the strip** (`LookChoice`): 68 wide, the tile 56, a ring when chosen, a lock when it cannot be worn. */
+/** **One look in the strip** (`SwiftlyLookCard.Choice`): the tile, a ring when chosen, a lock when it cannot be worn. */
 @Composable
 private fun LookChoice(looks: Looks, look: Looks.LookInfo, chosen: Boolean, locked: Boolean, pick: () -> Unit) {
-    val lockedText = translated("Nur für Unterstützer")
-    Column(Modifier.width(68.dp).tapOn(pick)
-            .semantics(mergeDescendants = true) {
-                role = Role.RadioButton; selected = chosen
-                contentDescription = if (locked) "${look.name}, $lockedText" else look.name
-            },
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(56.dp)) {
-            LookTileView(looks.tileIcon(look), 56.dp, Modifier.alpha(if (locked) 0.45f else 1f))
-            if (chosen) Box(Modifier.requiredSize(64.dp).align(Alignment.Center).border(2.dp, Theme.font, smoothRoundedShape(17.dp)))
-            if (locked) {
-                Box(Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp).size(20.dp).background(Theme.raised, CircleShape),
-                    contentAlignment = Alignment.Center) {
-                    Symbol(Glyph.Padlock, 10.dp, color = Theme.font, strength = Strength.Bold, filled = true)
-                }
-            }
-        }
-        Text(look.name, style = giftFont(12f, if (chosen) FontWeight.SemiBold else FontWeight.Normal).copy(textAlign = TextAlign.Center),
-             color = if (chosen) Theme.font else Theme.fontQuiet, maxLines = 1,
-             modifier = Modifier.alpha(if (locked) 0.6f else 1f).padding(horizontal = 2.dp))
-    }
+    SwiftlyLookCard.Choice(look.name, { LookTileView(looks.tileIcon(look), SwiftlyLookMetric.choiceIcon.dp) }, chosen, locked,
+        // iOS `LookChoice`: `lock.fill`, the solid padlock on its disc.
+        translated("Nur für Unterstützer"), AppLook.glyph(Glyph.Padlock, Strength.Bold, filled = true), AppLook.colors, pick)
 }
 
 // MARK: - Gift and what's new
@@ -277,7 +265,8 @@ private fun GiftOffer(app: SwiftlyApplication, look: Looks.LookInfo, close: () -
                 GiftButton(translated("Nicht jetzt"), primary = false, action = close)
             }
         }
-        LookCloseButton(Modifier.align(Alignment.TopEnd).padding(top = 14.dp - HandleSpace, end = 10.dp), action = close)
+        // iOS `closeCorner`: padding xs, trailing sm, top md around a 44 pt hit area holding the 36 pt disc: 4 + 8 + 4 = 16 from the right edge.
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 16.dp - HandleSpace + 4.dp, end = 16.dp)) { LookCloseButton(action = close) }
     }
 }
 
@@ -405,14 +394,24 @@ fun LooksWatcher(app: SwiftlyApplication, startBare: Boolean) {
 // MARK: - Home glow
 
 /**
- * **The glow at the top of the phone's home page** (`LookGlowLayer`): the look's color in the
- * strength the person chose, its second tone from the right; it moves up with the page (up to
- * 300) and changes with `Motion.change`, also when it goes out.
+ * **The glow at the top of a main page** (iOS `LookGlowLayer`): "Aus" draws nothing, "Dynamisch" (the default) the colour of the
+ * page's first picture [image] (`ImageTone.glowTone`: the strongest hue at `glowContentSaturation`, brightness 1, strength
+ * `Glow.content`), "Farbe" the look's own colour in the chosen strength. It moves up with the page (up to 300) and changes
+ * with `Motion.change`, also when it goes out.
  */
 @Composable
-fun LookHomeGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, scrolled: () -> Float = { 0f }) {
+fun LookHomeGlow(app: SwiftlyApplication, modifier: Modifier = Modifier, image: String? = null, scrolled: () -> Float = { 0f }) {
     val p = app.looks.palette.value
-    LookGlowLayer(p.glowColor, p.glowTint, p.glowOpacity, modifier, scrolled)
+    if (p.glow == "none") return
+    if (p.glowOpacity > 0f) { LookGlowLayer(p.glowColor, p.glowTint, p.glowOpacity, modifier, scrolled); return }
+    val context = LocalContext.current
+    var tones by remember(image) { mutableStateOf(image?.let { ImageTone.remembered(it) }.orEmpty()) }
+    LaunchedEffect(image) { if (image != null && tones.isEmpty()) tones = ImageTone.tones(context, image) }
+    val hue = tones.firstOrNull()
+    // Hue in degrees at the token's saturation, full brightness; nothing (strength 0) until the picture's tones are known.
+    val tone = if (hue == null) Theme.reason
+        else Color.hsv(hue.toFloat().mod(360f), de.paulherter.swiftly.design.SwiftlyTokens.Backdrop.glowContentSaturation, 1f)
+    LookGlowLayer(tone, null, if (hue == null) 0f else de.paulherter.swiftly.design.SwiftlyTokens.Glow.content, modifier, scrolled)
 }
 
 /**
@@ -459,8 +458,11 @@ fun LookPreviewBar(app: SwiftlyApplication, modifier: Modifier = Modifier) {
             .background(Color(0xFF1E1E1E).copy(alpha = 0.96f)).border(1.dp, Theme.font.copy(alpha = 0.12f), shape)
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(onDragStart = { drag[0] = 0f }, onDragEnd = { if (kotlin.math.abs(drag[0]) > 24.dp.toPx()) move(if (drag[0] < 0) 1 else -1) }) { _, d -> drag[0] += d }
-            }.padding(start = 2.dp, end = 8.dp),
+            }.padding(start = 4.dp, end = 8.dp), // LookPreviewBar.swift:45-46 (`Spacing.xs`, `Spacing.sm`)
         verticalAlignment = Alignment.CenterVertically) {
+        // The way out: the family's compact X; it ends the preview and goes back (LookPreviewBar.swift:20-23, `GiftFlow.close`).
+        val context = LocalContext.current
+        LookCloseButton { looks.panelClosed(context) }
         BarChevron(Glyph.AngleLeft, translated("Voriger Look")) { move(-1) }
         LookTileView(looks.tileIcon(look), 40.dp)
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -468,11 +470,13 @@ fun LookPreviewBar(app: SwiftlyApplication, modifier: Modifier = Modifier) {
             Text(translated("Vorschau"), style = giftFont(12f), color = Theme.fontVeryQuiet, maxLines = 1)
         }
         BarChevron(Glyph.AngleRight, translated("Nächster Look")) { move(1) }
-        Box(Modifier.padding(start = 2.dp).height(36.dp).clip(smoothRoundedShape(Theme.cornerField)).background(Color.White)
-                .tapOn { if (looks.keep()) { looks.supportOpening = true; supportSheetShow(app, fromLooks = true) } }.padding(horizontal = 16.dp),
-            contentAlignment = Alignment.Center) {
-            Text(translated("Freischalten"), style = giftFont(15f, FontWeight.SemiBold), color = Theme.reason, maxLines = 1)
-        }
+        // "Freischalten" is the play button of the family, compact and as wide as its word (LookPreviewBar.swift:40-43,
+        // `.play(stretches: false, size: .compact)`).
+        de.paulherter.swiftly.design.parts.SwiftlyButton(translated("Freischalten"),
+            de.paulherter.swiftly.design.parts.SwiftlyButtonStyle(de.paulherter.swiftly.design.parts.SwiftlyButtonMode.Play,
+                size = de.paulherter.swiftly.design.parts.SwiftlyButtonSize.Compact, stretches = false, look = de.paulherter.swiftly.AppLogin.buttons),
+            { if (looks.keep()) { looks.supportOpening = true; supportSheetShow(app, fromLooks = true) } },
+            Modifier.padding(start = 4.dp))
     }
 }
 
@@ -480,5 +484,63 @@ fun LookPreviewBar(app: SwiftlyApplication, modifier: Modifier = Modifier) {
 private fun BarChevron(glyph: Glyph, label: String, action: () -> Unit) {
     Box(Modifier.size(30.dp, 44.dp).tapOn(action).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         Symbol(glyph, 13.dp, color = Theme.fontQuiet, strength = Strength.Bold)
+    }
+}
+
+// MARK: - Profile intro
+
+/** Device key: the intro was shown once (iOS `SupportLinks.profileIntroKey`, SupportFlow.swift:42). */
+private const val PROFILE_INTRO_KEY = "support.preview.profileIntroShown"
+/** Once per launch besides the key, in case the key cannot be stored (iOS `SupportProfileIntro.shownThisLaunch`). */
+private var profileIntroShownThisLaunch = false
+
+/**
+ * **"Swiftly ist kostenlos. So bleibt es dabei."** over the profile (iOS `SupportProfileIntro`, SupportProfileParts.swift:100):
+ * once, for someone who does not support yet and not in the very first session, 450 ms after the profile opened, only when no
+ * other sheet or big ask came first. Placed on the profile page; leaving it within the wait cancels it, the next visit asks again.
+ */
+@Composable
+fun SupportProfileIntro(app: SwiftlyApplication) {
+    if (app.isTv) return
+    LaunchedEffect(Unit) {
+        val stored = app.store.rememberValue(PROFILE_INTRO_KEY) == "1"
+        // The core decides: from the 10th start only (iOS `SupportModel.introAfterLaunches`), once, not to a supporter.
+        if (profileIntroShownThisLaunch || !app.support.profileIntroDue(stored)) return@LaunchedEffect
+        delay(450)
+        if (app.support.isSupporter || app.sheet.value != null || app.looks.askedThisSession) return@LaunchedEffect
+        app.store.remember(PROFILE_INTRO_KEY, "1")
+        profileIntroShownThisLaunch = true
+        // One big ask per session: the gift and what's new wait (iOS `gift.noteBigAsk()`).
+        app.looks.askedThisSession = true
+        app.sheet.value = SheetRequest(translated("Swiftly ist kostenlos.\nSo bleibt es dabei."), emptyList(), null, heading = false,
+            content = { close -> ProfileIntroPanel(look = { close(); supportSheetShow(app) }, later = close) }) { }
+    }
+}
+
+/** The intro's content (iOS `ProfileIntroPanel`, SupportProfileParts.swift:165): the heart disc, the promise, three facts, two buttons. */
+@Composable
+private fun ProfileIntroPanel(look: () -> Unit, later: () -> Unit) {
+    val colors = AppLook.colors
+    Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = SheetInset)
+                   .padding(top = (SwiftlyPlanMetric.introTop.dp - HandleSpace).coerceAtLeast(0.dp), bottom = SwiftlyPlanMetric.introBottom.dp),
+               verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.introGap.dp)) {
+            SwiftlyLookGlow(AppLook.glyph(Glyph.HeartFilled), SwiftlyPlanMetric.introDisc, SwiftlyPlanMetric.introHeart, colors)
+            Text(translated("Swiftly ist kostenlos.\nSo bleibt es dabei."), color = Theme.font,
+                 style = giftFont(22f, FontWeight.SemiBold).copy(letterSpacing = (-0.3).sp), modifier = Modifier.semantics { heading() })
+            Text(translated("Keine Werbung, kein Tracking, kein Konto bei uns. Swiftly entsteht offen, und wer es mag, legt etwas dazu, damit es weiterwachsen kann."),
+                 color = Theme.fontQuiet, style = giftFont(15f).copy(lineHeight = (15 * 1.2 + 3).sp))
+            Column(Modifier.padding(top = SwiftlyPlanMetric.introFactsTop.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.introFactsGap.dp)) {
+                SwiftlyPlanCard.Fact(AppLook.glyph(Glyph.Checkmark), translated("Jede Funktion bleibt kostenlos, für alle."), false, colors)
+                SwiftlyPlanCard.Fact(AppLook.glyph(Glyph.Funkeln), translated("Wer unterstützt, bekommt ein paar persönliche Extras als Dankeschön."), true, colors)
+                SwiftlyPlanCard.Fact(AppLook.glyph(Glyph.HeartFilled), translated("Wann du magst: übers Herz auf der Startseite oder in den Einstellungen."), false, colors)
+            }
+            Column(Modifier.padding(top = SwiftlyPlanMetric.introButtonsGap.dp), verticalArrangement = Arrangement.spacedBy(SwiftlyPlanMetric.introButtonsGap.dp)) {
+                GiftButton(translated("Schau's dir an"), primary = true, action = look)
+                GiftButton(translated("Nicht jetzt"), primary = false, action = later)
+            }
+        }
+        // iOS `closeCorner(top: xs)`: xs around the 44 hit area plus xs on top, the 36 disc 4 inside it; Android's handle takes HandleSpace.
+        Box(Modifier.align(Alignment.TopEnd).offset(y = SwiftlyTokens.Spacing.xs.dp * 2 + 4.dp - HandleSpace).padding(end = 16.dp)) { LookCloseButton(action = later) }
     }
 }

@@ -16,6 +16,8 @@ object DebugPlay {
     @Volatile var next: Boolean = false
     @Volatile var reload: String? = null
     @Volatile var source: String? = null
+    /** Debug builds: device names for the hand-over sheet when no TV is in reach (`testTargets` = `A,B`). */
+    @Volatile var targets: List<String> = emptyList()
 
     fun read(intent: Intent?) {
         since = intent?.getStringExtra("testSince")?.toDoubleOrNull()
@@ -24,5 +26,6 @@ object DebugPlay {
         next = intent?.getStringExtra("testNext") == "1"
         reload = intent?.getStringExtra("testReload")
         source = intent?.getStringExtra("testSource")
+        targets = intent?.getStringExtra("testTargets")?.split(',')?.filter { it.isNotBlank() }.orEmpty()
     }
 }

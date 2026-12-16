@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -63,15 +64,17 @@ import de.paulherter.swiftly.rustcore.SeerrHomeInfo
 import de.paulherter.swiftly.rustcore.SeerrHomeState
 import de.paulherter.swiftly.rustcore.HomeForm
 import de.paulherter.swiftly.rustcore.homeRowOrder
+import de.paulherter.swiftly.rustcore.homeRowOrderWithLive
 import de.paulherter.swiftly.rustcore.homeRowOrderCarried
 import de.paulherter.swiftly.rustcore.homeRowOrderMoved
 import de.paulherter.swiftly.rustcore.seerrHomeMemoryKey
 import de.paulherter.swiftly.rustcore.seerrHomePending
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
+import de.paulherter.swiftly.design.SwiftlyTokens
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -101,20 +104,21 @@ private fun startOrderStored(app: SwiftlyApplication): List<String> {
 }
 
 /** The effective combined order: fixed rows, chosen libraries and, with Seerr connected, `seerr:arrival` / `seerr:requests`. */
-fun startOrderEffective(app: SwiftlyApplication): List<String> {
+fun startOrderEffective(app: SwiftlyApplication, live: Boolean = false): List<String> {
     val e = app.settings
     // The one-time carry-over of the old fixed-row order (the core decides; a non-empty answer is stored once).
     val carried = homeRowOrderCarried(startOrderStored(app), e.startRails)
     if (carried.isNotEmpty()) app.store.remember(orderKey(app), JSONArray(carried).toString())
-    return homeRowOrder(startOrderStored(app), e.newAccessDisconnected,
+    // `live`: Live TV is on as a feature, so the core lists `live:now` ("Läuft gerade") behind Continue watching and Next episode until it is moved.
+    return homeRowOrderWithLive(startOrderStored(app), e.newAccessDisconnected,
         e.startLibraries.map { HomeLibraryChoice(it.id, it.name, it.collection) }, app.seerrConnected.value,
         // The core decides which Seerr sections a device form shows: handhelds both, a TV none.
-        if (app.isTv) HomeForm.TV else HomeForm.HANDHELD)
+        if (app.isTv) HomeForm.TV else HomeForm.HANDHELD, live)
 }
 
 /** Moves one row (`step` places up or down) and stores the whole order. */
-fun startOrderShift(app: SwiftlyApplication, id: String, step: Int) {
-    val now = startOrderEffective(app)
+fun startOrderShift(app: SwiftlyApplication, id: String, step: Int, live: Boolean = false) {
+    val now = startOrderEffective(app, live)
     val from = now.indexOf(id)
     if (from < 0) return
     val to = (from + step).coerceIn(0, now.lastIndex)
@@ -125,24 +129,34 @@ fun startOrderShift(app: SwiftlyApplication, id: String, step: Int) {
 
 const val SEERR_ARRIVAL_ROW = "seerr:arrival"
 const val SEERR_REQUESTS_ROW = "seerr:requests"
+/** `HomeRowOrder.live` on iOS: the Live TV row "Läuft gerade". */
+const val LIVE_NOW_ROW = "live:now"
+/** The core's offline row of the titles on this device ("Geladen"). */
+const val DOWNLOADED_ROW = "downloaded"
 
 /** One row of the Home page in the user's order. */
 sealed interface HomeRowItem {
     data class RailRow(val index: Int, val rail: Rail) : HomeRowItem
     data class SeerrRow(val part: SeerrHomePart) : HomeRowItem
+    /** "Läuft gerade" (Live TV), a row of the same list like any other (`OrderedRow.live` in iOS `HomeView`). */
+    data object LiveRow : HomeRowItem
 }
 
 /**
  * The rows the page draws, in the core's order. Rails the server answered without a row id (genre rows) come last, as
  * before. A Seerr section is a row only when its switch is on and it has something to show (or holds its room).
  */
-fun homeLayout(app: SwiftlyApplication, rails: List<Rail>, seerr: SeerrHomeFlow): List<HomeRowItem> {
+fun homeLayout(app: SwiftlyApplication, rails: List<Rail>, seerr: SeerrHomeFlow, live: Boolean = false): List<HomeRowItem> {
     val byId = rails.filter { it.id.isNotEmpty() }.associateBy { it.id }
     val out = ArrayList<HomeRowItem>()
     val used = HashSet<String>()
     val block = seerr.block()
-    for (id in startOrderEffective(app)) {
+    // Offline the core adds the titles on this device ("Geladen"); the configured order does not know that row, and it stands
+    // first, above every ordered row (iOS `HomeView`: `downloadedRail` before `orderedRows`).
+    byId[DOWNLOADED_ROW]?.let { if (it.tiles.isNotEmpty() && used.add(DOWNLOADED_ROW)) out.add(HomeRowItem.RailRow(0, it)) }
+    for (id in startOrderEffective(app, live)) {
         when (id) {
+            LIVE_NOW_ROW -> if (live && app.settings.startLive) out.add(HomeRowItem.LiveRow)
             SEERR_ARRIVAL_ROW -> if (seerrArrivalOn(app) && block?.let { arrivalHas(it) } == true) out.add(HomeRowItem.SeerrRow(SeerrHomePart.Arrival))
             SEERR_REQUESTS_ROW -> if (seerrRequestsOn(app) && block?.let { it.rail.isNotEmpty() } == true) out.add(HomeRowItem.SeerrRow(SeerrHomePart.Requests))
             else -> byId[id]?.let { if (used.add(id)) out.add(HomeRowItem.RailRow(0, it)) }
@@ -153,7 +167,8 @@ fun homeLayout(app: SwiftlyApplication, rails: List<Rail>, seerr: SeerrHomeFlow)
     return out.map { if (it is HomeRowItem.RailRow) it.copy(index = n++) else it }
 }
 
-private fun arrivalHas(h: SeerrHomeInfo) = h.arrivals.isNotEmpty()
+/** The "ist da" notices, or the manager's line "Wartet auf dich" (iOS `has` of `.arrival`). */
+private fun arrivalHas(h: SeerrHomeInfo) = h.arrivals.isNotEmpty() || h.attention != null
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The Seerr state of the Home page: the core's answer, the shape reserved before it, the stored X and open/closed state.
@@ -215,7 +230,9 @@ class SeerrHomeFlow(private val app: SwiftlyApplication) {
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
         }
-        if (loaded == null) { info = null; settled = true }
+        // A failed read ends the reserve, but a block already on the page stays (iOS `SeerrBridge+Home`: `info?.state != .shown`):
+        // offline the page keeps what it showed and the server notice stands above it.
+        if (loaded == null) { if (info?.state != SeerrHomeState.SHOWN) info = null; settled = true }
         else if (loaded.state == SeerrHomeState.HIDDEN) {
             // "Nothing to show" is an answer to remember too: without it the profile stays "first start" and every new flow
             // held the page again until Seerr answered (`SeerrHomeInfo.pending("")` holds, `pending("-")` does not).
@@ -267,16 +284,42 @@ fun SeerrHomePartView(app: SwiftlyApplication, flow: SeerrHomeFlow, part: SeerrH
     val pending = h.state == SeerrHomeState.PENDING
     val run = rememberCoroutineScope()
     when (part) {
-        SeerrHomePart.Arrival -> if (h.arrivals.isNotEmpty()) Box(Modifier.padding(horizontal = Theme.edgeSpacing)) {
-            ArrivalStack(h.arrivals, h.arrivalsExpanded, pending, app.isTv,
-                play = { a -> arrivalPlay(app, a, open) },
-                openTitle = { a -> open(Destination(a.libraryId, a.title, if (a.art == "tv") "Series" else "Movie")) },
-                close = { a -> flow.dismiss(a.requestId) }, setExpanded = { flow.setExpanded(it) })
+        SeerrHomePart.Arrival -> if (h.arrivals.isNotEmpty() || h.attention != null) Column(
+            Modifier, verticalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+            if (h.arrivals.isNotEmpty()) Box(Modifier.padding(horizontal = Theme.margin(LocalWide.current))) {
+                ArrivalStack(h.arrivals, h.arrivalsExpanded, pending, app.isTv,
+                    play = { a -> arrivalPlay(app, a, open) },
+                    openTitle = { a -> open(Destination(a.libraryId, a.title, if (a.art == "tv") "Series" else "Movie")) },
+                    close = { a -> flow.dismiss(a.requestId) }, setExpanded = { flow.setExpanded(it) })
+            }
+            // The manager's line: what waits for a decision, leading to the administration page (iOS `AttentionLine`, drawn by hand there too).
+            // The card is the group's own (it brings the page margin itself), so no margin of ours around it.
+            h.attention?.let { a ->
+                CardView {
+                    // Height floor outside the padding, as iOS `.padding(.vertical, rowPadV).frame(minHeight: rowHeight)`
+                    // (SeerrHomeBlock.swift:405-407): inside it the floor came on top of the padding (87 dp, iPhone 67).
+                    Row(Modifier.fillMaxWidth().pressRow { ManagementEntry.openQueue(open) }
+                            .heightIn(min = Theme.rowHeight)
+                            .padding(horizontal = SwiftlyTokens.Spacing.lg.dp, vertical = Theme.rowPadV),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.md.dp)) {
+                        Box(Modifier.width(Theme.rowIconWidth), contentAlignment = Alignment.Center) { Symbol(Glyph.Clock, Theme.rowSymbolSize, color = Theme.font) }
+                        Column(Modifier.weight(1f)) {
+                            Text(a.title, style = Theme.body.copy(fontSize = Theme.rowTitleSize, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = Theme.font)
+                            Text(a.detail, style = Theme.small, color = Theme.fontVeryQuiet)
+                        }
+                        if (a.count > 0) Text(a.count.toString(), style = Theme.badge.copy(fontFeatureSettings = "tnum"), color = Theme.reason,
+                            modifier = Modifier.background(Theme.warning, CircleShape)
+                                .padding(horizontal = SwiftlyTokens.Spacing.sm.dp, vertical = SwiftlyTokens.Spacing.xs.dp))
+                        Symbol(Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
+                    }
+                }
+            }
         }
         SeerrHomePart.Requests -> if (h.rail.isNotEmpty()) Column(Modifier.alpha(if (pending) 0f else 1f).then(if (pending) Modifier.eatTouches() else Modifier),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(h.railTitle, style = Theme.section, color = Theme.font, modifier = Modifier.padding(horizontal = Theme.edgeSpacing))
-            LazyRow(contentPadding = PaddingValues(horizontal = Theme.edgeSpacing), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
+            de.paulherter.swiftly.design.parts.SwiftlyRailHeader(h.railTitle, titleColor = Theme.font, linkColor = Theme.fontVeryQuiet,
+                modifier = Modifier.padding(horizontal = Theme.margin(LocalWide.current)))  // iOS `RailTitle(name: info.railTitle)` (SeerrHomeBlock.swift:111)
+            LazyRow(contentPadding = PaddingValues(horizontal = Theme.margin(LocalWide.current)), horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing)) {
                 items(h.rail, key = { it.key }) { t -> SeerrCardTile(t, Modifier.width(Theme.tileWidth)) { run.launch { openSeerrCard(app, t, open) } } }
             }
         }

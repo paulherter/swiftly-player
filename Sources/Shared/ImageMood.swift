@@ -96,11 +96,11 @@ struct MoodReason: View {
     }
 
     /// The mesh over the whole height, with noise against banding.
-    static func network(_ tones: [Double], since: CGFloat) -> some View {
+    static func network(_ tones: [Double], since: CGFloat, fuller: Bool = false) -> some View {
         let total = since + runOut
         return ZStack {
             ImageTone.network(tones, height: Double(total), colorHeight: Double(since + colorHeight),
-                         since: Double(since), runOut: Double(runOut), classic: true)
+                         since: Double(since), runOut: Double(runOut), classic: true, fuller: fuller)
             ImageTone.noise
                 .resizable(resizingMode: .tile)
                 .opacity(0.008)

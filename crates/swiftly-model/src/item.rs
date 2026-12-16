@@ -359,7 +359,7 @@ impl Item {
     }
 
     /// As [`Item::new_arrivals_row`] through a localizer. Keys `"Staffel %lld"`,
-    /// `"Folge %lld"`, `"%lld neue Folgen"`.
+    /// `"Folge %lld"`, `"%lld Staffeln"`.
     pub fn new_arrivals_row_with(&self, l: &dyn Localizer) -> Option<String> {
         use swiftly_rules::info_line::{ArrivalsLine, arrivals_line};
         match arrivals_line(
@@ -371,7 +371,7 @@ impl Item {
         ) {
             ArrivalsLine::Season(n) => Some(l.text("Staffel %lld", &[n])),
             ArrivalsLine::Episode(n) => Some(l.text("Folge %lld", &[n])),
-            ArrivalsLine::NewEpisodes(n) => Some(l.text("%lld neue Folgen", &[n])),
+            ArrivalsLine::Seasons(n) => Some(l.text("%lld Staffeln", &[n])),
             ArrivalsLine::Year(y) => Some(y.to_string()),
             ArrivalsLine::Name => Some(self.name.clone()),
             ArrivalsLine::Empty => None,
@@ -388,6 +388,13 @@ impl Item {
             && (self.child_count == Some(0)
                 || self.recursive_item_count == Some(0)
                 || self.location_type.as_deref() == Some("Virtual"))
+    }
+
+    /// A season the server lists but that holds no episode: the stated count is 0 (Jellyfin `ChildCount` /
+    /// `RecursiveItemCount` of a season: its episodes; Plex `leafCount`). A missing count never counts as empty.
+    pub fn is_hollow_season(&self) -> bool {
+        self.type_.as_deref() == Some("Season")
+            && (self.child_count == Some(0) || self.recursive_item_count == Some(0))
     }
 
     /// An episode (or season) the server lists without a file (`LocationType: Virtual`): it is known from the metadata

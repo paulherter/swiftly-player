@@ -1,5 +1,6 @@
 package de.paulherter.swiftly
 
+import de.paulherter.swiftly.design.parts.swiftlyZoomSource
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Strength
@@ -57,10 +58,11 @@ import de.paulherter.swiftly.rustcore.FilterPick
 import de.paulherter.swiftly.rustcore.FilterSheetPart
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Motion
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,10 +75,11 @@ data class GridTile(val id: String, val title: String, val type: String, val sub
                         /** The tile's key in the index strip (`AlphabetIndex.key(of:sorting:)`). */
                         val letter: String? = null,
                         /** The core's list key: unique within one list (the id repeats where a list holds a title twice). */
-                        val rowKey: String = id)
-
-/** Like `AppModel.pagesSize`. */
-private const val PAGE = 60L
+                        val rowKey: String = id,
+                        /** The hold menu's preview line: year, runtime, genre (core `menuezeile`, iOS `Item.secondaryLine`). */
+                        val menuRow: String? = null,
+                        /** The core grid's facts for that line when it comes without one (`TileFacts.year`, `runTimeTicks`). */
+                        val year: Int? = null, val runTimeTicks: Long? = null)
 
 private fun JSONObject.textOrNull(inputField: String): String? = if (isNull(inputField)) null else getString(inputField)
 
@@ -84,7 +87,7 @@ private fun JSONObject.textOrNull(inputField: String): String? = if (isNull(inpu
 fun gridTileRead(k: JSONObject) = GridTile(
     k.getString("id"), k.getString("titel"), k.optString("typ"), k.textOrNull("unterzeile"), k.textOrNull("plakat"),
     if (k.isNull("fortschritt")) null else k.getDouble("fortschritt"), k.textOrNull("marke"), k.optInt("markenzahl"),
-    k.textOrNull("buchstabe"), k.optString("row_key").ifEmpty { k.getString("id") })
+    k.textOrNull("buchstabe"), k.optString("row_key").ifEmpty { k.getString("id") }, k.optString("menuezeile").ifEmpty { null })
 
 /** The words for sorting and filtering come from the package, the same as on Apple and Linux. */
 object Choices {
@@ -94,6 +97,8 @@ object Choices {
     private fun read(inputField: String): List<Choice> = json.getJSONArray(inputField).let { a ->
         (0 until a.length()).map { a.getJSONObject(it).let { o -> Choice(o.getString("wert"), o.getString("text")) } }
     }
+    /** The direction rows of the sort sheet (`SortEntry.turned`): ids as on iOS. */
+    val directions: List<Choice> by lazy { listOf(Choice("aufsteigend", translated("Aufsteigend")), Choice("absteigend", translated("Absteigend"))) }
     fun text(list: List<Choice>, value: String) = list.firstOrNull { it.value == value }?.text ?: value
 }
 
@@ -125,16 +130,15 @@ data class OfferingEntry(val value: String, val name: String?, val category: Boo
  * package and arrive through the core; this only holds what the page shows. Lives in the app,
  * not the page, since a scope change would otherwise empty the grid.
  *
- * Sort and filter survive a restart, per location (`sorting.movies`), as on iOS. The choice
- * is stored under `bibliothek-<art>`, the same name the library choice used before, so a chosen
+ * Sort, direction and filter survive a restart, per location (`sortierung.movies`, `richtung.movies`, `filter.movies`), and **the core's
+ * `LibraryVm` is their only owner**, as on iOS: `sorting` and `filter` here only show what it remembers (`adopt`, `mirror`) and every
+ * pick is handed to it. The choice is stored under `bibliothek-<art>`, the same name the library choice used before, so a chosen
  * library stays chosen (`SectionSelection.rememberValue`).
  */
 class LibraryState(val art: String, private val store: Store) {
     var items by mutableStateOf<List<GridTile>>(emptyList()); private set
     var total by mutableIntStateOf(0); private set
     var loads by mutableStateOf(true); private set
-    /** How many calls of `load` are on their way; a reload the core started waits for them (`followListsStale`). */
-    var runs by mutableIntStateOf(0); private set
     /** The server did not answer, as opposed to "nothing here". */
     var disrupted by mutableStateOf(false); private set
     /** What the title offers to choose from; a menu only from `isMenu`. */
@@ -146,19 +150,31 @@ class LibraryState(val art: String, private val store: Store) {
     var collectionList by mutableStateOf<List<CollectionTile>>(emptyList()); private set
     /** The video playlists with entries in this scope (`PlaylistDirectory`); in memory like the collections. */
     var playlistList by mutableStateOf<List<CollectionTile>>(emptyList()); private set
-    var sorting by mutableStateOf(store.rememberValue("sortierung.$art") ?: KernRules.defaultPageSorting()); private set
+    /** The core's remembered order, as shown; the page default until the core's list exists (`adopt`). */
+    var sorting by mutableStateOf(KernRules.defaultPageSorting()); private set
     /** The index strip of the list (`LibraryModel.alphabet`); empty while there is none. */
     var letters by mutableStateOf<List<LetterEntry>>(emptyList()); private set
-    var filter by mutableStateOf(store.rememberValue("filter.$art") ?: "alle"); private set
-    private var loadsPost = false
-    /** What `items` were loaded for: equal means refresh, different means replace. */
-    private var loadedFor: String? = null
+    /** The core's remembered filter (`alle|j2010-2019|sdeu`), as shown. */
+    var filter by mutableStateOf("alle"); private set
+    /** The core's remembered values are in; a load waits for it (without a core it ends at once, the defaults stand). */
+    var adopted by mutableStateOf(false); private set
+    /** The core's grid for the place and the choice: it loads, pages, sorts and filters; this class only shows it and hands it the picks. */
+    private var vm: de.paulherter.swiftly.rustcore.LibraryVm? = null
+    /** Which source the grid reads (`ShelfSource.key`); another choice makes a new grid, sort and filter stay (they are the place's). */
+    private var vmSource: String? = null
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+    private var follower: kotlinx.coroutines.Job? = null
+    /** The whole-list strip was fetched for this order and filter (`LibraryVm.loadAlphabet`), once. */
+    private var stripFor: String? = null
+    /** The core's remembered direction of the order, as shown (`richtung.<place>`). */
+    var descending by mutableStateOf(false); private set
+    /** The grid said "loading more" (or has more): the page only reads it. */
+    private var moreAvailable = false
+    private var loadingMore = false
     /** `LibraryView.offeringId`: when it changes, the choice is re-checked. */
     private var identifier: String? = null
-    /** Sifted from several libraries: then the core says whether the server has more. */
-    private var filterMore: Boolean? = null
 
-    val stillMorePresent: Boolean get() = !listSelected && (filterMore ?: (items.size < total))
+    val stillMorePresent: Boolean get() = !listSelected && moreAvailable
     val collectionsSelected: Boolean get() = choice == "sammlungen"
     val playlistsSelected: Boolean get() = choice == "wiedergabelisten"
     /** "Sammlungen" and "Wiedergabelisten" come from memory, not from a query (`listChoice` on iOS). */
@@ -173,38 +189,109 @@ class LibraryState(val art: String, private val store: Store) {
     /** The core's filter sheet for this list, as last read (the TV panel draws it; the phone builds its sheet from the same call). */
     var sheetRows by mutableStateOf<FilterRows?>(null); private set
 
-    fun sortingSet(value: String) { sorting = value; store.remember("sortierung.$art", value) }
-    fun filterSet(value: String) { filter = value; store.remember("filter.$art", value) }
+    /** Takes the core's remembered order and filter over, once, before the first load (nothing is picked, nothing is written). */
+    suspend fun adopt(kern: RustKern) {
+        if (adopted) return
+        val core = withContext(Dispatchers.IO) { kern.libraryVm(art, art) }
+        if (core != null) install(core, null)
+        adopted = true
+    }
 
-    /** Reads the sheet for the current list and filter value; `null` while the core cannot answer. */
-    suspend fun sheetRead(kern: RustKern, offered: List<String>): FilterRows? = try {
-        FilterRows(withContext(Dispatchers.IO) { kern.filterSheet(art, choice, filter, offered).await() }).also {
+    /** Makes [core] the grid shown; the old one stops being followed. Nothing is fetched here. */
+    private fun install(core: de.paulherter.swiftly.rustcore.LibraryVm, source: String?) {
+        follower?.cancel()
+        vm = core
+        vmSource = source
+        follower = scope.followVm(core) { show(core) }
+    }
+
+    /** Shows what the core's grid stands on now: the titles, the load state, the order and the filter. */
+    private fun show(core: de.paulherter.swiftly.rustcore.LibraryVm) {
+        if (vm !== core) return
+        val status = core.status()
+        val grid = core.grid()
+        sorting = RememberedWords.sortingRaw(status.sorting)
+        descending = status.descending
+        filter = RememberedWords.filterValue(status.filter, status.years?.from?.toInt(), status.years?.to?.toInt(), status.language)
+        moreAvailable = status.moreAvailable
+        loadingMore = status.loadingMore
+        if (listSelected) return
+        items = grid.tiles.map(::gridTileOf)
+        total = grid.total.toInt()
+        val shows = vmShows(core.load().load, items.isNotEmpty())
+        loads = shows == VmShows.Waiting
+        disrupted = shows == VmShows.Disrupted
+        letters = core.alphabet().entries.map { LetterEntry(it.key, it.first.toInt(), it.label, it.gap) }
+        // "By name" shows every letter, not only the loaded ones: the whole list is fetched once per order and filter.
+        val strip = "${status.sorting}|$filter|$vmSource"
+        if (status.sorting == de.paulherter.swiftly.rustcore.Sorting.NAME && shows == VmShows.Titles && stripFor != strip) {
+            stripFor = strip
+            scope.launch { try { core.loadAlphabet() } catch (e: CancellationException) { throw e } catch (_: Exception) {} ; show(core) }
+        }
+    }
+
+    /** The strip entry the tile at [index] lies under (the strip's own positions), for the letter that lights while the grid scrolls. */
+    fun letterAt(index: Int): String? = letters.lastOrNull { it.first <= index }?.letter ?: letters.firstOrNull()?.letter
+
+    /** An order was picked: handed to the core, which remembers it and reloads. */
+    fun sortingSet(value: String) {
+        val core = vm
+        if (core == null) { sorting = value; return }
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.SetSorting(RememberedWords.sorting(value)))
+    }
+
+    /** The direction was picked: handed to the core, which remembers it next to the order and reloads. */
+    fun directionSet(descending: Boolean) {
+        val core = vm ?: return
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.SetDescending(descending))
+    }
+
+    /** The filter goes back to "all", years and language included. */
+    fun filterReset() {
+        val core = vm
+        if (core == null) { filter = "alle"; return }
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.SetFilter(de.paulherter.swiftly.rustcore.LibraryFilter.ALL))
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.SetYears(null))
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.SetLanguage(null))
+    }
+
+    /** Reads the sheet for the current list; `null` while there is no grid. */
+    suspend fun sheetRead(offered: List<String>): FilterRows? {
+        val core = vm ?: return null
+        val statuses = offered.mapNotNull { raw -> de.paulherter.swiftly.rustcore.LibraryFilter.values().firstOrNull { RememberedWords.filterRaw(it) == raw } }
+        return FilterRows(withContext(Dispatchers.IO) { core.filterSheet(statuses) }).also {
             sheetRows = it
             if (BuildConfig.DEBUG) AppLog.writeOut("[Filter] sheet rows: " + it.entries.joinToString("; ") { e ->
                 (it.headings[e.value]?.let { h -> "[$h] " } ?: "") + e.text + (if (e.value in it.ticked) " (x)" else "") })
         }
-    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
 
     /**
      * The sheet opens (`LoadFilterOptions`): show the rows as they are, and when the years and languages are still unknown
-     * fetch them once and show the rows again (`show` is called a second time).
+     * ask the core to fetch them once and show the rows again as they arrive (`show` is called again).
      */
-    suspend fun sheetOpened(kern: RustKern, offered: List<String>, show: (FilterRows) -> Unit) {
-        val rows = sheetRead(kern, offered) ?: return
+    suspend fun sheetOpened(offered: List<String>, show: (FilterRows) -> Unit) {
+        val core = vm ?: return
+        val rows = sheetRead(offered) ?: return
         show(rows)
         if (!rows.loading) return
-        try { withContext(Dispatchers.IO) { kern.filterLoad(art, choice).await() } }
-        catch (e: CancellationException) { throw e } catch (_: Exception) {}
-        sheetRead(kern, offered)?.let(show)
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.LoadFilterOptions)
+        var seen = core.version()
+        repeat(40) {
+            seen = try { kotlinx.coroutines.withTimeoutOrNull(500) { core.changed(seen).version } ?: seen } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+            val now = sheetRead(offered) ?: return
+            if (!now.loading) { show(now); return }
+        }
     }
 
-    /** A row was tapped: the core says what the filter value becomes (`filter_pick`). */
-    fun sheetPick(kern: RustKern, rows: FilterRows, value: String) {
-        rows.pick(value)?.let { filterSet(kern.filterPick(filter, it)) }
+    /** A row was tapped: the core says what the filter becomes (`LibraryVm.pick`). */
+    fun sheetPick(rows: FilterRows, value: String) {
+        val core = vm ?: return
+        rows.pick(value)?.let { scope.launch { core.pick(it) } }
     }
 
     /** What the pill shows: status, years and language in the core's words. */
-    fun pill(kern: RustKern): String = kern.filterPill(filter)
+    fun pill(kern: RustKern): String = vm?.pillText() ?: kern.filterPill(filter)
     fun select(value: String) { choice = value; store.remember("bibliothek-$art", value) }
 
     /** `LibraryView.label`: "Alle" reads "Alle Filme" in the menu, libraries as the server names them. */
@@ -235,9 +322,10 @@ class LibraryState(val art: String, private val store: Store) {
         true
     } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
 
+    /** The page appeared, or the choice changed: reads the offer, points the grid at the choice and asks it to load (once). */
     suspend fun load(kern: RustKern) {
-        runs++
-        try { loadRun(kern) } finally { runs-- }
+        adopt(kern)
+        loadRun(kern)
     }
 
     private suspend fun loadRun(kern: RustKern) {
@@ -253,10 +341,10 @@ class LibraryState(val art: String, private val store: Store) {
     }
 
     /**
-         * Collections and mixed libraries arrive on the side (`offeringLoad`): the page does not wait
-         * for them. If that changes what "Alle" reads or what may be chosen, it reloads, like
-         * `onChange(of: offeringId)` on iOS.
-         */
+     * Collections and mixed libraries arrive on the side (`offeringLoad`): the page does not wait
+     * for them. If that changes what "Alle" reads or what may be chosen, it reloads, like
+     * `onChange(of: offeringId)` on iOS.
+     */
     private suspend fun lookUp(kern: RustKern) {
         try { withContext(Dispatchers.IO) { kern.offeringLoad().await() } }
         catch (e: CancellationException) { throw e } catch (_: Exception) { return }
@@ -271,81 +359,64 @@ class LibraryState(val art: String, private val store: Store) {
         val before = identifier
         val oldSelection = choice
         if (!offeringRead(kern)) return
-        if (identifier != before || choice != oldSelection) pageLoad(kern)
+        // The offer changed what the choice means: only another source needs another load (the same one is loading already).
+        if (identifier != before || choice != oldSelection) pageLoad(kern, onlyIfMoved = true)
     }
 
-    private suspend fun pageLoad(kern: RustKern) {
+    /**
+     * Points the core's grid at the choice and starts its load. The grid is the only one that loads: the same source asks it to load
+     * again (a standing grid keeps its size, `Load`), another source gets a new grid with the same remembered order and filter.
+     */
+    private suspend fun pageLoad(kern: RustKern, onlyIfMoved: Boolean = false) {
         // The list is already in memory: "Sammlungen" appears in the menu only if there are any.
         if (listSelected) { loads = false; return }
-        loads = items.isEmpty()
         try {
-            // Refreshing fetches as much as is already there (up to 300, `LibraryModel.load`): someone
-                        // who finished something at title 90 would otherwise find an old progress bar there, since
-                        // only the first 60 were refreshed.
-            val forRetrieval = "$choice|$identifier|$sorting|$filter"
-            val reach = if (loadedFor == forRetrieval) minOf(300L, maxOf(PAGE, items.size.toLong())) else PAGE
-            val (new, figure) = page(kern, 0, reach)
-            // Do not cut back to the first page when returning (`ListRules.auffrischen`). `load` runs
-                        // every time the page reappears; if the first page replaced everything, the opened title
-                        // beyond number 60 vanished, focus fell to tile 0, and a concurrent load-more appended at
-                        // the old position (gap).
-            val of = "$choice|$identifier|$sorting|$filter"
-            items = if (loadedFor == of && figure == total && items.size > new.size) {
-                val known = new.mapTo(HashSet()) { it.id }
-                new + items.drop(new.size).filter { known.add(it.id) }
-            } else new.distinctBy { it.id }
-            loadedFor = of
-            total = figure
-            // Debug builds only: what the page holds for this filter value, for the live proof against the fixture's rule.
-            if (BuildConfig.DEBUG) {
-                val years = items.mapNotNull { it.subline?.take(4)?.toIntOrNull() }
-                AppLog.writeOut("[Filter] value=$filter pill=\"${kern.filterPill(filter)}\" total=$figure loaded=${items.size} years=${years.minOrNull()}-${years.maxOrNull()}")
+            val source = withContext(Dispatchers.IO) { kern.sectionSource(art, choice) }
+            if (source == null) { loads = false; items = emptyList(); total = 0; letters = emptyList(); return }
+            val key = "${source.parent}|${source.onlyOut.joinToString(",")}|${source.art}|${source.collection}"
+            var core = vm
+            if (onlyIfMoved && core != null && vmSource == key) return
+            if (core == null || vmSource != key) {
+                core = withContext(Dispatchers.IO) { kern.libraryVm(art, art, source) }
+                if (core == null) { disrupted = items.isEmpty(); loads = false; return }
+                install(core, key)
             }
+            core.send(de.paulherter.swiftly.rustcore.LibraryIntent.Load)
         } catch (e: CancellationException) {
             // A cancellation is not a failure: its successor is already loading.
             throw e
         } catch (_: Exception) {
             // What is already there stays.
             disrupted = items.isEmpty()
+            loads = false
         }
-        loads = false
     }
 
-    /** `count`: a jump in the letter strip asks for more than a page. */
-    suspend fun loadMore(kern: RustKern, count: Long = PAGE) {
-        if (!stillMorePresent || loadsPost || loads) return
-        loadsPost = true
-        try {
-            val before = loadedFor
-            val (new, figure) = page(kern, items.size, count)
-            // Meanwhile re-sorted, filtered or switched: the page belongs to another list.
-            if (loadedFor != before) return
-            // The server can add items between two pages; avoid duplicates.
-            val known = items.mapTo(HashSet()) { it.id }
-            items = items + new.filter { known.add(it.id) }
-            total = figure
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-        } finally { loadsPost = false }
+    /** A tile of the last rows appeared: the core fetches the next page (it knows whether there is one and whether one is on its way). */
+    fun loadMore(kern: RustKern) {
+        val core = vm ?: return
+        if (!stillMorePresent || loadingMore || loads) return
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.LoadMore)
+    }
+
+    /** Waits until the core's next page is in (or there is none), for a jump in the letter strip. */
+    private suspend fun loadMoreAwait(core: de.paulherter.swiftly.rustcore.LibraryVm) {
+        val before = items.size
+        core.send(de.paulherter.swiftly.rustcore.LibraryIntent.LoadMore)
+        repeat(100) {
+            delay(100)
+            if (items.size != before || !moreAvailable) return
+        }
     }
 
     /**
-     * Mirrors `LibraryModel.jumpTarget`: the index of the first title of a letter, loading up to it
-     * in steps sized by where the letter starts in the list.
+     * Mirrors `LibraryModel.jumpTarget`: the index of the first title of a letter. The core says where it lies and sizes its next
+     * page to reach it in one request (`LibraryVm.jumpTarget`); the page waits for the titles to arrive.
      */
-    suspend fun jumpTarget(kern: RustKern, letter: String): Int? =
-        alphabetJumpTarget(letter, letters, { items }, { stillMorePresent }, { loadsPost || loads }) { loadMore(kern, it) }
-
-    private suspend fun page(kern: RustKern, since: Int, count: Long = PAGE): Pair<List<GridTile>, Int> {
-        val o = JSONObject(withContext(Dispatchers.IO) {
-            kern.sectionPage(art, choice, sorting, filter, since.toLong(), count).await()
-        })
-        filterMore = if (o.optBoolean("gesiebt")) o.optBoolean("nochMehr") else null
-        // The strip comes with the first page of a "By name" list.
-        if (since == 0) letters = lettersRead(o.optJSONArray("buchstaben"))
-        val a = o.getJSONArray("titel")
-        return (0 until a.length()).map { i ->
-            gridTileRead(a.getJSONObject(i))
-        } to o.getInt("gesamt")
+    suspend fun jumpTarget(kern: RustKern, letter: String): Int? {
+        val core = vm ?: return null
+        withContext(Dispatchers.IO) { core.jumpTarget(letter) } ?: return null
+        return alphabetJumpTarget(letter, letters, { items }, { stillMorePresent }, { loadingMore }) { loadMoreAwait(core) }
     }
 }
 
@@ -359,32 +430,38 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
     // follow the old first title to wherever it lands in the new order. Not on the first load of the page, which may
     // restore a scroll position. `requestScrollToItem` also drops that key, so no frame shows the followed position.
     var firstOrder by remember { mutableStateOf(true) }
-    LaunchedEffect(state.sorting, state.filter) {
-        state.load(app.rk)
+    LaunchedEffect(state) { state.adopt(app.rk) }
+    // The page appeared: ONE load, the core's grid does it. An order, a direction or a filter that is picked reloads inside the core
+    // (`LibraryVm`), so the page does not ask again for it, it only goes back to the top.
+    LaunchedEffect(state.adopted) { if (state.adopted) state.load(app.rk) }
+    LaunchedEffect(state.sorting, state.descending, state.filter, state.adopted) {
+        if (!state.adopted) return@LaunchedEffect
         if (firstOrder) firstOrder = false else grid.requestScrollToItem(0)
     }
     // Mirrors `LibraryFilter.kept(in:)`: a filter the page no longer offers (the watchlist, switched off)
     // must not keep narrowing the list with no pill left to undo it.
-    LaunchedEffect(filterSelection) { if (app.rk.filterStatus(state.filter) !in filterSelection) state.filterSet("alle") }
+    LaunchedEffect(filterSelection) { if (app.rk.filterStatus(state.filter) !in filterSelection) state.filterReset() }
     WatchStateChange(app) { state.load(app.rk) }
-    // The reloads the core starts by itself (another device, the link back, a delete): the tiles patch in, the grid stays.
-    LaunchedEffect(state) { followListsStale(app, { state.runs > 0 }) { state.load(app.rk) } }
+    // The reloads the core starts by itself (another device, the link back, a delete) happen inside its grid: the tiles patch in, the grid stays.
     val density = LocalDensity.current
     // The hairline under the header hangs on this.
     val offset by remember {
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
 
-    HeaderAndContent(header = { LibraryHeader(app, state, title, filterSelection, open) { offset } }) { headerDp ->
-    BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
+    LibraryHeader(app, state, title, filterSelection, open, { offset }) { headerDp ->
+    // No ground of its own: the glow TabPage draws behind shows through, as on iOS (LookStore.swift glow as .background).
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         // The strip where it means something (switched on, "By name", a grid of titles), and the right
         // margin making room for it so the gaps to the edge and to the posters match (`trailingLane`).
         // Phones and tablets alike, as on iPhone (the strip follows the "Alphabet in Listen" setting).
         val shownLetters = if (app.settings.alphabet && !state.listSelected
                                && state.total >= AlphabetRailMinimumTitles && state.letters.size > 1) state.letters else emptyList()
-        val lane = if (shownLetters.isEmpty()) Theme.edgeSpacing else maxOf(Theme.edgeSpacing, AlphabetRailWidth)
-        // `Theme.columns(usableNow:)`: three on every phone.
-        val posterCount = Theme.columns((maxWidth - Theme.edgeSpacing - lane).value)
+        val wide = LocalWide.current
+        val margin = Theme.margin(wide)
+        val lane = if (shownLetters.isEmpty()) margin else maxOf(margin, AlphabetRailWidth)
+        // `Theme.columns(usableNow:wide:)`: three on every phone, as many as fit at 160 on a wide window.
+        val posterCount = Theme.columns((maxWidth - margin - lane).value, wide)
         // Landscape collection tiles (the core sent `breit`): two thirds of the poster columns, never fewer than two.
         val landscapeCollections = state.listSelected && state.collectionList.any { it.wide != null }
         val count = if (landscapeCollections) maxOf(2, posterCount * 2 / 3) else posterCount
@@ -398,9 +475,9 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
         val collections = state.listSelected
 
         LazyVerticalGrid(
-            columns = GridCells.Fixed(count), state = grid,
-            contentPadding = PaddingValues(start = Theme.edgeSpacing, end = lane, top = headerDp + 8.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
+            columns = posterCells(count, wide && !landscapeCollections), state = grid,
+            contentPadding = PaddingValues(start = margin, end = lane, top = headerDp + 8.dp, bottom = LocalTabRoom.current),
+            horizontalArrangement = Arrangement.spacedBy(if (landscapeCollections) Theme.tileSpacing else posterGap(wide)),
             verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
             modifier = Modifier.fillMaxSize().areaContent()
         ) {
@@ -429,11 +506,11 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
         if (shownLetters.isNotEmpty()) {
             // The letter of the topmost visible title lights up while the grid scrolls on its own.
             val current by remember(state) {
-                derivedStateOf { state.items.getOrNull(grid.firstVisibleItemIndex)?.letter }
+                derivedStateOf { state.letterAt(grid.firstVisibleItemIndex) }
             }
             AlphabetRail(shownLetters, current,
                          Modifier.align(Alignment.TopEnd).padding(end = (lane - AlphabetRailWidth) / 2,
-                                                                  top = headerDp + 8.dp, bottom = 12.dp)) { letter ->
+                                                                  top = headerDp + 8.dp, bottom = LocalTabRoom.current)) { letter ->
                 section.launch {
                     // A short glide to the first title of the letter (`ScrollJump`).
                     state.jumpTarget(app.rk, letter)?.let {
@@ -467,7 +544,7 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
                 if (all) translated("Sobald in dieser Bibliothek etwas liegt, taucht es hier auf.")
                 else translated("Unter „%@“ liegt gerade nichts. Nimm einen anderen Filter.", state.pill(app.rk)),
                 quietButton = if (all) translated("Aktualisieren") to { section.launch { state.load(app.rk) } }
-                               else translated("Filter zurücksetzen") to { state.filterSet("alle") })
+                               else translated("Filter zurücksetzen") to { state.filterReset() })
         }
 
     }
@@ -477,14 +554,15 @@ fun LibraryPage(app: SwiftlyApplication, art: String, title: String, filterSelec
 /** Library header: title or title menu, header icons, pills, count. */
 @Composable
 private fun LibraryHeader(app: SwiftlyApplication, state: LibraryState, title: String,
-                           filterSelection: List<String>, open: (Destination) -> Unit, offset: () -> Float) {
+                           filterSelection: List<String>, open: (Destination) -> Unit, offset: () -> Float,
+                           content: @Composable (androidx.compose.ui.unit.Dp) -> Unit) {
     val section = rememberCoroutineScope()
-    RootHeader(offset) {
-        // Centered, not at the top: without a server name below, the title is one line, and the icons on
-                // the right should sit on its baseline.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                val large = Theme.titleLarge
+    val wide = LocalWide.current
+    TabPage(app, title, offset, open, glowImage = state.items.firstOrNull()?.poster,
+            // Wide, the count stands up in the title row, not after the pills.
+            trailing = { val n = if (state.listSelected) state.shown else state.total; if (wide && n > 0) CountMark(n) },
+            titleSlot = {
+                val large = de.paulherter.swiftly.design.swiftlyText(de.paulherter.swiftly.design.SwiftlyTokens.TypeScale.titleTab, fixed = true)
                 // A menu only when there is more than one thing to choose (`SectionOffering.isMenu`): with one
                                 // movie and one series library and no collections it looks exactly as before. No server
                                 // name under the title.
@@ -500,57 +578,73 @@ private fun LibraryHeader(app: SwiftlyApplication, state: LibraryState, title: S
                                 }
                             }
                         },
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        horizontalArrangement = Arrangement.spacedBy(de.paulherter.swiftly.design.SwiftlyTokens.Spacing.xs.dp)) {
                         // "Alle" reads just "Filme". The title says where you are; "Alle Filme" appears only in the
                                                 // menu.
-                        Text(if (state.choice == "alle") title else state.label(state.choice), style = large, color = Theme.font,
-                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        Symbol(Glyph.AngleDown, 15.dp, color = Theme.fontQuiet, strength = Strength.Semibold)
+                        de.paulherter.swiftly.design.parts.SwiftlyHeaderTitle(if (state.choice == "alle") title else state.label(state.choice),
+                            modifier = Modifier.weight(1f, fill = false).alignByBaseline())
+                        // iOS sets the chevron on the title's first baseline; its ink then stands 5 above it (measured on the iPad).
+                        val chevronRise = with(androidx.compose.ui.platform.LocalDensity.current) { 5.dp.roundToPx() }
+                        Symbol(Glyph.AngleDown, 15.dp, Modifier.alignBy { it.measuredHeight / 2 + chevronRise },
+                               color = Theme.font, strength = Strength.Semibold)
                     }
                 } else {
                     Text(title, style = large, color = Theme.font)
                 }
-            }
-            HeaderTargets(app, open)
-        }
+                }, below = {
         ValueRail(offset) {
             if (state.listSelected) {
                 // For "Sammlungen" only the count (`ShelfControls.onlyCount`): the list needs neither filtering
                                 // nor sorting. The row keeps the height of a pill, otherwise it jumps up on switching.
                 Box(Modifier.heightIn(min = Theme.pillsHeight))
                 Spacer(Modifier.weight(1f))
-                CountMark(state.shown)
+                if (!wide) CountMark(state.shown)
+            } else if (state.items.isEmpty() && (state.disrupted || (!state.loads && state.filter == "alle"))) {
+                // Nothing to filter or sort: the server did not answer, or the library is empty (a filter that empties the list keeps
+                // its pills). The row keeps a pill's height (iOS `ShelfControls.rowContent`).
+                Box(Modifier.heightIn(min = Theme.pillsHeight))
+                Spacer(Modifier.weight(1f))
             } else {
                 ValuePill(Glyph.Filter, state.pill(app.rk)) {
                     section.launch {
                         var shown: SheetRequest? = null
-                        state.sheetOpened(app.rk, filterSelection) { rows ->
+                        state.sheetOpened(filterSelection) { rows ->
                             // The second call (years and languages arrived) only replaces the sheet it showed before.
                             if (shown == null || app.sheet.value === shown) {
-                                shown = rows.request { state.sheetPick(app.rk, rows, it) }
+                                shown = rows.request { state.sheetPick(rows, it) }
                                 app.sheet.value = shown
                             }
                         }
                     }
                 }
                 ValuePill(Glyph.Sort, Choices.text(Choices.sortings, state.sorting)) {
-                    app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) {
-                        state.sortingSet(it)
+                    // The direction sits in the same sheet under its own heading (iOS `SortEntry`, B17): the orders, then
+                    // "Aufsteigend" and "Absteigend" under "Reihenfolge"; the core stores a turned direction next to the order.
+                    app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings + Choices.directions, null,
+                        categories = mapOf(Choices.directions.first().value to translated("Reihenfolge")),
+                        ticked = setOf(state.sorting, if (state.descending) "absteigend" else "aufsteigend")) {
+                        if (it == "aufsteigend" || it == "absteigend") state.directionSet(it == "absteigend") else state.sortingSet(it)
                     }
                 }
+                // Only once known: a zero that is not yet real would be wrong. Right after the chips (iOS decision E:35).
+                if (state.total > 0 && !wide) CountMark(state.total)
                 Spacer(Modifier.weight(1f))
-                // Only once known: a zero that is not yet real would be wrong.
-                if (state.total > 0) CountMark(state.total)
             }
         }
-    }
+    }, content = content)
 }
 
-/** Mirrors `PosterTile` in `BrowseViews.swift`: fills the column, 2:3, title on two lines. */
+/** `SwiftlyTile` (`PosterTile` in `BrowseViews.swift`): fills the column, 2:3, one line each for the title and the detail. */
 @Composable
-fun GridTileView(k: GridTile, modifier: Modifier = Modifier, perform: () -> Unit) {
-    // A tile is ONE element for TalkBack: image, title and badge separately would be three tap
-        // targets for the same thing.
+fun GridTileView(k: GridTile, modifier: Modifier = Modifier, row: String = "grid", perform: () -> Unit) {
+    // The hold menu's line under the preview: "2015 · 2 Min." (iOS `TitlePreviewPane.row` = `Item.secondaryLine`, TileMenu.swift:363).
+    val menuRow = k.menuRow ?: androidx.compose.runtime.remember(k.id, k.year, k.runTimeTicks) {
+        if (k.type == "Episode" || (k.year == null && k.runTimeTicks == null)) null
+        else KernRules.tileMenuRow(k.year?.toLong(), k.runTimeTicks).ifEmpty { null }
+    }
+    // The page zooms out of this tile (`zoomRow`/`zoomId` = `swiftlyZoomSource`); the tap notes which tile it was.
+    val pick = de.paulherter.swiftly.design.parts.swiftlyZoomPick()
+    // A tile is ONE element for TalkBack: image, title and badge separately would be three tap targets for the same thing.
     val share = k.progress?.takeIf { it > 0.0 && it < 1.0 }
     val marksWording = when (k.mark) {
         "offen" -> translated("%lld offen", k.markCount)
@@ -562,28 +656,15 @@ fun GridTileView(k: GridTile, modifier: Modifier = Modifier, perform: () -> Unit
         k.title, k.subline,
         share?.let { translated("%lld Prozent gesehen", (it * 100).toInt()) } ?: marksWording
     ).joinToString(", ")
-    // Long press: the tile menu with preview (`TileMenu`), the same image in the same shape.
-    Column(modifier.reveal().tilePress({ TileMenuRequest(k.id, k.title, k.type, k.poster, false, k.subline) }, perform)
-            .semantics(mergeDescendants = true) { contentDescription = description },
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(smoothRoundedShape(Theme.cornerTile)).background(Theme.area)) {
-            // No `SubcomposeAsyncImage` in the grid; see `TileView` on the home page.
-            var missing by remember(k.poster) { mutableStateOf(k.poster == null) }
-            if (missing) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Symbol(Glyph.Film, 22.dp, color = Theme.font)
-            }
-            // Decorative: the tile already speaks its description as a whole.
-            coil3.compose.AsyncImage(model = k.poster, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(), onError = { missing = true })
-            k.progress?.takeIf { it > 0 && LocalProgressShow.current }?.let { ProgressBar(it, Modifier.align(Alignment.BottomStart)) }
-            k.mark?.let { TileBadge(it, k.markCount, Modifier.align(Alignment.TopEnd)) }
-        }
-        // One construction everywhere: title 13 Medium on one line, then 1 spacing, detail 12
-                // `schriftSehrLeise`. Only this one had two lines, and a tile that grows with its title turns
-                // a grid row into two rows of different height.
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(k.title, style = Theme.tile, color = Theme.font, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            k.subline?.let { Text(it, style = Theme.small, color = Theme.fontVeryQuiet, maxLines = 1) }
-        }
-    }
+    de.paulherter.swiftly.design.parts.SwiftlyTile(
+        mode = de.paulherter.swiftly.design.parts.SwiftlyTileMode.Poster,
+        size = if (LocalWide.current) de.paulherter.swiftly.design.parts.SwiftlyTileSize.Pad else de.paulherter.swiftly.design.parts.SwiftlyTileSize.Phone,
+        title = k.title, modifier = modifier.reveal(), subtitle = k.subline, fills = true,
+        progress = k.progress?.takeIf { it > 0 }?.toFloat(), badge = tileBadge(k.mark, k.markCount),
+        look = rememberTileLook(), accessibilityLabel = description,
+        onClick = { pick?.note(row, k.id); perform() },
+        menu = tilePressMenu(TileMenuRequest(k.id, k.title, k.type, k.poster, false, menuRow ?: k.subline,
+            watchKnown = true, watched = k.mark == "gesehen")),
+        zoomRow = row, zoomId = k.id,
+    ) { TileCover(k.poster, Glyph.Film) }
 }

@@ -1695,6 +1695,8 @@ impl LoginFlow {
     }
 
     fn signed_in(&mut self, result: Result<Session, ErrorKind>) -> Vec<Effect> {
+        let problem = result.as_ref().err().and_then(|e| self.problem_text(e));
+        let side_approved = self.side_active() && *self.code_wait.state() == WaitState::Approved;
         match (&mut self.step, result) {
             (Step::Password { working: true, .. } | Step::Code { .. }, Ok(session)) => {
                 let name = session.user_name.clone();
@@ -1727,6 +1729,27 @@ impl LoginFlow {
                 });
             }
             (Step::Code { .. }, Err(_)) => self.back(),
+            // The code beside the list (TV, desktop, tablet) has no page of its own: its approval signs in while the
+            // flow stands on "Who" or on an idle password page. The session ends the flow there too; a refused
+            // sign-in drops the dead code and offers a new one instead of leaving the panel on "getting a code".
+            (Step::Who { .. } | Step::Password { working: false, .. }, Ok(session))
+                if side_approved =>
+            {
+                let name = session.user_name.clone();
+                self.session = Some(session);
+                self.trail.clear();
+                self.code_login = None;
+                self.code_asked = false;
+                self.step = Step::WelcomeIn { name };
+            }
+            (Step::Who { .. } | Step::Password { working: false, .. }, Err(_))
+                if side_approved =>
+            {
+                self.code_login = None;
+                self.code_wait.reduce(CodeEvent::Cancel);
+                self.code_gave_up = true;
+                self.code_problem = problem;
+            }
             _ => {}
         }
         Vec::new()

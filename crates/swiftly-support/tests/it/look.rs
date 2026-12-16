@@ -980,3 +980,24 @@ fn winter_comes_and_goes_with_its_season() {
     assert!(plain.end_season(noon(2027, 2, 1), cal()).unwrap());
     assert_eq!(plain.selection(), LookSelection::original());
 }
+
+#[test]
+fn winter_now_ends_a_worn_halloween_and_offers_winter() {
+    // Halloween picked up and worn in its window; on the test day (24 Dec, "Winter jetzt") it is over.
+    let mut store = LookStore::load(MemoryStore::new());
+    store.claim(&Look::HALLOWEEN).unwrap();
+    assert_eq!(store.selection().look_id, "halloween");
+    let day = noon(2026, 12, 24);
+    // Not in its window: only the worn look keeps it listed, until the season ends.
+    assert!(store.end_season(day, cal()).unwrap());
+    assert_eq!(store.selection(), LookSelection::original());
+    let ids = |l: Vec<Look>| l.iter().map(|l| l.id).collect::<Vec<_>>();
+    let free = ids(store.free_looks(day, cal()));
+    assert!(free.contains(&"winter") && !free.contains(&"halloween"));
+    let picker = ids(store.picker_looks(day, cal()));
+    assert!(picker.contains(&"winter") && !picker.contains(&"halloween"));
+    // Halloween's window is only 24 Oct to 2 Nov; winter may be picked up on the test day.
+    assert!(!Look::HALLOWEEN.availability.unwrap().is_active(day, cal()));
+    store.claim(&Look::WINTER).unwrap();
+    assert_eq!(store.selection().look_id, "winter");
+}

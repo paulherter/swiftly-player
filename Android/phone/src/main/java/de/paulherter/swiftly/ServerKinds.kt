@@ -43,13 +43,21 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.parts.SwiftlyKindChoice
+import de.paulherter.swiftly.design.parts.SwiftlyKindGrid
+import de.paulherter.swiftly.design.parts.SwiftlyLoginTitle
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundRectPath
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundRectPath
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlin.math.cos
 import kotlin.math.sin
@@ -149,51 +157,28 @@ enum class PickerPurpose {
 }
 
 /**
- * **Which server: the first page of the app, and the first page of "Server hinzufügen".** Three
- * cards, one per kind: the mark, the name as text, one sentence about what comes next. A tap goes
- * straight on; there is no "Weiter", because a choice of three that needs a fourth tap to confirm
- * is a form, and this is a question. No primary button: none of the kinds is the recommended one.
+ * **Which server: the first page of the app, and the first page of "Server hinzufügen".** The kinds as the welcome page's grid
+ * (`SwiftlyKindGrid`, the brands' own marks), on the form frame. A tap goes straight on; there is no "Weiter", because a choice of
+ * three that needs a fourth tap to confirm is a form, and this is a question. No primary button: none of the kinds is the
+ * recommended one.
  */
 @Composable
-fun ServerKindPicker(purpose: PickerPurpose, pick: (ServerKind) -> Unit, back: () -> Unit = {}) {
-    Column(Modifier.fillMaxSize().background(Theme.reason)) {
-        if (purpose == PickerPurpose.AddServer) SubpageHeader(translated("Server hinzufügen"), back)
-        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = Theme.formWidth).fillMaxWidth()
-                       .then(if (purpose == PickerPurpose.FirstStart) Modifier.statusBarsPadding() else Modifier)
-                       .padding(horizontal = Theme.edgeSpacing).padding(bottom = 40.dp).navigationBarsPadding()) {
-                when (purpose) {
-                    PickerPurpose.FirstStart -> {
-                        Box(Modifier.padding(top = 96.dp)) { AppIconMark(32.dp) }
-                        Text(translated("Was läuft bei dir?"), style = Theme.titleLarge, color = Theme.font,
-                             modifier = Modifier.padding(top = 40.dp))
-                        Text(translated("Weitere Server kannst du später dazunehmen, auch gemischt."),
-                             style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet,
-                             modifier = Modifier.padding(top = 8.dp))
-                    }
-                    PickerPurpose.AddServer -> Text(
-                        translated("Du bleibst bei allen angemeldet und wechselst auf der Profilseite zwischen ihnen."),
-                        style = Theme.body.copy(lineHeight = 21.sp), color = Theme.fontQuiet, modifier = Modifier.padding(top = 8.dp))
-                }
-                Column(Modifier.padding(top = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ServerKind.pickerOrder.forEach { kind -> KindCard(kind) { pick(kind) } }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun KindCard(kind: ServerKind, perform: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(Theme.cornerCard)).background(Theme.groupsArea).pressRow(perform)
-            .padding(start = 12.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { ServerKindMark(kind, 34.dp) }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(kind.shownName, style = Theme.categoryLarge, color = Theme.font)
-            Text(kind.pitch, style = Theme.body.copy(fontSize = 14.sp, lineHeight = 19.sp), color = Theme.fontQuiet)
-        }
-        Symbol(Glyph.AngleRight, 13.dp, color = Theme.font, strength = Strength.Semibold)
+fun ServerKindPicker(app: SwiftlyApplication, purpose: PickerPurpose, pick: (ServerKind) -> Unit, back: () -> Unit = {}) {
+    val first = purpose == PickerPurpose.FirstStart
+    Subpage(app, form = if (first) null else translated("Server hinzufügen"), glow = LookGlow.Bright, back = if (first) null else back) {
+        if (first) AppIconMark(72.dp)
+        SwiftlyLoginTitle(
+            if (first) translated("Was läuft bei dir?") else null, Modifier.padding(top = SwiftlyTokens.Spacing.blockGap.dp), look = AppLogin.look,
+            line = if (first) translated("Weitere Server kannst du später dazunehmen, auch gemischt.")
+                   else translated("Du bleibst bei allen angemeldet und wechselst auf der Profilseite zwischen ihnen."))
+        SwiftlyKindGrid(ServerKind.pickerOrder.map { kind ->
+            val wordmark = kind != ServerKind.Emby
+            SwiftlyKindChoice(
+                id = kind.displayName,
+                mark = { Image(painterResource(kind.brand()), null, Modifier.height((kind.pillHeight * 1.4f).dp), contentScale = ContentScale.Fit) },
+                name = if (wordmark) null else kind.displayName,
+                label = kind.shownName, identifier = "login-kind-${kind.displayName.lowercase()}", onClick = { pick(kind) })
+        }, look = AppLogin.look)
     }
 }
 

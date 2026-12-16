@@ -27,29 +27,12 @@ struct TVSupportEntry: View {
     }
 }
 
-/// **App version, with the supporter mark** (accent heart) for supporters.
+/// **App version, with the supporter mark** (a heart after the number) for supporters: the settings' own value row,
+/// like its neighbours.
 struct TVVersionEntry: View {
-    @Environment(\.settingsLook) private var look
     var body: some View {
-        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-            EntrySymbol(icon: "info.circle")
-            Text("Version").font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
-            Spacer(minLength: 40)
-            if SupportModel.shared.isSupporter {
-                Image(icon: "heart.fill")
-                    .font(.app(size: 24))  // lint-components: allow tv type role pending (Design)
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityHidden(true)
-                Text(SupportCopy.supporterBadge.localized)
-                    .font(Theme.button)
-                    .foregroundStyle(Theme.fontQuiet)
-            }
-            Text(Version.row).font(Theme.button).foregroundStyle(Theme.fontQuiet)
-        }
-        .foregroundStyle(Theme.font)
-        .padding(.horizontal, look ? 0 : 26)
-        .frame(height: Theme.rowsHeight)
-        .accessibilityElement(children: .combine)
+        SwiftlyRow(.value, symbol: "info.circle", title: Text("Version"), value: Version.row,
+                   trailingSymbol: SupportModel.shared.isSupporter ? "heart.fill" : nil)
     }
 }
 

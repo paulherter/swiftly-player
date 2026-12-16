@@ -6,6 +6,7 @@ import de.paulherter.swiftly.rustcore.PlayOnDevice
 import de.paulherter.swiftly.rustcore.detailMoreMenu
 import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Texts
+import de.paulherter.swiftly.shared.translated
 
 /**
  * **The "More" sheet of a film or series page on the phone, from the core's list** (`DetailVm::more_menu`, the rule the
@@ -29,6 +30,10 @@ internal fun phoneMore(app: SwiftlyApplication, series: Boolean, planKnown: Bool
             downloadButton = app.settings.downloadButtonShow, playOn = devices))
     val choices = ArrayList<Choice>()
     val icons = HashMap<String, Glyph>()
+    // A movie's trailer sits first in the menu; the core's list has it for a series only when Download has the row's place
+    // (iOS `BrowseViews.moreActions`, `SeriesView.moreActions`: "the row has no trailer field any more"), so with downloads off
+    // a series gets it here first.
+    if (!series || !app.settings.downloadButtonShow) { choices.add(Choice(MORE_TRAILER, translated("Trailer"))); icons[MORE_TRAILER] = Glyph.Film }
     for (e in list) {
         val (id, glyph) = when (val k = e.kind) {
             is MenuKind.PlayOn -> PLAY_ON_PREFIX + k.id to Glyph.Tv

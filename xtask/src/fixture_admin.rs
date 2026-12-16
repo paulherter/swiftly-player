@@ -10,7 +10,7 @@
 //! | Tasks | "Optimize database" running at 42 %, "Scan Media Library" idle until `POST /Library/Refresh` |
 //! | Streams | Anna: film "Nordlicht", Direct Play, 4K HEVC Dolby Vision; Ben: episode of "Hafenlichter", transcoding the audio; one idle app |
 //! | Drives | `/` (config, cache; 47 % free), `/media` (Filme, Serien; 30 % free), `/usb` (Archiv; 4 % free, nearly full) |
-//! | Load plugin | `/JellyTwiggy/*` answers 404 (none installed) |
+//! | Load plugin | `/JellyTwiggy/*` answers 404 (none installed); with `SWIFTLY_FIXTURE_ADMIN_LOAD` set `/JellyTwiggy/SystemMetrics` answers CPU 37 %, RAM 62 % (9.9 of 16 GB), disk 12 MB/s read, 3 MB/s write (the "Auslastung" rings) |
 //! | Logs | two server logs and one transcode log; the file answer is a deterministic text |
 //!
 //! State: `POST /System/Restart` ends a pending restart (`SWIFTLY_FIXTURE_ADMIN=pending` starts with one), `DELETE
@@ -45,6 +45,14 @@ fn enabled() -> bool {
 pub(crate) fn note_caller(authorization: &str) {
     CALLER.with(|c| authorization.clone_into(&mut c.borrow_mut()));
 }
+
+/// `SWIFTLY_FIXTURE_ADMIN_LOAD` set: the load plugin is "installed" and answers `SystemMetrics`.
+fn load_plugin() -> bool {
+    std::env::var_os("SWIFTLY_FIXTURE_ADMIN_LOAD").is_some()
+}
+
+/// What the plugin's `SystemMetrics` reads (`ServerLoad::read`): the processor, memory and drive rate.
+const SYSTEM_METRICS: &str = r#"{"CpuPercent":37.0,"MemoryPercent":62.0,"MemoryUsedBytes":10630044877,"MemoryTotalBytes":17179869184,"DiskReadBytesPerSecond":12582912.0,"DiskWriteBytesPerSecond":3145728.0}"#;
 
 fn caller_is_guest() -> bool {
     CALLER.with(|c| c.borrow().contains("fixture-token-gast"))
@@ -208,6 +216,7 @@ fn answer_with(
             };
             json(format!(r#"{{"Items":[],"TotalRecordCount":{total}}}"#))
         }
+        ("GET", ["JellyTwiggy", "SystemMetrics"]) if load_plugin() => json(SYSTEM_METRICS.into()),
         ("GET", ["JellyTwiggy", ..]) => Reply(404, "text/plain", b"no plugin".to_vec()),
         ("GET", ["ScheduledTasks"]) => json(tasks(w)),
         ("GET", ["System", "Info", "Storage"]) => json(STORAGE.into()),
@@ -395,6 +404,20 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_load_plugin_answer_carries_every_key_the_core_reads() {
+        for key in [
+            "CpuPercent",
+            "MemoryPercent",
+            "MemoryUsedBytes",
+            "MemoryTotalBytes",
+            "DiskReadBytesPerSecond",
+            "DiskWriteBytesPerSecond",
+        ] {
+            assert!(SYSTEM_METRICS.contains(&format!(r#""{key}":"#)), "{key}");
+        }
     }
 
     #[test]

@@ -37,6 +37,10 @@ enum PlayerMetric {
     static let bar: CGFloat = 32
     /// Distance of the time row from the bottom edge.
     static let bottom: CGFloat = 90
+    /// The button row under the timeline: the iPad's 16 pt gap at the TV's factor, and the row's bottom edge at the TV's
+    /// title-safe margin, the distance the title keeps from the top.
+    static let rowTop: CGFloat = 32
+    static let rowBottom: CGFloat = 60
     /// Column heading (36 / 700) and the gap below it.
     static let heading: CGFloat = 36
     static let headingGap: CGFloat = 16

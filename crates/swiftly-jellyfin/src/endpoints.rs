@@ -821,11 +821,12 @@ impl<T: HttpTransport> JellyfinClient<T> {
         if !with_missing {
             q.push("isMissing", "false");
         }
-        q.push("Fields", "Overview");
-        Ok(self
-            .send::<ItemsResponse>(self.get(&format!("Shows/{series_id}/Seasons"), &q)?)
-            .await?
-            .items)
+        q.push("Fields", "Overview,ChildCount,RecursiveItemCount");
+        Ok(swiftly_model::switches::without_hollow_seasons(
+            self.send::<ItemsResponse>(self.get(&format!("Shows/{series_id}/Seasons"), &q)?)
+                .await?
+                .items,
+        ))
     }
 
     /// `GET Shows/{id}/Episodes[?seasonId]` (:909). Without a season, all episodes. Only episodes that exist on disk:

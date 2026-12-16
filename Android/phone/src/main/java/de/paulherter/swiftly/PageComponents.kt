@@ -1,8 +1,11 @@
 package de.paulherter.swiftly
 
+import dev.chrisbanes.haze.hazeSource
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
+import de.paulherter.swiftly.design.parts.swiftlyGlass
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +41,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import de.paulherter.swiftly.design.SwiftlyTokens
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -108,7 +112,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalView
 import android.view.HapticFeedbackConstants
@@ -237,11 +241,32 @@ fun Modifier.onTap(perform: () -> Unit): Modifier = composed {
  * under it.
  */
 @Composable
-fun HeaderAndContent(header: @Composable () -> Unit, content: @Composable (headerHeight: Dp) -> Unit) {
+fun HeaderAndContent(
+    header: @Composable () -> Unit,
+    /**
+     * The page's own ground under its content, drawn inside the blur source: [ground] and what lies on it ([behind], the look's glow).
+     * The veils blur the source and draw that copy over the page. A source without its ground is transparent between the rows, so
+     * the blurred copy is too, and the sharp rows under it read through the deep part of the veil (Live TV: a row's title legible
+     * between the title and the chips, where the iPhone's material shows only its blur). `null`: the source carries only the content.
+     */
+    ground: androidx.compose.ui.graphics.Color? = null,
+    behind: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? = null,
+    content: @Composable (headerHeight: Dp) -> Unit,
+) {
+    // The content is the header's haze source: the header glass (`SwiftlyHeaderGlass`) blurs what runs under it.
+    val haze = dev.chrisbanes.haze.rememberHazeState()
+    de.paulherter.swiftly.design.parts.SwiftlyRegisterPageHaze(haze)
     SubcomposeLayout(Modifier.fillMaxSize()) { limits ->
-        val headerParts = subcompose("kopf", header).map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
+        val headerParts = subcompose("kopf") {
+            androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyHaze provides haze, content = header)
+        }.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
         val height = headerParts.maxOfOrNull { it.height } ?: 0
-        val contentParts = subcompose("inhalt") { content(height.toDp()) }.map { it.measure(limits) }
+        val contentParts = subcompose("inhalt") {
+            Box(Modifier.fillMaxSize().hazeSource(haze).then(if (ground != null) Modifier.background(ground) else Modifier)) {
+                behind?.invoke(this)
+                content(height.toDp())
+            }
+        }.map { it.measure(limits) }
         layout(limits.maxWidth, limits.maxHeight) {
             contentParts.forEach { it.place(0, 0) }
             headerParts.forEach { it.place(0, 0) }
@@ -275,11 +300,15 @@ fun DrawScope.headerGradient(coverage: Float) {
  */
 @Composable
 fun RootHeader(offset: () -> Float, modifier: Modifier = Modifier, margin: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth()
-            .drawBehind { headerGradient((offset() / 10f).coerceIn(0f, 1f)) }  // the tone leads: full after a third of the 30 pt ramp, never flashes
-            .statusBarsPadding()
-            .then(if (margin) Modifier.padding(horizontal = Theme.edgeSpacing) else Modifier)
-            .padding(bottom = 12.dp), content = content)
+    // The header glass of the design system (blur and tone, rising over the first 30 pt of travel), as `SwiftlyPageHeader` draws it.
+    Box(modifier.fillMaxWidth()) {
+        de.paulherter.swiftly.design.parts.SwiftlyHeaderGlass(offset(), Modifier.matchParentSize(),
+            history = de.paulherter.swiftly.design.parts.SwiftlyPageHeaderRules.glassHistory)
+        Column(Modifier.fillMaxWidth()
+                .statusBarsPadding()
+                .then(if (margin) Modifier.padding(horizontal = Theme.edgeSpacing) else Modifier)
+                .padding(bottom = 12.dp), content = content)
+    }
 }
 
 /**
@@ -295,20 +324,29 @@ fun RootHeader(offset: () -> Float, modifier: Modifier = Modifier, margin: Boole
 @Composable
 fun ValueRail(offset: () -> Float, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val toward by remember { derivedStateOf { offset() / Theme.valueRailsDistance.value >= 0.5f } }
-    Row(modifier.fillMaxWidth().padding(top = 14.dp)
+    // iOS `ValueRail`: `.padding(.top, Spacing.md)`, chips `Spacing.sm` apart (`ShelfControls.rowContent`).
+    Row(modifier.fillMaxWidth().padding(top = SwiftlyTokens.Spacing.md.dp)
             .graphicsLayer { alpha = 1f - (offset() / Theme.valueRailsDistance.value).coerceIn(0f, 1f) }
             .then(if (toward) Modifier.clearAndSetSemantics {}.pointerInput(Unit) {
                 awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
             } else Modifier),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SwiftlyTokens.Spacing.sm.dp), content = content)
 }
 
-/** Mirrors `Zaehlmarke`: 13 Medium, tabular digits, `schriftSehrLeise`. */
+/**
+ * Mirrors `CountMark` in `Style.swift`: the package's chip count (`SwiftlyChipCount`), `xs` after the chip before it, never squeezed.
+ * The caller puts it right after the chips (decision E:35), not at the far edge.
+ */
 @Composable
-fun CountMark(count: Int) {
-    Text(java.text.NumberFormat.getInstance().format(count), style = Theme.tile.copy(fontFeatureSettings = "tnum"),
-         color = Theme.fontVeryQuiet, modifier = Modifier.semantics { contentDescription = translated("%lld Titel", count) })
+fun CountMark(count: Int, modifier: Modifier = Modifier) {
+    de.paulherter.swiftly.design.parts.SwiftlyChipCount(count, modifier.padding(start = SwiftlyTokens.Spacing.xs.dp), label = translated("%lld Titel", count))
 }
+
+/**
+ * The running downloads while Live TV has taken the Downloads tab's slot (iOS `movedCount`, `StylePlayer.swift`): the count the tab would carry sits on
+ * the profile picture instead. 0 draws nothing.
+ */
+val LocalDownloadsMoved = androidx.compose.runtime.compositionLocalOf { 0 }
 
 /** Mirrors `HeaderTargets` in `Style.swift`: watchlist and profile, 44 each, the same on every main page. */
 @Composable
@@ -318,16 +356,16 @@ fun HeaderTargets(app: SwiftlyApplication, open: (Destination) -> Unit, front: @
         front()
         // The heart belongs to the group, on every main page (`HeaderTargets`): left of the watchlist, and while
         // something plays elsewhere (or a group exists) the offer takes its place instead of a further icon.
-        // Visible gaps 16 everywhere (iPhone `HStack(spacing: -6)` on 44 targets): the 44 boxes overlap by 6, done
-        // with offsets because the avatar target is 50 wide and sits 5 beyond the margin.
-        Box(Modifier.offset(x = 17.dp)) {
-            if (app.offerings.value.size + app.gemeinsam.value.openGroups.size > 0) TakeoverCharacter(app)
-            else de.paulherter.swiftly.support.SupportHeaderHeart(app)
+        // Visible gaps 16 everywhere (iPhone `HStack(spacing: -6)` on 44 targets): the boxes are placed with offsets
+        // because the avatar target is 50 wide and sits 5 beyond the margin, the avatar itself on the margin.
+        Box(Modifier.offset(x = 19.5.dp)) {
+            // No heart in the header (iOS `HeaderTargets`, element 01): supporting lives on the profile page.
+            if (app.gemeinsam.value.openGroups.size > 0) TakeoverCharacter(app)
         }
         // Filled, but not a state: here the bookmark is a destination, not a marker. Gone when the
         // watchlist is switched off in Appearance.
         if (app.settings.watchlist) {
-            Box(Modifier.offset(x = 11.dp).size(44.dp).tapOn { open(Destination("merkliste", translated("Merkliste"), "Merkliste")) },
+            Box(Modifier.offset(x = 13.5.dp).size(44.dp).tapOn { open(Destination("merkliste", translated("Merkliste"), "Merkliste")) },
                 contentAlignment = Alignment.Center) {
                 Symbol(Glyph.BookmarkFilled, Theme.actionSymbol, color = Theme.font, description = translated("Merkliste"))
             }
@@ -338,11 +376,16 @@ fun HeaderTargets(app: SwiftlyApplication, open: (Destination) -> Unit, front: @
                 // is in transit, there is none yet.
         val transition = AccountSwitchTransition.transition
         Box(Modifier.offset(x = 5.dp).size(50.dp, 44.dp).tapOn { open(Destination("profil", translated("Profil"), "Profil")) }, contentAlignment = Alignment.CenterEnd) {
-            // Avatar flush right in its 50 target with 5 inner margin; the 5 offset puts its edge on the 18 margin.
-            Box(Modifier.size(34.dp)
+            // Avatar in its 50 target with 5 inner margin on the right; the 5 offset puts its edge on the page margin.
+            Box(Modifier.padding(end = 5.dp).size(34.dp)
                     .onGloballyPositioned { AccountSwitchTransition.targetReport(it.boundsInRoot(), (it.findRootCoordinates().size.width).toFloat()) }
                     .graphicsLayer { alpha = if (transition != null && !transition.replaced) 0f else 1f }) {
                 ProfileImage(app, 34.dp)
+                // `AppParts.runningBadge`: the accent counter, offset outward (on the picture it would cover it).
+                val moved = LocalDownloadsMoved.current
+                if (moved > 0) de.paulherter.swiftly.design.parts.SwiftlyBadge(
+                    de.paulherter.swiftly.design.parts.SwiftlyBadgeKind.Counter, moved.toString(),
+                    Modifier.align(Alignment.TopEnd).offset(11.dp, (-7).dp), fill = Theme.accent, compact = true)
             }
         }
     }
@@ -386,20 +429,14 @@ fun ProgressBar(share: Double, modifier: Modifier = Modifier,
     }
 }
 
-/** Mirrors `ValuePill` in `Style.swift`: shows the value, not the options. */
+/** A chip's glyph size: 13 in a wide window, where the iPad draws the funnel 14 and the arrows 12 wide (measured); the phone keeps 11. */
+@Composable
+fun chipGlyphSize(): androidx.compose.ui.unit.Dp = if (LocalWide.current) 13.dp else 11.dp
+
+/** `AppParts.chip(text, symbol:)` as the value row uses it (iOS `ShelfControls`): the package's chip with the app's glyph at 11. */
 @Composable
 fun ValuePill(symbol: Glyph, text: String, perform: () -> Unit) {
-    // Fill without border, and `area` instead of `erhoeht`. They were the only buttons in the app
-        // with an outline and looked like a foreign kind. `erhoeht` is what lies on a surface; the
-        // pill lies on the page. `minHeight` so growing system text does not clip the label.
-    // The field stays 30 high, the hit area becomes 44 (7 above and below, `padding(.vertical, 7)` + `contentShape`).
-    Box(Modifier.tapOn(perform).padding(vertical = 7.dp)) {
-        Row(Modifier.heightIn(min = Theme.pillsHeight).clip(CircleShape).background(Theme.area).padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Symbol(symbol, 11.dp, color = Theme.font, strength = Strength.Medium)
-            Text(text, style = Theme.tile, color = Theme.font)
-        }
-    }
+    de.paulherter.swiftly.design.parts.SwiftlyChip(text, perform, icon = { Symbol(symbol, chipGlyphSize(), color = androidx.compose.material3.LocalContentColor.current) })
 }
 
 /**
@@ -449,11 +486,21 @@ fun LoadingPulse(): State<Float> {
         0.5f, 1f, infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "hell")
 }
 
-/** Mirrors `Ladefeld`: breathes between half and full alpha, 0.9 s, on the shared clock. */
+/** How long a placeholder stays invisible after it is composed: an answer that arrives within this never shows grey boxes. */
+private const val PLACEHOLDER_GRACE_MS = 250L
+
+/**
+ * Mirrors `Ladefeld`: breathes between half and full alpha, 0.9 s, on the shared clock.
+ * The field holds its room from the first frame but draws nothing for [PLACEHOLDER_GRACE_MS]: when rows come from the cache
+ * or the server answers at once, the page goes straight to its content instead of flashing grey shapes first.
+ * The alpha is read in the draw phase, so nothing recomposes per frame.
+ */
 @Composable
 fun LoadField(modifier: Modifier, corner: Dp = Theme.cornerTile) {
     val pulse = LocalLoadingPulse.current
-    Box(modifier.graphicsLayer { alpha = pulse?.value ?: 0.75f }.clip(smoothRoundedShape(corner)).background(Theme.area))
+    var due by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(PLACEHOLDER_GRACE_MS); due = true }
+    Box(modifier.graphicsLayer { alpha = if (due) pulse?.value ?: 0.75f else 0f }.clip(smoothRoundedShape(corner)).background(Theme.area))
 }
 
 /** Mirrors `TilePlaceholder`: 2:3 poster, two lines below. */
@@ -499,50 +546,45 @@ fun PageDisruption(app: SwiftlyApplication, retry: () -> Unit) {
     val (heading, sentence) = homeTrouble(app.serverAddress(), failure)
     val why = PageFailure.of(failure)
     if (why == PageFailure.Refused) androidx.compose.runtime.LaunchedEffect(failure) { app.revokedFromPage() }
-    PageFailureContent(why, heading, sentence, retry = retry, signInAgain = { app.signInAgainFromPage() })
+    PageFailureContent(why, heading, sentence, retry = retry, signInAgain = { app.signInAgainFromPage() }, switchServer = { app.askSwitchServer() })
+}
+
+/** "Server wechseln" of any offline page: one question for every tab, the sign-out behind it (iOS `switchServerAsked`). */
+fun SwiftlyApplication.askSwitchServer() {
+    sheet.value = SheetRequest(translated("Server wechseln"), listOf(Choice("aus", translated("Abmelden"))), null, mapOf("aus" to Glyph.SignOut),
+        cautionary = setOf("aus"), note = translated("Du kannst dich jederzeit wieder anmelden.")) { signOff() }
 }
 
 /** The page of a failed load for one [PageFailure]: its icon, and "Neu anmelden" as the main button only when the token was refused. */
 @Composable
-internal fun PageFailureContent(why: PageFailure, heading: String, sentence: String, retry: () -> Unit, signInAgain: () -> Unit) {
+internal fun PageFailureContent(why: PageFailure, heading: String, sentence: String, retry: () -> Unit, signInAgain: () -> Unit, switchServer: (() -> Unit)? = null) {
     fun button(a: PageAction) = when (a) {
         PageAction.SignInAgain -> translated("Neu anmelden") to signInAgain
         PageAction.Retry -> translated("Erneut versuchen") to retry
     }
-    EmptyState(why.glyph, heading, sentence, primaryButton = button(why.primary), quietButton = why.quiet?.let(::button))
+    // "Server wechseln" only fills the quiet slot when "Neu anmelden" does not (the core's rule for the failed page).
+    EmptyState(why.glyph, heading, sentence, primaryButton = button(why.primary),
+               quietButton = why.quiet?.let(::button) ?: switchServer?.let { translated("Server wechseln") to it },
+               mode = if (why == PageFailure.Offline) de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Offline else de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Error)
 }
 
+/**
+ * **An empty or failed page** (iOS `SwiftlyStatusPage(symbol:title:text:)`): the package's status page in the app's look. The disc,
+ * the title and the gaps are the part's; a page never sets its own size.
+ */
 @Composable
 fun EmptyState(symbol: Glyph, headerLine: String, text: String, loads: Boolean = false,
                 primaryButton: Pair<String, () -> Unit>? = null, quietButton: Pair<String, () -> Unit>? = null,
-                secondQuietButton: Pair<String, () -> Unit>? = null) {
-    // Appears with alpha and from 0.97: `.opacity.combined(with: .scale(0.97))`.
-    val on = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { on.animateTo(1f, Motion.reveal()) }
-    val calm = motionReduced()
-    val breath = if (loads && !calm) LocalLoadingPulse.current?.value ?: 1f else 1f
-    Column(Modifier.fillMaxSize().graphicsLayer { alpha = on.value; val m = 0.97f + 0.03f * on.value; scaleX = m; scaleY = m }
-               .padding(horizontal = 34.dp),
-           horizontalAlignment = Alignment.CenterHorizontally,
-           verticalArrangement = Arrangement.Center) {
-        Box(Modifier.size(Theme.emptyDisc).clip(CircleShape).background(Theme.area),
-            contentAlignment = Alignment.Center) {
-            Symbol(symbol, Theme.emptySymbol, Modifier.graphicsLayer { alpha = breath }, color = Theme.font)
-        }
-        Text(headerLine, style = Theme.subpageTitle.copy(textAlign = TextAlign.Center), color = Theme.font,
-             modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
-        Text(text, style = Theme.body.copy(lineHeight = 21.sp, textAlign = TextAlign.Center),
-             color = Theme.fontQuiet, modifier = Modifier.widthIn(max = Theme.emptyTextWidth))
-        primaryButton?.let { (title, perform) ->
-            PrimaryButton(title, stretches = false, modifier = Modifier.padding(top = 24.dp), action = perform)
-        }
-        quietButton?.let { (title, perform) ->
-            QuietButton(title, modifier = Modifier.padding(top = if (primaryButton == null) 24.dp else 16.dp), action = perform)
-        }
-        secondQuietButton?.let { (title, perform) ->
-            QuietButton(title, modifier = Modifier.padding(top = 8.dp), action = perform) // token-lint: allow same 8 dp gap as the error page above; tokens come with the design wave
-        }
-    }
+                secondQuietButton: Pair<String, () -> Unit>? = null,
+                mode: de.paulherter.swiftly.design.parts.SwiftlyStatusMode = de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Empty) {
+    de.paulherter.swiftly.design.parts.SwiftlyStatusPage(
+        mode, Modifier.fillMaxSize(),
+        de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement.Page,
+        symbol = AppLogin.glyph(symbol), title = headerLine, text = text, busy = loads, look = AppLogin.status,
+        primary = primaryButton?.let { (title, perform) -> de.paulherter.swiftly.design.parts.SwiftlyStatusAction(title, perform = perform) },
+        secondary = secondQuietButton?.let { (title, perform) -> de.paulherter.swiftly.design.parts.SwiftlyStatusAction(title, perform = perform) },
+        quiet = quietButton?.let { (title, perform) -> de.paulherter.swiftly.design.parts.SwiftlyStatusAction(title, perform = perform) },
+    )
 }
 
 /**
@@ -570,22 +612,14 @@ fun EmptyState(symbol: Glyph, headerLine: String, text: String, loads: Boolean =
 @Composable
 fun DisturbHint(address: String?, modifier: Modifier = Modifier, spacingTop: Dp = 40.dp,
                  retry: (() -> Unit)? = null, loads: Boolean = false) {
-    Column(modifier.fillMaxWidth().padding(top = spacingTop, start = 34.dp, end = 34.dp),
-           horizontalAlignment = Alignment.CenterHorizontally) {
-        // `DisturbHint`: the empty-state symbol (52, white), the 28 bold title, 15 text in `fontQuiet`.
-        Symbol(Glyph.WlanDisruption, Theme.emptySymbol, color = Theme.font)
-        Text(translated("Server ist abgetaucht"), style = Theme.subpageTitle, color = Theme.font, textAlign = TextAlign.Center,
-             modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
-        Text(translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
-                        address ?: translated("Der Server")),
-             style = Theme.body.copy(fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center),
-             color = Theme.fontQuiet, modifier = Modifier.widthIn(max = Theme.emptyTextWidth))
-        // A real button from the kit, not just text: as a quiet button "Erneut versuchen" had no
-                // surface and no border and did not read as a button. Now the secondary button, as wide as
-                // its text, the same shape as every other second button.
-        retry?.let { PrimaryButton(translated("Erneut versuchen"), released = !loads, stretches = false,
-                                 modifier = Modifier.padding(top = 22.dp), action = it) }
-    }
+    // The package's inline status page (iOS `DisturbHint`): the small drive mark, the title, the sentence and one button.
+    de.paulherter.swiftly.design.parts.SwiftlyStatusPage(
+        de.paulherter.swiftly.design.parts.SwiftlyStatusMode.Offline, modifier, de.paulherter.swiftly.design.parts.SwiftlyStatusPlacement.Inline,
+        symbol = AppLogin.glyph(Glyph.DriveX), title = translated("Server ist abgetaucht"),
+        text = translated("%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?", address ?: translated("Der Server")),
+        busy = loads, look = AppLogin.status, top = spacingTop,
+        primary = retry?.let { go -> de.paulherter.swiftly.design.parts.SwiftlyStatusAction(translated("Erneut versuchen"), perform = go) },
+    )
 }
 
 /**
@@ -689,6 +723,8 @@ class SheetRequest(val title: String, val entries: List<Choice>, val selected: S
                   val ticked: Set<String>? = null,
                   /** Rows that show but do nothing (the filter sheet's "loading" line). */
                   val inactive: Set<String> = emptySet(),
+                  /** Own content inside the package's glass sheet (title, content with its own rows, line and cancel), not the old card. */
+                  val carrier: Boolean = false,
                   val select: (String) -> Unit)
 
 /**
@@ -702,10 +738,15 @@ class SheetRequest(val title: String, val entries: List<Choice>, val selected: S
 @Composable
 fun SheetStatus(app: SwiftlyApplication) {
     val wish = app.sheet.value
-    // The last request stays so the card leaves with content when closing.
-    val remembered = remember { arrayOfNulls<SheetRequest>(1) }
-    if (wish != null) remembered[0] = wish
-    val opened = wish != null
+    // The last request of each carrier stays so its card leaves with content when closing. Both carriers stay composed once used:
+    // a carrier composed anew while its sheet is already wanted (the other kind was the last one) would appear without its enter.
+    val lastPart = remember { arrayOfNulls<SheetRequest>(1) }
+    val lastCard = remember { arrayOfNulls<SheetRequest>(1) }
+    // A plain choice or action list is drawn by the package's sheet (`SwiftlySheetCarrier`), which brings its own back handling.
+    val viaPart = wish?.viaPart() == true
+    if (wish != null) { if (viaPart) lastPart[0] = wish else lastCard[0] = wish }
+    val partOpened = wish != null && viaPart
+    val opened = wish != null && !viaPart
     val close = { app.sheet.value = null }
     val pull = remember { Animatable(0f) }
     var height by remember { mutableIntStateOf(1) }
@@ -725,21 +766,69 @@ fun SheetStatus(app: SwiftlyApplication) {
     LaunchedEffect(wish) { if (wish != null) pull.snapTo(0f) }
     // `dimmed: false` (the looks panel over the real home page): no scrim and no tap beside the
     // card; the page stays visible and untouched, as in `SheetModifier`.
-    val dimmed = remembered[0]?.dimmed ?: true
+    val dimmed = lastCard[0]?.dimmed ?: true
     val scrim by animateFloatAsState(if (opened && dimmed) 0.55f else 0f, Motion.sheet(), label = "schleier")
     val scrimPresent by remember { derivedStateOf { scrim > 0.001f } }
     // iPad: the card stays 600 wide and centred (`SheetModifier`, `maxWidth: 600`).
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp >= 600
+    lastPart[0]?.let { w -> PartSheet(w, partOpened, close) }
     Box(Modifier.fillMaxSize()) {
         // Alpha in the graphics layer: recomposes only when the scrim appears or leaves.
         if (scrimPresent) Box(Modifier.fillMaxSize()
             .graphicsLayer { alpha = scrim * (1f - (pull.value / height).coerceIn(0f, 1f)) }
             .background(Color.Black).then(if (dimmed) Modifier.onTap(close) else Modifier))
+        // A card narrower than the window floats: rounded on all four corners with a margin below (iOS `floating`).
         AnimatedVisibility(opened, Modifier.align(Alignment.BottomCenter)
-                .then(if (wide) Modifier.widthIn(max = 600.dp) else Modifier),
-            enter = slideInVertically(Motion.sheet()) { it },
-            exit = slideOutVertically(Motion.sheet()) { it }) {
-            remembered[0]?.let { w -> SheetCard(w, pull, { h -> height = h }, close) }
+                .then(if (wide) Modifier.widthIn(max = 600.dp).padding(bottom = SwiftlyTokens.Spacing.md.dp) else Modifier),
+            enter = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), slideInVertically(Motion.sheet()) { it }),
+            exit = de.paulherter.swiftly.shared.Motion.orFade(de.paulherter.swiftly.shared.motionReduced(), slideOutVertically(Motion.sheet()) { it })) {
+            lastCard[0]?.let { w -> SheetCard(w, pull, { h -> height = h }, close, floating = wide) }
+        }
+    }
+}
+
+/** A request the package's selection or action sheet can show as it is: no multi-select, locks, notes, own content or extras. */
+private fun SheetRequest.viaPart(): Boolean = carrier ||
+    content == null && moreCompartment == null && ticked == null && inactive.isEmpty() && locked.isEmpty() && !accentCheck &&
+        note == null && !full && backdrop == null && heading && dimmed && entries.all { it.beside == null } &&
+        (icons.isEmpty() || entries.all { it.value in icons })
+
+/** The sheet look of the app for the package's sheet: its accent and warning, its icons by the glyph's name. */
+@Composable
+private fun appSheetLook(): de.paulherter.swiftly.design.parts.SwiftlySheetLook {
+    val accent = Theme.accent
+    val warning = Theme.warning
+    return remember(accent, warning) {
+        de.paulherter.swiftly.design.parts.SwiftlySheetLook(
+            accent = accent, warning = { warning },
+            // The size the package passes only picks the stroke on iOS; the row draws the glyph at its own size (`labelRow`).
+            icon = { name, _ ->
+                val glyph = if (name == "checkmark") Glyph.Checkmark else Glyph.valueOf(name)
+                AppLogin.glyph(glyph)
+            },
+            cancel = translated("Abbrechen"),
+        )
+    }
+}
+
+/** **The choice and action sheets are the package's** (iOS `SelectionSheet`, `ActionSheet`): rows of 52, the hairline above Cancel. */
+@Composable
+private fun PartSheet(w: SheetRequest, opened: Boolean, close: () -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlySheetLook provides appSheetLook()) {
+        de.paulherter.swiftly.design.parts.SwiftlySheetCarrier(opened, { if (!it) close() }) {
+            val own = w.content
+            if (w.carrier && own != null) {
+                de.paulherter.swiftly.design.parts.SwiftlySheetTitle(w.title)
+                own(close)
+            } else if (w.icons.isEmpty()) {
+                de.paulherter.swiftly.design.parts.SwiftlySelectionList(
+                    close, w.title, w.entries, { it.text }, { it.value == w.selected }, { w.select(it.value) }, { w.categories[it.value] },
+                )
+            } else {
+                de.paulherter.swiftly.design.parts.SwiftlyActionList(close, w.title, w.entries.map { e ->
+                    de.paulherter.swiftly.design.parts.SwiftlySheetAction(w.icons.getValue(e.value).name, e.text, e.value in w.cautionary) { w.select(e.value) }
+                })
+            }
         }
     }
 }
@@ -748,7 +837,7 @@ fun SheetStatus(app: SwiftlyApplication) {
 private fun rubber(distance: Float, d: Float): Float = (1f - 1f / (distance * 0.55f / d + 1f)) * d
 
 @Composable
-private fun SheetCard(w: SheetRequest, pull: Animatable<Float, AnimationVector1D>, heightReport: (Int) -> Unit, close: () -> Unit) {
+private fun SheetCard(w: SheetRequest, pull: Animatable<Float, AnimationVector1D>, heightReport: (Int) -> Unit, close: () -> Unit, floating: Boolean = false) {
     val density = LocalDensity.current.density
     val run = rememberCoroutineScope()
     var height by remember { mutableIntStateOf(1) }
@@ -756,18 +845,21 @@ private fun SheetCard(w: SheetRequest, pull: Animatable<Float, AnimationVector1D
     var pick by remember(w) { mutableStateOf(w.moreCompartment) }
     // Corner 28 (`cornerSheet`), not 16. A sheet from below is the largest rounding on the scale;
         // `eckeFlaeche` belongs to the panel in the picture.
-    val top = smoothRoundedShape(topStart = Theme.cornerSheet, topEnd = Theme.cornerSheet)
+    val top = if (floating) smoothRoundedShape(topStart = Theme.cornerSheet, topEnd = Theme.cornerSheet, bottomStart = Theme.cornerSheet, bottomEnd = Theme.cornerSheet)
+               else smoothRoundedShape(topStart = Theme.cornerSheet, topEnd = Theme.cornerSheet)
     // Apple's large sheet: ground `reason`, full height under the status bar.
     val ground = if (w.full) Theme.reason else Theme.area
+    val glassy = !w.full
     Box(Modifier.fillMaxWidth()
         .then(if (w.full) Modifier.statusBarsPadding().padding(top = 10.dp).fillMaxHeight() else Modifier)
         .onSizeChanged { height = it.height; heightReport(it.height) }
-        .graphicsLayer { translationY = pull.value }
+        // A placement offset, not a layer translation: the blur behind the glass finds the card's real place on every frame.
+        .offset { androidx.compose.ui.unit.IntOffset(0, pull.value.roundToInt()) }
         // The surface extends under the card: if it springs past its target, nothing shows below.
-        .drawBehind { drawRect(ground, topLeft = Offset(0f, size.height - 1f), size = Size(size.width, 400.dp.toPx())) }
-        .clip(top).background(ground)
-        // 1 dp hairline on the top edge, no shadow (iPhone sheet card).
-        .border(1.dp, Theme.margin, top)
+        .then(if (floating) Modifier else Modifier.drawBehind { drawRect(if (glassy) Theme.area else ground, topLeft = Offset(0f, size.height - 1f), size = Size(size.width, 400.dp.toPx())) })
+        .clip(top).then(if (glassy) Modifier else Modifier.background(ground))
+        // 1 dp hairline on the top edge, no shadow (iPhone sheet card); the glass draws its own rim.
+        .then(if (glassy) Modifier else Modifier.border(1.dp, Theme.margin, top))
         .draggable(rememberDraggableState { d ->
                 raw[0] += d
                 val target = if (raw[0] >= 0f) raw[0] else -rubber(-raw[0], height.toFloat())
@@ -784,7 +876,16 @@ private fun SheetCard(w: SheetRequest, pull: Animatable<Float, AnimationVector1D
                 else { raw[0] = 0f; pull.animateTo(0f, spring(dampingRatio = 0.956f, stiffness = 280f), initialVelocity = tempo) }
             })
         ) {
+        // The choice sheets with extras (sort, season, filter) are glass like the package's sheet: the blurred page under a dark tint.
+        if (glassy) {
+            val glassHaze = de.paulherter.swiftly.design.parts.LocalSwiftlyHaze.current ?: de.paulherter.swiftly.design.parts.LocalSwiftlyHazeStack.current?.top
+            androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyHaze provides glassHaze) {
+                Box(Modifier.matchParentSize().swiftlyGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Blatt, top))
+            }
+        }
         w.backdrop?.invoke(this)
+        // Glass on the card blurs the card, not the page under the sheet (see `LocalSwiftlyGlassGround`).
+        androidx.compose.runtime.CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyGlassGround provides ground) {
         Column(Modifier.fillMaxWidth().then(if (w.full) Modifier.fillMaxHeight() else Modifier)
             // The keyboard lifts the card instead of covering its foot; what does not fit above it scrolls (below).
             .navigationBarsPadding().imePadding()) {
@@ -792,7 +893,9 @@ private fun SheetCard(w: SheetRequest, pull: Animatable<Float, AnimationVector1D
                 .clip(CircleShape).background(Color.White.copy(alpha = 0.18f)))
             // Heading 17 semibold, 5 above / 14 below, and no line below. The line used to separate the
             // heading from its own rows.
-            if (w.heading) Text(w.title, style = Theme.section,
+            // The package's sheet heading type (`SwiftlySheetTitle`: heading.section 20 semibold), as the title menu and iOS
+            // (Sheet.swift:77); `Theme.section` is the old 22 bold (round 7, cell 3).
+            if (w.heading) Text(w.title, style = de.paulherter.swiftly.design.parts.partText(de.paulherter.swiftly.design.SwiftlyTokens.TypeScale.headingSection),
                  color = Theme.font, maxLines = 1,
                  modifier = Modifier.padding(horizontal = Theme.edgeSpacing).padding(top = 4.dp, bottom = if (w.note != null) 4.dp else 14.dp))
             w.note?.let {
@@ -809,6 +912,7 @@ private fun SheetCard(w: SheetRequest, pull: Animatable<Float, AnimationVector1D
                 w.icons.isNotEmpty() -> Actions(w, close)
                 else -> SelectionRows(w, close)
             }
+        }
         }
     }
 }
@@ -833,19 +937,24 @@ internal fun SheetLine() = Box(Modifier.fillMaxWidth().height(1.dp).background(T
  */
 @Composable
 private fun SelectionRows(w: SheetRequest, close: () -> Unit) {
-    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+    val list = rememberScrollState()
+    // The fade says that rows run on below the fold (the filter sheet's year and language rows sit there); `sheetListFade` as on iOS.
+    // A list with headings (the filter sheet: status, release year, language) is the package's list (iOS `SwiftlySheet`): at most
+    // `sheetListMax`, the language rows below the fold behind the fade.
+    Column(Modifier.heightIn(max = if (w.categories.isNotEmpty()) de.paulherter.swiftly.design.parts.SwiftlyPartsTheme.sheetListMax.dp else 340.dp).sheetListFade(list).verticalScroll(list)) {
         w.entries.forEach { e ->
             w.categories[e.value]?.let { over ->
-                // `SeparatorLine` (inset from the edge), then the heading: 11 semibold tracked in capitals,
-                                // `schriftSehrLeise`, `tileSpacing` above, 4 below.
-                Box(Modifier.padding(start = Theme.edgeSpacing).fillMaxWidth().height(1.dp).background(Theme.line))
-                Text(over.uppercase(), style = Theme.group, color = Theme.fontVeryQuiet,
+                // The sheet's own hairline across the full card width, then the heading: 11 semibold tracked, normal case,
+                // `schriftSehrLeise`, `tileSpacing` above, 4 below.
+                SheetLine()
+                Text(over, style = Theme.group, color = Theme.fontVeryQuiet, // normal case: iOS Sheet.swift:310 `Text(over)`
                      modifier = Modifier.fillMaxWidth().padding(horizontal = Theme.edgeSpacing)
                          .padding(top = Theme.tileSpacing, bottom = 4.dp).semantics { heading() })
             }
             val an = if (w.ticked != null) e.value in w.ticked else e.value == w.selected
             val idle = e.value in w.inactive
-            Row(Modifier.fillMaxWidth().heightIn(min = Theme.rowHeight)
+            // Rows of `size.row-pick` (52) like the package's selection list and iOS `SelectionSheet` (Sheet.swift `minHeight: rowPick`).
+            Row(Modifier.fillMaxWidth().heightIn(min = de.paulherter.swiftly.design.SwiftlyTokens.Size.rowPick.dp)
                     .then(if (idle) Modifier else Modifier.pressRow { close(); w.select(e.value) })
                     .padding(horizontal = Theme.edgeSpacing),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -857,6 +966,8 @@ private fun SelectionRows(w: SheetRequest, close: () -> Unit) {
             }
         }
     }
+    // The hairline above Cancel, as on the package's selection list.
+    SheetLine()
     SheetCancel(close)
 }
 
@@ -939,13 +1050,26 @@ private fun SeasonSelection(w: SheetRequest, amount: Set<String>, setDown: (Set<
 }
 
 /**
- * `setContent` with Inter as the default text style: a `Text` without its own style would otherwise
+ * `setContent` with the app font (Onest) as the default text style: a `Text` without its own style would otherwise
  * fall back to the system font. The iPhone sets `.font(.app)` at the root the same way.
  */
 fun androidx.activity.ComponentActivity.setInterContent(content: @Composable () -> Unit) =
     setContent {
         androidx.compose.material3.ProvideTextStyle(
-            androidx.compose.ui.text.TextStyle(fontFamily = de.paulherter.swiftly.shared.Inter), content)
+            androidx.compose.ui.text.TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont)) {
+            // What the design parts need from the app: the system back for their sheets and menus, the image loader for
+            // server pictures, and one host for the glass menus (tile long press, button menus) above everything.
+            androidx.compose.runtime.CompositionLocalProvider(
+                de.paulherter.swiftly.design.parts.LocalSwiftlyBackHandler provides { enabled, onBack ->
+                    androidx.activity.compose.BackHandler(enabled, onBack)
+                },
+                de.paulherter.swiftly.design.parts.LocalSwiftlyImageLoader provides { url, modifier ->
+                    coil3.compose.AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+                },
+            ) {
+                de.paulherter.swiftly.shared.ProvideReduceMotion { de.paulherter.swiftly.design.parts.SwiftlyMenuHost(Modifier.fillMaxSize(), content) }
+            }
+        }
     }
 
 /** The one loading ring (iOS: one spinner): stroke scales with the size, round caps. */

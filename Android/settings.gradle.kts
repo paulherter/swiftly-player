@@ -23,4 +23,5 @@ rootProject.name = "Swiftly"
 include(":ffmpeg")
 include(":phone")
 include(":shared")
+include(":design")
 include(":rustcore")

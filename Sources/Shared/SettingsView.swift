@@ -92,7 +92,7 @@ struct SettingsView: View {
             // this was the last copy. Use the component, not a third copy: degree, color
             // and scaling live in `Footer`.
             HStack(spacing: SwiftlyTokens.Spacing.sm) {
-                Footer(Text(verbatim: Version.withBase))
+                Footer(Text(verbatim: Version.row))
                 SupporterMark()
             }
                 .padding(.horizontal, Theme.margin(wide: wide))

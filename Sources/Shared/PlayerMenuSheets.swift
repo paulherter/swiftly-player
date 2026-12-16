@@ -8,18 +8,18 @@ import SwiftlyDesign
 
 private enum SheetLook {
     static let columnGap = SwiftlyPending.playerSheetColumnGap
-    static let cardGap = CGFloat(20)
+    static let cardGap = CGFloat(20) * SwiftlyPending.sheetTV
     static let row = SwiftlyPending.playerSheetRow
     /// Two columns side by side from this width on; below it (portrait) one under the other.
     static let twoColumns = CGFloat(560)
     /// A caption over a list: its text line and the gap under it.
-    static let captionHeight = CGFloat(16)
-    static let captionGap = CGFloat(6)
+    static let captionHeight = CGFloat(16) * SwiftlyPending.sheetTV
+    static let captionGap = CGFloat(6) * SwiftlyPending.sheetTV
     /// A list of the menus (the settings list, a column of choices): never wider than this (own lists, not stretched).
-    static let listWidth = CGFloat(340)
+    static let listWidth = CGFloat(340) * SwiftlyPending.sheetTV
     /// The text's inset in a row, and the corner of a lit row.
-    static let rowPad = CGFloat(14)
-    static let rowRadius = CGFloat(12)
+    static let rowPad = CGFloat(14) * SwiftlyPending.sheetTV
+    static let rowRadius = CGFloat(12) * SwiftlyPending.sheetTV
     static let rowMetrics = SwiftlyPlayerSheetListRow.Metrics(pad: rowPad, height: row, radius: rowRadius)
 }
 
@@ -33,9 +33,17 @@ private enum SheetLook {
 struct PlayerSettingsContent: View {
     let menus: PlayerMenus
     let canReport: Bool
+    /// The session whose Back this sheet answers first while its choices hold the focus (Apple TV).
+    var session: PlayerMenuSession? = nil
     let press: (PlayerMenuAction) -> Void
     /// The row whose choices stand on the right.
     @State private var picked: PlayerMenuLevel = .speed
+    #if os(tvOS)
+    /// Apple TV, as the settings page: Select on a left row moves the focus into its choices on the right and the left side
+    /// steps back (dimmed, blurred, no focus) until Back returns to it.
+    @State private var inChoices = false
+    @FocusState private var tvFocus: String?
+    #endif
     @Environment(\.swiftlyMenuMaxHeight) private var maxHeight
     @Environment(\.swiftlySheetCentred) private var centred
     @Environment(\.swiftlyMenuBottomInset) private var bottomInset
@@ -144,6 +152,15 @@ struct PlayerSettingsContent: View {
                     if wide { Spacer(minLength: 0) }
                     list(picks: picks, rest: rest)
                         .frame(maxWidth: wide ? SheetLook.listWidth : .infinity, alignment: .topLeading)
+                        .modifier(StepsBack(on: steppedBack))
+                        #if os(tvOS)
+                        // Right on a row with choices goes into them, like Select.
+                        .onMoveCommand { direction in
+                            guard direction == .right, !inChoices, let id = tvFocus,
+                                  rows.picks.contains(where: { $0.id == id }) else { return }
+                            enterChoices()
+                        }
+                        #endif
                     choiceList
                         .frame(maxWidth: wide ? SheetLook.listWidth : .infinity, alignment: .topLeading)
                     if wide { Spacer(minLength: 0) }
@@ -156,7 +173,42 @@ struct PlayerSettingsContent: View {
             .scrollIndicators(.hidden)
         }
         .frame(height: room)
+        #if os(tvOS)
+        // Back in the choices goes back to the row they belong to; on the left it closes the sheet. The player catches
+        // Back first, so it asks this through the session.
+        .onAppear { session?.innerBack = { [self] in guard inChoices else { return false }; leaveChoices(); return true } }
+        .onChange(of: inChoices) { _, _ in session?.innerBack = { [self] in guard inChoices else { return false }; leaveChoices(); return true } }
+        .onDisappear { session?.innerBack = nil }
+        // **The right side shows what the focused row holds before any press**. It switches at once, without a fade.
+        .onChange(of: tvFocus) { _, id in
+            guard !inChoices, let id, let level = rows.picks.first(where: { $0.id == id })?.level, level != picked else { return }
+            var quiet = Transaction(); quiet.disablesAnimations = true
+            withTransaction(quiet) { picked = level }
+        }
+        #endif
     }
+
+    private var steppedBack: Bool {
+        #if os(tvOS)
+        inChoices
+        #else
+        false
+        #endif
+    }
+
+    #if os(tvOS)
+    private func enterChoices() {
+        inChoices = true
+        let index = choices.firstIndex { $0.selected } ?? 0
+        Task { @MainActor in tvFocus = "c\(index)" }
+    }
+
+    private func leaveChoices() {
+        inChoices = false
+        let id = rows.picks.first { $0.level == picked }?.id
+        Task { @MainActor in tvFocus = id }
+    }
+    #endif
 
     /// The rows that read the state, then Gemeinsam schauen, then Problem melden, quiet.
     private func list(picks: [Row], rest: [Row]) -> some View {
@@ -164,7 +216,13 @@ struct PlayerSettingsContent: View {
             ForEach(picks) { row in
                 SwiftlyPlayerSheetListRow(.pick(symbol: row.symbol, value: row.value, opens: false), label: row.label, on: row.level == picked, metrics: SheetLook.rowMetrics) {
                     if let level = row.level { withAnimation(SwiftlyMotion.resolve(SwiftlyMotion.select, reduceMotion: reduceMotion)) { picked = level } }
+                    #if os(tvOS)
+                    enterChoices()
+                    #endif
                 }
+                #if os(tvOS)
+                .focused($tvFocus, equals: row.id)
+                #endif
             }
             if !rest.isEmpty || report != nil {
                 SwiftlyHairline(inset: SheetLook.rowPad).padding(.trailing, SheetLook.rowPad).padding(.vertical, SwiftlyPending.playerSheetLineGap)
@@ -181,8 +239,13 @@ struct PlayerSettingsContent: View {
     /// The picked row's choices, each a row with a check mark; the zoom's hint under the picture's.
     private var choiceList: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+            ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
                 SwiftlyPlayerSheetListRow(.choice(detail: choice.detail?.text), label: label(choice), on: choice.selected, metrics: SheetLook.rowMetrics) { press(choice.action) }
+                    #if os(tvOS)
+                    .focused($tvFocus, equals: "c\(index)")
+                    // The choices take focus only from their row (Select there), as on the settings page.
+                    .disabled(!inChoices)
+                    #endif
             }
             if picked == .picture, zoomChosen {
                 Text("Zoomen füllt oben und unten, rechts und links bleibt Rand.")
@@ -222,8 +285,8 @@ struct PlayerTracksContent: View {
         VStack(alignment: .leading, spacing: SheetLook.cardGap - 6) {
             HStack(alignment: .top, spacing: SheetLook.columnGap) {
                 Spacer(minLength: 0)
-                column(page.audio)
-                column(page.subtitles)
+                column(page.audio, tallest: tallest)
+                column(page.subtitles, tallest: tallest)
                 Spacer(minLength: 0)
             }
             // iPad: the lists in the middle of the room above the tools, not at its top (`swiftlySheetCentred`).
@@ -234,7 +297,13 @@ struct PlayerTracksContent: View {
     }
 
     /// One list: its caption, the tracks as rows with a check mark; a long list scrolls under the caption.
-    private func column(_ tab: PlayerMenuTrackTabPage) -> some View {
+    /// The taller list's height (caption and rows, at most the room): both columns reach it on Apple TV.
+    private var tallest: CGFloat {
+        let rows = CGFloat(max(page.audio.rows.count, page.subtitles.rows.count, 1))
+        return min(SheetLook.captionHeight + SheetLook.captionGap + rows * SheetLook.row, room)
+    }
+
+    private func column(_ tab: PlayerMenuTrackTabPage, tallest: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: tab.title.text).textCase(.uppercase)
                 .partFont(SwiftlyPending.playerSheetLabel)
@@ -267,6 +336,12 @@ struct PlayerTracksContent: View {
                 .frame(maxHeight: centred ? CGFloat(tab.rows.count) * SheetLook.row : nil)
             }
         }
+        #if os(tvOS)
+        // A column is one focus section as tall as the longer list: Left from any row of the long list lands in the short
+        // one beside it (a section only as tall as its own rows lay outside the beam of a lower row).
+        .frame(minHeight: tallest, alignment: .top)
+        .focusSection()
+        #endif
         .frame(maxWidth: SheetLook.listWidth, alignment: .topLeading)
     }
 
@@ -290,5 +365,17 @@ struct PlayerTracksContent: View {
     private func pill(_ symbol: String, _ title: String, _ action: PlayerMenuAction) -> some View {
         SwiftlyPlayerPill(symbol: symbol, title: Text(verbatim: title), icon: { look.icon($0, $1) }) { press(action) }
             .accessibilityLabel(Text(verbatim: title))
+    }
+}
+
+/// The side that steps back while the other holds the focus (Apple TV's player settings): quiet, softened, out of reach.
+private struct StepsBack: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        content
+            .opacity(on ? 0.4 : 1)
+            .blur(radius: on ? 6 : 0)
+            .disabled(on)
+            .animation(SwiftlyMotion.select, value: on)
     }
 }

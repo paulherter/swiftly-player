@@ -161,7 +161,7 @@ pub use legacy_downloads_server::FollowFetch;
 pub use legacy_downloads_server::{pending_done, pending_report_record, stops_process};
 pub use legacy_home::{LegacyHome, LegacyHomeArgs, LegacyRail, LegacyTile, legacy_home_json};
 pub use legacy_library::{
-    LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_failure_message,
+    LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_failure_message, legacy_tile_menu_row,
     legacy_failure_word, legacy_labels_json, legacy_library_json, legacy_saved_genres_json,
     unique_keys,
 };

@@ -25,7 +25,7 @@ import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Glyph
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -227,24 +227,21 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
     val offset by remember {
         derivedStateOf { if (grid.firstVisibleItemIndex > 0) 100f else grid.firstVisibleItemScrollOffset / density.density }
     }
-    HeaderAndContent(header = {
-        RootHeader({ offset }, margin = false) {
-            SubpageHeader(target.name, back, bottom = 0.dp, top = false)
-            // `ShelfControls`: the same row as on the library page.
-            ValueRail({ offset }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
-                ValuePill(Glyph.Filter, Choices.text(Choices.filter, state.filter)) {
-                    app.sheet.value = SheetRequest(translated("Filtern"), Choices.filter.filter { it.value in filterSelection }, state.filter) {
-                        state.filter = it
-                    }
+    Subpage(PushedTitle(target.name, back), { offset }, below = { distance ->
+        // `ShelfControls`: the same row as on the library page.
+        ValueRail({ distance }, Modifier.padding(horizontal = Theme.edgeSpacing)) {
+            ValuePill(Glyph.Filter, Choices.text(Choices.filter, state.filter)) {
+                app.sheet.value = SheetRequest(translated("Filtern"), Choices.filter.filter { it.value in filterSelection }, state.filter) {
+                    state.filter = it
                 }
-                ValuePill(Glyph.Sort, Choices.text(Choices.sortings, state.sorting)) {
-                    app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) {
-                        state.sorting = it
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (state.total > 0) CountMark(state.total)
             }
+            ValuePill(Glyph.Sort, Choices.text(Choices.sortings, state.sorting)) {
+                app.sheet.value = SheetRequest(translated("Sortieren"), Choices.sortings, state.sorting) {
+                    state.sorting = it
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.total > 0) CountMark(state.total)
         }
     }) { headerDp ->
         BoxWithConstraints(Modifier.fillMaxSize().background(Theme.reason)) {
@@ -252,16 +249,16 @@ fun CollectionPage(app: SwiftlyApplication, target: Destination, open: (Destinat
             val shownLetters = if (app.settings.alphabet && state.letters.size > 1)
                 state.letters else emptyList()
             val lane = if (shownLetters.isEmpty()) Theme.edgeSpacing else maxOf(Theme.edgeSpacing, AlphabetRailWidth)
-            val count = Theme.columns((maxWidth - Theme.edgeSpacing - lane).value)
+            val count = Theme.columns((maxWidth - Theme.edgeSpacing - lane).value, LocalWide.current)
             LaunchedEffect(grid, count) {
                 snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to state.items.size }
                     .collect { (lastOne, loaded) ->
                         if (loaded > 0 && lastOne >= loaded - count * 3) state.loadMore(app.rk)
                     }
             }
-            LazyVerticalGrid(GridCells.Fixed(count), state = grid,
+            LazyVerticalGrid(posterCells(count, LocalWide.current), state = grid,
                 contentPadding = PaddingValues(start = Theme.edgeSpacing, end = lane, top = headerDp + 8.dp, bottom = 40.dp),
-                horizontalArrangement = Arrangement.spacedBy(Theme.tileSpacing),
+                horizontalArrangement = Arrangement.spacedBy(posterGap(LocalWide.current)),
                 verticalArrangement = Arrangement.spacedBy(Theme.gridRow),
                 modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
                 if (state.items.isEmpty() && state.loads) items(count * 3, key = { "platzhalter$it" }, contentType = { "platzhalter" }) { TilePlaceholder() }

@@ -79,3 +79,4 @@ target/
 /crates/swiftly-hardening/oracle-*/
 default.profraw
 
+.catalyst

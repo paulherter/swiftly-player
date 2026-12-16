@@ -135,12 +135,15 @@ extension SubtitleStyle {
 struct SubtitlePreview: View {
     let look: SubtitleLook
     var cornerRadius: CGFloat = 16
+    /// The picture's share of the real screen: a small example shrinks its text with it (Apple TV's player sheet), so the
+    /// text stands to the picture as it will to the film. 1 = the settings page's full-size reading.
+    var textScale: CGFloat = 1
 
     /// Gap above the picture's lower edge for "Bottom": VLC's own margin (16 px).
     private static let bottomGap: CGFloat = 16
 
     var body: some View {
-        let points = SubtitleStyle.previewPoints(for: look)
+        let points = SubtitleStyle.previewPoints(for: look) * textScale
         let lift = look.position == .raised ? SubtitleStyle.previewHeight * 0.07 : 0
         PreviewLayout(lift: lift) {
             picture

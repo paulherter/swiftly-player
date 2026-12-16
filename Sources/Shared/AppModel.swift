@@ -2181,6 +2181,23 @@ final class AppModel {
             }
         }
         downloads.sectionsCatchUp()
+        await downloadImagesCatchUp()
+    }
+
+    /// The cover of every loaded title and of every loaded series, stored next to the files so the list has it offline.
+    private func downloadImagesCatchUp() async {
+        var seen = Set<String>()
+        for entry in downloads.entries {
+            let account = entry.account
+            if let address = entry.art == .episode
+                ? imageURL(for: entry.asItem, maxHeight: 220) : posterURL(itemID: entry.id),
+               seen.insert(entry.id).inserted {
+                await downloads.imageCatchUp(account: account, identifier: entry.id, from: address)
+            }
+            if let series = entry.seriesIdentifier, seen.insert(series).inserted, let address = posterURL(itemID: series) {
+                await downloads.imageCatchUp(account: account, identifier: series, from: address)
+            }
+        }
     }
 
     @discardableResult

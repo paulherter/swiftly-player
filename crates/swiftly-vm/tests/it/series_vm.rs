@@ -50,7 +50,7 @@ fn server_with(seasons: i64) -> Arc<Script> {
             return Some(
                 serde_json::json!({"Id": "ser", "Name": "Serie", "Type": "Series",
                 "ProductionYear": 2015, "CommunityRating": 8.1, "OfficialRating": "TV-MA",
-                "Overview": "Full text.", "UserData": {"IsFavorite": true}})
+                "Overview": "Full text.", "Genres": ["Drama", "Krimi"], "UserData": {"IsFavorite": true}})
                 .to_string(),
             );
         }
@@ -122,6 +122,21 @@ fn vm(net: &Arc<Script>, spec: SeriesSpec) -> SeriesVm<Script> {
 
 fn ready(vm: &SeriesVm<Script>) -> bool {
     vm.button().label_ready && vm.episodes().status != EpisodesStatus::Loading
+}
+
+/// A home tile hands over the series without genres; the facts line takes them from the fresh series (the TV showed
+/// "2020 · 2 Staffeln" where the iPad showed "2020 · 2 Staffeln · Drama, Krimi").
+#[test]
+fn facts_line_takes_genres_from_the_fresh_series() {
+    let net = server();
+    let bare: Item = serde_json::from_value(serde_json::json!({
+        "Id": "ser", "Name": "Serie", "Type": "Series", "UserData": {"Played": false}
+    }))
+    .unwrap();
+    let vm = SeriesVm::new(net.clone(), host(), bare, SeriesSpec::default(), Some(account("TOKEN-A"))).unwrap();
+    vm.send(SeriesIntent::Load);
+    wait_for("genres", || vm.button().secondary_line.ends_with("Drama, Krimi"));
+    assert_eq!(vm.button().secondary_line, "2015 · 2 Staffeln · Drama, Krimi");
 }
 
 #[test]
@@ -496,6 +511,22 @@ fn one_season_entry() -> Item {
 }
 
 #[test]
+fn one_season_stays_one_season_in_the_facts_line() {
+    let vm = SeriesVm::new(
+        server_with(1),
+        host(),
+        one_season_entry(),
+        SeriesSpec::default(),
+        Some(account("TOKEN-A")),
+    )
+    .unwrap();
+    vm.send(SeriesIntent::Load);
+    wait_for("page", || ready(&vm));
+    assert!(vm.button().secondary_line.contains("1 Staffel"), "{}", vm.button().secondary_line);
+    assert!(!vm.button().secondary_line.contains("Staffeln"), "{}", vm.button().secondary_line);
+}
+
+#[test]
 fn the_season_chevron_stands_in_the_first_part_and_never_changes() {
     for seasons in [1, 2] {
         let net = server_with(seasons);
@@ -852,4 +883,30 @@ fn the_watchlist_is_unknown_until_the_fresh_series_answers() {
     assert_eq!(vm.button().watchlist, WatchlistState::Off);
     vm.send(SeriesIntent::SetWatchlist { on: true });
     assert_eq!(vm.button().watchlist, WatchlistState::On);
+}
+
+/// A season the server titles is still "Staffel N" (a server once sent the series name as the title of season 6 while Play said "S6"); specials and unnumbered seasons keep the server's words.
+#[test]
+fn a_titled_season_is_named_by_its_number() {
+    let net = Script::new(|r| {
+        let p = r.url.path();
+        if p.ends_with("Shows/ser/Seasons") {
+            let all = vec![
+                serde_json::json!({"Id": "sp", "Name": "Specials", "Type": "Season", "IndexNumber": 0}),
+                season(1),
+                serde_json::json!({"Id": "se6", "Name": "Only Murders in London", "Type": "Season", "IndexNumber": 6}),
+                serde_json::json!({"Id": "ex", "Name": "Hinter den Kulissen", "Type": "Season"}),
+            ];
+            return Some(list(&all, all.len()));
+        }
+        if p.ends_with("Shows/ser/Episodes") || p.ends_with("Shows/NextUp") {
+            return Some(list(&[], 0));
+        }
+        Some("{}".into())
+    });
+    let vm = vm(&net, SeriesSpec::default());
+    vm.send(SeriesIntent::Load);
+    wait_for("seasons", || vm.seasons().seasons.len() == 4);
+    let names: Vec<_> = vm.seasons().seasons.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Specials", "Staffel 1", "Staffel 6", "Hinter den Kulissen"]);
 }

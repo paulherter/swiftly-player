@@ -151,6 +151,9 @@ struct SwiftlyApp: App {
 /// The Mac window of the iPad app shows no title next to its traffic lights: the page says where you are, as on the iPad. Set on every scene as it becomes active.
 enum CatalystTitleBar {
     @MainActor private static var sizedOnce = false
+    /// The smallest window, as the 77 % build had it (1024 × 700 points of iPad layout were 790 × 540 on the Mac screen): the window
+    /// is measured on screen now, `MacScale` draws the page at 88 % inside it, so the layout is still wider than the iPad's compact.
+    private static let smallest = CGSize(width: 790, height: 540)
     @MainActor static func hide() {
         SwiftlyMacPush.install()
         NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main) { _ in
@@ -162,10 +165,10 @@ enum CatalystTitleBar {
                     // The strip macOS slides in when the pointer reaches the top (full screen) takes the window's look:
                     // dark like the app, never the light system bar.
                     scene.titlebar?.separatorStyle = .none
-                    for window in scene.windows { window.overrideUserInterfaceStyle = .dark; TitleBarDoubleClick.install(on: window) }
+                    for window in scene.windows { window.overrideUserInterfaceStyle = .dark }
                     // Never narrower than the iPad layout: a narrow window turned compact and drew the iPhone tab bar.
-                    scene.sizeRestrictions?.minimumSize = CGSize(width: 1024, height: 700)
-                    // Start size: wide enough for three or four tiles in a row (Optimize for Mac draws at 100 %). Once per launch,
+                    scene.sizeRestrictions?.minimumSize = Self.smallest
+                    // Start size: wide enough for three or four tiles in a row (Optimize for Mac draws at 100 %; `MacScale` shrinks the drawing to 88 %). Once per launch,
                     // and only when the window came up smaller; a window the user made larger stays.
                     // (`requestGeometryUpdate(.Mac…)` does not move a Catalyst window; raising the minimum does.)
                     if !Self.sizedOnce, scene.coordinateSpace.bounds.width < 1280 {
@@ -173,7 +176,7 @@ enum CatalystTitleBar {
                         scene.sizeRestrictions?.minimumSize = CGSize(width: 1280, height: 800)
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(400))
-                            scene.sizeRestrictions?.minimumSize = CGSize(width: 1024, height: 700)
+                            scene.sizeRestrictions?.minimumSize = Self.smallest
                         }
                     }
                 }
@@ -190,46 +193,6 @@ private extension String {
         let url = URL(fileURLWithPath: path)
         if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(utf8)); try h.close() }
         else { try write(to: url, atomically: true, encoding: .utf8) }
-    }
-}
-
-/// **Double-click in the titlebar strip does what the system setting says** (#102). The app draws under the titlebar, so the
-/// click reached the page and the window never zoomed. A double tap on the window in the top strip asks the AppKit window
-/// for what System Settings > Desktop & Dock > "Double-click a window's title bar to" holds: Fill (zoom), Minimise, or nothing.
-@MainActor final class TitleBarDoubleClick: NSObject, UIGestureRecognizerDelegate {
-    private static let shared = TitleBarDoubleClick()
-    private static let installed = NSHashTable<UIWindow>.weakObjects()
-    /// The strip the traffic lights sit in.
-    private static let strip: CGFloat = 28
-
-    static func install(on window: UIWindow) {
-        guard !installed.contains(window) else { return }
-        installed.add(window)
-        let tap = UITapGestureRecognizer(target: shared, action: #selector(doubleClicked))
-        tap.numberOfTapsRequired = 2
-        tap.cancelsTouchesInView = false
-        tap.delegate = shared
-        window.addGestureRecognizer(tap)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let window = touch.window else { return false }
-        return touch.location(in: window).y < Self.strip
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-
-    @objc private func doubleClicked() {
-        guard let type = NSClassFromString("NSApplication") as? NSObject.Type,
-              let app = type.value(forKey: "sharedApplication") as? NSObject,
-              let window = (app.value(forKey: "keyWindow") as? NSObject) ?? (app.value(forKey: "windows") as? [NSObject])?.first
-        else { return }
-        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-        case "None": return
-        case "Minimize": window.perform(NSSelectorFromString("performMiniaturize:"), with: nil)
-        default: window.perform(NSSelectorFromString("performZoom:"), with: nil)
-        }
     }
 }
 #endif

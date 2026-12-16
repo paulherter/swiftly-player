@@ -62,8 +62,8 @@ pub enum ArrivalsLine {
     Season(i64),
     /// "Folge N".
     Episode(i64),
-    /// "N neue Folgen".
-    NewEpisodes(i64),
+    /// "N Staffeln" (a series: Jellyfin's `ChildCount` of a series is its seasons).
+    Seasons(i64),
     /// The production year.
     Year(i64),
     /// The title's own name (a season without a number).
@@ -73,8 +73,9 @@ pub enum ArrivalsLine {
 }
 
 /// `Item.newArrivalsRow`: an episode shows its season (else its number), a season its
-/// number (else its name), a series the count of new episodes (`child_count` counts new
-/// episodes here, not seasons) else the year, everything else the year.
+/// number (else its name), a series its season count else the year, everything else the year.
+/// A series once said "N neue Folgen" from `child_count`, but a series' `ChildCount` counts its seasons (reported by users), and "neu" stayed after everything was
+/// watched.
 pub fn arrivals_line(
     item_type: Option<&str>,
     parent_index: Option<i64>,
@@ -91,7 +92,7 @@ pub fn arrivals_line(
         },
         Some("Season") => index.map_or(ArrivalsLine::Name, ArrivalsLine::Season),
         Some("Series") => match child_count {
-            Some(c) if c > 0 => ArrivalsLine::NewEpisodes(c),
+            Some(c) if c > 0 => ArrivalsLine::Seasons(c),
             _ => year(),
         },
         _ => year(),
@@ -180,7 +181,7 @@ mod tests {
         assert_eq!(arrivals_line(Some("Season"), None, None, None, None), Name);
         assert_eq!(
             arrivals_line(Some("Series"), None, None, Some(4), Some(2020)),
-            NewEpisodes(4)
+            Seasons(4)
         );
         assert_eq!(
             arrivals_line(Some("Series"), None, None, Some(0), Some(2020)),

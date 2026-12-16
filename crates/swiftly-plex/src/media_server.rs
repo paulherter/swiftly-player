@@ -921,7 +921,10 @@ impl<T: HttpTransport + 'static> MediaServer for PlexClient<T> {
     }
 
     async fn seasons(&self, series_id: &str) -> Result<Vec<Item>, ErrorKind> {
-        self.children(series_id).await.map_err(kind)
+        self.children(series_id)
+            .await
+            .map(swiftly_model::switches::without_hollow_seasons)
+            .map_err(kind)
     }
 
     async fn episodes(

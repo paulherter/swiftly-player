@@ -51,12 +51,11 @@ struct ProfileView: View {
         // The first-visit pop-up hangs on the whole page, so on the iPad it is centred over the window and not
         // stuck inside the list column.
         Group {
-            if wide && !duoColumn { PadProfile(model: model) { page } } else { page }
+            if wide { PadProfile(model: model) { page } } else { page }
         }
         .supportProfileIntro(asks: !prewarm)
     }
 
-    @Environment(\.duoColumn) private var duoColumn
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var page: some View {
@@ -168,10 +167,30 @@ struct ProfileView: View {
     @ViewBuilder private var newOrder: some View {
         UnreadableAccountsSection { serverTarget = UnreadableAccounts.route(for: $0) }
         AccountPane(model: model, compact: true, insert: {}, picking: $accountPick)
+        downloadsRow
         newLook
         // Funktionen, Einstellungen, Verwaltung, Hilfe: the one list the iPad and the Mac share (`ProfileGroups`).
         ProfileGroups(model: model) { managementBlock }
         versionFooter
+    }
+
+    /// **Downloads, one row of its own under the account card** (the „1“ on the profile picture led nowhere, the page
+    /// was only reachable with Live TV off). The value is what the badge counts while something loads, else what is stored. It opens
+    /// the same page as the tab (`DownloadsView`), pushed like every settings page.
+    @ViewBuilder private var downloadsRow: some View {
+        // Only with Live TV: then the narrow bar has no Downloads tab (`Region.visibleOnes`); without it the tab is there.
+        if model.downloadsAn, model.liveTvOn {
+            let entries = model.downloads.entries
+            let running = entries.filter { $0.state == .loads || $0.state == .waits }.count
+            SettingGroup {
+                ProfileLink(value: DownloadsListRoute()) {
+                    SwiftlyRow(.navigation, symbol: "arrow.down.circle", title: Text("Downloads"),
+                               value: running > 0 ? String(localized: "\(running) lädt")
+                                   : entries.isEmpty ? nil : DownloadRules.size(DownloadRules.allocation(entries).bytes))
+                }
+                .buttonStyle(Theme.PressRow())
+            }
+        }
     }
 
     @ViewBuilder private func lookMark(_ supporter: Bool, _ card: AnyView) -> some View {
@@ -198,7 +217,7 @@ struct ProfileView: View {
 
     /// The compact look card: "Dein Look" with the look's name, or "Swiftly unterstützen" without support.
     // On the iPad the list is a phone-wide column (`PadProfile`, 340): the card keeps the phone's inner margin there
-    // (`wide && duoColumn` is wide only outside that column), so "unterstützen" is not broken inside the word.
+    // (`Theme.margin(wide: false)`), so "unterstützen" is not broken inside the word.
     private var newLook: some View {
         let supporter = SupportModel.shared.isSupporter
         let look = LookStore.shared.palette.look
@@ -222,7 +241,7 @@ struct ProfileView: View {
                         .foregroundStyle(Theme.font)
                         .accessibilityHidden(true)
                 }
-                .padding(.horizontal, Theme.margin(wide: wide && duoColumn))
+                .padding(.horizontal, Theme.margin(wide: false))
                 .padding(.vertical, Theme.rowPadV)
                 .frame(minHeight: Theme.rowHeight)
                 .contentShape(Rectangle())
@@ -973,7 +992,7 @@ struct PadProfile<List: View>: View {
             if let placeClose {
                 placeClose.button
                     .padding(.trailing, Theme.margin(wide: true))
-                    .padding(.top, Theme.headerTop)
+                    .padding(.top, Theme.placeHeaderTop(columns: true))
             }
         }
     }

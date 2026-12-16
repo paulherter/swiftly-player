@@ -34,7 +34,7 @@ import de.paulherter.swiftly.BuildConfig
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.shared.Symbol
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.support.LookTileView
 import de.paulherter.swiftly.support.localized

@@ -19,7 +19,7 @@ import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.rustcore.SeerrEpisodeInfo
 import de.paulherter.swiftly.seerrEpisodeTitle
 import de.paulherter.swiftly.shared.Theme
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 
 /**

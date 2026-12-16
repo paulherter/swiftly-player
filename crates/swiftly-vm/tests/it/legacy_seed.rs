@@ -157,3 +157,134 @@ fn a_play_seed_has_the_player_top_bar_facts_of_a_stored_title_and_nothing_withou
         "nothing stored: no seed, the page's `kopf` is the source"
     );
 }
+
+/// A series server: two seasons, the viewer in season 2 at episode 2, a backdrop for the head.
+fn series_server() -> Arc<Script> {
+    series_server_with(true)
+}
+
+/// [`series_server`]; without `backdrop` the series has only a poster and every episode a still (the head then shows
+/// the next episode's still, as on the fixture's Küstenwache).
+fn series_server_with(backdrop: bool) -> Arc<Script> {
+    Script::new(move |r| {
+        let p = r.url.path();
+        let season = |n: i64| serde_json::json!({"Id": format!("se{n}"), "Name": format!("Staffel {n}"), "Type": "Season", "IndexNumber": n});
+        let episode = |s: i64, n: i64| {
+            serde_json::json!({"Id": format!("e{s}-{n}"), "Name": format!("Folge {n}"), "Type": "Episode",
+            "IndexNumber": n, "ParentIndexNumber": s, "SeasonId": format!("se{s}"), "SeriesId": "ser",
+            "ImageTags": {"Primary": format!("pe{s}{n}")}})
+        };
+        if p.ends_with("/Items/ser") {
+            let mut series = serde_json::json!({"Id": "ser", "Name": "Küstenwache", "Type": "Series", "ProductionYear": 2024,
+                "ImageTags": {"Primary": "p1"}});
+            if backdrop {
+                series["BackdropImageTags"] = serde_json::json!(["b1"]);
+            }
+            return Some(series.to_string());
+        }
+        if p.ends_with("Shows/NextUp") {
+            return Some(common::script::list(&[episode(2, 2)], 1));
+        }
+        if p.ends_with("Shows/ser/Seasons") {
+            return Some(common::script::list(&[season(1), season(2)], 2));
+        }
+        if p.ends_with("Shows/ser/Episodes") {
+            let s = common::script::param(r, "seasonId")
+                .and_then(|id| id.trim_start_matches("se").parse().ok())
+                .unwrap_or(1);
+            let rows: Vec<_> = (1..=4).map(|n| episode(s, n)).collect();
+            return Some(common::script::list(&rows, 4));
+        }
+        Some("{\"Items\":[]}".into())
+    })
+}
+
+/// One season is counted, not named: the series answer carries `staffelzahl` 1 and no `staffelzeile`, as the series page's
+/// facts line on Apple ("1 Staffel").
+#[test]
+fn a_series_with_one_season_is_counted_not_named() {
+    let cache = ViewCache::new(EntityCache::in_memory(CacheConfig::default()).unwrap());
+    let net = Script::new(|r| {
+        let p = r.url.path();
+        if p.ends_with("/Items/ser") {
+            return Some(serde_json::json!({"Id": "ser", "Name": "Küstenwache", "Type": "Series", "ProductionYear": 2024}).to_string());
+        }
+        if p.ends_with("Shows/ser/Seasons") {
+            return Some(common::script::list(
+                &[serde_json::json!({"Id": "se2", "Name": "Staffel 2", "Type": "Season", "IndexNumber": 2})],
+                1,
+            ));
+        }
+        Some("{\"Items\":[]}".into())
+    });
+    let live = LegacyDetail::new(&net, &with(&cache), &account("TOKEN-A")).unwrap();
+    let answer: serde_json::Value =
+        serde_json::from_str(&futures_executor::block_on(live.series("ser")).unwrap()).unwrap();
+    assert_eq!(answer["staffelzahl"], 1, "{answer}");
+    assert!(answer.get("staffelzeile").is_none(), "{answer}");
+}
+
+/// A visit through the old facade leaves what the page learned in the account's store: after a restart (a new facade,
+/// no server) the seed has the seasons, the resume episode, the episode rows and the same head picture as the answer.
+#[test]
+fn a_series_visit_seeds_the_next_open_after_a_restart() {
+    let cache = ViewCache::new(EntityCache::in_memory(CacheConfig::default()).unwrap());
+    let live = LegacyDetail::new(&series_server(), &with(&cache), &account("TOKEN-A")).unwrap();
+    assert_eq!(
+        live.series_seed("ser"),
+        "",
+        "nothing stored before the visit"
+    );
+
+    let answer: serde_json::Value =
+        serde_json::from_str(&futures_executor::block_on(live.series("ser")).unwrap()).unwrap();
+    futures_executor::block_on(live.episodes("ser", "se2")).unwrap();
+    drop(live);
+
+    let net = Script::new(|_| Some("{}".into()));
+    net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    let restarted = LegacyDetail::new(&net, &with(&cache), &account("TOKEN-A")).unwrap();
+    let seed: serde_json::Value = serde_json::from_str(&restarted.series_seed("ser")).unwrap();
+    assert_eq!(seed["gewaehlt"], "se2", "{seed}");
+    assert_eq!(seed["staffeln"].as_array().map(Vec::len), Some(2));
+    assert_eq!(seed["stand"]["staffel"], 2);
+    assert_eq!(seed["stand"]["folge"], 2);
+    assert_eq!(seed["knopftext"], answer["knopftext"]);
+    assert_eq!(seed["staffelzahl"], answer["staffelzahl"]);
+    assert_eq!(
+        seed["kopfbild"], answer["kopfbild"],
+        "the head the tap prefetches is the one the answer shows"
+    );
+    let rows: serde_json::Value =
+        serde_json::from_str(&restarted.episodes_seed("ser", "se2")).unwrap();
+    assert_eq!(rows.as_array().map(Vec::len), Some(4));
+}
+
+/// A series without a backdrop shows the next episode's still in its head. After a restart the seed names that still at
+/// once (the stored shape knows the episode), so the tap's prefetch and the page's first frame ask for the picture the
+/// answer shows; before, the seed named none and the picture only started once the series answered, after the zoom.
+#[test]
+fn a_series_without_backdrop_seeds_the_next_episodes_still_after_a_restart() {
+    let cache = ViewCache::new(EntityCache::in_memory(CacheConfig::default()).unwrap());
+    let live = LegacyDetail::new(
+        &series_server_with(false),
+        &with(&cache),
+        &account("TOKEN-A"),
+    )
+    .unwrap();
+    let answer: serde_json::Value =
+        serde_json::from_str(&futures_executor::block_on(live.series("ser")).unwrap()).unwrap();
+    drop(live);
+    assert!(
+        answer["kopfbild"]
+            .as_str()
+            .is_some_and(|a| a.contains("/Items/e2-2/")),
+        "{answer}"
+    );
+
+    let net = Script::new(|_| Some("{}".into()));
+    net.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    let restarted = LegacyDetail::new(&net, &with(&cache), &account("TOKEN-A")).unwrap();
+    let seed: serde_json::Value = serde_json::from_str(&restarted.series_seed("ser")).unwrap();
+    assert_eq!(seed["kopfbild"], answer["kopfbild"], "{seed}");
+}

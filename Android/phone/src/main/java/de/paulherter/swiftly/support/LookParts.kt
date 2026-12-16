@@ -77,19 +77,43 @@ import de.paulherter.swiftly.shared.Glyph
 import de.paulherter.swiftly.shared.Motion
 import de.paulherter.swiftly.shared.Strength
 import de.paulherter.swiftly.shared.Symbol
+import androidx.compose.ui.layout.ContentScale
+import de.paulherter.swiftly.R
 import de.paulherter.swiftly.Region
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.motionReduced
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import de.paulherter.swiftly.tapOn
+import androidx.compose.material3.LocalContentColor
+import de.paulherter.swiftly.AppLogin
+import de.paulherter.swiftly.AppRow
+import de.paulherter.swiftly.design.SwiftlyTokens
+import de.paulherter.swiftly.design.TypeWeight
+import de.paulherter.swiftly.design.parts.LocalSwiftlyGlyphSize
+import de.paulherter.swiftly.design.parts.SwiftlyButton
+import de.paulherter.swiftly.design.parts.SwiftlyButtonMode
+import de.paulherter.swiftly.design.parts.SwiftlyButtonSize
+import de.paulherter.swiftly.design.parts.SwiftlyButtonStyle
+import de.paulherter.swiftly.design.parts.SwiftlyGlyphSlot
+import de.paulherter.swiftly.design.parts.SwiftlyLookCard
+import de.paulherter.swiftly.design.parts.SwiftlyLookColors
+import de.paulherter.swiftly.design.parts.SwiftlyLookFan
+import de.paulherter.swiftly.design.parts.SwiftlyLookFanIcon
+import de.paulherter.swiftly.design.parts.SwiftlyLookMetric
+import de.paulherter.swiftly.design.parts.SwiftlyPlanCard
+import de.paulherter.swiftly.design.parts.SwiftlyRow
+import de.paulherter.swiftly.design.parts.SwiftlyRowMode
+import de.paulherter.swiftly.design.parts.SwiftlySegmented
+import de.paulherter.swiftly.design.parts.SwiftlySegmentedItem
 import kotlin.math.max
 
 // The parts the looks panel, the support sheet and the profile share (`LookGiftSheet`,
 // `SupportGrowSheet`, `SupportProfileParts`, `LookAccentDots` on iPhone).
 
 /** The sheets' text: `giftFont(size, weight)`. */
-internal fun giftFont(size: Float, weight: FontWeight = FontWeight.Normal) = TextStyle(fontSize = size.sp, fontWeight = weight)
+internal fun giftFont(size: Float, weight: FontWeight = FontWeight.Normal) =
+    TextStyle(fontFamily = de.paulherter.swiftly.shared.AppFont, fontSize = size.sp, fontWeight = weight)
 
 // MARK: - Light
 
@@ -139,7 +163,7 @@ fun LookGlowLayer(color: Color, tint: Color?, strength: Float, modifier: Modifie
     val n by animateColorAsState(tint ?: color, Motion.change(), label = "schein2")
     val s by animateFloatAsState(strength, Motion.change(), label = "staerke")
     val width = LocalConfiguration.current.screenWidthDp
-    val reach = max(width, 390) * 2.16f * 0.25f
+    val reach = de.paulherter.swiftly.design.parts.swiftlyGlowReach(de.paulherter.swiftly.design.parts.SwiftlyDevice.current, width.toFloat())
     val density = LocalDensity.current
     Box(modifier.fillMaxWidth().height((reach * 2).dp).drawBehind {
         if (s <= 0.001f) return@drawBehind
@@ -155,42 +179,65 @@ fun LookGlowLayer(color: Color, tint: Color?, strength: Float, modifier: Modifie
 
 // MARK: - Tiles and buttons
 
-/** The look's icon as a tile, rounded like an app icon (`LookTile`): corner 22.5 %, a faint edge. */
-@Composable
-fun LookTileView(icon: AppIcons.Icon, size: Dp, modifier: Modifier = Modifier, corner: Dp = size * 0.225f) {
-    val shape = smoothRoundedShape(corner)
-    Box(modifier.size(size).clip(shape).border(1.dp, Color.White.copy(alpha = 0.08f), shape)) {
-        // The adaptive layers are 108 wide, the launcher shows the middle 72: the same crop here.
-        Image(painterResource(icon.background), null, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f })
-        Image(painterResource(icon.foreground), null, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f })
+/** The colours of the user's look for the looks and support parts (iOS `SwiftlyLookColors.app`). */
+object AppLook {
+    val colors: SwiftlyLookColors
+        @Composable get() = SwiftlyLookColors(page = Theme.reason, surface = Theme.groupsArea, control = Theme.area, raised = Theme.raised,
+            text = Theme.font, quiet = Theme.fontQuiet, veryQuiet = Theme.fontVeryQuiet, line = Theme.line,
+            border = Color.White.copy(alpha = 0.08f), accent = Theme.accent, onAccent = Theme.onAccent)
+
+    /**
+     * The look's icon as a tile picture. iOS draws a copy of each look's app icon as an image (`LookIcon-*`, `look.tileName`), so the
+     * tiles have the icon's own ground; the same pictures are `look_tile_*` here. An icon without one (none yet) falls back to the
+     * adaptive layers: they are 108 wide, the launcher shows the middle 72, the same crop here.
+     */
+    val picture: (AppIcons.Icon) -> (@Composable (Modifier) -> Unit) = { icon ->
+        val tile = when (icon.name) {
+            "Standard" -> R.drawable.look_tile_original
+            "LookNeonNight" -> R.drawable.look_tile_neonnight
+            "LookSunset" -> R.drawable.look_tile_sunset
+            "LookAurora" -> R.drawable.look_tile_aurora
+            "LookIce" -> R.drawable.look_tile_ice
+            "LookEmber" -> R.drawable.look_tile_ember
+            "LookGold" -> R.drawable.look_tile_gold
+            "LookEmerald" -> R.drawable.look_tile_emerald
+            "LookHalloween" -> R.drawable.look_tile_halloween
+            else -> null
+        }
+        val draw: @Composable (Modifier) -> Unit = { modifier ->
+            if (tile != null) Image(painterResource(tile), null, modifier, contentScale = ContentScale.Crop)
+            else Box(modifier) {
+                Image(painterResource(icon.background), null, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f })
+                Image(painterResource(icon.foreground), null, Modifier.fillMaxSize().graphicsLayer { scaleX = 1.5f; scaleY = 1.5f })
+            }
+        }
+        draw
     }
+
+    /** An icon of the app in the tone of the place it stands in. */
+    fun glyph(glyph: Glyph, strength: Strength = Strength.Normal, filled: Boolean = glyph.filled): SwiftlyGlyphSlot =
+        { Symbol(glyph, LocalSwiftlyGlyphSize.current.dp, color = LocalContentColor.current, strength = strength, filled = filled) }
 }
 
-/** The two buttons of the looks sheets (`GiftButton`): 50 high, corner 10, white or raised. */
+/** The look's icon as a tile, rounded like an app icon (`SwiftlyLookCard.Tile`). */
 @Composable
-fun GiftButton(text: String, primary: Boolean, modifier: Modifier = Modifier, action: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val mass by animateFloatAsState(if (pressed) 0.97f else 1f, tween(150, easing = Motion.outro), label = "druck")
-    val ground = if (primary) Color.White.copy(alpha = if (pressed) 0.75f else 1f) else Theme.raised.copy(alpha = if (pressed) 0.7f else 1f)
-    Box(modifier.fillMaxWidth().height(50.dp).graphicsLayer { scaleX = mass; scaleY = mass }
-            .background(ground, smoothRoundedShape(10.dp))
-            .clickable(source, null, onClick = action).semantics { role = Role.Button },
-        contentAlignment = Alignment.Center) {
-        Text(text, style = giftFont(17f, FontWeight.SemiBold), color = if (primary) Color.Black else Theme.font, maxLines = 1)
-    }
+fun LookTileView(icon: AppIcons.Icon, size: Dp, modifier: Modifier = Modifier) {
+    SwiftlyLookCard.Tile(AppLook.picture(icon), size.value, AppLook.colors, modifier)
 }
 
-/** The X of a sheet: a 30 circle in a 44 hit area. Raised and quiet in the panel, dark glass on the support sheet. */
+/** The two buttons of the looks sheets (`GiftButton`): the package's primary (white) or secondary (raised) button. */
+@Composable
+fun GiftButton(text: String, primary: Boolean, modifier: Modifier = Modifier, play: Boolean = false, action: () -> Unit) {
+    val look = AppLogin.buttons.copy(surface = Theme.raised)
+    SwiftlyButton(text, SwiftlyButtonStyle(if (primary && play) SwiftlyButtonMode.Play else if (primary) SwiftlyButtonMode.Primary else SwiftlyButtonMode.Secondary, look = look), action, modifier.fillMaxWidth())
+}
+
+/** The X of a sheet: the family's compact icon button on a surface, 44 to hit. Raised and quiet in the panel, dark glass on the support sheet. */
 @Composable
 fun LookCloseButton(modifier: Modifier = Modifier, dark: Boolean = false, action: () -> Unit) {
-    val label = translated("Schließen")
-    Box(modifier.size(44.dp).tapOn(action).semantics { role = Role.Button; contentDescription = label }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(30.dp).background(if (dark) Color.Black.copy(alpha = 0.4f) else Theme.raised, CircleShape),
-            contentAlignment = Alignment.Center) {
-            Symbol(Glyph.Cross, if (dark) 12.dp else 13.dp, color = if (dark) Theme.font else Theme.fontQuiet, strength = Strength.Bold)
-        }
-    }
+    val look = AppLogin.buttons.copy(surface = if (dark) Color.Black.copy(alpha = 0.4f) else Theme.raised)
+    SwiftlyButton(translated("Schließen"), SwiftlyButtonStyle(SwiftlyButtonMode.Icon, size = SwiftlyButtonSize.Compact, stretches = false, look = look), action, modifier,
+                  glyph = AppLook.glyph(Glyph.Cross, Strength.Bold))
 }
 
 /** Dark glass without a live blur (`glassPill`): white 16 % at 92 %, a 1 px edge. */
@@ -208,32 +255,11 @@ fun LookTryPill(textSize: Float, height: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * **iOS's segmented control, drawn** (`Segments`): `area` with corner 8, the chosen part a lighter
- * surface that slides with `Motion.select`; 32 high in a 44 hit area, 56 per option.
- */
+/** The package's segmented control on the raised card of the looks panel (`SwiftlySegmented`). */
 @Composable
-fun Segments(options: List<Pair<String, String>>, value: String, choose: (String) -> Unit) {
-    val n = options.size
-    val width = max(112, n * 56).dp
-    val part = (width - 4.dp - 2.dp * (n - 1)) / n
-    val index = options.indexOfFirst { it.first == value }.coerceAtLeast(0)
-    val x by animateDpAsState(2.dp + (part + 2.dp) * index, Motion.select(), label = "segment")
-    Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.width(width).height(32.dp).background(Theme.area, smoothRoundedShape(8.dp))) {
-            Box(Modifier.offset(x = x, y = 2.dp).size(part, 28.dp).background(Color(0xFF4A4A4A), smoothRoundedShape(6.dp)))
-            Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                options.forEach { (id, label) ->
-                    val on = id == value
-                    Box(Modifier.size(part, 28.dp).clickable(remember { MutableInteractionSource() }, null) { if (!on) choose(id) }
-                            .semantics(mergeDescendants = true) { role = Role.RadioButton; selected = on },
-                        contentAlignment = Alignment.Center) {
-                        Text(label, style = giftFont(13f, FontWeight.SemiBold), color = if (on) Theme.font else Theme.fontQuiet, maxLines = 1)
-                    }
-                }
-            }
-        }
-    }
+fun Segments(options: List<Pair<String, String>>, value: String, choose: (String) -> Unit, fit: Boolean = false) {
+    // `AppParts.segments` does not set `onCard`: the track is the chip glass with its rim, the thumb the raised surface.
+    SwiftlySegmented(options.map { (id, label) -> SwiftlySegmentedItem(id, label) }, value, choose, fit = fit)
 }
 
 /** The accent dots (`AccentDots`): 22 each with a ring when chosen, overlapping by 10, 44 to hit. */
@@ -374,80 +400,29 @@ private val fanIcons = listOf(
 
 @Composable
 private fun IconFan() {
-    val calm = motionReduced()
-    Row(Modifier.fillMaxWidth().padding(top = 22.dp).height(82.dp), horizontalArrangement = Arrangement.spacedBy((-10).dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.Top) {
-        fanIcons.forEachIndexed { index, f ->
-            val size = (f[3] as Float).dp
-            val up = bob(-3f, 1.6f, f[4] as Float)
-            val picks = index == 2
-            // Fixed to the icon: the ring is an overlay (`.padding(-4)` on Apple) and must not widen the box, or the
-            // icon sits 4 off-centre inside it.
-            Box(Modifier.size(size).zIndex(if (picks) 2f else 0f).offset(y = (f[2] as Float).dp)
-                    .graphicsLayer { translationY = up() * density; rotationZ = f[1] as Float }) {
-                LookTileView(AppIcons.forAlias(f[0] as String), size, corner = 14.dp,
-                             modifier = Modifier)
-                if (picks && !calm) PickRing(size)
-            }
-        }
-    }
-}
-
-/** The ring that picks the middle icon: off, on from 70 to 92 % of a 4.8 s cycle. */
-@Composable
-private fun BoxScope.PickRing(size: Dp) {
-    val value = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        value.animateTo(0f, infiniteRepeatable(keyframes {
-            durationMillis = 4800
-            0f at 0 using LinearEasing
-            0f at 2980 using LinearEasing
-            1f at 3360 using LinearEasing
-            1f at 4420 using LinearEasing
-            0f at 4800
-        }))
-    }
-    Box(Modifier.align(Alignment.Center).requiredSize(size + 8.dp).graphicsLayer { alpha = value.value }
-            .border(2.dp, Theme.font, smoothRoundedShape(18.dp)))
+    SwiftlyLookFan(fanIcons.map { f -> SwiftlyLookFanIcon(f[0] as String, f[1] as Float, f[2] as Float, f[3] as Float, (f[4] as Float).toDouble()) },
+                   stopped = motionReduced(), image = { name, m -> AppLook.picture(AppIcons.forAlias(name))(m) }, corner = Theme.cornerCard.value)
 }
 
 /**
- * **"Wähl deinen Look" in the profile** (`SupportLooksCard`): the fan of icons, the line, the pill;
- * dark glass so the home glow shows at the top. Opens the panel on the home page.
+ * **"Wähl deinen Look" in the profile** (`SupportLooksCard`): the fan of icons, the line, the pill (`SwiftlyLookCard.Invite`).
+ * Opens the panel on the home page.
  */
 @Composable
 fun SupportLooksCard(app: SwiftlyApplication) {
-    val shape = smoothRoundedShape(Theme.cornerArea)
-    Column(Modifier.fillMaxWidth().tapOn { openLooksOnHome(app) }
-            .background(Brush.verticalGradient(listOf(Color(0xFF1A1A1A).copy(alpha = 0.62f), Color(0xFF121212).copy(alpha = 0.9f))), shape)
-            .border(1.dp, Brush.verticalGradient(listOf(Theme.font.copy(alpha = 0.14f), Theme.font.copy(alpha = 0.04f))), shape)
-            .semantics(mergeDescendants = true) { role = Role.Button }) {
-        IconFan()
-        Column(Modifier.padding(horizontal = 18.dp).padding(top = 10.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(translated("Wähl deinen Look"), style = giftFont(20f, FontWeight.SemiBold).copy(letterSpacing = (-0.2).sp), color = Theme.font)
-            Text(translated("Looks und Icons für alle, die Swiftly am Laufen halten."), style = giftFont(13f).copy(lineHeight = 18.sp),
-                 color = Theme.fontQuiet)
-            LookTryPill(14f, 34.dp, Modifier.padding(top = 10.dp))
-        }
-    }
+    SwiftlyLookCard.Invite(top = { IconFan() }, title = translated("Wähl deinen Look"),
+        caption = translated("Looks und Icons für alle, die Swiftly am Laufen halten."), pill = translated("Look ausprobieren"),
+        chevron = AppLook.glyph(Glyph.AngleRight, Strength.Bold), colors = AppLook.colors, onClick = { openLooksOnHome(app) })
 }
 
-/** **The look being worn, with "Ändern"** (`CurrentLookCard`) in the profile. */
+/** **The look being worn, with "Ändern"** (`CurrentLook`) in the profile: `SwiftlyLookCard.Current`. */
 @Composable
 fun CurrentLookCard(app: SwiftlyApplication) {
     val looks = app.looks
     val look = looks.info(looks.palette.value.look)
-    Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).tapOn { openLooksOnHome(app) }
-            .background(Theme.groupsArea, smoothRoundedShape(Theme.cornerArea)).padding(horizontal = 16.dp, vertical = 14.dp)
-            .semantics(mergeDescendants = true) { role = Role.Button },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        LookTileView(looks.tileIcon(look), 44.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(translated("Dein Look"), style = giftFont(13f), color = Theme.fontQuiet)
-            Text(look.name, style = giftFont(17f, FontWeight.SemiBold), color = Theme.font, maxLines = 1)
-        }
-        Text(translated("Ändern"), style = giftFont(15f, FontWeight.SemiBold), color = Theme.accent)
-    }
+    SwiftlyLookCard.Current(tile = { LookTileView(looks.tileIcon(look), SwiftlyLookMetric.currentIcon.dp) }, caption = translated("Dein Look"),
+        name = look.name, actionTitle = translated("Ändern"), reserve = false, accessibility = translated("Dein Look: %@", look.name),
+        colors = AppLook.colors, onClick = { openLooksOnHome(app) })
 }
 
 /** **What the support is** (`SupportStatusCard`), supporters only: heart or cup, plan, since when. */
@@ -456,7 +431,6 @@ fun SupportStatusCard(app: SwiftlyApplication) {
     val support = app.support
     if (!support.isSupporter) return
     val plan = app.store.rememberValue(Support.PLAN).orEmpty()
-    val accent = Theme.accent
     val since = support.sinceMillis ?: System.currentTimeMillis()
     val title = when (plan) {
         "monthly" -> translated("Monatlich dabei")
@@ -473,25 +447,7 @@ fun SupportStatusCard(app: SwiftlyApplication) {
         }
         else -> translated("Seit %@. Nichts verlängert sich, deine Extras bleiben.", format(since, "dMMMMyyyy"))
     }
-    val shape = smoothRoundedShape(Theme.cornerArea)
-    Row(Modifier.fillMaxWidth().clip(shape).background(Theme.groupsArea)
-            .drawBehind {
-                drawRect(Brush.radialGradient(listOf(accent.copy(alpha = 0.16f), accent.copy(alpha = 0f)), center = Offset.Zero,
-                                              radius = 220.dp.toPx()))
-            }
-            .padding(14.dp).semantics(mergeDescendants = true) { },
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clip(CircleShape).drawBehind {
-                drawRect(Brush.radialGradient(listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.06f)),
-                                              center = Offset(size.width * 0.5f, size.height * 0.4f), radius = 26.dp.toPx()))
-            }, contentAlignment = Alignment.Center) {
-            Symbol(Glyph.HeartFilled, 18.dp, color = accent)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = giftFont(17f, FontWeight.SemiBold), color = Theme.font)
-            Text(detail, style = giftFont(13f), color = Theme.fontQuiet)
-        }
-    }
+    SwiftlyPlanCard.Status(title, detail, AppLook.glyph(Glyph.HeartFilled), AppLook.colors)
 }
 
 /** **"Looks" in Darstellung: the look worn, with "Ändern"** (`currentLookRow`), 52 high. */
@@ -499,11 +455,9 @@ fun SupportStatusCard(app: SwiftlyApplication) {
 fun CurrentLookRow(app: SwiftlyApplication) {
     val looks = app.looks
     val look = looks.info(JSONObjectOrEmpty(looks.saved.value).optString("look", "original"))
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).tapOn { openLooksOnHome(app) }.padding(horizontal = 16.dp)
-            .semantics(mergeDescendants = true) { role = Role.Button },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        LookTileView(looks.tileIcon(look), 32.dp)
-        Text(look.name, style = giftFont(15f, FontWeight.SemiBold), color = Theme.font, maxLines = 1, modifier = Modifier.weight(1f))
+    SwiftlyRow(SwiftlyRowMode.Action, look.name, look = AppRow.look, mark = { LookTileView(looks.tileIcon(look), 32.dp) },
+               titleToken = SwiftlyTokens.TypeScale.labelRow.copy(weight = TypeWeight.Medium),
+               action = { openLooksOnHome(app) }) {
         Text(translated("Ändern"), style = giftFont(15f, FontWeight.SemiBold), color = Theme.accent)
     }
 }
@@ -544,5 +498,8 @@ fun LookToneAnimator(app: SwiftlyApplication) {
     val quiet by animateColorAsState(target.quiet, spec, label = "akzent3")
     val on by animateColorAsState(target.on, spec, label = "akzent4")
     val warning = target.tones().warning
-    SideEffect { Theme.applyTones(Theme.Tones(main, light, quiet, on, warning)) }
+    // The animated values are read here, in composition: read only inside `SideEffect` they were not observed, so the tones
+    // stopped after the first frame and a look's accent (Neon's violet) never reached the tab bar.
+    val tones = Theme.Tones(main, light, quiet, on, warning)
+    SideEffect { Theme.applyTones(tones) }
 }

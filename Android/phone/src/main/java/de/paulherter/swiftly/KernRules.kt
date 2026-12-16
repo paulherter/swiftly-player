@@ -70,6 +70,8 @@ object KernRules {
     fun labels(): String = legacyLabels(language)
     fun savedGenres(): String = legacySavedGenres(language)
     fun collectionCountText(art: String, count: Long): String = legacyCollectionCountText(art, count, language)
+    /** The hold menu's preview line of a film or series tile: "2015 · 2 Min." (iOS `Item.secondaryLine` from the tile's facts). */
+    fun tileMenuRow(year: Long?, runTimeTicks: Long?): String = legacyTileMenuRow(year, runTimeTicks, language)
     /** The order a library page starts on until the viewer chose another one: the core's rule. */
     fun defaultPageSorting(): String = legacyDefaultPageSorting()
     /** The order a collection page starts on (release year): the core's rule, same for phone and TV. */
@@ -85,6 +87,8 @@ object KernRules {
         if (ruleTileTarget(RuleHomeRail.OTHER, type, hasSeries = false, collectionType = collectionType) == RuleTileTarget.OPEN_COLLECTION) "BoxSet" else type
     /** Whether a title counts as begun ("Fortsetzen" instead of "Abspielen"), from the resume point in seconds. */
     fun begun(resumeSeconds: Double?): Boolean = ruleBegun(resumeSeconds?.let { (it * 10_000_000.0).toLong() })
+    /** The second playback resumes at, or null for "from the start" (`ResumePoint.since`): under a minute in or within a minute of the end does not count. */
+    fun resumeFrom(positionSeconds: Double?, runtimeSeconds: Double?): Double? = ruleResumeFrom(positionSeconds, runtimeSeconds)
     /** The age rating as its badge text: a plain number reads "ab N", other text stays. */
     fun ageText(raw: String?): String? = ruleAgeBadge(raw)?.let { if (it.fromAge) translated("ab %@", it.text) else it.text }
 
@@ -184,6 +188,11 @@ object KernRules {
 
     // Support and what's new
     fun supportRecordLaunch(usage: String, nowMs: Long): String = legacySupportRecordLaunch(usage, nowMs)
+    /** One more app start on the stored count (`support.launches`); returns the new count as text. */
+    fun supportCountLaunch(launches: String): String = legacySupportCountLaunch(launches)
+    /** The profile's welcome sheet may show: from the 10th start, once, not in the first session, not to a supporter. */
+    fun supportProfileIntroDue(launches: String, usedBefore: Boolean, supporter: Boolean, shown: Boolean): Boolean =
+        legacySupportProfileIntroDue(launches, usedBefore, supporter, shown)
     fun supportDecide(status: String, usage: String, history: String, isPlaying: Boolean, secondsSinceLaunch: Double, tv: Boolean, nowMs: Long): String =
         legacySupportDecide(status, usage, history, isPlaying, secondsSinceLaunch, tv, nowMs, offset(nowMs))
     fun supportHistoryAfter(history: String, answer: String, nowMs: Long): String = legacySupportHistoryAfter(history, answer, nowMs)

@@ -14,9 +14,9 @@ import AppKit
 enum AppFont {
     static let family = "Inter Variable"
 
-    /// Onest, iOS only, when the family is bundled.
+    /// Onest on iPhone, iPad and TV, when the family is registered (`SwiftlyDesign.registerFonts()` at app start).
     static let onest: Bool = {
-        #if os(iOS) && canImport(SwiftlyDesign)
+        #if (os(iOS) || os(tvOS)) && canImport(SwiftlyDesign)
         return UIFont.familyNames.contains(SwiftlyTokens.fontFamily)
         #else
         false
@@ -59,7 +59,7 @@ enum AppFont {
 extension Font {
     /// Use instead of `.system(size:weight:)`: same size and weight, our typeface.
     static func app(size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        #if os(iOS) && canImport(SwiftlyDesign)
+        #if (os(iOS) || os(tvOS)) && canImport(SwiftlyDesign)
         if AppFont.onest { return .custom(SwiftlyTokens.fontFamily, fixedSize: size).weight(weight) }
         #endif
         return AppFont.bundled
@@ -71,7 +71,7 @@ extension Font {
     /// grows with the user's text size, in the steps of `style`. Parts with a fixed-height row cap the growth with
     /// `.dynamicTypeSize(...)` on the row, so the layout never breaks.
     static func appScaled(size: CGFloat, weight: Font.Weight = .regular, relativeTo style: Font.TextStyle = .body) -> Font {
-        #if os(iOS) && canImport(SwiftlyDesign)
+        #if (os(iOS) || os(tvOS)) && canImport(SwiftlyDesign)
         if AppFont.onest { return .custom(SwiftlyTokens.fontFamily, size: size, relativeTo: style).weight(weight) }
         #endif
         return AppFont.bundled

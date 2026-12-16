@@ -1848,7 +1848,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         // section, "Funktionen"; it decides whether an area exists at all.
         let features_at = out.len();
         let mut features =
-            vec![self.switch("liveAktiv", "Live TV", None, self.get(&keys::LIVE_AKTIV))];
+            vec![self.switch("liveAktiv", "Live TV (Beta)", None, self.get(&keys::LIVE_AKTIV))];
         if c.capabilities.downloads {
             let on = self.get(&keys::DOWNLOADS_AN);
             let mut rows = vec![self.switch(

@@ -1,12 +1,13 @@
 import SwiftUI
 import SwiftlyDesign
 
-#if os(iOS)
 extension GiftFlow {
     /// A look that may not be worn is being tried: the home page shows it in full and a
     /// slim bar replaces the panel.
     var showsPreviewBar: Bool { looksOpen && LookStore.shared.isPreviewing }
 }
+
+#if os(iOS)
 
 /// **"Try a look": a slim bar over the tab bar.** Icon, name, "Preview", and "Unlock". The
 /// chevrons on both sides of the name (and a swipe on the bar) switch to the previous and

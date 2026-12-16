@@ -11,7 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.dp
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.future.await
 import androidx.compose.runtime.*
@@ -137,6 +137,8 @@ class TvActivity : ComponentActivity() {
             LaunchedEffect(app.serverName.value) { ProfilePickerRule.remember(app, app.serverName.value) }
             val screen = androidx.compose.ui.graphics.rememberGraphicsLayer()
             SideEffect { de.paulherter.swiftly.AccountSwitchTransition.screen = screen }
+            // The system's Reduce Motion reaches the design parts too (one provider, as on the phone).
+            de.paulherter.swiftly.shared.ProvideReduceMotion {
             Box(Modifier.fillMaxSize().background(Theme.reason)) {
                 Box(Modifier.fillMaxSize().drawWithContent {
                     screen.record { this@drawWithContent.drawContent() }
@@ -191,6 +193,7 @@ class TvActivity : ComponentActivity() {
                     discordHint = true
                 }
                 if (discordHint) TvDiscordHint(app.communityAddress("discordKurz")) { discordHint = false }
+            }
             }
         }
     }

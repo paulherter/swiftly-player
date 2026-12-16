@@ -7,7 +7,7 @@
 - quickConnect | "Quick Connect" | under=None | action None None
 - abmelden | "Abmelden" | under=None | action Some(SignOut) None | destructive
 ## "Funktionen" footer=None badge=None
-- liveAktiv | "Live TV" | under=None | switch true
+- liveAktiv | "Live TV (Beta)" | under=None | switch true
 ## "" footer=None badge=None
 - verwaltung | "Verwaltung" | under=None | link Management None None
 ## "" footer=None badge=None

@@ -273,7 +273,6 @@ if [ "$fast" = false ]; then
     # error lines appear right below.
     log=$(mktemp -t pruefen)
     for target in Swiftly-iOS:"generic/platform=iOS Simulator" \
-                SwiftlyMusic-iOS:"generic/platform=iOS Simulator" \
                 Swiftly-tvOS:"generic/platform=tvOS Simulator" \
                 Swiftly-macOS:"platform=macOS"; do
         name=${target%%:*}; destination=${target#*:}

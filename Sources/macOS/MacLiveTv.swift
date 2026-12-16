@@ -458,12 +458,18 @@ struct MacLiveGuide: View {
                     ForEach(Array(model.rows.enumerated()), id: \.offset) { index, row in
                         HStack(spacing: 0) {
                             Color.clear.frame(width: column, height: rowHeight)
-                            ZStack(alignment: .topLeading) {
+                            // Lazy: only the cells near the window exist. With every cell of the day present, each scroll step
+                            // walked all their views (a fifth of the frames came late on the trackpad).
+                            LazyHStack(alignment: .top, spacing: 0) {
                                 ForEach(Array(row.cells.enumerated()), id: \.offset) { cellIndex, cell in
+                                    let before = cellIndex > 0 ? row.cells[cellIndex - 1].endMin : 0
+                                    if cell.startMin > before {
+                                        Color.clear.frame(width: CGFloat(cell.startMin - before) * perMinute, height: rowHeight)
+                                    }
                                     cellView(cell, row: UInt32(index), index: UInt32(cellIndex))
                                 }
                             }
-                            .frame(width: minutes * perMinute, height: rowHeight, alignment: .topLeading)
+                            .frame(width: minutes * perMinute, height: rowHeight, alignment: .leading)
                         }
                         .onAppear { if !row.loaded { model.wantRows(from: UInt32(index)) } }
                     }
@@ -568,8 +574,8 @@ struct MacLiveGuide: View {
                 .animation(Theme.timeFloat, value: focused)
         }
         .id("cell-\(row)-\(index)")
-        // Placed by layout (not `.offset`) so `scrollTo` and keyboard focus see the real position.
-        .alignmentGuide(.leading) { _ in -CGFloat(cell.startMin) * perMinute }
+        // The two points the cell is narrower than its slot: the gap to the next one.
+        .padding(.trailing, min(2, CGFloat(cell.endMin - cell.startMin) * perMinute))
         .accessibilityLabel(cell.label)
         .help(cell.label)
     }

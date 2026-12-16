@@ -303,6 +303,18 @@ final class DownloadManager {
         return FileManager.default.fileExists(atPath: distance.path) ? distance : nil
     }
 
+    /// **A download without its picture gets it when the network is there** (offline, a loaded title stood
+    /// in the list without a cover). Titles queued from places that hand no images (an episode, a tile menu) and earlier
+    /// downloads are caught up here; a picture already on disk is left alone.
+    func imageCatchUp(account: String, identifier: String, from address: URL) async {
+        let target = Self.imageDistance(account, identifier)
+        guard !FileManager.default.fileExists(atPath: target.path) else { return }
+        guard let (data, response) = try? await URLSession.shared.data(for: .withOwnHeaders(address)),
+              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+              data.count > 0 else { return }
+        try? data.write(to: target, options: .atomic)
+    }
+
     /// For earlier downloads that lack it: fetch on the next open with network.
     func headerImageCatchUp(series seriesIdentifier: String, account: String, from address: URL) async -> URL? {
         let target = Self.imageDistance(account, seriesIdentifier + "-kopf")

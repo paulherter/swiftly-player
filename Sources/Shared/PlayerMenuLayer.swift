@@ -72,7 +72,7 @@ struct PlayerOptionsLayer: View {
                                    closeLabel: Text("Schließen"), root: {
                     if kind == .folgen, let folgen { folgen(session.panelTab) }
                     // The two menus of the sheet are built by hand (`PlayerMenuSheets`); their pages stay the shared levels.
-                    else if kind == .settings { PlayerSettingsContent(menus: menus, canReport: canReport) { session.press($0) } }
+                    else if kind == .settings { PlayerSettingsContent(menus: menus, canReport: canReport, session: session) { session.press($0) } }
                     else if kind == .tracks { PlayerTracksContent(page: menus.tracks) { session.press($0) } }
                     else { levelView(PlayerMenuSession.root(kind), menus: menus, isRoot: true) }
                 }, pushed: { id in
@@ -133,29 +133,98 @@ struct PlayerOptionsLayer: View {
         return anchors.folgen == .zero ? buttons : buttons + [anchors.folgen]
     }
 
+    /// A pushed page's list (and Aussehen's example beside it): the sheet's list width, twice on Apple TV like everything in
+    /// the sheet, so the pages are no smaller than the lists they came from.
+    private static var pageWidth: CGFloat {
+        #if os(tvOS)
+        CGFloat(380) * SwiftlyPending.sheetTV
+        #else
+        CGFloat(360)
+        #endif
+    }
+
+    /// Aussehen's settings: on Apple TV wide enough that four choices of one size carry their whole word.
+    private static var lookListWidth: CGFloat {
+        #if os(tvOS)
+        CGFloat(460) * SwiftlyPending.sheetTV
+        #else
+        pageWidth
+        #endif
+    }
+
+    /// Aussehen's page height on Apple TV: the screen between the title band and an equal band below; elsewhere none.
+    private static var lookAreaHeight: CGFloat? {
+        #if os(tvOS)
+        CGFloat(1080 - 2 * 183)
+        #else
+        nil
+        #endif
+    }
+
+    /// Aussehen's two halves: centred to each other on Apple TV, top-aligned elsewhere (unchanged there).
+    private static var lookAlignment: VerticalAlignment {
+        #if os(tvOS)
+        .center
+        #else
+        .top
+        #endif
+    }
+
+    /// Aussehen's example is a small screen: its text shrinks by the example's share of the real one (Apple TV); elsewhere
+    /// the example keeps the settings page's reading.
+    private static var previewTextScale: CGFloat {
+        #if os(tvOS)
+        // A little above the true share, so the sample reads from the sofa.
+        pageWidth / 1920 * 1.4
+        #else
+        1
+        #endif
+    }
+
+    /// Every other pushed page (Zeit anpassen, the pickers): the phone and iPad keep the menu's own width.
+    private static var listPageWidth: CGFloat {
+        #if os(tvOS)
+        pageWidth
+        #else
+        SwiftlyMenuMetric.width
+        #endif
+    }
+
     private func levelView(_ level: PlayerMenuLevel, menus: PlayerMenus, isRoot: Bool) -> AnyView {
         let built = PlayerMenuSpecs(menus: menus, tab: session.tab, canReport: canReport, canLock: canLock, hidesSpeed: hidesSpeed,
                                     sleepDeadlineMs: session.host.sleepDeadlineMs(),
                                     smallWindow: session.host.openSmallWindow != nil, sheet: sheet)
             .build(level, isRoot: isRoot)
-        let list = SwiftlyMenuLevelView(spec: built.spec) { act($0, built) }
+        let plain = SwiftlyMenuLevelView(spec: built.spec) { act($0, built) }
+        // Apple TV: a pushed page is drawn at the phone's measures and doubled as a whole, like every measure of the sheet
+        // (`sheetTV`), so its rows, steps and buttons keep their proportions instead of sitting small in a wide frame.
+        #if os(tvOS)
+        let list = isRoot ? AnyView(plain) : AnyView(TVDoubled(width: level == .subtitleLook ? Self.lookListWidth : Self.pageWidth) { plain })
+        #else
+        let list = AnyView(plain)
+        #endif
         // **Aussehen in the player sheet: the settings on the left, the example on the right**, the same preview as the
         // settings page (`SubtitlePreview`), fed by the look the player holds, so it follows every tap.
         if sheet, level == .subtitleLook {
-            // Centred in the sheet, both halves the same weight (the right side was huge, the left tiny, top left).
-            return AnyView(HStack(alignment: .top, spacing: SwiftlyTokens.Spacing.blockGap) {
+            // Centred in the sheet, both halves the same weight.
+            // Both halves stand in the middle of the height too.
+            return AnyView(HStack(alignment: Self.lookAlignment, spacing: SwiftlyTokens.Spacing.blockGap) {
                 Spacer(minLength: 0)
-                list.frame(width: 360, alignment: .topLeading)
-                SubtitlePreview(look: SubtitleLook(session.host.inputs().look), cornerRadius: Theme.cornerArea)
-                    .frame(maxWidth: 360)
+                list.frame(width: Self.lookListWidth, alignment: .topLeading)
+                SubtitlePreview(look: SubtitleLook(session.host.inputs().look), cornerRadius: Theme.cornerArea,
+                                textScale: Self.previewTextScale)
+                    .frame(maxWidth: Self.pageWidth)
                 Spacer(minLength: 0)
-            }.frame(maxHeight: .infinity, alignment: .top))
+            }
+            // The sheet's page area grows with its content (it scrolls), so `maxHeight: .infinity` left the pair at the top;
+            // on Apple TV it gets the screen's height between the title band and an equal band below, measured on 5e5662e63.
+.frame(minHeight: Self.lookAreaHeight, maxHeight: .infinity, alignment: Self.lookAreaHeight == nil ? .top : .center))
         }
         // Every other pushed page of the sheet (Zeit anpassen, the pickers): one list in the middle, not at the left edge.
         if sheet, !isRoot {
             return AnyView(HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 0)
-                list.frame(width: SwiftlyMenuMetric.width).fixedSize(horizontal: true, vertical: false)
+                list.frame(width: Self.listPageWidth).fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 0)
             }.frame(maxHeight: .infinity, alignment: .top))
         }
@@ -179,3 +248,23 @@ struct PlayerOptionsLayer: View {
         }
     }
 }
+
+#if os(tvOS)
+/// A pushed sheet page on Apple TV: laid out at the phone's width and doubled, taking the doubled room in the layout too (a
+/// plain scale left the layout at the small height and the box clipped the lower half).
+private struct TVDoubled<Content: View>: View {
+    let width: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        let factor = SwiftlyPending.sheetTV
+        content()
+            .frame(width: width / factor)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .scaleEffect(factor, anchor: .top)
+            .frame(width: width, height: height * factor, alignment: .top)
+    }
+}
+#endif

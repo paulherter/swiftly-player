@@ -41,7 +41,7 @@ struct BarTop<Handover: View>: View {
             // The Mac window has a full screen and nothing else reached it.
             BarCircleEntry(symbol: fullOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                            label: fullOn ? "Vollbild beenden" : "Vollbild") {
-                MacFullScreen.toggle()
+                MacFullScreen.playerToggle()
                 // The window takes a moment to change; read the state again afterwards (Funde-2 row 11).
                 Task { try? await Task.sleep(for: .seconds(1)); fullOn = MacFullScreen.isOn }
             }
@@ -111,6 +111,23 @@ struct BarRow<Slot: View>: View {
               let mask = window.value(forKey: "styleMask") as? UInt
         else { return false }
         return mask & (1 << 14) != 0
+    }
+
+    /// Whether the player's own button put the window into full screen: only then closing the player takes it out again;
+    /// a window that was full screen before stays so.
+    private static var enteredByPlayer = false
+
+    /// The player's button: remembers who switched full screen on.
+    static func playerToggle() {
+        enteredByPlayer = !isOn
+        toggle()
+    }
+
+    /// The player closes: leaves full screen if the player's button entered it, and only then.
+    static func playerClosed() {
+        guard enteredByPlayer else { return }
+        enteredByPlayer = false
+        if isOn { toggle() }
     }
 
     static func toggle() {

@@ -75,3 +75,13 @@ pub fn without_hollow_series(mut items: Vec<Item>) -> Vec<Item> {
     }
     items
 }
+
+/// The one place that keeps seasons without episodes out of a series' season list: drops the seasons that
+/// [`Item::is_hollow_season`] names. Follows the same device rule as the series lists ("Leere Serien ausblenden", on by
+/// default). While "Fehlende Folgen zeigen" is on, the list is left alone: the placeholders are the content.
+pub fn without_hollow_seasons(mut items: Vec<Item>) -> Vec<Item> {
+    if hides_empty_series() && !shows_missing_episodes() {
+        items.retain(|i| !i.is_hollow_season());
+    }
+    items
+}

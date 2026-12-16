@@ -461,6 +461,7 @@ impl SharedVm {
             error_count: self.error_count,
             accepted: self.accepted,
         };
+        let before = self.part.clone();
         let p = &mut self.part;
         p.detail = detail;
         p.groups = rows;
@@ -472,7 +473,12 @@ impl SharedVm {
         p.last_leave = s.last_leave.as_ref().map(|g| g.name.clone());
         p.notice = notice;
         p.error = self.error.clone();
-        p.version += 1;
+        // The version counts changes the sheet can see: an answer that changes nothing (the 5 s offerings poll, the same
+        // groups again) keeps it, so no reader is woken. A woken page redrew the whole window, and tvOS rebuilt an open
+        // long-press menu with each redraw (it flickered every 5 s).
+        if *p != before {
+            p.version += 1;
+        }
     }
 
     /// Takes the session's effects: status and errors become parts, the rest is for the host.
@@ -673,6 +679,24 @@ mod tests {
         assert_eq!(p.groups[0].state_text.as_deref(), Some("Läuft gerade"));
         assert_eq!(p.groups[1].who, "Noch niemand dabei");
         assert!(p.current.is_none() && p.may_create && p.may_join);
+    }
+
+    /// The 5 s offerings poll answers the same groups again and again: the version stays, so nothing redraws (an open
+    /// long-press menu on the TV was rebuilt with every redraw). A real change still moves it.
+    #[test]
+    fn the_same_answer_again_keeps_the_version() {
+        let mut vm = vm();
+        let e = vm.session_mut().offerings_loaded(vec![group("a", &["Ben"], Some(Phase::Running))]);
+        vm.apply(e);
+        let first = vm.part().version;
+        for _ in 0..3 {
+            let e = vm.session_mut().offerings_loaded(vec![group("a", &["Ben"], Some(Phase::Running))]);
+            vm.apply(e);
+        }
+        assert_eq!(vm.part().version, first);
+        let e = vm.session_mut().offerings_loaded(vec![group("a", &["Ben", "Cleo"], Some(Phase::Running))]);
+        vm.apply(e);
+        assert!(vm.part().version > first);
     }
 
     #[test]

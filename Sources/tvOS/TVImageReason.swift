@@ -41,19 +41,14 @@ struct ImageReason: ViewModifier {
         content
             .background {
                 ZStack {
-                    if title == .home {
-                        // The main page: the picture's colour as the shared top glow, as on iPhone and iPad.
-                        SwiftlyPageBackdrop(.home, device: .tv,
-                                            glow: SwiftlyBackdropGlow(tone: ImageTone.glowTone(tones),
-                                                                      strength: tones.isEmpty ? 0 : SwiftlyTokens.Glow.content)) {
-                            EmptyView()
-                        }
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .ignoresSafeArea()
-                        .opacity(imageThere ? 1 : 0)
-                    } else if let title {
-                        SwiftlyPageBackdrop(title, device: .tv, since: Theme.heroHeightDetail) {
-                            MoodReason.network(tones, since: Theme.heroHeightDetail)
+                    if let title {
+                        // **The start page takes the detail page's colour surface**. The thin top glow of the iPhone's start page read grey on
+                        // the TV, and opening a title changed the background; now the cover's colours fill the page on
+                        // both, and opening one changes nothing behind the text.
+                        SwiftlyPageBackdrop(title == .home ? .movie : title, device: .tv, since: Theme.heroHeightDetail) {
+                            // A little more colour on the TV, made in the mesh points (`fuller`): a
+                            // second full-screen layer with a blend mode cost frames while the rows scrolled.
+                            MoodReason.network(tones, since: Theme.heroHeightDetail, fuller: true)
                         }
                         .frame(maxHeight: .infinity, alignment: .top)
                         .ignoresSafeArea()
@@ -64,7 +59,7 @@ struct ImageReason: ViewModifier {
                     }
 
                     // The last bit against banding; see `ImageTone.noise`.
-                    if !tones.isEmpty, title == nil || title == .movie || title == .series {
+                    if !tones.isEmpty, title == nil || title == .movie || title == .series || title == .home {
                         ImageTone.noise
                             .resizable(resizingMode: .tile)
                             .opacity(0.008)

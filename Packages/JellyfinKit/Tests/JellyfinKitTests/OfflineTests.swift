@@ -153,6 +153,21 @@ struct OfflineTests {
         #expect(p.pointTicks == nil)
     }
 
+    @Test("Gesehen und wieder angefangen heisst: in Arbeit, kein Haekchen")
+    func partlyWatchedBeatsWatched() {
+        // Jellyfin keeps Played on a rewatched episode and holds a position again.
+        let server = UserItemData(playbackPositionTicks: 300, played: true, lastPlayedDate: "1970-01-01T00:25:00.0000000Z")
+        var p = episode("a", season: 1, 1)
+        p.recent = Date(timeIntervalSince1970: 1_000)
+        let q = DownloadRules.follow(p, watchState: server)
+        #expect(q.watched && q.pointTicks == 300)
+        #expect(q.inProgress && !q.showsWatched)
+        #expect(q.resumeFrom > 0, "es geht an der Stelle weiter, nicht von vorn")
+        let done = DownloadRules.follow(p, watchState: UserItemData(playbackPositionTicks: 0, played: true,
+                                                                     lastPlayedDate: "1970-01-01T00:25:00.0000000Z"))
+        #expect(done.showsWatched && !done.inProgress)
+    }
+
     @Test("Der Server zieht nach — ausser hier liegt ein neuerer Stand")
     func follow() {
         let alt = Date(timeIntervalSince1970: 1_000)

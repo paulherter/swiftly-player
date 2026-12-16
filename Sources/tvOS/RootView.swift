@@ -87,7 +87,7 @@ struct RootView: View {
         .onChange(of: model.accounts.count) { _, count in
             if count < ProfilePickerRule.minimum { closePicker() }
         }
-        .animation(.default, value: model.phase)
+        .animation(Theme.motion(.default), value: model.phase)
         // Focus may find nothing in its first pass while the picker, a sign-in screen or a skeleton is up; see `TVFocusGuard`.
         .tvFocusGuard("root", key: RootFocusKey(picker: pickerOpen, phase: model.phase))
         // Once at the root, not on every tile. A setting decides which tile shows its progress bar, and call sites that pass `progress:` should not need to know. It is read where the bar is made; see `EnvironmentValues.progressOnTiles`.

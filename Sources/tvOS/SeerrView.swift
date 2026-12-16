@@ -134,7 +134,7 @@ struct SeerrConnectView: View {
                             Text(verbatim: row.title).font(Theme.body)
                                 .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.xs)
                         }
-                        .buttonStyle(.tvChip(selected: row.method == chosen?.method))
+                        .buttonStyle(HubTabStyle(selected: row.method == chosen?.method))
                     }
                 }
                 .focusSection()
@@ -267,6 +267,7 @@ struct SeerrDetailView: View {
             .padding(.bottom, Theme.completionPadding)
         }
         .scrollIndicators(.hidden)
+        .scrollTargetBehavior(HoldsHeader(hold: 260))
         .ignoresSafeArea()
         .imageReason(url: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(width: 1280),
                      title: .movie)
@@ -280,7 +281,7 @@ struct SeerrDetailView: View {
         }
         .panel(under: episodeSeasonsOpen ? "staffel" : nil) {
             if let flow {
-                TVActionPanel(actions: episodeSeasonActions(flow), opened: $episodeSeasonsOpen,
+                ActionPanel(actions: episodeSeasonActions(flow), opened: $episodeSeasonsOpen,
                             start: flow.episodeSeasons.firstIndex { $0.number == flow.episodeSeasonRow?.number } ?? 0)
                     .transition(.opacity)
             }
@@ -313,54 +314,26 @@ struct SeerrDetailView: View {
         return name
     }
 
-    /// The same header as on a real detail page: backdrop right, shadow over it, text block left.
+    /// **The detail pages' own header** (`DetailHeader`), not a copy of it: a Seerr title is the same page with other
+    /// content.
+    /// The copy carried the iPad's dark top veil and its own offsets.
     private var header: some View {
-        ZStack(alignment: .topLeading) {
-            Backdrop(url: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(width: 1280))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            HeaderShadow()
-            block
-                .padding(.leading, Theme.edgePage)
-                .padding(.top, 140 + Theme.headerOffsetDetail)  // lint-components: allow tv layout offset above the 48 pt scale step, no spacing token
+        DetailHeader(model: model, item: standIn, plan: nil,
+                     facts: secondaryLine,
+                     backdrop: info?.backdrop.flatMap { URL(string: $0) } ?? hit.backdrop(width: 1280),
+                     mark: info?.badge.map { badge in
+                         AnyView(SwiftlyBadge(.tinted, badge.line,
+                                              icon: Image(icon: badge.symbol, size: SwiftlyPartsTheme.tvSpaced(SwiftlyPartsTheme.factsGlyph)),
+                                              tint: SwiftlyTokens.Colors.textSecondary.color))
+                     }) {
+            action
         }
-        .frame(height: Theme.heroHeightDetail, alignment: .topLeading)
-        .focusSection()
     }
 
-    private var block: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: title)
-                .font(Theme.titleLarge)
-                .tracking(Theme.lockTitle)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .minimumScaleFactor(0.62)
-                .frame(height: 68, alignment: .leading)
-
-            HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-                Text(verbatim: secondaryLine)
-                    .font(Theme.small)
-                    .foregroundStyle(Theme.fontVeryQuiet)
-                    .lineLimit(1)
-                // Status and rating in the same shell, like on the iPhone.
-                ProofRow(directPlayFlag: false,
-                         rating: info?.rating.flatMap { $0 > 0 ? $0 : nil },
-                         own: info?.badge.map { ($0.symbol, $0.line, $0.kind.tint) })
-            }
-            .frame(height: 34)
-            .padding(.top, SwiftlyTokens.TV.Spacing.sm)
-
-            Text(verbatim: info?.overview ?? "")
-                .font(Theme.body)
-                .lineSpacing(Theme.descriptionPadding)
-                .foregroundStyle(Theme.fontVeryQuiet)
-                .lineLimit(3)
-                .padding(.top, SwiftlyTokens.TV.Spacing.md)
-                .frame(width: 1000, height: Theme.descriptionHeight(3), alignment: .topLeading)
-
-            action.padding(.top, SwiftlyTokens.TV.Spacing.lg)
-        }
-        .frame(width: 1000, alignment: .topLeading)
+    /// The title as the header reads it: name, description and stars from Seerr.
+    private var standIn: Item {
+        Item(id: "seerr-\(hit.id)", name: title, type: hit.isSeries ? "Series" : "Movie",
+             overview: info?.overview, communityRating: info?.rating.flatMap { $0 > 0 ? $0 : nil })
     }
 
     private var secondaryLine: String {

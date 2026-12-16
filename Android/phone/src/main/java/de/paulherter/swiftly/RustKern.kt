@@ -167,9 +167,12 @@ class RustKern(private val app: SwiftlyApplication) {
     fun core(): Core = core ?: synchronized(barrier) {
         core ?: Core(
             AndroidPlatform.of(app) { AppLog.writeOut("[Kern] $it") },
-            AndroidSecretStore(SharedStringPrefs(app.getSharedPreferences("swiftly", Context.MODE_PRIVATE)), GcmSealer.keystore()),
+            // The app's own secret store, not a second one: one sealer, one Keystore key, one cache for `konten.tresor` (`Store.secrets`).
+            app.store.secrets,
             // The downloads list is the old `Downloads/liste.json` (same file, same JSON); every other key is the core's own.
-            DownloadIndexStore(File(app.filesDir, "Downloads"), AndroidKeyValueStore(SharedStringPrefs(app.getSharedPreferences("swiftly-core", Context.MODE_PRIVATE)))),
+            // Sort, filter and the Merkliste kind stay in the app's own file under their old names (`AppKeysStore`); nothing is copied.
+            AppKeysStore(app.store, app.store::forget,
+                DownloadIndexStore(File(app.filesDir, "Downloads"), AndroidKeyValueStore(SharedStringPrefs(app.getSharedPreferences("swiftly-core", Context.MODE_PRIVATE))))),
             AndroidHttpClient(prepare = { url, headers ->
                 ownHeadersFields(url).forEach { (n, v) -> headers.removeAll { it.name.equals(n, true) }; headers.add(NetHeader(n, v)) }
             }),
@@ -238,6 +241,19 @@ class RustKern(private val app: SwiftlyApplication) {
     private inline fun libFut(crossinline body: suspend (LegacyLibrary) -> String, swift: () -> CompletableFuture<String>): CompletableFuture<String> {
         val l = libOrNull() ?: return swift()
         return scope.future { try { body(l).also { lastFailure = null } } catch (e: Throwable) { if (e !is kotlinx.coroutines.CancellationException) AppLog.writeOut("[Kern] Rust-Aufruf fehlgeschlagen: ${e.message}"); throw unwrap<Unit>(e) } }
+    }
+
+    /**
+     * The core's grid for one remembered place: **the only owner of its sort, direction and filter** (`LibraryVm`). [name] is the
+     * remember name (`movies`, `tvshows`, `merkliste`); the grid itself is only asked for what it remembers and for the picks.
+     * `null` without a session or when the core did not start. Call off the main thread.
+     */
+    fun libraryVm(art: String?, name: String, source: de.paulherter.swiftly.rustcore.ShelfSource? = null): de.paulherter.swiftly.rustcore.LibraryVm? {
+        val account = session ?: return null
+        return runCatching {
+            core().libraryVm(account, language, de.paulherter.swiftly.rustcore.LibrarySpec(
+                source ?: de.paulherter.swiftly.rustcore.ShelfSource(null, emptyList(), art, false), null, name))
+        }.onFailure { AppLog.writeOut("[Kern] Bibliothek-Speicher startet nicht: ${it.message}") }.getOrNull()
     }
 
     /** The account the moved calls answer for (Plex included), `null` without a session. */
@@ -314,8 +330,9 @@ class RustKern(private val app: SwiftlyApplication) {
 
     fun home(disconnected: Boolean, stored: Array<String>, from: Array<String>, filmLibrary: String, seriesLibrary: String,
              genres: Array<String>, asChips: Boolean, libraries: String,
-             nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null, oneRow: Boolean = false): CompletableFuture<String> =
-        acct({ c, a -> c.legacyHome(a, language, LegacyHomeOptions(disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff(), oneRow)) },
+             nextUpSkipRewatched: Boolean = false, nextUpMaxDays: Long? = null, oneRow: Boolean = false,
+             downloaded: Array<String> = emptyArray()): CompletableFuture<String> =
+        acct({ c, a -> c.legacyHome(a, language, LegacyHomeOptions(disconnected, stored.toList(), from.toList(), filmLibrary, seriesLibrary, genres.toList(), asChips, libraries, nextUpSkipRewatched, nextUpMaxDays, librariesOff(), oneRow, downloaded.toList())) },
             { noCore("home") })
 
     /**
@@ -355,6 +372,18 @@ class RustKern(private val app: SwiftlyApplication) {
 
     fun sectionPage(art: String, choice: String, sorting: String, filter: String, since: Long, count: Long): CompletableFuture<String> =
         libFut({ it.sectionPage(art, choice, sorting, filter, since, count) }, { noCore("sectionPage") })
+
+    /** Where the grid reads its titles for the page's choice (the core's `section_source`); `null` for collections and playlists. */
+    suspend fun sectionSource(art: String, choice: String): de.paulherter.swiftly.rustcore.ShelfSource? {
+        val l = libOrNull() ?: return null
+        return l.sectionSource(art, choice)
+    }
+
+    /** Every library of the server with its type, switched off or not (the facts of the libraries settings page); throws when the server does not answer. */
+    suspend fun libraryViews(): List<de.paulherter.swiftly.rustcore.SettingsLibrary> {
+        val l = libOrNull() ?: throw IllegalStateException("no core")
+        return l.libraryViews()
+    }
 
     fun offeringLoad(): CompletableFuture<Void?> {
         val l = libOrNull() ?: return noCore("offeringLoad")
@@ -438,6 +467,15 @@ class RustKern(private val app: SwiftlyApplication) {
         dfut({ it.loadSelectionEpisodes(series, season) }, { it.loadSelectionEpisodes(series, season) }, { noCore("loadSelectionEpisodes") })
     /** The picture of the signed-in account, `null` without a session (Plex: the address plex.tv gave). */
     fun userImage(border: Long): String? = sessionJson?.let { legacyUserImage(it, border) }?.takeIf { it.isNotEmpty() }
+    /** The poster of a library item (Plex: none here), `null` without a session; `tag` is the picture's version mark so a changed poster reloads. */
+    fun itemImage(id: String, tag: String?, height: Int): String? {
+        if (plex || id.isEmpty()) return null
+        val o = runCatching { JSONObject(sessionJson ?: return null) }.getOrNull() ?: return null
+        val base = o.optString("serverURL").trimEnd('/'); val token = o.optString("accessToken")
+        if (base.isEmpty() || token.isEmpty()) return null
+        return "$base/Items/$id/Images/Primary?maxHeight=$height&quality=90" + (tag?.let { "&tag=$it" } ?: "") +
+            "&api_key=${java.net.URLEncoder.encode(token, "UTF-8")}"
+    }
     fun subtitleFileStyleAdjustable(): Boolean = legacySubtitleFileStyleAdjustable(if (plex) "plex" else "jellyfin")
 
     fun metadataRefresh(id: String): CompletableFuture<String> = dfut({ it.metadataRefresh(id) }, { it.metadataRefresh(id) }, { noCore("metadataRefresh") })
@@ -486,6 +524,12 @@ class RustKern(private val app: SwiftlyApplication) {
     fun handedOver(session: String, itemID: String, spot: Double, ownName: String): CompletableFuture<String> =
         if (plex) CompletableFuture.completedFuture(JSONObject().put("grund", "nichtVerbunden").put("ab", spot).toString()) else fut({ it.takeover.handedOver(session, itemID, spot, ownName, bitrateLimit()) }, { noCore("handedOver") })
     /** The server calls of "hand over" (a live channel goes through the core's `LiveTvVm.handOver`). */
+    /** Pause or continue another device's session: `{"grund": ""}` or the reason it did not go out. */
+    fun foreignPause(session: String, pause: Boolean): CompletableFuture<String> =
+        if (plex) CompletableFuture.completedFuture("""{"grund":"nichtVerbunden"}""") else fut({ it.takeover.foreignPause(session, pause) }, { noCore("foreignPause") })
+    /** Move another device's session to [seconds]; answer as [foreignPause]. */
+    fun foreignSeek(session: String, seconds: Double): CompletableFuture<String> =
+        if (plex) CompletableFuture.completedFuture("""{"grund":"nichtVerbunden"}""") else fut({ it.takeover.foreignSeek(session, seconds) }, { noCore("foreignSeek") })
     fun takeoverCalls(): de.paulherter.swiftly.rustcore.TakeoverCalls = rustOrNull()?.takeover ?: noCore("takeoverCalls")
     fun playTargets(): String = if (plex) "[]" else rustOrNull()?.takeover?.playTargets() ?: noCore("playTargets")
     fun playOn(itemID: String, deviceID: String, name: String, position: Double): CompletableFuture<String> =

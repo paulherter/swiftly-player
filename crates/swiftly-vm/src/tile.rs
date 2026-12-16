@@ -35,6 +35,16 @@ impl Words {
         self.translator.t(key)
     }
 
+    /// Year, runtime and genre in one line (`Item.secondaryLine`), the line under the hold menu's preview.
+    pub(crate) fn secondary_line(&self, item: &Item) -> String {
+        swiftly_rules::info_line::secondary_line(
+            item.production_year,
+            crate::title_text::runtime_line_words(&self.translator, item.runtime_seconds())
+                .as_deref(),
+            item.genres.as_deref().unwrap_or(&[]),
+        )
+    }
+
     /// The line under a continue-watching tile: "S2 · F5 · noch 12 Min.", "2019 · noch 1 Std. 4 Min." or nothing
     /// (`Item.continueWatchingRow`). `year` is the context line of a movie.
     pub(crate) fn continue_row(&self, item: &Item, year: Option<String>) -> Option<String> {

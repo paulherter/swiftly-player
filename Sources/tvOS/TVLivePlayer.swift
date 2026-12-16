@@ -1,3 +1,4 @@
+import JellyfinKit
 import SwiftUI
 import SwiftlyDesign
 import SwiftlyCore
@@ -9,132 +10,207 @@ private struct LiveSurface: UIViewRepresentable {
     func updateUIView(_ view: VLCPlayerView, context: Context) {}
 }
 
-/// **Live player on Apple TV: only the picture, four keys.** Up/Down zap, OK opens the channel list, Menu goes back.
-/// Every text of a failure comes from the core (`tuneFailureText`); the session phase is the only state drawn.
+/// **Live player on Apple TV: the film player's frame with a channel in it.** Title top left (channel), the programme's
+/// live row and the pill row at the bottom (Sender, Untertitel & Ton, Einstellungen), the same scrim, the same full-screen
+/// sheets. Controls hide after the film player's wait; then Up/Down zap and a click brings them back. Back closes what is
+/// open, then hides the controls, then leaves. Every text of a failure comes from the core (`tuneFailureText`).
 struct TVLivePlayerView: View {
     let live: TVLiveModel
+    let app: AppModel
     var onClose: () -> Void
 
-    @State private var listOpen = false
-    @State private var tracksOpen = false
-    @State private var hintShown = false
-    @FocusState private var focused: Bool
+    @State private var menu = PlayerMenuSession()
+    @State private var controlsVisible = true
+    @State private var hideMark = 0
+    @FocusState private var focus: Target?
+
+    private enum Target: Hashable { case picture, channels, tracks, settings }
 
     private var isFailed: Bool { if case .failed = live.phase { return true } else { return false } }
+    private var layerOpen: Bool { menu.isOpen }
+    private var controlsShown: Bool { controlsVisible && !layerOpen && !isFailed }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             LiveSurface(view: live.surface).ignoresSafeArea()
-            overlay.disabled(listOpen)
-            if listOpen {
-                Color.black.opacity(0.55).ignoresSafeArea().transition(.opacity).allowsHitTesting(false)
-                HStack { Spacer(); VStack { TVLiveChannelPane(live: live) { id in live.select(id); closeList() }; Spacer() } }
-                    .padding(.trailing, Theme.edgePage).padding(.top, Theme.edgeTop)
-                    .ignoresSafeArea()
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            PlayerScrim().opacity(controlsShown || layerOpen ? 1 : 0)
+            // The picture holds focus while the controls are away: Up/Down zap, a click or a side step fetches them.
+            // **A click is a button's press**, not a tap gesture: the real Siri Remote's click got lost on the gesture
+            // (the controls could not be opened; the same tvOS 18 loss as in the guide).
+            Button { show() } label: { Color.clear.contentShape(Rectangle()) }
+                .buttonStyle(.bare)
+                .disabled(controlsShown || layerOpen || isFailed)
+                .focused($focus, equals: .picture)
+                .focusEffectDisabled()
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .up: live.zapUp()
+                    case .down: live.zapDown()
+                    default: show()
+                    }
+                }
+            controls
+                .opacity(controlsShown ? 1 : 0)
+                .disabled(!controlsShown)
+            status
+            if menu.kind == .folgen || menu.kind == .tracks || menu.kind == .settings {
+                PlayerOptionsLayer(session: menu, anchors: PlayerMenuAnchors(), host: host, canReport: false, sheet: true,
+                                   folgen: { _ in AnyView(TVLiveChannelPane(live: live, sheet: true) { id in live.select(id); closeMenu() }) },
+                                   folgenTitle: Text(verbatim: playerListLabel(live: true, episode: false)))
+                    .focusSection()
             }
-            if hintShown { VStack { hint; Spacer() }.padding(Theme.edgePage).ignoresSafeArea(.container, edges: .horizontal).transition(.opacity).allowsHitTesting(false) }
         }
-        .focusable(!isFailed && !listOpen)
-        .focused($focused)
-        .focusEffectDisabled()
+        // The film player's frame: the whole screen, its own margins (the system's safe area added a second one).
+        .ignoresSafeArea()
+        .animation(Theme.motion(SwiftlyMotion.quick), value: controlsShown)
         // A failure card takes the remote focus onto its button (OK = try again); Up/Down still zap through the press recognizers.
         .background { if isFailed { ZapPresses(up: { live.zapUp() }, down: { live.zapDown() }) } }
-        .onChange(of: isFailed) { _, failed in if !failed { focused = true } }
-        .onAppear { focused = true; live.vm.sendSession(intent: .visible(on: true)); showHintOnce() }
-        .background(SwipeDown { pendingDown?.cancel(); tracksOpen = true })
+        .onAppear { live.vm.sendSession(intent: .visible(on: true)); show() }
         .onDisappear { live.vm.sendSession(intent: .visible(on: false)) }
-        // While the channel card is open the focus engine owns the moves (no zapping under it).
-        .onMoveCommand(perform: listOpen ? nil : { direction in
-            switch direction {
-            case .up: live.zapUp()
-            case .down:
-                // A swipe down also sends a "down" step: wait a moment; if the swipe follows, it opens the panel instead.
-                pendingDown?.cancel()
-                pendingDown = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(220))
-                    if !Task.isCancelled { live.zapDown() }
-                }
-            default: break
+        .onExitCommand(perform: back)
+        .onChange(of: focus) { _, _ in if controlsShown { hideMark += 1 } }
+        .onChange(of: live.phase) { _, _ in if controlsShown { hideMark += 1 } }
+        .task(id: hideMark) {
+            guard controlsVisible else { return }
+            // The film player's wait before the controls go.
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, !layerOpen else { return }
+            hide()
+        }
+    }
+
+    // MARK: - Controls
+
+    private var playingRow: LiveChannelRow? {
+        guard case .playing(let id, _) = live.phase else { return nil }
+        return live.channelRows.first { $0.channel.id == id }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Spacer(minLength: 0)
+            if let row = playingRow, let now = row.now {
+                // The programme's range, how far it is and when it ends: the shared live row, `.live` mode on the TV.
+                SwiftlyPlayerLiveRow(start: Self.clock(now.start),
+                                     share: Double(min(max(row.progress ?? 0, 0), 1)),
+                                     end: Text("Endet um \(Self.clock(now.end))"),
+                                     after: row.afterText, barHeight: PlayerMetric.bar,
+                                     spoken: row.remainingText ?? "", device: .tv)
+                    .appParts()
             }
-        })
-        .onTapGesture { if !listOpen { openList() } }
-        .onExitCommand { if listOpen { closeList() } else { live.stop(); onClose() } }
-        .sheet(isPresented: $tracksOpen) { TVLiveTracksPanel(live: live) { tracksOpen = false } }  // lint-components: allow tv full-screen flow host, no package tv sheet host yet
+            pills.padding(.top, PlayerMetric.rowTop)
+        }
+        .padding(.horizontal, Theme.edgePage)
+        .padding(.top, Theme.edgeTop)
+        .padding(.bottom, PlayerMetric.rowBottom)
+    }
+
+    /// The film player's head: the channel where the title stands, the programme where the meta line stands.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: PlayerMetric.titleSpacing) {
+            Text(verbatim: playingRow.map { "\($0.channel.number)  \($0.channel.name)" } ?? "")
+                .font(PlayerMetric.title)
+                .tracking(PlayerMetric.titleTracking)
+                .lineLimit(1)
+                .frame(height: PlayerMetric.titleLine)
+            Text(verbatim: playingRow?.now?.title ?? playingRow?.remainingText ?? "")
+                .font(PlayerMetric.meta)
+                .foregroundStyle(Theme.fontQuiet)
+                .lineLimit(1)
+                .frame(height: PlayerMetric.metaLine)
+        }
+        .foregroundStyle(Theme.font)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The film player's pill row: Sender in Folgen's place, then Untertitel & Ton and Einstellungen.
+    private var pills: some View {
+        HStack(spacing: SwiftlyPending.playerControlGap * SwiftlyPending.sheetTV) {
+            SwiftlyPlayerPill(symbol: "rectangle.stack.fill", title: Text(verbatim: playerListLabel(live: true, episode: false)),
+                              icon: { Image(icon: $0, size: $1) }) { openMenu(.folgen, from: .channels) }
+                .focused($focus, equals: .channels)
+            SwiftlyPlayerPill(symbol: "captions.bubble.fill", title: Text("Untertitel & Ton"), icon: { Image(icon: $0, size: $1) }) {
+                openMenu(.tracks, from: .tracks)
+            }
+            .focused($focus, equals: .tracks)
+            SwiftlyPlayerPill(symbol: "slider.horizontal.3", title: Text("Einstellungen"), icon: { Image(icon: $0, size: $1) }) {
+                openMenu(.settings, from: .settings)
+            }
+            .focused($focus, equals: .settings)
+            Spacer(minLength: 0)
+        }
+        .frame(height: SwiftlyPlayerPill.height)
+        .focusSection()
     }
 
     @ViewBuilder
-    private var overlay: some View {
+    private var status: some View {
         switch live.phase {
         case .failed(_, let failure):
             FailurePane(live: live, failure: failure)
         case .opening, .selecting, .retuning:
             ProgressView().scaleEffect(2)
         default:
-            ZStack {
-                if live.waitingForPicture { ProgressView().scaleEffect(2) }
-                VStack { Spacer(); info }.padding(Theme.edgePage).ignoresSafeArea(.container, edges: .horizontal)
-                    // A dark fade under the lines so they read on a bright picture.
-                    .background(alignment: .bottom) {
-                        LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 420).ignoresSafeArea().allowsHitTesting(false)
-                    }
-            }
+            if live.waitingForPicture { ProgressView().scaleEffect(2) }
         }
     }
 
-    /// The info block bottom left while a channel plays (core `InfoBar` via the channel card).
-    @ViewBuilder
-    private var info: some View {
-        if case .playing(let id, _) = live.phase, let row = live.channelRows.first(where: { $0.channel.id == id }) {
-            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-                Text("\(row.channel.number)  \(row.channel.name)").font(Theme.titleLarge).foregroundStyle(Theme.font)
-                if let now = row.now {
-                    // The programme's range, how far it is and when it ends: the shared live row, `.live` mode on the TV.
-                    SwiftlyPlayerLiveRow(start: Self.clock(now.start),
-                                         share: Double(min(max(row.progress ?? 0, 0), 1)),
-                                         end: Text("Endet um \(Self.clock(now.end))"),
-                                         after: row.afterText, barHeight: PlayerMetric.bar,
-                                         spoken: row.remainingText ?? "", device: .tv)
-                        .appParts()
-                        .frame(maxWidth: 900, alignment: .leading)
-                        .environment(\.swiftlyTypeScale, 1.3)
-                } else if let line = row.remainingText {
-                    Text(line).font(Theme.body).foregroundStyle(Theme.fontQuiet)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .shadow(radius: 12)
+    private var host: PlayerMenuHost {
+        var host = PlayerMenuHost()
+        host.inputs = {
+            PlayerMenusInputs(language: AppCore.language, techBadge: UserDefaults.standard.bool(forKey: "technikschild"), group: nil,
+                              look: app.subtitleLook.info, seasons: [], shownSeason: nil, handoff: .devices(devices: []), airplay: false)
         }
+        host.perform = { action in
+            switch action {
+            case let .look(info): app.subtitleLook = SubtitleLook(info)
+            case let .techBadge(on): UserDefaults.standard.set(on, forKey: "technikschild")
+            default: break
+            }
+        }
+        return host
+    }
+
+    // MARK: - Moves
+
+    @State private var opener: Target?
+
+    private func openMenu(_ kind: PlayerMenuKind, from target: Target) {
+        opener = target
+        menu.open(kind, player: live.player, panel: .episodes)
+        focus = nil
+    }
+
+    private func closeMenu() {
+        guard menu.isOpen else { return }
+        menu.close()
+        show(at: opener ?? .channels)
+    }
+
+    private func show(at target: Target = .channels) {
+        controlsVisible = true
+        hideMark += 1
+        Task { @MainActor in focus = target }
+    }
+
+    private func hide() {
+        controlsVisible = false
+        Task { @MainActor in focus = .picture }
+    }
+
+    /// Back: a sheet closes, then the controls go, then the player.
+    private func back() {
+        if layerOpen {
+            if menu.navigator.current != nil { menu.back() } else if menu.innerBack?() == true {} else { closeMenu() }
+        }
+        else if controlsShown { hide() }
+        else { live.stop(); onClose() }
     }
 
     private static func clock(_ utcMs: Int64) -> String {
         AppClock.text(Date(timeIntervalSince1970: Double(utcMs) / 1000))
-    }
-
-    /// Opens/closes the side card: a short slide in from the right with a fade (occasional surface, exit faster than enter).
-    private func openList() { withAnimation(Theme.motion(SwiftlyMotion.standard)) { listOpen = true } }
-    private func closeList() { withAnimation(Theme.motion(SwiftlyMotion.quick)) { listOpen = false }; focused = true }
-
-    @State private var pendingDown: Task<Void, Never>?
-
-    /// The one-time hint at the top, 6 s, then never again on this device.
-    private func showHintOnce() {
-        guard !live.hintSeen else { return }
-        live.markHintSeen()
-        withAnimation(Theme.motion(SwiftlyMotion.standard)) { hintShown = true }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(6))
-            withAnimation(Theme.motion(SwiftlyMotion.quick)) { hintShown = false }
-        }
-    }
-
-    private var hint: some View {
-        Text("↑ ↓ Sender wechseln · OK Senderliste · Wischen nach unten: Ton und Untertitel")
-            .font(Theme.small).foregroundStyle(Theme.font)
-            .padding(.horizontal, SwiftlyTokens.TV.Spacing.md).padding(.vertical, SwiftlyTokens.TV.Spacing.sm)
-            .background(Theme.reason.opacity(0.7), in: Capsule())
     }
 }
 
@@ -204,74 +280,5 @@ private struct ZapPresses: UIViewRepresentable {
     }
 }
 
-/// A clear swipe down on the remote's surface (indirect touch). The recognizer sits on the window, so focus keeps working.
-private struct SwipeDown: UIViewRepresentable {
-    var fired: () -> Void
 
-    func makeUIView(context: Context) -> Carrier {
-        let carrier = Carrier()
-        carrier.isUserInteractionEnabled = false
-        let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swiped))
-        swipe.direction = .down
-        swipe.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
-        swipe.cancelsTouchesInView = false
-        swipe.delegate = context.coordinator
-        carrier.swipe = swipe
-        return carrier
-    }
-
-    func updateUIView(_ carrier: Carrier, context: Context) { context.coordinator.fired = fired }
-    static func dismantleUIView(_ carrier: Carrier, coordinator: Coordinator) { carrier.swipe?.view?.removeGestureRecognizer(carrier.swipe!) }
-    func makeCoordinator() -> Coordinator { Coordinator(fired) }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var fired: () -> Void
-        init(_ fired: @escaping () -> Void) { self.fired = fired }
-        @objc func swiped() { fired() }
-        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-    }
-
-    final class Carrier: UIView {
-        var swipe: UISwipeGestureRecognizer?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard let swipe else { return }
-            swipe.view?.removeGestureRecognizer(swipe)
-            window?.addGestureRecognizer(swipe)
-        }
-    }
-}
-
-/// **"Ton und Untertitel" in the live player**: the core's track lists, picked through the facade
-/// (`changeTracks`: the same live stream stays open, no close/open).
-struct TVLiveTracksPanel: View {
-    let live: TVLiveModel
-    var done: () -> Void
-
-    var body: some View {
-        let tracks = live.player.tracks
-        ScrollView {
-            VStack(alignment: .leading, spacing: SwiftlyTokens.TV.Spacing.xs) {
-                Text("Ton").font(Theme.titleLarge).foregroundStyle(Theme.font)
-                ForEach(tracks.audio, id: \.index) { row in
-                    pick(row.label, row.selected) { live.vm.changeTracks(audio: row.index, subtitle: nil); done() }
-                }
-                Text("Untertitel").font(Theme.titleLarge).foregroundStyle(Theme.font).padding(.top, SwiftlyTokens.TV.Spacing.md)
-                pick(String(localized: "Aus"), tracks.subtitlesOff) { live.vm.changeTracks(audio: nil, subtitle: -1); done() }
-                ForEach(tracks.subtitles, id: \.index) { row in
-                    pick(row.label, row.selected) { live.vm.changeTracks(audio: nil, subtitle: row.index); done() }
-                }
-            }
-            .padding(SwiftlyTokens.TV.Spacing.lg)
-        }
-        .onExitCommand(perform: done)
-    }
-
-    private func pick(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack { Text(title).font(Theme.tile); Spacer(); if on { Image(systemName: "checkmark") } }
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.tvRow())
-    }
-}
+/// The picture as a button without a look of its own.

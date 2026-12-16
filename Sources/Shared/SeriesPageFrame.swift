@@ -46,6 +46,10 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
         return headerImage
     }
 
+    /// The trailing safe area (the Duo's status column; a notch side in landscape): the picture and the colour run under it
+    /// to the screen's edge, the text and the buttons stay inside it.
+    @State private var trailingSafe: CGFloat = 0
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             // On the Mac the page opens with a cross-fade: ground and content fade in, the header below stands at once.
@@ -65,6 +69,7 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
                     }
                     .titleColumn(wide: wide)
                     .padding(.horizontal, Theme.margin(wide: wide))
+                    .padding(.trailing, trailingSafe)
                     .padding(.top, SwiftlyTokens.Spacing.xs)
                     // Room above a tab row; a page without tabs (a film) goes straight on to its rails.
                     .padding(.bottom, Tabs.self == EmptyView.self ? 0 : SwiftlyTokens.Spacing.xl)
@@ -100,7 +105,7 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, new in
                 distance.setDown(new, until: Theme.heroHeightValue + MoodReason.runOut)
             }
-            .ignoresSafeArea(edges: .top)
+            .ignoresSafeArea(edges: [.top, .trailing])
             .heroEdgeFree()
             .accessibilityHidden(hidden)
 
@@ -110,6 +115,9 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
 
             DetailHeaderReader(title: title, distance: distance, back: back) { share }
         }
+        #if os(iOS)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { trailingSafe = $0 }
+        #endif
     }
 
     private var hero: some View {
@@ -138,6 +146,7 @@ struct SeriesPageFrame<Proof: View, Action: View, Description: View, Tabs: View,
             }
             .titleColumn(wide: wide)
             .padding(.horizontal, Theme.margin(wide: wide))
+            .padding(.trailing, trailingSafe)
             .padding(.bottom, SwiftlyTokens.Spacing.lg)
         }
     }

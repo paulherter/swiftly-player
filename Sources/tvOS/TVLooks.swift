@@ -171,10 +171,10 @@ private struct TVGiftClaiming: View {
             Circle()
                 .strokeBorder(Theme.accent.opacity(ring ? 0 : 0.8), lineWidth: 3)
                 .frame(width: 260, height: 260)
-                .scaleEffect(ring ? 1.9 : 0.8)
+                .scaleEffect(Theme.motionReduced ? 1 : (ring ? 1.9 : 0.8))
                 .accessibilityHidden(true)
             SwiftlyLookCard(look: look, size: 240)
-                .scaleEffect(ring ? 1 : 0.8)
+                .scaleEffect(Theme.motionReduced ? 1 : (ring ? 1 : 0.8))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -307,7 +307,7 @@ private struct TVLooksPage: View {
     @FocusState private var focus: Target?
 
     private enum Target: Hashable {
-        case look(String), glow, accent(String), accentRow, use
+        case look(String), glowChoice(String), accent(String), accentRow, use
     }
 
     private var store: LookStore { .shared }
@@ -349,6 +349,7 @@ private struct TVLooksPage: View {
                     .padding(.top, SwiftlyTokens.TV.Spacing.md)
 
                 button(wearable: wearable)
+                    .frame(maxWidth: .infinity)
                     .focusSection()
                     .padding(.top, SwiftlyTokens.TV.Spacing.lg)
             }
@@ -466,7 +467,10 @@ private struct TVLooksPage: View {
                 _ = store.choose(next)
             } else {
                 if !store.isPreviewing { store.beginPreview() }
-                store.tryOn(next)
+                // A look being tried shows in its own colour, as on the iPhone.
+                var shown = next
+                if shown.glow == nil || shown.glow == .off { shown.glow = .soft }
+                store.tryOn(shown)
             }
         }
     }
@@ -477,33 +481,51 @@ private struct TVLooksPage: View {
     /// be worn yet shows them dimmed.
     private func settings(_ selection: LookSelection, look: Look, wearable: Bool) -> some View {
         VStack(spacing: 0) {
-            Button {
-                var next = selection
-                let all = LookGlow.choices
-                let index = all.firstIndex(of: selection.palette.glow) ?? 0
-                let glow = all[(index + 1) % all.count]
-                next.glow = glow == look.defaultGlow ? nil : glow
-                apply(next)
-            } label: {
-                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-                    Text("Startseiten-Schein")
-                    Spacer(minLength: 40)
-                    Text(selection.palette.glow.name).foregroundStyle(Theme.fontQuiet)
-                }
-            }
-            .buttonStyle(.tvRow())
-            .focused($focus, equals: .glow)
-            // Only what changes the look is locked for a look that may not be worn yet; the
-            // way to the support page below stays reachable.
-            .disabled(!wearable)
-            .opacity(wearable ? 1 : 0.5)
+            glowRow(selection, look: look)
             Rectangle().fill(Theme.line).frame(height: 1)
             accentRow(selection, look: look, wearable: wearable)
         }
         .padding(SwiftlyTokens.TV.Spacing.xs)
         .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerTile, style: .continuous))
         .frame(maxWidth: 1300)
+        // The focus section spans the page, so Down from any look finds it (the box is narrower than the row of looks).
+        .frame(maxWidth: .infinity)
         .focusSection()
+    }
+
+    /// **The glow of the start page: Aus, Dynamisch, Farbe**, three pills in one row, the chosen one filled. Every pill
+    /// stays reachable also while a look that may not be worn yet is tried (that is how one goes back); text and fill
+    /// are set together so the focused or chosen pill never turns white on white.
+    private func glowRow(_ selection: LookSelection, look: Look) -> some View {
+        HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
+            Text("Startseiten-Schein")
+                .font(.app(size: 30, weight: .medium))  // lint-components: allow tv type role pending (Design)
+                .foregroundStyle(Theme.font)
+            Spacer(minLength: 40)
+            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+                ForEach(LookGlow.choices, id: \.self) { glow in
+                    let chosen = selection.palette.glow == glow
+                    Button {
+                        var next = selection
+                        next.glow = glow == look.defaultGlow ? nil : glow
+                        apply(next)
+                    } label: {
+                        Text(glow.name)
+                            .font(Theme.small)
+                            .foregroundStyle(chosen ? Theme.reason : Theme.font)
+                            .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
+                            .frame(height: 56)
+                            .background(chosen ? Theme.font : Theme.raised, in: Capsule())
+                    }
+                    .buttonStyle(TileStyle(lifts: true))
+                    .focused($focus, equals: .glowChoice(glow.rawValue))
+                    .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            .focusSection()
+        }
+        .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
+        .frame(height: Theme.rowsHeight + 20)
     }
 
     /// **The accent color is a supporter's tool**: the choice for a supporter, the way to the
@@ -547,7 +569,8 @@ private struct TVLooksPage: View {
                 HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
                     Text("Akzentfarbe")
                     Spacer(minLength: 40)
-                    Text("Unterstützer werden").foregroundStyle(Theme.fontQuiet)
+                    // On the lit row the quiet grey would vanish on white: the row's dark ink, softened, as in the menus.
+                    Text("Unterstützer werden").foregroundStyle(focus == .accentRow ? Theme.reason.opacity(0.7) : Theme.fontQuiet)
                 }
             }
             .buttonStyle(.tvRow())

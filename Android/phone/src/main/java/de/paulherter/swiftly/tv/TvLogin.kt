@@ -23,7 +23,7 @@ import de.paulherter.swiftly.errorString
 import de.paulherter.swiftly.shared.FieldContent
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.asJson
-import de.paulherter.swiftly.shared.smoothRoundedShape
+import de.paulherter.swiftly.design.smoothRoundedShape
 import de.paulherter.swiftly.shared.translated
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException

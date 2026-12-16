@@ -30,8 +30,8 @@ enum SearchLayout {
 
     /// 5 posters, 4 gaps: 1240.
     static var resultsWidth: CGFloat {
-        // The hits fill the page between the safe margins (the system search bar sits above them).
-        Theme.screenWidth - 2 * Theme.edgePage
+        CGFloat(TVSpec.searchColumns) * Theme.posterWidth
+            + CGFloat(TVSpec.searchColumns - 1) * Theme.gridColumn
     }
 }
 
@@ -66,7 +66,9 @@ struct TVSearchKeyboard: View {
         }
         .padding(SearchLayout.keyboardInset)
         .frame(width: SearchLayout.keyboardWidth)
-        .background(Theme.groupsArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+        // **Glass on the left**:
+        // the keyboard card is the app's menu glass, the field the iPhone search page's floating glass capsule.
+        .swiftlyGlass(.menue, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
         // A hardware keyboard on the TV (or a Bluetooth one) types into the field as well.
         .onKeyPress(phases: [.down, .repeat]) { press in
             if press.key == .delete {
@@ -119,9 +121,9 @@ struct TVSearchKeyboard: View {
             .font(.app(size: 28))  // tv-spec: unrelated  // lint-components: allow tv type role pending (Design)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, SwiftlyTokens.TV.Spacing.sm)
+        .padding(.horizontal, SwiftlyTokens.TV.Spacing.md)
         .frame(height: SearchLayout.fieldHeight)
-        .background(Theme.area, in: RoundedRectangle(cornerRadius: Theme.cornerSmall, style: .continuous))
+        .swiftlyGlass(.chip, in: Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(placeholder))
         .accessibilityValue(Text(verbatim: term))

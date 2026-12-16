@@ -23,7 +23,8 @@ struct ProfileView: View {
 
     /// ProfileView is only ever drawn in the settings look.
     private var look: Bool { true }
-    @State private var section: SectionSelection = .home
+    /// "Konto" first, as on the iPad and the Mac (element-18).
+    @State private var section: SectionSelection = .account
     /// Which value row currently shows its choice.
     @State private var treeTick = 0
     @State private var opened: String?
@@ -191,15 +192,17 @@ struct ProfileView: View {
         case home = "startseite", playback = "wiedergabe", tiles = "kacheln", server, account = "konto", community = "gemeinschaft"
         var id: String { rawValue }
         /// Areas that compose their own boxes (see `rows`).
-        var hasGroups: Bool { self == .home || self == .playback || self == .tiles || self == .server }
+        var hasGroups: Bool { self == .home || self == .playback || self == .tiles || self == .server || self == .account }
         var name: LocalizedStringKey {
             switch self {
             case .home:      LocalizedStringKey(ProfileView.coreLink("startseite"))
             case .playback:  LocalizedStringKey(ProfileView.coreLink("wiedergabe"))
-            case .tiles:     LocalizedStringKey(ProfileView.coreLink("kachelnUndListen"))
+            // The iPad's row name for the same page (`TilesRoute`: "Aussehen").
+            case .tiles:     "Aussehen"
             case .server:    LocalizedStringKey(ProfileView.coreLink("serverUndAbgleich"))
             case .account:       "Konto"
-            case .community: "Swiftly"
+            // The iPad's last row: "Hilfe" (rate, Discord, report a fault, log, licences, version).
+            case .community: "Hilfe"
             }
         }
         /// The same symbols as the iPhone's settings list.
@@ -208,9 +211,9 @@ struct ProfileView: View {
             case .home:         "house"
             case .playback:     "play"
             case .tiles:        "square.grid.2x2"
-            case .server:       "externaldrive.connected.to.line.below"
+            case .server:       "server.rack"
             case .account:      "person"
-            case .community:    "info.circle"
+            case .community:    "lifepreserver"
             }
         }
     }
@@ -268,6 +271,16 @@ struct ProfileView: View {
             #endif
     }
 
+    /// One area on the left: the shared navigation row; the area shown on the right carries the selected surface.
+    private func areaRow(_ b: SectionSelection) -> some View {
+        SwiftlyRow(.navigation, symbol: b.icon, title: Text(b.name), value: areaValue(b)) {
+            section = b
+            toInGo()
+        }
+        .background(section == b ? SwiftlyTokens.Colors.surfaceSelected.color : .clear)
+        .focused($left, equals: b)
+    }
+
     private var page: some View {
         VStack(alignment: .leading, spacing: 0) {
             // **No header above the columns.** The account stands on the left above the
@@ -276,30 +289,44 @@ struct ProfileView: View {
             // rows are visible without scrolling.
             HStack(alignment: .top, spacing: TVSpec.columnGap) {
                 VStack(alignment: .leading, spacing: 0) {
-                    accountBlock
-                    // Hairline between "who" and "where": margin 28 above and below (design).
-                    SwiftlySheetLine()
-                        .padding(.vertical, SettingsLook.hairlineMargin)
-                    VStack(alignment: .leading, spacing: SettingsLook.sectionGap) {
-                        ForEach(SectionSelection.allCases) { b in
-                            Button {
-                                section = b
-                                toInGo()
-                            } label: {
-                                HStack(spacing: SwiftlyTokens.TV.Spacing.md) {
-                                    Image(icon: b.icon, size: TVSpec.rowSymbol)
-                                        .font(.app(size: TVSpec.rowSymbol))
-                                        .frame(width: TVSpec.rowSymbolColumn)
-                                        .accessibilityHidden(true)
-                                    Text(b.name)
-                                        .lineLimit(2)
-                                        .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
+                    // **The iPad's and Mac's profile list, in its order**: the title, the account card that opens "Konto", the
+                    // settings with their values, Swiftly last. The open area is marked like the iPad's open row.
+                    // Scrolls when it is longer than the screen (Live TV and requests add rows); focus brings it along. The title
+                    // scrolls with it, so nothing slides over it.
+                    ScrollView { VStack(alignment: .leading, spacing: 0) {
+                        Text("Profil")
+                            .font(Theme.subpageTitle)
+                            .foregroundStyle(Theme.font)
+                            .padding(.bottom, SettingsLook.hairlineMargin)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: TVSpec.groupGap) {
+                            SettingGroup { accountCard }
+                            // The iPad's card under the account: "Swiftly unterstützen".
+                            SettingGroup { supportCard }
+                            // The iPad's "Funktionen": the switches that turn an area on (`ProfileGroups.features`).
+                            if model.liveTvOffered || requestsOffered {
+                                SettingGroup(title: "Funktionen") {
+                                    if model.liveTvOffered { liveSwitchRow() }
+                                    if requestsOffered {
+                                        SwiftlyRow(.toggle, symbol: SettingsRowsFeed.symbol("seerr"),
+                                                   title: Text("Anfragen (Bereich)"), isOn: $requestsArea)
+                                    }
                                 }
                             }
-                            .buttonStyle(SectionStyle(an: section == b))
-                            .focused($left, equals: b)
+                            // The iPad's rows in its order; Downloads stay out (the TV has none).
+                            SettingGroup(title: "Einstellungen") {
+                                areaRow(.home)
+                                areaRow(.playback)
+                                areaRow(.tiles)
+                                areaRow(.server)
+                                picturesRow
+                            }
+                            SettingGroup { areaRow(.community) }
                         }
-                    }
+                    } }
+                    .scrollIndicators(.hidden)
+                    // The column's frame ends above the screen's bottom; the rows run on to it, as before the scroll.
+                    .scrollClipDisabled()
                 }
                 // **Full height, because of the focus engine.** It moves focus only when
                 // something focusable *adjoins* in the pressed direction. The column was only as
@@ -432,42 +459,81 @@ struct ProfileView: View {
     /// **The profile stays the first reach.** Whoever opens settings mostly wants to
     /// switch account, so the account strip stays at the very top and not in the
     /// "Account" area.
-    private var accountBlock: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ProfileCharacter(name: model.session?.userName ?? "?",
-                          image: model.userImageURL(),
-                          size: TVSpec.accountAvatar)
-                .modifier(TVSupporterAvatarBadge(size: TVSpec.accountAvatar))
-            Text(model.session?.userName ?? "—")
-                // Row heading from the ladder.
-                .font(Theme.rail)
-                .tracking(Theme.lockRail)
-                .foregroundStyle(Theme.font)
-                .lineLimit(1)
-                .minimumScaleFactor(SwiftlyTokens.State.nameMinScaleTv)
-                .padding(.top, TVSpec.accountNameTop)
-            // Server data, not catalog text.
-            Text(verbatim: serverRow)
-                .font(Theme.small)
-                .foregroundStyle(Theme.fontVeryQuiet)
-                .lineLimit(1)
-                .padding(.top, TVSpec.accountServerTop)
-            // The line that was here separated name from accounts inside the card. Without
-            // the card it would be the second in a column that needs one, and the one is
-            // further down, before "Areas". The accounts belong to the name above.
-            AccountsStrip(model: model) {
-                // Another account on the connected server, by its kind: Jellyfin through
-                // Quick Connect, Emby and Plex on their own sign-in pages.
-                switch model.session?.kind {
-                case .plex?, .emby?:
-                    serverRoute = ServerRoute(preset: model.session?.serverURL, kind: model.session?.kind)
-                default:
-                    accountRecord = true
-                }
-            }
-                .padding(.top, SettingsLook.accountStripTop)
+    /// The account as the iPad's card: picture, name, server; a press opens "Konto" on the right.
+    /// The iPad's card under the account (`ProfileView.newLook`): "Swiftly unterstützen · Looks als Dankeschön", or for a
+    /// supporter "Dein Look" with the look's name. It opens the TV's support page.
+    private var supportCard: some View {
+        let supporter = SupportModel.shared.isSupporter
+        return SwiftlyRow(.navigation, symbol: "heart.fill", title: Text(supporter ? "Dein Look" : "Swiftly unterstützen"),
+                          under: Text(verbatim: supporter ? LookStore.shared.palette.look.name : String(localized: "Looks als Dankeschön"))) {
+            GiftFlow.shared.openLooks()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The iPad's row "Bilder: … · Leeren" (`ProfileGroups`): a press empties the stored posters and backgrounds.
+    private var picturesRow: some View {
+        SwiftlyRow(.action, symbol: "trash", title: Text("Bilder"),
+                   value: pictureBytes.map { "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) · \(String(localized: "Leeren"))" },
+                   action: {
+                       Task {
+                           await ImageStore.clear()
+                           pictureBytes = await Task.detached(priority: .utility) { ImageStore.bytes() }.value
+                       }
+                   })
+            .task { pictureBytes = await Task.detached(priority: .utility) { ImageStore.bytes() }.value }
+    }
+
+    private var accountCard: some View {
+        SwiftlyRow(.navigation,
+                   mark: ProfileCharacter(name: model.session?.userName ?? "?", image: model.userImageURL(),
+                                          size: TVSpec.accountAvatar)
+                       .modifier(TVSupporterAvatarBadge(size: TVSpec.accountAvatar)),
+                   title: Text(verbatim: model.session?.userName ?? "—"),
+                   under: Text(verbatim: serverRow)) {
+            section = .account
+            toInGo()
+        }
+        .background(section == .account ? SwiftlyTokens.Colors.surfaceSelected.color : .clear)
+        .focused($left, equals: .account)
+    }
+
+    /// The value the iPad's list shows beside an area: "7 Reihen", the playback summary, the server's name.
+    private func areaValue(_ b: SectionSelection) -> String? {
+        switch b {
+        case .home:
+            let shown = model.rowOrder.filter { id in
+                guard let rail = StartRail(rawValue: id) else { return true }
+                return rail.fits(disconnected: model.newAccessDisconnected) && !model.startOut.contains(rail)
+            }
+            return String(localized: "\(shown.count) Reihen")
+        case .playback: return feed.profileLinkValue("wiedergabe", model)
+        case .server: return model.serverName
+        default: return nil
+        }
+    }
+
+    /// One account of the "Konto" page: picture, name, server; a press switches to it.
+    private func accountRow(_ account: Session, current: Bool) -> some View {
+        SwiftlyRow(.navigation,
+                   mark: ProfileCharacter(name: account.userName, image: model.userImageURL(for: account),
+                                          size: TVSpec.accountStripCircle),
+                   title: Text(verbatim: account.userName),
+                   under: Text(verbatim: current ? serverRow : (account.serverURL.host() ?? "")),
+                   // The active account carries the tick, as on the Mac's "Konto" page.
+                   trailingIcon: current ? Image(icon: "checkmark") : nil) {
+            if !current { model.switchAccount(toward: account.accountKey) }
+        }
+    }
+
+    /// Another account on the connected server, by its kind: Jellyfin through Quick Connect, Emby and Plex on their
+    /// own sign-in pages.
+    private func addAccount() {
+        switch model.session?.kind {
+        case .plex?, .emby?:
+            serverRoute = ServerRoute(preset: model.session?.serverURL, kind: model.session?.kind)
+        default:
+            accountRecord = true
+        }
     }
 
     private var serverRow: String {
@@ -482,6 +548,11 @@ struct ProfileView: View {
     /// Without it the area would be empty (`SettingsView`).
     private var showsIntegration: Bool { model.showsSeerrSettings }
     private var showsLiveTv: Bool { liveTv?.showsTab == true }
+    /// The one switch for requests (the iPad's `ProfileGroups`), only where Seerr is offered.
+    @AppStorage("anfragenAn") private var requestsArea = true
+    /// The stored pictures' size for the "Bilder" row; `nil` until measured.
+    @State private var pictureBytes: Int64?
+    private var requestsOffered: Bool { model.can(.seerr) && model.seerr.requestsEnabled }
 
     // MARK: Rows per area
 
@@ -491,19 +562,17 @@ struct ProfileView: View {
         case .home:
             // Only on a server that offers Live TV: the core gives the switch only then, and an empty group left the
             // heading standing alone above "Startseite".
-            if model.liveTvOffered {
+            // The switch itself stands under "Funktionen" on the left, as on the iPad; the channels stay here.
+            if showsLiveTv {
                 SettingGroup(title: "Live TV") {
-                    liveSwitchRow().focused($right, equals: .top)
-                    if showsLiveTv {
-                        SwiftlyRow(.action, symbol: "tv", title: "Sender bearbeiten") { editingChannels = true }
-                            .focused($right, equals: .top)
-                    }
+                    SwiftlyRow(.action, symbol: "tv", title: "Sender bearbeiten") { editingChannels = true }
+                        .focused($right, equals: .top)
                 }
             }
             SettingGroup(title: corePage(.home)) {
                 ForEach(visibleRows, id: \.self) { id in
                     // Without the Live TV group the first home row is where a press on the area lands.
-                    homeRow(id).focused($right, equals: !model.liveTvOffered && id == visibleRows.first ? .top : nil)
+                    homeRow(id).focused($right, equals: !showsLiveTv && id == visibleRows.first ? .top : nil)
                 }
                 valueRow("Bibliothek hinzufügen",
                           value: freeLibraries.isEmpty ? String(localized: "Keins offen") : "",
@@ -619,10 +688,7 @@ struct ProfileView: View {
             if SupportModel.shared.isSupporter {
                 TVSupportStatusEntry()
             }
-            TVSupportEntry {
-                SupportModel.shared.prepare()
-                SupportModel.shared.open()
-            }
+            TVSupportEntry { GiftFlow.shared.openLooks() }
             .focused($right, equals: .top)
             SwiftlyRow(.navigation, symbol: "star", title: "Swiftly bewerten") { communityTarget = .rate }
             SwiftlyRow(.navigation, symbol: "bubble.left.and.bubble.right", title: "Discord beitreten") { communityTarget = .discord }
@@ -640,15 +706,31 @@ struct ProfileView: View {
             // stand. "Add server" in the Server area is the same path.
             // u7-1b (UNBUILT): accounts the core could not read: one focusable row each, a press signs in again.
             // The sentence is said once above the rows (`UnreadableAccounts`).
+            // The iPad's and Mac's "Konto" page: the accounts as rows (a press switches), then what can be added.
+            SettingGroup(title: "Konten") {
+                ForEach(model.accounts, id: \.accountKey) { account in
+                    if account.accountKey == model.session?.accountKey {
+                        accountRow(account, current: true).focused($right, equals: .top)
+                    } else {
+                        accountRow(account, current: false)
+                    }
+                }
+            }
             UnreadableAccountsTVEntries { serverRoute = UnreadableAccounts.route(for: $0) }
-            SwiftlyRow(.navigation, symbol: "externaldrive.connected.to.line.below", title: "Server hinzufügen") { serverRoute = ServerRoute() }
-                .focused($right, equals: .top)
+            SettingGroup(title: "Hinzufügen") {
+                SwiftlyRow(.navigation, symbol: "plus", title: "Konto hinzufügen") { addAccount() }
+                SwiftlyRow(.navigation, symbol: "externaldrive.connected.to.line.below", title: "Server hinzufügen") { serverRoute = ServerRoute() }
+            }
+            SettingGroup {
             // The way back from "off" in the cold-start picker.
             AskAtLaunchEntry()
             // **Affects only the active account.** If others exist, the app switches to the
             // next one; only at the last one does it go back to sign-in. That logic lives in
             // the state holder, not here.
-            SwiftlyRow(.action, symbol: "rectangle.portrait.and.arrow.right", title: "Abmelden") { model.signOut() }
+            }
+            SettingGroup {
+                SwiftlyRow(.action, symbol: "rectangle.portrait.and.arrow.right", title: "Abmelden") { model.signOut() }
+            }
         }
     }
 
@@ -656,6 +738,9 @@ struct ProfileView: View {
     /// ("Dieser Server hat kein Live TV.") when the server has none.
     @ViewBuilder
     private func liveSwitchRow() -> some View {
+        // Read the counter so a press redraws the row, but never use it as the row's `.id`: a new identity drops the focus and it
+        // jumped up to Profile. The row keeps its place; only its value changes.
+        let _ = liveRedraw
         let kind: SwiftlyCore.ServerKind = switch model.session?.kind { case .plex: .plex; case .emby: .emby; default: .jellyfin }
         let facts = SwiftlyCore.SettingsAppFactsNow(
             kind: kind, liveTv: model.liveTvOffered, look: .noLook, accountName: model.session?.userName ?? "",
@@ -664,13 +749,12 @@ struct ProfileView: View {
             addable: SwiftlyCore.SettingsAddable(loaded: false, offline: false, libraries: [], genres: [], collections: []),
             seerr: nil, diskTotalBytes: 0, severalServers: false)
         let input = AppCore.shared.raw.settingsTreeInputNow(facts: facts, locale: AppCore.language)
-        let row = feed.core.page(.home, input: input)?.sections.flatMap(\.rows).first { $0.key == "liveAktiv" }
+        let row = feed.core.page(.profile, input: input)?.sections.flatMap(\.rows).first { $0.key == "liveAktiv" }
         if let row, case .switch(let on) = row.control {
             SwiftlyRow(.toggle, symbol: "tv", title: Text(row.title), under: row.under.map { Text($0) }, isOn: Binding(get: { on }, set: { _ in ({
                 try? feed.core.setSwitch(row.key, !on); liveTv?.setSwitch(!on); liveRedraw += 1; _ = feed.facts(model)
             })() }))
             .disabled(!row.enabled)
-            .id(liveRedraw)
         }
     }
     @State private var liveRedraw = 0
@@ -928,6 +1012,26 @@ struct GenreSelection: Identifiable {
     var id: String { name }
 }
 
+/// Hairline between rows.
+struct SeparatorLine: View {
+    @Environment(\.settingsLook) private var look
+
+    var body: some View {
+        if look {
+            // Design: the hairline is the last pixel inside the 84 high row, so the line takes no
+            // height of its own.
+            Color.clear
+                .frame(height: 0)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Theme.line).frame(height: 1).offset(y: -1)
+                }
+        } else {
+            Rectangle().fill(Theme.line)
+                .frame(height: TVSpec.hairline)
+                .padding(.horizontal, TVSpec.rowInset)
+        }
+    }
+}
 
 /// The other accounts and the plus, at the bottom of the account card.
 ///

@@ -64,6 +64,16 @@ enum Occasion {
     Nobody,
     Skip { to: f64 },
     NextEpisode,
+    /// "Next episode" without the automatic advance: a button above the picture that shows by itself for
+    /// [`BUTTON_DURATION`] and then goes with the controls, exactly like a skip button.
+    NextButton,
+}
+
+impl Occasion {
+    /// A button above the picture (skip, or "Next episode" without the automatic advance).
+    fn is_button(self) -> bool {
+        matches!(self, Self::Skip { .. } | Self::NextButton)
+    }
 }
 
 /// The layer above the picture (OfferingLayer.swift:41-268). A skip button is shown for
@@ -181,7 +191,7 @@ impl OfferingLayer {
                 if card_due {
                     Occasion::NextEpisode
                 } else {
-                    Occasion::Nobody
+                    Occasion::NextButton
                 }
             }
             ButtonOffering::Nobody => Occasion::Nobody,
@@ -200,14 +210,14 @@ impl OfferingLayer {
         }
         self.offering = new;
 
-        if matches!(self.occasion, Occasion::Skip { .. })
-            && running
-            && elapsed > 0.0
-            && !self.closed
-        {
+        if self.occasion.is_button() && running && elapsed > 0.0 && !self.closed {
             self.button_run += elapsed;
             // The skip countdown ran out (fill full plus the rest of the last tick).
-            if self.auto_skip && !self.triggered && self.button_run >= BUTTON_DURATION + POST_RUN {
+            if self.auto_skip
+                && matches!(self.occasion, Occasion::Skip { .. })
+                && !self.triggered
+                && self.button_run >= BUTTON_DURATION + POST_RUN
+            {
                 self.triggered = true;
                 self.auto_skip_due = true;
             }
@@ -345,7 +355,7 @@ impl OfferingLayer {
             return false;
         }
         // A hidden button is already gone: Back then belongs to the player.
-        if matches!(self.occasion, Occasion::Skip { .. }) && self.button_expired() {
+        if self.occasion.is_button() && self.button_expired() {
             return false;
         }
         if self.occasion == Occasion::NextEpisode {
@@ -589,6 +599,22 @@ mod tests {
     }
     fn shut(e: &mut OfferingLayer) {
         e.controls(false, Opening::Deliberate);
+    }
+
+    /// "Next episode" without the automatic advance shows by itself, goes after six seconds and comes back with the controls.
+    #[test]
+    fn next_without_auto_shows_by_itself() {
+        let mut e = OfferingLayer::new();
+        rc(&mut e, 1.0, ButtonOffering::NextEpisode);
+        assert_eq!(e.display(), OfferingPresentation::Button(ButtonOffering::NextEpisode));
+        rc(&mut e, 7.0, ButtonOffering::NextEpisode);
+        assert_eq!(e.display(), OfferingPresentation::Nothing);
+        open(&mut e);
+        assert_eq!(e.display(), OfferingPresentation::Button(ButtonOffering::NextEpisode));
+        shut(&mut e);
+        assert_eq!(e.display(), OfferingPresentation::Nothing);
+        // Nothing continues by itself at the end of the file.
+        assert!(!e.next_at_end());
     }
 
     // MARK: OfferingLayerTests (21)
@@ -1143,6 +1169,44 @@ mod tests {
         assert!(e.display().visible());
     }
 
+    /// The rule of the skip button, one place for every platform. Auto-skip on: the button fills from the left over
+    /// its display time and skips at the end. Auto-skip off: no fill at any moment (full from the start), it goes
+    /// after the display time, comes back while the controls are open, and nothing is ever skipped by itself.
+    #[test]
+    fn skip_button_rule_with_auto_skip_on_fills_and_skips() {
+        let mut e = OfferingLayer::new();
+        e.auto_skip = true;
+        assert_eq!(skip_run(&mut e, 3.0, intro()), 0);
+        let half = e.skip_share().expect("the fill runs with auto-skip on");
+        assert!(half > 0.4 && half < 0.6, "{half}");
+        assert!(e.display().visible());
+        assert_eq!(skip_run(&mut e, 4.0, intro()), 1, "skips once, at the end");
+    }
+
+    #[test]
+    fn skip_button_rule_with_auto_skip_off_is_full_then_fades_then_follows_the_controls() {
+        let mut e = OfferingLayer::new();
+        assert!(!e.auto_skip);
+        // From the first moment: shown, no fill.
+        e.tick(intro(), false, true, 0.5, COUNTDOWN, false);
+        assert!(e.display().visible());
+        assert_eq!(e.skip_share(), None);
+        // Over its display time: never a fill, never an automatic skip.
+        assert_eq!(skip_run(&mut e, BUTTON_DURATION - 1.0, intro()), 0);
+        assert_eq!(e.skip_share(), None);
+        // After the display time: gone while the controls are closed.
+        assert_eq!(skip_run(&mut e, 3.0, intro()), 0);
+        assert_eq!(e.display(), OfferingPresentation::Nothing);
+        // Controls open: back (a tap at any time), still without a fill; closed: gone again.
+        open(&mut e);
+        assert!(e.display().visible());
+        assert_eq!(e.skip_share(), None);
+        shut(&mut e);
+        assert_eq!(e.display(), OfferingPresentation::Nothing);
+        // Minutes later nothing was skipped by itself.
+        assert_eq!(skip_run(&mut e, 120.0, intro()), 0);
+    }
+
     #[test]
     fn auto_skip_paused_does_not_count() {
         let mut e = OfferingLayer::new();
@@ -1385,5 +1449,33 @@ mod tests {
         assert!(e.next_at_end_with(false));
         assert!(e.close());
         assert!(!e.next_at_end_with(true) && !e.next_at_end_with(false));
+    }
+    /// How long the skip button (auto-skip off, controls closed) stays on screen while the picture plays through an
+    /// intro `from`..`until` seconds long, on a clock of tenth-second ticks. Seconds the button was visible.
+    fn skip_visible_for(from: f64, until: f64) -> f64 {
+        let intro = [Segment::new(Art::IntroSegment, from, until)];
+        let mut e = layer();
+        let (mut shown, mut position) = (0.0, 0.0);
+        while position < until + 10.0 {
+            position += 0.1;
+            let offering = SectionLogic::offering_with_tail(position, 600.0, &intro, true);
+            e.tick(offering, false, true, 0.1, COUNTDOWN, false);
+            if matches!(e.display(), OfferingPresentation::Button(_)) {
+                shown += 0.1;
+            }
+        }
+        shown
+    }
+
+    /// The skip button stays for [`BUTTON_DURATION`] only as far as the intro lasts: the last
+    /// `MIN_REMAINING` (1.5 s) of a section offer nothing (findroid#1123). The fixture film g1 has an intro of
+    /// 2..5 s, so its button shows 1.5 s (2.0 to 3.5) on every OS: a short intro, not a host timer. A long intro
+    /// (fixture bm-l-testsrc, 2..30 s) shows the full six seconds.
+    #[test]
+    fn skip_button_lives_as_long_as_the_intro_allows() {
+        let short = skip_visible_for(2.0, 5.0);
+        assert!((short - 1.5).abs() < 0.25, "g1 intro 2..5 s showed {short} s");
+        let long = skip_visible_for(2.0, 30.0);
+        assert!((long - BUTTON_DURATION).abs() < 0.25, "intro 2..30 s showed {long} s");
     }
 }

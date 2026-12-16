@@ -74,19 +74,19 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
     @Environment(\.wide) private var wide
     /// Room the mini player for another device takes above the bar (`ElsewhereMini`).
     @Environment(\.elsewhereMiniRoom) private var elsewhereMiniRoom
-    @Environment(\.duoColumn) private var duoColumn
     /// The root of a column of the iPad's profile page: it stands as a page of its own (title, no way back, no top row).
+    @Environment(\.screenTopGap) private var screenTopGap
     @Environment(\.padColumnRoot) private var padColumnRoot
     private var pushedNow: PushedTitle? { padColumnRoot ? nil : pushed }
     @Environment(\.windowButtons) private var windowButtons
     @Environment(\.sectionSelection) private var sectionChoice
     @Environment(\.openProfile) private var profileOpener
     /// iPad root page (not the search page, not a pushed page): the search field and the profile stand on top.
-    private var padTop: Bool { wide && !duoColumn && search == nil && pushedNow == nil && !padColumnRoot }
+    private var padTop: Bool { wide && search == nil && pushedNow == nil && !padColumnRoot }
     /// iPad search page (element-18 „Suche“): no title of its own; its live field takes the place of the root pages' search
     /// button in the same top row, beside the profile picture, so Start and Suche share one top row.
     private var padSearchTop: Bool {
-        wide && !duoColumn && pushedNow == nil && !padColumnRoot && (search?.shownAtRest ?? false)
+        wide && pushedNow == nil && !padColumnRoot && (search?.shownAtRest ?? false)
     }
     @Environment(\.sectionActive) private var sectionActive
     @Environment(\.tabStillTimes) private var anotherTime
@@ -131,6 +131,9 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
 
     var body: some View {
         content()
+            // The open Duo: the page's scroll area runs to the screen's right edge, under the status column; the header, a safe-area inset below, stays
+            // left of the column.
+            .modifier(RunsToTrailingEdge())
             // Only the content steps back under the opening player; header, glow and bar stay still.
             .swiftlyRecedesForPlayer()
             // Winter's snow on every tab.
@@ -174,7 +177,7 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
                         PadTopSearch(model: model, field: padSearchTop ? search?.field : nil,
                                   openSearch: { sectionChoice?.wrappedValue = .search }, openProfile: { profileOpener?() })
                             .padding(.horizontal, Theme.margin(wide: wide))
-                            .padding(.top, windowButtons ? WindowButtons.height : 0)
+                            .padding(.top, Theme.padRowTop(gap: screenTopGap) + (windowButtons ? WindowButtons.height : 0))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barRow = $0 }
                     }
                     TabPageHeader(model: model, distance: distance, search: padSearchTop ? nil : search, inactive: inactive, pushed: pushedNow,
@@ -203,6 +206,19 @@ struct TabPage<Title: View, Trailing: View, Below: View, Content: View>: View {
             #if os(iOS)
             .modifier(PushedChrome(pushed: pushedNow != nil))
             #endif
+    }
+}
+
+/// Only on the Duo (inner display, and the outer one with its status column): the scroll area ignores the trailing safe area.
+private struct RunsToTrailingEdge: ViewModifier {
+    /// Read so the modifier is evaluated again when the Duo is folded or unfolded (`innerDisplay` alone is no observed state).
+    @Environment(\.wide) private var wide
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if wide && Theme.innerDisplay { content.ignoresSafeArea(.container, edges: .trailing) } else { content }
+        #else
+        content
+        #endif
     }
 }
 
@@ -332,9 +348,10 @@ private struct TabPageHeader<Title: View, Trailing: View, Below: View>: View {
     @ViewBuilder var trailing: () -> Trailing
     @ViewBuilder var below: (CGFloat) -> Below
     @Environment(\.wide) private var wide
-    @Environment(\.duoColumn) private var duoColumn
     @Environment(\.windowButtons) private var windowButtons
+    @Environment(\.screenTopGap) private var screenTopGap
     @Environment(\.placeClose) private var placeClose
+    @Environment(\.padColumnRoot) private var padColumnRoot
     /// Height of the header content at rest, measured outside the search state (A5).
     @State private var restHeight: CGFloat = 0
 
@@ -359,7 +376,7 @@ private struct TabPageHeader<Title: View, Trailing: View, Below: View>: View {
                           leadingInset: pushed == nil || placeRoot ? margin : Theme.backInset,
                           trailingInset: pushed == nil ? margin : Theme.backInset,
                           top: padTop ? Theme.padTitleTop
-                              : (wide ? Theme.headerTop : 0) + (duoColumn ? Theme.duoTop : 0)
+                              : (wide ? Theme.placeHeaderTop(columns: padColumnRoot) : 0) + screenTopGap
                                 + (windowButtons ? WindowButtons.height : 0)
                                 + (placeClose != nil && pushed != nil ? Theme.placeSheetTop : 0),
                           rowBottom: pushed == nil && (search?.shownAtRest ?? false) ? 12 : 0,

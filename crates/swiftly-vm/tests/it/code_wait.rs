@@ -605,6 +605,64 @@ mod flow {
         assert!(late.is_empty(), "{late:?}");
     }
 
+    fn session() -> Session {
+        Session {
+            access_token: "T".into(),
+            user_id: "u1".into(),
+            user_name: "anna".into(),
+            server_url: "https://jf.example.com".into(),
+            kind: ServerKind::Jellyfin,
+        }
+    }
+
+    /// Android TV regression: the code beside the list was approved, the sign-in worked, and the flow stayed on
+    /// the list because `SignedIn` was only taken at the password or code page.
+    #[test]
+    fn the_sign_in_after_an_approval_beside_the_list_finishes_the_flow() {
+        for pick_user in [false, true] {
+            let mut f = side_with_code();
+            if pick_user {
+                f.reduce(Event::PickUser("anna".into()));
+            }
+            let t = poll_ticket(&f.reduce(Event::CodeTick(2.0)));
+            f.reduce(Event::CodePolled {
+                ticket: t,
+                answer: PollAnswer::Approved,
+            });
+            f.reduce(Event::SignedIn(Ok(session())));
+            assert!(
+                matches!(f.step(), Step::WelcomeIn { name } if name == "anna"),
+                "{:?}",
+                f.step()
+            );
+        }
+    }
+
+    /// A sign-in that fails after the approval must not leave "getting a code" on screen for good:
+    /// the panel offers a new code.
+    #[test]
+    fn a_failed_sign_in_after_an_approval_beside_the_list_offers_a_new_code() {
+        let mut f = side_with_code();
+        let t = poll_ticket(&f.reduce(Event::CodeTick(2.0)));
+        f.reduce(Event::CodePolled {
+            ticket: t,
+            answer: PollAnswer::Approved,
+        });
+        f.reduce(Event::SignedIn(Err(ErrorKind::Http {
+            status: 500,
+            body: Some(String::new()),
+        })));
+        assert!(matches!(f.step(), Step::Who { .. }));
+        assert!(f.code_part().unwrap().gave_up);
+        let effects = f.reduce(Event::UseQuickConnect);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::StartQuickConnect)),
+            "{effects:?}"
+        );
+    }
+
     #[test]
     fn back_stops_polling() {
         let mut f = side_with_code();
