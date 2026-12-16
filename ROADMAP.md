@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-16 03:00 UTC
+Last reviewed: 2026-12-16 11:00 UTC
 
 ## In progress: the new design
 
