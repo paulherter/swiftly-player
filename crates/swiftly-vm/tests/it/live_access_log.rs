@@ -16,8 +16,7 @@ fn run(status: u16, body: &str) -> Vec<String> {
     );
     let url = Url::parse("https://tv.example.de/LiveTv/Info?ApiKey=SECRET123&userId=u1").unwrap();
     let _ = block_on(t.send(HttpRequest::new(Method::Get, url)));
-    let out = lines.lock().unwrap().clone();
-    out
+    lines.lock().unwrap().clone()
 }
 
 #[test]

@@ -60,18 +60,6 @@ fn the_new_arrivals_row_has_no_all_link_but_the_split_rows_do() {
     }
 }
 
-/// Scrolls Start to its end.
-fn to_the_end(s: &mut HomeScreen) {
-    let mut t = 10_000.0;
-    for _ in 0..30 {
-        let _ = s.wheel_scroll(700.0, 400.0, 0.0, 2000.0, t);
-        for _ in 0..8 {
-            t += 16.0;
-            let _ = s.frame(t);
-        }
-    }
-}
-
 #[test]
 fn the_support_notice_stands_at_the_top_of_start_and_its_buttons_work() {
     let mut s = screen();

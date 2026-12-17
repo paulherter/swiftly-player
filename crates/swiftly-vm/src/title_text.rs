@@ -1,6 +1,7 @@
 //! How a title is labelled on the detail and series pages: `TitleDetails.swift` of JellyfinKit
 //! (runtime, resume point, remaining time, the series button) plus the small helpers both pages
 //! share (image addresses, the cast tiles).
+// l10n:key-fns key with
 
 use swiftly_images::{ImageAddress, ImageKind as Art, ImageMetric, ImageSelection};
 use swiftly_jellyfin::JellyfinClient;
@@ -62,11 +63,6 @@ impl TitleText {
         self.translator.t_args(key, args)
     }
 
-    /// "2 Std. 8 Min." or "94 Min." (`runtime(_:)`).
-    pub(crate) fn runtime(&self, seconds: f64) -> String {
-        runtime_words(&self.translator, seconds)
-    }
-
     /// The runtime as a line, or nothing when it is unknown, zero or under one minute
     /// (`swiftly_rules::display_rules::runtime_minutes`). Every runtime on a page goes through here.
     pub(crate) fn runtime_line(&self, seconds: Option<f64>) -> Option<String> {
@@ -96,7 +92,12 @@ impl TitleText {
 
     /// The facts line of a series: year, seasons and genres (`SeriesVm`'s head line). The seasons word comes from the
     /// caller: the series page names a single loaded season, a tile only knows the count.
-    pub(crate) fn series_line(&self, year: Option<i64>, seasons: Option<&str>, genres: &[String]) -> String {
+    pub(crate) fn series_line(
+        &self,
+        year: Option<i64>,
+        seasons: Option<&str>,
+        genres: &[String],
+    ) -> String {
         swiftly_rules::info_line::secondary_line(year, seasons, genres)
     }
 
@@ -106,8 +107,14 @@ impl TitleText {
     pub(crate) fn page_line(&self, item: &Item) -> String {
         if item.type_.as_deref() == Some("Series") {
             // Counted, not plain: "1 Staffel", never "1 Staffeln".
-            let seasons = item.child_count.map(|n| self.translator.plural("%lld Staffeln", n, &[]));
-            self.series_line(item.production_year, seasons.as_deref(), item.genres.as_deref().unwrap_or(&[]))
+            let seasons = item
+                .child_count
+                .map(|n| self.translator.plural("%lld Staffeln", n, &[]));
+            self.series_line(
+                item.production_year,
+                seasons.as_deref(),
+                item.genres.as_deref().unwrap_or(&[]),
+            )
         } else {
             self.secondary_line(item)
         }

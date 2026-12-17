@@ -8,6 +8,8 @@
 //! Dependent rows (Wi-Fi only under Downloads, the bitrate under Direct Play) follow from the
 //! stored values and the [`SettingsContext`] the host keeps current.
 
+// l10n:key-fns row* switch* choice* section* seconds* language_options t_package
+
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use swiftly_l10n::{Arg, Locale, Translator};
@@ -1023,7 +1025,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             };
         Row {
             key: "bibliotheken",
-            title_key: "Bibliotheken",
+            title_key: "Bibliotheken", // l10n:keep (title key, translated through self.t)
             title: self.t("Bibliotheken"),
             under: None,
             control: RowControl::Link { value: Some(value) },
@@ -1496,7 +1498,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         let mut direct = self.switch(
             "immerDirectPlay",
             "Immer Direct Play",
-            Some("Der Server wandelt nie um"),
+            Some("Der Server wandelt nie um"), // l10n:keep (switch() translates it through self.t)
             direct_play,
         );
         direct.enabled = c.can_convert;
@@ -1549,7 +1551,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         // Playback: language.
         let audio: String = self.get(&keys::TON_SPRACHE);
         let subtitle: String = self.get(&keys::UT_SPRACHE);
-        let look_title = "Untertitel-Stil";
+        let look_title = "Untertitel-Stil"; // l10n:keep (translated through self.t below)
         let look = Row {
             key: "utAussehen",
             title_key: look_title,
@@ -1573,7 +1575,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 self.switch(
                     "utAuto",
                     "Untertitel automatisch",
-                    Some("Wenn der Ton nicht deine Sprache ist"),
+                    Some("Wenn der Ton nicht deine Sprache ist"), // l10n:keep (switch() translates it through self.t)
                     self.get(&keys::UT_AUTO),
                 ),
                 look,
@@ -1630,13 +1632,13 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                     self.switch(
                         "introAbspannAuto",
                         "Intro und Abspann",
-                        Some("Werden automatisch übersprungen"),
+                        Some("Werden automatisch übersprungen"), // l10n:keep (switch() translates it through self.t)
                         self.get(&keys::INTRO_ABSPANN_AUTO),
                     ),
                     self.switch(
                         "naechsteKnopfAus",
                         "Nächste-Folge-Knopf ausblenden",
-                        Some("Automatisch weiter bleibt, wie du es eingestellt hast"),
+                        Some("Automatisch weiter bleibt, wie du es eingestellt hast"), // l10n:keep (switch() translates it through self.t)
                         self.get(&keys::NAECHSTE_KNOPF_AUS),
                     ),
                 ],
@@ -1666,13 +1668,13 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             player.push(self.switch(
                 "technikschild",
                 "Technische Daten",
-                Some("Zeigt Format und Bitrate im Player"),
+                Some("Zeigt Format und Bitrate im Player"), // l10n:keep (switch() translates it through self.t)
                 self.get(&keys::TECHNIKSCHILD),
             ));
             player.push(self.switch(
                 "endzeitImPlayer",
                 "Endzeit im Player",
-                Some("Zeigt, wann der Titel endet"),
+                Some("Zeigt, wann der Titel endet"), // l10n:keep (switch() translates it through self.t)
                 self.get(&keys::ENDZEIT_IM_PLAYER),
             ));
             out.push(self.section("Im Player", player));
@@ -1724,13 +1726,13 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         look_rows.push(self.switch(
             "fehlendeFolgenAn",
             "Fehlende Folgen zeigen",
-            Some("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut"),
+            Some("Folgen, die der Server kennt, die aber nicht da sind, bleiben ausgegraut"), // l10n:keep (switch() translates it through self.t)
             self.get(&keys::FEHLENDE_FOLGEN_AN),
         ));
         look_rows.push(self.switch(
             "folgenbildInListen",
             "Folgenbild in Listen",
-            Some("Folgen zeigen ihr eigenes Bild statt des Serienposters"),
+            Some("Folgen zeigen ihr eigenes Bild statt des Serienposters"), // l10n:keep (switch() translates it through self.t)
             self.get(&keys::FOLGENBILD_IN_LISTEN),
         ));
         look_rows.push(self.switch(
@@ -1826,7 +1828,10 @@ impl<S: KeyValueStore + 'static> Inner<S> {
                 ));
             }
             start.push(separate);
-            start.push(form);
+            // Not on a TV: there the genres are always their own rows.
+            if !tv {
+                start.push(form);
+            }
             out.push(self.section("Startseite", start));
         }
 
@@ -1847,35 +1852,39 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         // Offline. On the phone, the tablet and the TV the switches of the areas (Live TV, Downloads) share one
         // section, "Funktionen"; it decides whether an area exists at all.
         let features_at = out.len();
-        let mut features =
-            vec![self.switch("liveAktiv", "Live TV (Beta)", None, self.get(&keys::LIVE_AKTIV))];
+        let mut features = vec![self.switch(
+            "liveAktiv",
+            "Live TV (Beta)",
+            None,
+            self.get(&keys::LIVE_AKTIV),
+        )];
         if c.capabilities.downloads {
             let on = self.get(&keys::DOWNLOADS_AN);
             let mut rows = vec![self.switch(
                 "downloadsAn",
                 "Downloads",
-                Some("Titel offline schauen"),
+                Some("Titel offline schauen"), // l10n:keep (switch() translates it through self.t)
                 on,
             )];
             if on {
                 rows.push(self.switch(
                     "nurUeberWLAN",
                     "Nur über WLAN",
-                    Some("Downloads warten auf WLAN"),
+                    Some("Downloads warten auf WLAN"), // l10n:keep (switch() translates it through self.t)
                     self.get(&keys::NUR_UEBER_WLAN),
                 ));
                 rows.push(self.switch(
                     "naechsteFolgeLaden",
                     "Nächste Folge vorab laden",
-                    Some("Lädt die nächste, löscht die gesehene"),
+                    Some("Lädt die nächste, löscht die gesehene"), // l10n:keep (switch() translates it through self.t)
                     self.get(&keys::NAECHSTE_FOLGE_LADEN),
                 ));
                 // Not "Mac": the same app runs on Linux and Windows (the catalog key of the phone and the profile row).
-                let place = "%lld Titel auf diesem Gerät";
+                let place = "%lld Titel auf diesem Gerät"; // l10n:keep (translated through plural below)
                 let count = i64::try_from(c.stored_downloads).unwrap_or(i64::MAX);
                 rows.push(Row {
                     key: "downloadsSpeicher",
-                    title_key: "Speicher",
+                    title_key: "Speicher", // l10n:keep (title key, translated through self.t)
                     title: self.t("Speicher"),
                     under: Some(self.translator.plural(place, count, &[])),
                     control: RowControl::Info {
@@ -1908,7 +1917,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             // `SettingsView.swift` (macOS) `server`: the server line and the check come first.
             services.push(Row {
                 key: "serverInfo",
-                title_key: "Server",
+                title_key: "Server", // l10n:keep (title key, translated through self.t)
                 title: c.server_name.clone().unwrap_or_else(|| self.t("Server")),
                 under: None,
                 control: RowControl::Info {
@@ -1918,7 +1927,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             });
             services.push(Row {
                 key: "verbindungPruefen",
-                title_key: "Verbindung prüfen",
+                title_key: "Verbindung prüfen", // l10n:keep (title key, translated through self.t)
                 title: self.t("Verbindung prüfen"),
                 under: c.check_result.clone(),
                 control: RowControl::Link {
@@ -1929,7 +1938,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
         }
         services.push(Row {
             key: "eigeneHeader",
-            title_key: "Eigene Header",
+            title_key: "Eigene Header", // l10n:keep (title key, translated through self.t)
             title: self.t("Eigene Header"),
             under: Some(self.t("Für einen Dienst vor dem Server")),
             control: RowControl::Link {
@@ -1958,7 +1967,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             services.push(self.switch(
                 "loeschenSperren",
                 "Löschen vom Server sperren",
-                Some("Blendet „Vom Server löschen“ aus"),
+                Some("Blendet „Vom Server löschen“ aus"), // l10n:keep (switch() translates it through self.t)
                 self.get(&keys::LOESCHEN_SPERREN),
             ));
         }
@@ -1967,7 +1976,7 @@ impl<S: KeyValueStore + 'static> Inner<S> {
             services.push(self.switch(
                 "discordAnzeigen",
                 "Discord",
-                Some("Zeigt im Profil, was gerade läuft"),
+                Some("Zeigt im Profil, was gerade läuft"), // l10n:keep (switch() translates it through self.t)
                 self.get(&keys::DISCORD_ANZEIGEN),
             ));
         }
@@ -2959,6 +2968,24 @@ mod tests {
             assert_eq!(selected, "normal", "{platform:?}");
             assert_eq!(options.len(), 2);
         }
+    }
+
+    #[test]
+    fn the_genre_form_row_exists_on_every_device_but_the_tv() {
+        for platform in [Platform::Phone, Platform::Tablet, Platform::Desktop] {
+            let (vm, _, _) = vm_with(SettingsContext {
+                platform,
+                ..Default::default()
+            });
+            assert!(row(&vm, "genreChips").is_some(), "{platform:?}");
+        }
+        let (vm, _, store) = vm_with(SettingsContext {
+            platform: Platform::Tv,
+            ..Default::default()
+        });
+        assert!(row(&vm, "genreChips").is_none());
+        // The stored value is not touched by showing a TV page.
+        let _ = store;
     }
 
     #[test]

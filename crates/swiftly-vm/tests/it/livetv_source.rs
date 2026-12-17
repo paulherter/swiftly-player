@@ -411,7 +411,7 @@ fn two_overlapping_guides_both_answer_with_what_they_fetched() {
     net.gate.open();
     // The first one finishes while the second one's refresh is the newer: its write is dropped.
     let a = drive(&mut first);
-    assert_eq!((a.failure.clone(), a.programs.len()), (None, 4));
+    assert_eq!((a.failure, a.programs.len()), (None, 4));
     let b = drive(&mut second);
     assert_eq!((b.failure, b.programs.len()), (None, 4));
 }

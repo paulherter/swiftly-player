@@ -4,7 +4,7 @@
 //!
 //! * [`SettingsSyncCore::round`] is the exchange with the server (fetch, decide, write), over plain text values.
 //! * [`StoreSync::run`] is the host side for a [`KeyValueStore`]: it reads the synced keys of the store, runs a round
-//! and writes what the server sent back into the store, with the same bookkeeping keys as `SettingsSyncRun.swift`.
+//!   and writes what the server sent back into the store, with the same bookkeeping keys as `SettingsSyncRun.swift`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

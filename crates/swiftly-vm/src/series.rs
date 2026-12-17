@@ -10,6 +10,7 @@
 //!   the episodes seen before at once, else nothing until they arrive.
 //! * Marking a season watched and the watched toggles ask the server first (series: switch at
 //!   once and put back with the reason); afterwards the page reloads everything that can change.
+// l10n:key-fns key with title text_plural
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -1086,7 +1087,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
             .genres
             .as_ref()
             .filter(|g| !g.is_empty())
-            .or_else(|| live.fresh.as_ref().and_then(|f| f.genres.as_ref()).filter(|g| !g.is_empty()));
+            .or_else(|| {
+                live.fresh
+                    .as_ref()
+                    .and_then(|f| f.genres.as_ref())
+                    .filter(|g| !g.is_empty())
+            });
         if let Some(genres) = genres {
             parts.push(
                 genres

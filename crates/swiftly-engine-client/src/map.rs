@@ -16,6 +16,7 @@ const TICKS_PER_MS: i64 = 10_000;
 pub fn type_word(kind: v1::ItemKind) -> Option<&'static str> {
     Some(match kind {
         v1::ItemKind::Movie => "Movie",
+        // l10n:keep (Jellyfin item, media and stream type words (protocol vocabulary))
         v1::ItemKind::Video => "Video",
         v1::ItemKind::Series => "Series",
         v1::ItemKind::Season => "Season",
@@ -23,6 +24,7 @@ pub fn type_word(kind: v1::ItemKind) -> Option<&'static str> {
         v1::ItemKind::Collection => "BoxSet",
         v1::ItemKind::Artist => "MusicArtist",
         v1::ItemKind::Album => "MusicAlbum",
+        // l10n:keep (Jellyfin item, media and stream type words (protocol vocabulary))
         v1::ItemKind::Track => "Audio",
         v1::ItemKind::Unknown => return None,
     })
@@ -95,6 +97,7 @@ pub fn item(i: &v1::Item) -> Item {
     out.parent_index_number = i.season_number.map(i64::from);
     out.date_created = Some(iso_from_ms(i.added_at));
     out.media_type = match i.kind {
+        // l10n:keep (Jellyfin item, media and stream type words (protocol vocabulary))
         v1::ItemKind::Movie | v1::ItemKind::Video | v1::ItemKind::Episode => Some("Video".into()),
         v1::ItemKind::Track => Some("Audio".into()),
         _ => None,
@@ -210,6 +213,7 @@ fn stream(s: &v1::Stream) -> swiftly_model::MediaStream {
         codec: s.codec.clone(),
         type_: Some(
             match s.kind {
+                // l10n:keep (Jellyfin item, media and stream type words (protocol vocabulary))
                 v1::StreamKind::Video => "Video",
                 v1::StreamKind::Audio => "Audio",
                 v1::StreamKind::Subtitle => "Subtitle",

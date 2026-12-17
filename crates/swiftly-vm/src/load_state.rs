@@ -147,14 +147,17 @@ impl LoadFailure {
         // every language (A21).
         let (title, sentence) = match self {
             Self::Offline | Self::Failed(FailKind::Server) => (
+                // l10n:keep (keys: translated by `tr` / `t_args` below)
                 "Server ist abgetaucht",
                 "%@ antwortet nicht. Läuft er noch, oder hängt das WLAN?",
             ),
             Self::Failed(FailKind::Denied) => (
+                // l10n:keep (keys: translated by `tr` / `t_args` below)
                 "Anmeldung abgelehnt",
                 "%@ hat die Anmeldung abgelehnt. Wechsel den Server oder melde dich neu an.",
             ),
             Self::Failed(FailKind::Unreadable) => (
+                // l10n:keep (keys: translated by `tr` / `t_args` below)
                 "Antwort unlesbar",
                 "%@ hat etwas geschickt, das die App nicht lesen kann. Versuch es gleich nochmal.",
             ),

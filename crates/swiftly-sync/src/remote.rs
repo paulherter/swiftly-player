@@ -320,6 +320,7 @@ impl RemoteControl {
     /// The takeover hint: `DisplayMessage` with our header and a non-empty text.
     pub fn handoff_hint(raw: &Value) -> Option<String> {
         let c = raw.get("Data")?;
+        // l10n:keep (Jellyfin/Plex protocol value)
         if c.get("Name")?.as_str()? != "DisplayMessage" {
             return None;
         }
@@ -444,7 +445,7 @@ impl RemoteControl {
     /// `GeneralCommandType` (`PlayState` with a capital S): one typo discards the whole report.
     pub fn capabilities_body() -> Value {
         json!({
-            "PlayableMediaTypes": ["Video", "Audio"],
+            "PlayableMediaTypes": ["Video", "Audio"], // l10n:keep (Jellyfin/Plex protocol value)
             "SupportedCommands": ["Play", "PlayState", "PlayNext", "PlayMediaSource",
                 "DisplayMessage", "SetAudioStreamIndex", "SetSubtitleStreamIndex",
                 "Mute", "Unmute", "ToggleMute", "SetVolume"],

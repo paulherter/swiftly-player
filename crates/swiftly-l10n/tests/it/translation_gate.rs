@@ -1,6 +1,8 @@
 //! The translation gate (`l10n check`) as tests: the same checks the command runs, so `cargo test` catches a gap too.
 //! One test per category, so a failure names the kind of problem and every offending key and language.
 
+#![allow(clippy::expect_used)]
+
 use std::path::PathBuf;
 use swiftly_l10n::catalog::{Catalog, Text};
 use swiftly_l10n::files::{self, Translations};

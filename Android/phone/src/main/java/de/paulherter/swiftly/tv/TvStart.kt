@@ -61,6 +61,9 @@ import de.paulherter.swiftly.*
 import de.paulherter.swiftly.shared.Theme
 import de.paulherter.swiftly.shared.translated
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.future.await
@@ -121,6 +124,24 @@ fun Backdrop(image: String?, modifier: Modifier = Modifier, duration: Int = 400)
 }
 
 /**
+ * A page that draws the backdrop inside its own scrolling content (series page) claims it here; `TvBackdropsLayer` then keeps
+ * the tinted ground, the header shadow and everything else, and leaves out its fixed copy. Released when the page goes.
+ */
+object TvScrollingBackdrop {
+    var claimed by mutableStateOf(false)
+        private set
+    private var holders = 0
+
+    @Composable
+    fun claim() {
+        DisposableEffect(Unit) {
+            holders++; claimed = true
+            onDispose { holders--; claimed = holders > 0 }
+        }
+    }
+}
+
+/**
  * No tvOS counterpart: SwiftUI has no built-in "bring the focused view into view" for custom
  * lists. Compose reports a request to every enclosing scroll container on each focus change,
  * vertical and horizontal. On a TV (`leanback` feature) the system default is a pivot behaviour
@@ -171,9 +192,21 @@ object TvRailsBringIntoView : BringIntoViewSpec {
 object TvStaticRail : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         if (containerSize <= 0f) return 0f
-        if (offset >= -0.5f && offset + size <= containerSize + 0.5f) return 0f
-        return TvRailsBringIntoView.calculateScrollDistance(offset, size, containerSize)
+        // The page margin (the strip's own edge padding) counts as part of "in view": a tile that hugs the screen edge is moved in.
+        val margin = containerSize * 0.042f
+        if (offset >= margin * 0.5f && offset + size <= containerSize - margin * 0.5f) return 0f
+        // **One tile per press, not one screen at a time.** A tile that is only partly in view (the next one at the edge) used to be
+        // sent to the 30 % pivot: three presses did nothing, the fourth threw the whole row about four tiles left, then the same again
+        // on the way back. That was the choppy sideways scroll of the series page ("sehr stockig"). Now the row moves just
+        // far enough for the tile to stand whole with the page margin beside it, so every press moves it one step, like tvOS' focus scroll.
+        // A tile that is not in view at all (the running episode far down the row) still goes to the pivot.
+        val seen = offset < containerSize && offset + size > 0f
+        if (!seen) return TvRailsBringIntoView.calculateScrollDistance(offset, size, containerSize)
+        return if (offset < margin * 0.5f) offset - margin else offset + size - (containerSize - margin)
     }
+    /** One curve for every step, whatever the press rate (`TvTheme.focusCurve`, 320 ms); the default spring restarted at each press. */
+    override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> =
+        androidx.compose.animation.core.tween(320, easing = TvTheme.focusCurve)
 }
 
 /** How a section comes into view on focus entry; see `TvSections.enter`. */
@@ -253,6 +286,21 @@ fun Modifier.tvSection(sections: TvSections, key: String, art: TvSectionKind = T
         .onFocusChanged { if (it.hasFocus) sections.enter(key, art) else sections.leave(key) }
 
 /**
+ * The facts line of the home header (tvOS `HeaderInfo.factsWords`): a film or series reads the core's line of its own page;
+ * an episode says where it stands, "S5 · E1 · episode title", without the year the tile's details row also carries.
+ */
+internal fun homeFacts(k: Tile, own: String?): String? {
+    if (k.type != "Episode") return own ?: k.detailsRow
+    // **Only the code and the name, never the length**: the tile's details row reads "S5 · E1 · 2021 · 42 min", and the time left is on the
+    // tile below (tvOS `HeaderInfo.factsWords`: "S1 · F2 · name"). The code is the row's leading parts, a letter and a number each ("S5", "E1");
+    // the year and the length after them are not part of it, and a row without a code starts with the year.
+    val code = k.detailsRow?.split(" · ")?.map { it.trim() }?.takeWhile { EPISODE_CODE_PART.matches(it) }.orEmpty()
+    return (code + listOfNotNull(k.episodeName?.takeIf { it.isNotBlank() })).joinToString(" · ").ifEmpty { null }
+}
+
+private val EPISODE_CODE_PART = Regex("^\\p{L}{1,3}\\s?\\d+$")
+
+/**
  * Mirrors `HeaderInfo` in `Sources/tvOS/TVComponents.swift`: one source for home, movie page
  * and series page, otherwise they drift apart (`loadMore()` and `Titelangaben` did that before).
  * Title, optional second line (episode title), then a line "code · year · runtime" with rating
@@ -290,8 +338,11 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
         Row(Modifier.wrapContentHeight(Alignment.CenterVertically, unbounded = true), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TvTheme.detailsSpacing)) {
             // The facts as one quiet line, then the badges (tvOS `DetailsRail(inline:)`: `markFont`, labelTile at the TV step).
+            // **The facts give way, the badges never do** (tvOS: the facts text is cut, the badges are `fixedSize`): a long episode title
+            // used to push the stars and the age rating out of the column. A weighted child is measured after the unweighted ones.
             detailsRow?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = TvTheme.facts, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = TvTheme.facts, color = Theme.fontQuiet, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                     modifier = Modifier.weight(1f, fill = false))
             }
             // Rating and certification appear on every page, home and detail; only the direct-play
             // evidence is detail-only and comes via `closing`.
@@ -302,8 +353,11 @@ fun HeaderInfo(title: String, secondLine: String?, detailsRow: String?, rating: 
         // Two lines always (design body 30/400, line height 1.45), fontQuiet; mt 22 without, 20 with an episode title.
         Text(description.orEmpty(), style = TvTheme.body, color = Theme.fontQuiet,
              maxLines = 2, overflow = TextOverflow.Ellipsis,
-             modifier = Modifier.padding(top = if (secondLine == null) 11.dp else 10.dp)
-                 .then(if (descriptionReserved) Modifier.height(TvTheme.descriptionHeight(2)) else Modifier.heightIn(max = TvTheme.descriptionHeight(2))))
+             modifier = Modifier.padding(top = if (secondLine == null) 17.dp else 10.dp)
+                 .then(if (descriptionReserved) Modifier.height(TvTheme.descriptionHeight(2))
+                       // Own height; no text at all is no height (an empty tvOS `Text` is zero high, the padding above stays).
+                       else if (description.isNullOrEmpty()) Modifier.height(0.dp)
+                       else Modifier.heightIn(max = TvTheme.descriptionHeight(2))))
     }
 }
 
@@ -440,6 +494,22 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         val ids = list?.flatMap { r -> r.tiles.filter { it.type != "Episode" }.map { it.id } }?.distinct().orEmpty()
         val missing = ids.filter { it !in factsLines }
         if (missing.isNotEmpty()) factsLines = factsLines + de.paulherter.swiftly.HomeVmFeed.factsLines(app, missing)
+    }
+    // **An episode's header reads its series' stars and age rating** (tvOS `HeaderInfo(series:)`, `HomeView.series(toward:)`): the big title above
+    // the line is the series, and so are the facts. The episode's own values were the bug: its age rating is mostly empty and its stars
+    // are another number than the series page shows. Loaded once per series after the rows are there (tvOS `SeriesCache.prefetchBundle`),
+    // keyed by the series' name, which is the tile's name for an episode; until one arrives the badges stay out, never the episode's.
+    var seriesFacts by remember { mutableStateOf(emptyMap<String, Pair<Double?, String?>>()) }
+    LaunchedEffect(list?.flatMap { r -> r.tiles.filter { it.type == "Episode" }.map { it.id } }?.distinct()) {
+        val todo = list.orEmpty().flatMap { r -> r.tiles.filter { it.type == "Episode" } }.filter { it.name !in seriesFacts }.distinctBy { it.name }
+        todo.chunked(3).forEach { group ->
+            val got = coroutineScope {
+                group.map { e -> async(Dispatchers.IO) {
+                    runCatching { seriesRead(app.rk.series(e.id).await()) }.getOrNull()?.let { e.name to (it.rating to it.sharing?.takeIf { w -> w.isNotBlank() }) }
+                } }.awaitAll().filterNotNull()
+            }
+            if (got.isNotEmpty()) seriesFacts = seriesFacts + got
+        }
     }
     // **The server does not answer over rows that are already there** (`noticeOverRows` on tvOS): the rows stay and the notice
     // takes the header zone. Without rows, or for a refused sign-in or an unreadable answer, the whole page is the notice.
@@ -647,8 +717,8 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         // (`HeaderInfo`), with the episode name as second line and the remaining-time badge at the end,
                         // instead of a second layout of its own.
                         //
-                        // 98 dp, not `headerBottom + 34.dp`: 196 pt from the design sheet, halved; the same number
-                        // `TvDetailHeader` (`TvTitle.kt`) uses to indent its column. The header bar is its own layer
+                        // `TvTheme.contentTop` (tvOS `Theme.contentTop`, 220 pt), not `headerBottom + 34.dp`: the same line
+                        // `TvDetailHeader` (`TvTitle.kt`) starts its column on. The header bar is its own layer
                         // above this zone (see `TvMain.kt`) and does not shift the content; `headerBottom` was left over
                         // from a version that did and put the home title 12 dp lower than the detail page's.
                         //
@@ -661,13 +731,16 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         // height and the rows sit below it in their own scroll area, so nothing below moves, scrolled or not.
                         Crossfade(noticeOverRows, animationSpec = Motion.change(), label = "serverhinweis") { notice ->
                             if (notice) TvDisturbNotice(app, loads = retryBusy || running > 0,
-                                modifier = Modifier.padding(start = TvTheme.edgePage, top = 98.dp), retry = retryNow)
+                                modifier = Modifier.padding(start = TvTheme.edgePage, top = TvTheme.contentTop), retry = retryNow)
                             else Crossfade(shown, animationSpec = tween(200), label = "kopfauskunft") { k ->
                                 if (k != null) {
-                                    HeaderInfo(k.name, k.episodeName, factsLines[k.id] ?: k.detailsRow, k.rating, k.sharing, k.description,
-                                                 Modifier.padding(start = TvTheme.edgePage, top = 98.dp)) {
-                                        TvRemainingTimeMark(k.remainingTime, k.watched)
-                                    }
+                                    // tvOS `HeaderInfo(secondLine:)` is declared but never drawn: an episode reads the series
+                                    // title, then ONE facts line "S5 · E1 · episode title" with the rating chip behind it.
+                                    // The remaining time is not repeated up here, the tile below says it (tvOS: `{ EmptyView() }`).
+                                    HeaderInfo(k.name, null, homeFacts(k, factsLines[k.id]),
+                                                 if (k.type == "Episode") seriesFacts[k.name]?.first else k.rating,
+                                                 if (k.type == "Episode") seriesFacts[k.name]?.second else k.sharing, k.description,
+                                                 Modifier.padding(start = TvTheme.edgePage, top = TvTheme.contentTop))
                                 }
                             }
                         }
@@ -687,9 +760,13 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                    .onFocusChanged { rowsFocused = it.hasFocus }
                                    .focusGroup().verticalScroll(listsState).padding(bottom = 40.dp),
                                verticalArrangement = Arrangement.spacedBy(TvTheme.railsSpacing - TvTheme.railsPadding * 2)) {
+                            // **One row = one page of the window** (tvOS `page(_:)`, `Theme.startRowPage`): the hero fills the screen,
+                            // the first row sits right under it and the next row starts exactly at the fold, so nothing of it
+                            // shows until focus scrolls down. Before the window is measured the rows keep their own height.
+                            val page = if (window > 0) Modifier.height(with(LocalDensity.current) { window.toDp() }) else Modifier
                             if (e.genreChips && e.startGenres.isNotEmpty()) key("genres") {
                                 CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
-                                    LazyRow(contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
+                                    LazyRow(modifier = page, contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)) { // token-lint: allow genre chip gap, as before; the line only moved when the notice code was added above it
                                         // With a key like every other row; `distinct` because a duplicate key throws.
                                         items(e.startGenres.distinct(), key = { it }) { g -> TvChip(g, false) { open(Destination(g, g, "Genre")) } }
@@ -704,7 +781,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                               if (row is de.paulherter.swiftly.HomeRowItem.SeerrRow) key("seerr-${row.part}") {
                                   de.paulherter.swiftly.TvSeerrPartView(app, seerrFlow, row.part, open)
                               } else if (row is de.paulherter.swiftly.HomeRowItem.RailRow) { val i = row.index; val r = row.rail; key("rail-${r.identity()}") {
-                                Column(Modifier.railEntrance(i).onGloballyPositioned { c ->
+                                Column(Modifier.then(page).railEntrance(i).onGloballyPositioned { c ->
                                     val status = c.positionInParent().y.roundToInt() to c.size.height
                                     if (railsStatus[i] != status) railsStatus[i] = status
                                 }) {
@@ -725,7 +802,7 @@ fun TvStartPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
                                                          (if (r.landscape) k.continueWatchingRow else null) ?: k.subline, r.landscape,
                                                          // Every tile carries its progress, portrait too (tvOS `HomeView`: `progress: playedPercentage`).
                                                          k.progress,
-                                                         mark = k.mark, markCount = k.markCount,
+                                                         // No badge on the Home page (tvOS `HomeView.tile` passes no mark): open count, seen tick and season count live on Movies, Series and Search only.
                                                          modifier = Modifier.focusRequester(petition("$i|${k.id}")),
                                                          focusChanged = { if (it) { current = k; focusRail = i; lastAtTitle = "$i|${k.id}" } },
                                                          // Menu key or long OK: the same tile menu as on the phone.

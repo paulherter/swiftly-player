@@ -11,6 +11,7 @@
 //! * The preview of the last session is read first, so there is something to draw before the
 //!   server answers (`preview` in the status part).
 //! * A run that is aborted ends through [`RunGuard`], so `needs_refresh` never stays stuck.
+// l10n:key-fns title
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -234,13 +235,13 @@ impl<T: HttpTransport + 'static> HomeVm<T> {
             .map(|i| crate::tile_details::details_of(&text, i))
             .collect();
         // Kept for the next start: the TV header has its facts in the first frame, before the server answers.
-        if let Some(account) = self.inner.live().account.as_ref().map(|a| a.key()) {
-            if let Ok(bytes) = serde_json::to_vec(&details) {
-                self.inner
-                    .host
-                    .preview_store(&account)
-                    .write(TILE_DETAILS_FILE, &bytes);
-            }
+        if let Some(account) = self.inner.live().account.as_ref().map(|a| a.key())
+            && let Ok(bytes) = serde_json::to_vec(&details)
+        {
+            self.inner
+                .host
+                .preview_store(&account)
+                .write(TILE_DETAILS_FILE, &bytes);
         }
         details
     }
@@ -683,7 +684,7 @@ fn all_rails<'a, T: HttpTransport + 'static>(
             swiftly_library::StartOrder::rank(&order, own)
         });
     }
-    if !prefs.genre_chips {
+    if !prefs.chips_shown() {
         for genre in s
             .genre_rails
             .iter()
@@ -706,6 +707,7 @@ fn all_rails<'a, T: HttpTransport + 'static>(
             0,
             (
                 DOWNLOADED_RAIL.to_owned(),
+                // l10n:keep (rail title key: the host translates it)
                 "Geladen",
                 String::new(),
                 RailKind::Genre,
@@ -1179,7 +1181,7 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
                 (rails, resolved)
             }
         }));
-        let chips = prefs.genre_chips;
+        let chips = prefs.chips_shown();
         let mut genres = pin!(maybe_done(async {
             if chips || names.is_empty() {
                 Vec::<GenreRail>::new()
@@ -1223,7 +1225,6 @@ impl<T: HttpTransport + 'static> RunCtx<T> {
         let choice_empty = inner.live().libraries.is_empty();
         let (fresh_libraries, resolved_choice) =
             library_rows.as_mut().take_output().unwrap_or_default();
-        drop(library_rows);
 
         // 4. The end of the run: first appearance in one go, or the standing page's tail.
         let mut guard = inner.live();

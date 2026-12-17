@@ -6,7 +6,6 @@
 //! and on macOS a difference above 2 levels may touch at most 0.05 % of the pixels (a real layout change moves far
 //! more pixels and fails). Other systems keep the wider level tolerance (up to 10 levels from font hinting) without
 //! a pixel limit.
-#![allow(dead_code)]
 
 /// The crate directory the tests read goldens and sources from. `CARGO_MANIFEST_DIR` at run time (cargo sets it for
 /// `cargo test`; the macOS test executables are cross-built on another machine and run from a checkout, so they get it

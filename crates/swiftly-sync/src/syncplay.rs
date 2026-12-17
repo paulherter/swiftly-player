@@ -197,7 +197,7 @@ impl CommandArt {
     pub fn raw(self) -> &'static str {
         match self {
             Self::Proceed => "Unpause",
-            Self::Pause => "Pause",
+            Self::Pause => "Pause", // l10n:keep (Jellyfin/Plex protocol value)
             Self::Stop => "Stop",
             Self::Jump => "Seek",
         }

@@ -139,10 +139,10 @@ impl<S: KeyValueStore> LookStore<S> {
             .map(|d| LookSelection::decoded(Some(&d)))
             .filter(|b| b.look().availability.is_none());
         self.change(|s| {
-            if let Some(before) = before {
-                if s.choose(before) {
-                    return;
-                }
+            if let Some(before) = before
+                && s.choose(before)
+            {
+                return;
             }
             s.choose(LookSelection::original());
         })?;

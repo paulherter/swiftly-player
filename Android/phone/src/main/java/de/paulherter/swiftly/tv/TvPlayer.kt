@@ -445,6 +445,8 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
     var searchHandover by remember { mutableStateOf(false) }
     // The picture under the subtitle search's glass: taken when it opens.
     var searchPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    // The same for the Folgen sheet (tvOS: its own full-screen glass): a still of the picture, taken when it opens, blurred under the tint.
+    var folgenPicture by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     fun unfoldLayer(which: String) {
         searchHandover = false
         AppLog.writeOut("[Ebene] auf $which")
@@ -850,6 +852,10 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         // **The layers**: full screen over the picture, closed focus group: focus stays inside until
         // Back closes it.
         var lastLayer by remember { mutableStateOf("folgen") }
+        LaunchedEffect(folgenShown) {
+            if (folgenShown) { if (folgenPicture == null) mediaWork.player.snapshot { b -> folgenPicture = b?.asImageBitmap() } }
+            else { delay(600); folgenPicture = null }
+        }
         LaunchedEffect(openLayer, folgenShown) { if (openLayer != null) lastLayer = openLayer!! else if (folgenShown) lastLayer = "folgen" }
         // The Folgen box opens and closes with the motion of the other menu boxes; the search layer keeps its plain fade.
         // **The search glass is the card, the sheet crossfades over it.** Back from the subtitle search hands over to "Untertitel & Ton"
@@ -876,7 +882,7 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
                     "suche" -> TvSearchLayer(mediaWork, searchPicture) { layerClose() }
                     "folgen" -> plan?.takeIf { hasEpisodes || mediaWork.chapterCount > 0 }?.let { p ->
                         val chapterList = remember(mediaWork.chapterCount) { de.paulherter.swiftly.chapterListRead(app.rk.chapterList(mediaWork.position)) }
-                        TvEpisodesLayer(app, p, hasEpisodes, title, seasonSession, seasonChosen, { l, sel -> seasonList = l; seasonShown = sel },
+                        TvEpisodesLayer(app, p, hasEpisodes, title, folgenPicture, layerOpen && !searchHandover, reducedMotion, seasonSession, seasonChosen, { l, sel -> seasonList = l; seasonShown = sel },
                                 chapterList, { mediaWork.trickplayImage(it) }, { at -> menuSession.close(); mediaWork.vault(at) }) { f ->
                             menuSession.close()
                             // Choosing the running episode means: keep watching.
@@ -892,9 +898,9 @@ fun TvPlayer(app: SwiftlyApplication, wish: PlayRequest, close: () -> Unit) {
         if (reducedMotion) SwiftlyFadeLayer(layerOpen, Modifier.fillMaxSize(), de.paulherter.swiftly.shared.Motion.fadeReduced(),
                 instantIn = openLayer == "suche", holdMs = if (searchHandover) 200 else 0) { heldLayerBody() }
         else AnimatedVisibility(visible = layerOpen,
-                enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f), animationSpec = menuOpenSpring),
+                enter = fadeIn(tween(200, easing = menuCloseCurve)),
                 exit = if (searchHandover) fadeOut(tween(40, delayMillis = 450))
-                       else fadeOut(tween(140, easing = menuCloseCurve)) + scaleOut(targetScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f), animationSpec = tween(140, easing = menuCloseCurve))) { heldLayerBody() }
+                       else fadeOut(tween(140, easing = menuCloseCurve))) { heldLayerBody() }
 
         // **The title top left, one layer above everything**; it stays when the episode layer is open.
         if (titleCoverage > 0.01f) {
@@ -1167,7 +1173,8 @@ private fun LayersRow(text: String, selected: Boolean, modifier: Modifier = Modi
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes: Boolean, title: String, session: de.paulherter.swiftly.PlayerMenuSession, chosen: String?,
+private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes: Boolean, title: String,
+                            picture: androidx.compose.ui.graphics.ImageBitmap?, open: Boolean, reduce: Boolean, session: de.paulherter.swiftly.PlayerMenuSession, chosen: String?,
                             onSeasons: (List<Season>, String?) -> Unit, chapters: de.paulherter.swiftly.ChapterList, preview: (Double) -> android.graphics.Bitmap?,
                             jump: (Double) -> Unit, start: (Episode) -> Unit) {
     // Series: Folgen (+ Kapitel when the file has chapters); film: Kapitel only (the core's `PanelTab` rule).
@@ -1274,8 +1281,17 @@ private fun TvEpisodesLayer(app: SwiftlyApplication, plan: PlayPlan, hasEpisodes
     // **The Folgen sheet** (tvOS `TVFolgenBox(sheet: true)`): the page title right above what it names, the season button under
     // it, then the series page's tile row (`EpisodesStrip(running:)`) with "Läuft" on the running episode's picture, centred in
     // the height. Chapters (a film's, or the Kapitel tab) keep their list. The season list opens under its button.
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f))) {
-        Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // **The glass is the screen's full size and only fades with the layer; the content grows from the middle** (tvOS `SwiftlyPlayerFullMenu`:
+    // the glass is never scaled, so no edge shows inside the screen while it opens). Without the picture copy yet: the plain dark step.
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val contentScale by animateFloatAsState(if (reduce || (open && entered)) 1f else (de.paulherter.swiftly.design.SwiftlyTokens.Motion.menu.scale ?: 1f),
+        de.paulherter.swiftly.design.motion<Float>(de.paulherter.swiftly.design.SwiftlyMotion.Role.Sheet, exit = !open), label = "folgenScale")
+    Box(Modifier.fillMaxSize()) {
+        if (picture != null) de.paulherter.swiftly.design.parts.SwiftlyPlayerGlassBackdrop(picture, wide = true)
+        else Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)))
+        Column(Modifier.align(Alignment.CenterStart).fillMaxWidth().graphicsLayer { scaleX = contentScale; scaleY = contentScale },
+               verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(translated(if (hasEpisodes) "Folgen" else "Kapitel"), style = TvTheme.titleLarge, color = Theme.font,
                  modifier = Modifier.padding(start = TvTheme.edgePage))
             // The button's label on the title's and the tiles' edge: its inset hangs out to the left.
@@ -1356,11 +1372,12 @@ private fun FolgenTabButton(text: String, on: Boolean, chevron: Boolean, modifie
     FocusArea(modifier.semantics { selected = on }, magnifier = 1f, focusChanged = focusChanged, perform = perform) { lit ->
         val ink = if (lit) Theme.reason else if (on) Theme.font else Theme.fontVeryQuiet
         // The open tab in full white, the other quiet; no line under it (tvOS `tabButton`).
-        Row(Modifier.clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) Color.White else Color.Transparent)
-                .padding(horizontal = 12.dp, vertical = 4.dp).height(26.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        // tvOS `tabButton` = `SwiftlyMenuTVButton`: the menu row's measures (72 pt high = 36 dp, 24 pt padding = 12 dp, radius 16 pt = 8 dp), label 30 pt.
+        Row(Modifier.heightIn(min = TvFolgenMetric.row).clip(smoothRoundedShape(TvFolgenMetric.rowRadius)).background(if (lit) TvTheme.focusWhite else Color.Transparent)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text, style = Theme.listTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
-            if (chevron) Symbol(Glyph.AngleDown, 10.dp, color = ink, strength = Strength.Semibold)
+            if (chevron) Symbol(Glyph.AngleDown, 12.dp, color = ink, strength = Strength.Semibold)
         }
     }
 }

@@ -1,4 +1,5 @@
 //! From a server `Item` to display-ready tile data. All text goes through `swiftly-l10n`.
+// l10n:key-fns text
 
 use std::sync::atomic::{AtomicU32, Ordering};
 

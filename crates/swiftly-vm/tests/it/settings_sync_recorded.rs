@@ -22,17 +22,6 @@ struct Jellyfin {
     writes: Mutex<u32>,
 }
 
-impl Jellyfin {
-    fn doc(&self, user: &str) -> String {
-        self.docs
-            .lock()
-            .unwrap()
-            .get(user)
-            .map(|d| String::from_utf8_lossy(d).into_owned())
-            .unwrap_or_default()
-    }
-}
-
 impl HttpTransport for Jellyfin {
     async fn send(&self, r: HttpRequest) -> Result<HttpResponse, ErrorKind> {
         let user = r

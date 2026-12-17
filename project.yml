@@ -46,10 +46,10 @@ settings:
     # The counter applies per version (iOS, iPadOS, tvOS), so it restarts at 1 for a new version.
     # Before resetting it, check the highest build number already uploaded for
     # that version on all platforms in App Store Connect.
-    CURRENT_PROJECT_VERSION: "4"
+    CURRENT_PROJECT_VERSION: "5"
     # The one exception: Mac builds must be higher than every build ever uploaded for the Mac
-    # app, across versions (Apple TN2420). Highest Mac build so far: 57. Keep it above that.
-    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "58"
+    # app, across versions (Apple TN2420). Highest Mac build so far: 58. Keep it above that.
+    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "59"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -1118,6 +1118,7 @@ targets:
     platform: iOS
     sources:
       - path: MacTests
+        optional: true # the running-app tests are not part of the public tree
     dependencies:
       - target: Swiftly-iOS
     settings:

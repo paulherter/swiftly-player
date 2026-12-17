@@ -1,11 +1,8 @@
 //! The crate's integration tests as one test binary: every file in this folder is a module below
 //! (`Werkzeuge/check-test-mods.py` fails on a file that is not listed here).
 
-#[allow(dead_code, unused_imports)]
 mod common;
-#[allow(dead_code, unused_imports)]
 mod u1_rig;
-#[allow(dead_code, unused_imports)]
 mod vod_rig;
 
 mod account_directory;
@@ -105,6 +102,7 @@ mod settings_tree_genres;
 mod settings_tree_snapshots;
 mod stale_lists;
 mod subtitle_search_vm;
+mod sync_per_setting_time;
 mod tile_sizes;
 mod transcode_subtitle;
 mod u1_1_autoplay_chain;
@@ -121,7 +119,6 @@ mod u4_1_seerr_other_profile;
 mod u4_2_switch_pushes_old_values;
 mod u4_4_change_during_push;
 mod u4_6_change_before_switch;
-mod sync_per_setting_time;
 mod u4_8_profile_libraries;
 mod u4_class_profile_values;
 mod u4_h1_android_hidden_libraries_key;

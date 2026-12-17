@@ -159,11 +159,14 @@ pub use legacy_detail::{DetailServer, LegacyDetail, LegacyPlexDetail};
 pub use legacy_downloads::*;
 pub use legacy_downloads_server::FollowFetch;
 pub use legacy_downloads_server::{pending_done, pending_report_record, stops_process};
-pub use legacy_home::{LegacyHome, LegacyHomeArgs, LegacyRail, LegacyTile, legacy_home_json};
+pub use legacy_home::{
+    LegacyHome, LegacyHomeArgs, LegacyRail, LegacyTile, legacy_home_json,
+};
+pub use swiftly_library::home_state::{device_is_tv, set_device_is_tv};
 pub use legacy_library::{
-    LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_failure_message, legacy_tile_menu_row,
+    LegacyLibraryCall, LegacyPageArgs, legacy_count_text, legacy_failure_message,
     legacy_failure_word, legacy_labels_json, legacy_library_json, legacy_saved_genres_json,
-    unique_keys,
+    legacy_tile_menu_row, unique_keys,
 };
 pub use legacy_lists::{audio_languages, bitrate_levels, buffer_levels, languages, span};
 pub use legacy_playback::LegacyPlayback;

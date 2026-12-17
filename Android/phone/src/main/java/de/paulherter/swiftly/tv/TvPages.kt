@@ -326,7 +326,7 @@ fun TvLibrary(app: SwiftlyApplication, art: String, filter: List<String>, open: 
     Box(Modifier.fillMaxSize()) {
         TvGrid(if (collections) emptyList() else state.items, { run.launch { state.loadMore(app.rk) } }, focus, open,
                  loads = state.loads && !collections, withUnderRow = false, lattice = lattice, header = {
-            Column(Modifier.padding(top = headerBottom + 14.dp)) {
+            Column(Modifier.padding(top = TvTheme.contentTop)) {
                 // **A fixed height with and without capsules** (tvOS: `.frame(height: chipHeight)`): "Sammlungen"
                 // has no filter and sort, and the row would shift on switching.
                 Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically,
@@ -519,7 +519,7 @@ fun TvWatchlist(app: SwiftlyApplication, open: (Destination) -> Unit) {
     de.paulherter.swiftly.WatchStateChange(app) { state.load(app.rk) }
     val focus = firstFocus(!state.loads)
     TvGrid(state.items, { run.launch { state.loadMore(app.rk) } }, focus, open, loads = state.loads, withUnderRow = false, header = {
-        Column(Modifier.padding(top = headerBottom + 14.dp)) {
+        Column(Modifier.padding(top = TvTheme.contentTop)) {
             // Built as on Filme and Serien (tvOS `WatchlistView.chipRail`): the kind as a capsule with its menu, the rule,
             // then sorting with its glyph, left; only the count on the right.
             Row(Modifier.height(TvTheme.chipHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

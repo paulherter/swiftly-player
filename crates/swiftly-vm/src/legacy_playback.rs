@@ -4,6 +4,7 @@
 //! `trackNames`, `audioFromHand`, `subtitleFromHand`, `subtitleFiles`, `chapter*`, `trickplay*`). The plan comes from
 //! the same `play_start` the new player uses; the decisions are the track rules and chapter rules of the packages.
 //! Jellyfin and Emby accounts; Plex stays on the Swift path.
+// l10n:key-fns row*
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -246,9 +247,10 @@ pub(crate) fn audio_start_reload(
         &|_| true,
     )?
     .index?;
+    // l10n:keep (Jellyfin stream type)
     let stream = stream_of(streams, "Audio", want)?;
     let key = audio_codec_key(stream.codec.as_deref()?);
-    (!decoders.iter().any(|d| *d == key)).then_some(want)
+    (!decoders.contains(&key)).then_some(want)
 }
 
 /// One row of the server's audio list.
@@ -269,6 +271,7 @@ fn server_audio(
 ) -> Vec<ServerAudio> {
     streams
         .iter()
+        // l10n:keep (Jellyfin stream type)
         .filter(|f| f.type_.as_deref() == Some("Audio"))
         .filter_map(|f| {
             let index = f.index?;
@@ -1011,6 +1014,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let dash = |v: Option<i64>| v.map_or("\u{2014}".to_owned(), |n| n.to_string());
             self.run.row(format!(
                 "Spuren: Ton {} \u{b7} Untertitel {} \u{b7} Vorgaben {}/{} \u{b7} Zuordnung Ton {} Untertitel {} \u{b7} Kennungen [{}]",
+                // l10n:keep (debug trace row, not shown to the user)
                 audio_index.map_or("Datei".to_owned(), |n| n.to_string()),
                 match choice { Subtitle::Off => "off".to_owned(), Subtitle::Feed(i) => format!("feed({i})") },
                 dash(source.and_then(|m| m.default_audio_stream_index)),
@@ -1064,6 +1068,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             let z = TrackMapping::compose(&ap, &[], &streams, &[]);
             let index = z.audio[position];
             let imprint = index
+                // l10n:keep (Jellyfin stream type)
                 .and_then(|i| stream_of(&streams, "Audio", i))
                 .map(|f| TrackImprint::from_feed(f, &streams, Some(&audio_tracks[position].name)))
                 .unwrap_or_else(|| TrackImprint::from_track(&ap[position]));
@@ -1120,6 +1125,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 return memory_json.to_owned();
             };
             let streams = Self::source_streams(s);
+            // l10n:keep (Jellyfin stream type)
             let Some(feed) = stream_of(&streams, "Audio", index) else {
                 return memory_json.to_owned();
             };
@@ -1191,6 +1197,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 .enumerate()
                 .map(|(position, input)| {
                     let track = &ap[position];
+                    // l10n:keep (Jellyfin stream type)
                     let feed = z.audio[position].and_then(|i| stream_of(&streams, "Audio", i));
                     let own = track_label::audio(track.language.as_deref(), track.codec.as_deref(), track.channels, words);
                     let from_server = feed.and_then(|f| {
@@ -1299,6 +1306,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                        "start": c.from, "jetzt": now == Some(c.from)})
             })
             .collect();
+        // l10n:keep (keys: the host translates `titel` and `nummerTitel`)
         json!({"titel": "Kapitel", "nummerTitel": "Kapitel %lld", "kapitel": rows}).to_string()
     }
 
@@ -1381,6 +1389,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             if let Some(q) = plan.source.as_ref() {
                 let streams = q.media_streams.clone().unwrap_or_default();
                 let of = |kind: &str| streams.iter().find(|x| x.type_.as_deref() == Some(kind));
+                // l10n:keep (Jellyfin stream types)
                 let (video, audio, subtitle) = (of("Video"), of("Audio"), of("Subtitle"));
                 if let Some(image) = join(vec![
                     codec_name_value(video.and_then(|v| v.codec.as_deref())),

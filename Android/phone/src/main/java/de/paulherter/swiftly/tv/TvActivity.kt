@@ -83,7 +83,9 @@ class TvActivity : ComponentActivity() {
             // Debug builds only: sign in to a test Emby by launch extras (`testServer`, `testUser`, `testPassword`), as in `MainActivity`.
             LaunchedEffect(Unit) {
                 val address = intent?.getStringExtra("testServer")
-                if (!de.paulherter.swiftly.BuildConfig.DEBUG || address == null || app.sessionAgainFromSet()) return@LaunchedEffect
+                if (!de.paulherter.swiftly.BuildConfig.DEBUG || address == null) return@LaunchedEffect
+                // `testAddAccount`: sign in as one more profile even when accounts exist (picker with 2+ profiles).
+                if (!intent.getBooleanExtra("testAddAccount", false) && app.sessionAgainFromSet()) return@LaunchedEffect
                 runCatching {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         val session = if (intent.getStringExtra("testSession") != null || intent.getStringExtra("testSessionB64") != null) {
@@ -106,6 +108,8 @@ class TvActivity : ComponentActivity() {
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 val address = intent?.getStringExtra("testSeerr")
                 if (!de.paulherter.swiftly.BuildConfig.DEBUG || address == null) return@LaunchedEffect
+                // `testTmdb` = base such as http://10.0.2.2:PORT/t/p: the core then names the fixture's own pictures instead of TMDB's (`SWIFTLY_TMDB_IMAGES`).
+                intent?.getStringExtra("testTmdb")?.let { android.system.Os.setenv("SWIFTLY_TMDB_IMAGES", it, true) }
                 while (app.accountId().isEmpty()) kotlinx.coroutines.delay(500)
                 app.seerrRemember(org.json.JSONObject().put("adresse", address).put("keks", "connect.sid=fixture").toString())
             }

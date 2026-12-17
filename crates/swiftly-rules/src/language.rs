@@ -9,6 +9,7 @@
 //! `String ==`, `Set.contains` and `String.contains` use canonical equivalence, so both sides
 //! are NFC-normalised before comparing; `Character.count` and `isLetter` work on grapheme
 //! clusters.
+// l10n:match-data-file (spellings of language names matched in track titles, and endonyms; never shown as translated text)
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

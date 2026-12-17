@@ -41,9 +41,11 @@ fn migration_existing_states_are_kept() {
             assert_eq!(f.is_on(Feature::Downloads), downloads);
             // The tab bar reads the same keys as before.
             assert_eq!(live_enabled_from(&s), live);
-            let mut inputs = TabInputs::default();
-            inputs.live_available = true;
-            inputs.downloads_on = downloads;
+            let inputs = TabInputs {
+                live_available: true,
+                downloads_on: downloads,
+                ..TabInputs::default()
+            };
             let tabs = tabs_for(&with_live_setting(inputs, &s));
             assert_eq!(tabs.contains(&swiftly_vm::app_tabs::AppTab::LiveTv), live);
         }

@@ -5,11 +5,17 @@ import Testing
 @Suite("TV-Suche: Tastatur, Blöcke, Zustand")
 struct SearchKeysTests {
 
-    @Test("Jede Reihe füllt genau sechs Spalten")
+    @Test("Jede Reihe füllt genau sechs Spalten, nur die Reihe mit der Leertaste darf kürzer sein")
     func rowsFill() {
         for speech in [true, false] {
             for row in SearchKeys.rows(speech: speech) {
-                #expect(row.map(\.span).reduce(0, +) == SearchKeys.columns)
+                let total = row.map(\.span).reduce(0, +)
+                // Short rows keep the key gap and start at the left (commit 057938519c): the last letters plus the space.
+                if row.contains(where: { $0.kind == .space }) {
+                    #expect(total <= SearchKeys.columns)
+                } else {
+                    #expect(total == SearchKeys.columns)
+                }
             }
         }
     }

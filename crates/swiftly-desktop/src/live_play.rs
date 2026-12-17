@@ -444,7 +444,7 @@ async fn prepare(
                 &streams,
                 client.base_url().as_str(),
                 client.current_session().map(|s| s.access_token).as_deref(),
-                "api_key",
+                swiftly_jellyfin::token_name(client.server_kind()),
                 &|_| None,
             ),
             url: plan.url.clone(),

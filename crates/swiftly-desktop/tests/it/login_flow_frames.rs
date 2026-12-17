@@ -21,7 +21,7 @@ fn shot(s: &mut LoginScreen, name: &str, step: S, now: &mut f64) {
     assert!(img.width > 0);
     if let Ok(dir) = std::env::var("LOGIN_PROOF_DIR") {
         img.write_png(&std::path::Path::new(&dir).join(format!("{name}.png")))
-            .unwrap();
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 }
 

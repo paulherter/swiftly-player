@@ -758,7 +758,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             )),
             Err(_) => self
                 .run
-                .row("Vorpuffer: Anfang nicht geladen (Fehler)".to_owned()),
+                .row("Prefetch: start not loaded (error)".to_owned()),
         }
     }
 
@@ -915,7 +915,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             }
             if held && !live.held_said {
                 live.held_said = true;
-                self.run.row("Kette gehalten: Schaust du noch?".to_owned());
+                self.run.row("Chain held: still watching?".to_owned());
             }
             if job.start_report {
                 live.beat.started(now);
@@ -985,6 +985,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
             }
             self.run.row(format!(
                 "sofort: {} bei {} s",
+                // l10n:keep (debug trace row, not shown to the user)
                 if running { "weiter" } else { "Pause" },
                 whole(position)
             ));
@@ -1307,7 +1308,7 @@ impl<T: HttpTransport + 'static> LegacyPlayback<T> {
                 Self::switch_answer(
                     Outcome::Failed,
                     None,
-                    Some(e.unwrap_or_else(|| "Nicht verf\u{fc}gbar".to_owned())),
+                    Some(e.unwrap_or_else(|| swiftly_l10n::tr("Nicht verfügbar").to_owned())),
                     pending,
                 )
             }

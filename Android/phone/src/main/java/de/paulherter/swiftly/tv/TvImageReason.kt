@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.unit.dp
+import de.paulherter.swiftly.Mood
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import de.paulherter.swiftly.ImageColorArea
@@ -55,6 +58,9 @@ fun TvImageReason(image: String?, modifier: Modifier = Modifier) {
             before = null; now = new; coverage.snapTo(1f)
             return@LaunchedEffect
         }
+        // **The first tint of a page appears at once.** With nothing to blend from, the fade ran from the bare background to the
+        // tint on every cold open: a glow washing over the whole picture. Only a change of tint (another picture) fades.
+        if (now.isEmpty()) { before = null; now = new; coverage.snapTo(1f); return@LaunchedEffect }
         before = now; now = new
         coverage.snapTo(0f)
         coverage.animateTo(1f, tween(400, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)))
@@ -68,16 +74,24 @@ fun TvImageReason(image: String?, modifier: Modifier = Modifier) {
 }
 
 /**
- * The page background: `AvComputation.points` over the whole area, without falloff (`since` beyond the
- * edge), 16 x 9 points, scaled up bilinearly. Without tones plain `Theme.reason`.
+ * The page background as tvOS lays it under every title page and Start (`ImageReason(title:)` -> `SwiftlyPageBackdrop` with
+ * `MoodReason.network(tones, since: heroHeightDetail, fuller: true)`): the picture's colour over the header zone, then a run-out of
+ * 1300 pt into the ground (`Theme.reason`), so the page stays nearly black below the hero and the colour gathers at the top.
+ * The mesh is the classic title colour, computed in the core in points (dp x 2) and stretched over `since + runOut`.
+ * Without tones plain `Theme.reason`.
  */
 @Composable
 private fun ReasonArea(state: List<Double>) {
-    val area = remember(state) { ImageColorArea.from(state, 16, 9, 1.0, 1.0, 2.0, 0.0) }
-    Canvas(Modifier.fillMaxSize()) {
+    val since = TvTheme.heroHeightDetail.value * 2.0
+    val area = remember(state) {
+        ImageColorArea.classicMesh(state, 96, since + Mood.RunOut, since + Mood.ColorHeight, since, Mood.RunOut, fuller = true)
+    }
+    Canvas(Modifier.fillMaxSize().clipToBounds()) {
         if (area == null) { drawRect(Theme.reason); return@Canvas }
-        area.draw(this, size.width, size.height)
+        drawRect(Theme.reason)
+        val total = ((since + Mood.RunOut) / 2.0).dp.toPx()
+        area.draw(this, size.width, total)
         // The last bit against banding; see `Noise`/`ImageTone.noise`.
-        Noise.draw(this, size.width, size.height)
+        Noise.draw(this, size.width, total)
     }
 }

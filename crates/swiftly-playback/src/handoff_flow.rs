@@ -211,7 +211,7 @@ pub fn reduce(
                 .any(|s| s.device_id.as_deref() == Some(own_device_id))
             {
                 fx.push(X::Log(
-                    "[Abspielen auf] eigene Sitzung fehlt, Fähigkeiten neu gemeldet".into(),
+                    "[Play on] own session missing, capabilities reported again".into(),
                 ));
                 fx.push(X::ReportCapabilities);
             }

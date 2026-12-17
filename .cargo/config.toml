@@ -5,3 +5,8 @@ incremental = true
 
 [alias]
 xtask = "run -q -p xtask --"
+
+[env]
+# The language of a process that has not set one is English (the fallback). The screen tests and goldens of this repository
+# are German, so cargo test and cargo run start in German; an installed app never sees this variable.
+SWIFTLY_DEFAULT_LOCALE = "de"

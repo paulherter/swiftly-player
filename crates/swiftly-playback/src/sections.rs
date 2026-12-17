@@ -62,10 +62,13 @@ impl Art {
     /// (`translated(...)` in Swift).
     pub fn label(self) -> &'static str {
         match self {
+            // l10n:keep (catalogue keys: the caller translates the label)
             Self::IntroSegment => "Intro überspringen",
             Self::LookBack => "Rückblick überspringen",
+            // l10n:keep (catalogue keys: the caller translates the label)
             Self::Preview => "Vorschau überspringen",
             Self::Ads => "Werbung überspringen",
+            // l10n:keep (catalogue keys: the caller translates the label)
             Self::Credits => "Abspann überspringen",
             Self::Unknown => "Überspringen",
         }
@@ -207,6 +210,7 @@ impl ButtonOffering {
         match self {
             Self::Nobody => "",
             Self::Skip { art, .. } => art.label(),
+            // l10n:keep (catalogue key: the caller translates the label)
             Self::NextEpisode => "Nächste Folge",
         }
     }

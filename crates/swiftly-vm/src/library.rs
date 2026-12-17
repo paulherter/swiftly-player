@@ -11,6 +11,7 @@
 //! * Only the latest run writes (the state machine's run token); the state is rebuilt on an
 //!   account switch and answers of the old account are dropped by the switch counter.
 //! * Sort and filter are remembered per place when `remember_name` is set.
+// l10n:key-fns title
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -1908,6 +1909,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
     }
 
     /// One page in the given order (`AppModel.items(from:sorting:filter:since:count:)`).
+    #[allow(clippy::too_many_arguments)] // mirrors the Swift call it ports, one query value each
     async fn fetch_page(
         &self,
         client: &Backend<T>,

@@ -263,7 +263,7 @@ fun SuchPage(app: SwiftlyApplication, open: (Destination) -> Unit) {
         LaunchedEffect(app.accountId()) { liveStore = withContext(Dispatchers.Default) { LiveStore.shared(app) }?.also { it.startObserving(); it.openChannels() } }
         LaunchedEffect(st.term, liveStore) { liveStore?.search(st.term.trim().takeIf { KernRules.searchTermFits(it) }.orEmpty()) }
         androidx.compose.runtime.DisposableEffect(liveStore) { onDispose { liveStore?.search("") } }
-        val liveTune: (String) -> Unit = { id -> liveStore?.select(id); startLivePlayer(context) }
+        val liveTune: (String) -> Unit = { id -> liveStore?.select(id); openPlayerInLiveMode(context) }
 
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
     val wide = LocalWide.current

@@ -333,7 +333,7 @@ impl<T: HttpTransport> EngineClient<T> {
         let mut out = map::item_with_people(&item, &cast);
         // An episode's parent is its season, whose parent is the series.
         let mut at = match (item.kind, &item.parent_id) {
-            (ItemKind::Season | ItemKind::Episode, Some(p)) => Some(p.clone()),
+            (ItemKind::Season | ItemKind::Episode, Some(p)) => Some(*p),
             _ => None,
         };
         if item.kind == ItemKind::Episode

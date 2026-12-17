@@ -50,12 +50,12 @@ impl SeerrStatus {
         match self {
             Self::Requestable => "anfragbar",
             Self::Waits => "wartet",
-            Self::Searching => "wird gesucht",
+            Self::Searching => "wird gesucht", // l10n:keep (catalogue key: the host translates it)
             Self::Soon { .. } => "erscheint am",
-            Self::Fetching { .. } => "wird geholt",
+            Self::Fetching { .. } => "wird geholt", // l10n:keep (catalogue key: the host translates it)
             Self::Partial => "teilweise",
             Self::UpToDate { .. } => "aktuell",
-            Self::Available => "verfügbar",
+            Self::Available => "verfügbar", // l10n:keep (catalogue key: the host translates it)
             Self::Declined => "abgelehnt",
             Self::Failed => "fehlgeschlagen",
             Self::Blocked => "gesperrt",

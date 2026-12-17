@@ -13,14 +13,15 @@ import org.json.JSONArray
  * Starts a title's trailer; mirrors `TrailerStart.start` on iOS. **The order is the package's**
  * (`TrailerChoice`, through `Kern.trailers`): files the server keeps first, in the app's own
  * player like any other title, then the linked page in the browser. Returns the message to show
- * when nothing could be started, `null` when something was.
+ * when nothing could be started, `null` when something was. A TV passes `canOpenWeb = false` (no browser): the core then hands
+ * over files only, and a title with only a link says there is no trailer.
  *
  * Before 01.11.2026 the phone only ever opened the link; a trailer stored next to the movie was
  * never asked for.
  */
-internal suspend fun trailerStart(app: SwiftlyApplication, context: Context, id: String): String? {
+internal suspend fun trailerStart(app: SwiftlyApplication, context: Context, id: String, canOpenWeb: Boolean = true): String? {
     val found = try {
-        JSONArray(withContext(Dispatchers.IO) { app.rk.trailers(id, true).await() })
+        JSONArray(withContext(Dispatchers.IO) { app.rk.trailers(id, canOpenWeb).await() })
     } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { JSONArray() }
     for (i in 0 until found.length()) {
         val entry = found.getJSONObject(i)

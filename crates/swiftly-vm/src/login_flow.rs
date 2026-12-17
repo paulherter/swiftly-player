@@ -140,22 +140,27 @@ pub enum PasswordProblem {
 fn certificate_texts(cause: CertificateReason) -> (&'static str, &'static str) {
     match cause {
         CertificateReason::NotTrusted => (
+            // l10n:keep (catalogue keys: the caller translates title and sentence)
             "Unbekanntes Zertifikat",
             "Dem Zertifikat des Servers wird nicht vertraut. Meist ist es selbst erstellt. Nimm im WLAN die http-Adresse oder gib dem Server ein echtes Zertifikat, etwa von Let’s Encrypt.",
         ),
         CertificateReason::Expired => (
+            // l10n:keep (catalogue keys: the caller translates title and sentence)
             "Zertifikat abgelaufen",
             "Das Zertifikat des Servers ist abgelaufen. Erneuere es auf dem Server, dann geht es wieder.",
         ),
         CertificateReason::AppliesNotYet => (
+            // l10n:keep (catalogue keys: the caller translates title and sentence)
             "Zertifikat gilt noch nicht",
             "Das Zertifikat des Servers gilt noch nicht. Prüf die Uhrzeit auf dem Server und auf deinem Gerät.",
         ),
         CertificateReason::OtherAddress => (
+            // l10n:keep (catalogue keys: the caller translates title and sentence)
             "Zertifikat passt nicht",
             "Das Zertifikat des Servers gehört zu einer anderen Adresse. Nimm die Adresse, für die es ausgestellt ist.",
         ),
         CertificateReason::Otherwise => (
+            // l10n:keep (catalogue keys: the caller translates title and sentence)
             "Zertifikat nicht akzeptiert",
             "Die sichere Verbindung zum Server kommt nicht zustande. Nimm im WLAN die http-Adresse oder prüf das Zertifikat auf dem Server.",
         ),
@@ -359,6 +364,7 @@ impl Step {
             Self::Unreachable { .. } => "Unreachable",
             Self::Who { .. } => "Who",
             Self::Password { .. } => "Password",
+            // l10n:keep (screen name, not text)
             Self::Code { .. } => "Code",
             Self::PlexOpening => "PlexOpening",
             Self::PlexLink(_) => "PlexLink",
@@ -1742,9 +1748,7 @@ impl LoginFlow {
                 self.code_asked = false;
                 self.step = Step::WelcomeIn { name };
             }
-            (Step::Who { .. } | Step::Password { working: false, .. }, Err(_))
-                if side_approved =>
-            {
+            (Step::Who { .. } | Step::Password { working: false, .. }, Err(_)) if side_approved => {
                 self.code_login = None;
                 self.code_wait.reduce(CodeEvent::Cancel);
                 self.code_gave_up = true;

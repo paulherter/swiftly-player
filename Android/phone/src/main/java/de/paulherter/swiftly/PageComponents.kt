@@ -264,7 +264,9 @@ fun HeaderAndContent(
         val contentParts = subcompose("inhalt") {
             Box(Modifier.fillMaxSize().hazeSource(haze).then(if (ground != null) Modifier.background(ground) else Modifier)) {
                 behind?.invoke(this)
-                content(height.toDp())
+                // Under a zooming title only the content recedes (iOS): the ground, the glow and the header stay as they are.
+                val recede = LocalPageRecede.current
+                Box(Modifier.fillMaxSize().graphicsLayer { val r = 1f - recede(); scaleX = r; scaleY = r }) { content(height.toDp()) }
             }
         }.map { it.measure(limits) }
         layout(limits.maxWidth, limits.maxHeight) {
@@ -1078,3 +1080,6 @@ fun Spinner(size: Dp, color: Color = Theme.fontQuiet, modifier: Modifier = Modif
     androidx.compose.material3.CircularProgressIndicator(modifier.size(size), color = color,
         strokeWidth = (size.value / 8f).coerceIn(2f, 4f).dp, strokeCap = androidx.compose.ui.graphics.StrokeCap.Round)
 }
+
+/** How far a page's content has shrunk (0 = not at all): set around a page that lies under a zooming title, read where `HeaderAndContent` draws the content. */
+val LocalPageRecede = androidx.compose.runtime.compositionLocalOf<() -> Float> { { 0f } }

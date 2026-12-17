@@ -100,7 +100,9 @@ fn legacy_text(e: ErrorKind) -> ErrorKind {
         ErrorKind::Http {
             status: 401 | 403, ..
         } => other(WRONG_CREDENTIALS),
-        ErrorKind::Http { status: 404, .. } => other("Unter dieser Adresse antwortet kein Seerr."),
+        ErrorKind::Http { status: 404, .. } => other(swiftly_l10n::tr(
+            "Unter dieser Adresse antwortet kein Seerr.",
+        )),
         e => e,
     }
 }

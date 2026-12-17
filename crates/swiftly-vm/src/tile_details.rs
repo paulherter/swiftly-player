@@ -100,16 +100,29 @@ mod tests {
     #[test]
     fn the_facts_line_is_the_one_the_title_page_opens_with() {
         let text = text_for(Locale::parse("de"));
-        let movie = item(r#"{"Id":"m1","Name":"Nordlicht","Type":"Movie","ProductionYear":2015,"Genres":["Drama"]}"#);
+        let movie = item(
+            r#"{"Id":"m1","Name":"Nordlicht","Type":"Movie","ProductionYear":2015,"Genres":["Drama"]}"#,
+        );
         assert_eq!(details_of(&text, &movie).details_line, "2015 · Drama");
-        assert_eq!(details_of(&text, &movie).details_line, text.secondary_line(&movie));
+        assert_eq!(
+            details_of(&text, &movie).details_line,
+            text.secondary_line(&movie)
+        );
         let series = item(
             r#"{"Id":"s1","Name":"Hafenlichter","Type":"Series","ProductionYear":2020,"ChildCount":2,
                 "Genres":["Drama","Krimi","Thriller"]}"#,
         );
-        assert_eq!(details_of(&text, &series).details_line, "2020 · 2 Staffeln · Drama, Krimi");
-        let one = item(r#"{"Id":"s3","Name":"Eine","Type":"Series","ProductionYear":2022,"ChildCount":1,"Genres":["Krimi"]}"#);
-        assert_eq!(details_of(&text, &one).details_line, "2022 · 1 Staffel · Krimi");
+        assert_eq!(
+            details_of(&text, &series).details_line,
+            "2020 · 2 Staffeln · Drama, Krimi"
+        );
+        let one = item(
+            r#"{"Id":"s3","Name":"Eine","Type":"Series","ProductionYear":2022,"ChildCount":1,"Genres":["Krimi"]}"#,
+        );
+        assert_eq!(
+            details_of(&text, &one).details_line,
+            "2022 · 1 Staffel · Krimi"
+        );
         let bare = item(r#"{"Id":"s2","Name":"Ohne","Type":"Series","ProductionYear":2021}"#);
         assert_eq!(details_of(&text, &bare).details_line, "2021");
     }

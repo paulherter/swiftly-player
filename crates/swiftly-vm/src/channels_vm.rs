@@ -516,8 +516,10 @@ fn program_card(tr: &Translator, p: &Program) -> ProgramCard {
         _ => None,
     };
     let flags = [
+        // l10n:keep (flag keys: the host translates `ProgramCard.flags`)
         (p.is_premiere, "Neu"),
         (p.is_live, "Live"),
+        // l10n:keep (flag keys: the host translates `ProgramCard.flags`)
         (p.is_repeat, "Wiederholung"),
         (p.is_hd, "HD"),
     ]

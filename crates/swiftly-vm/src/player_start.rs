@@ -293,6 +293,7 @@ fn chapters_of(value: &serde_json::Value) -> Vec<Chapter> {
                         .get("StartPositionTicks")
                         .and_then(serde_json::Value::as_i64)?;
                     Some(Chapter::from_ticks(
+                        // l10n:keep (Jellyfin JSON field)
                         c.get("Name").and_then(|n| n.as_str()),
                         ticks,
                     ))
@@ -931,6 +932,7 @@ pub async fn play_plan_only<T: HttpTransport + 'static>(
 /// The plan of a title again for one chosen audio track: the stream is asked for with `AudioStreamIndex`, so the server
 /// delivers that track even when the device cannot decode it from the original (and a transcode keeps working). `None`
 /// keeps the plan as it is (Plex, or the server failed).
+#[allow(clippy::too_many_arguments)] // mirrors the Swift call it ports, one value each
 pub async fn play_replan_audio<T: HttpTransport + 'static>(
     transport: std::sync::Arc<T>,
     host: &crate::host::Host,

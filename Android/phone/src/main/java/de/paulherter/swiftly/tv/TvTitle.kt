@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +35,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -81,19 +83,29 @@ fun TvDetailHeader(title: String, yearRuntime: String, rating: Double?, sharing:
                  directPlayFlag: Boolean, hint: String?, buttonAlpha: () -> Float = { 1f }, modifier: Modifier = Modifier,
                  logo: String? = null, heroTrim: Dp = 0.dp,
                  /** "Regie" and the names under the description (tvOS `DetailHeader`), films only. */
-                 directors: List<String> = emptyList(), buttons: @Composable () -> Unit) {
-    // 306.5 dp is the whole zone, padding included (halved `Theme.heroHeightDetail`). On tvOS the
-    // padding sits inside the fixed height, so a `Box` carries the total height and the `Column`
-    // inside carries the padding. Putting both on one `Column` would add them up (404.5 dp) and
-    // leave a gap between the button row and "Episodes". tvOS always reserves three description
-    // lines (`Theme.infoHeight`) so a short description does not crowd the button row.
+                 directors: List<String> = emptyList(),
+                 /** The backdrop drawn inside the scrolling content, top right (series page); `null`: `TvMain`'s fixed one stays. */
+                 scrollingBackdrop: String? = null, buttons: @Composable () -> Unit) {
+    // **The header is as tall as its text, then one section gap** (tvOS `DetailHeader.shell`: `.padding(.top, Theme.contentTop)`,
+    // `.padding(.bottom, railGap - railsHeaderPadding - heroTrim)`, no fixed height). A short or missing description therefore
+    // pulls the button row and everything below it up, as on tvOS; the backdrop hangs behind and does not size the header.
+    // The strips below carry 14 dp more top padding than tvOS's rows (`railsSpacing - railsPadding` against `railsHeaderPadding`),
+    // so the gap below is that much smaller; a series' season row starts `heroTrim` higher still, which may take it below zero.
     //
     // `secondLine = null`: detail pages never show it, because an episode has no page of its own
     // and every route to it leads to the series page. See `HeaderInfo`.
-    Box(modifier.fillMaxWidth().height(TvTheme.heroHeightDetail - heroTrim)) {
-        Column(Modifier.padding(start = TvTheme.edgePage, top = 98.dp)) {
-            // The description takes its own height, so "Regie" follows the text without a hole (tvOS `DetailView.block`).
-            HeaderInfo(title, null, yearRuntime, rating, sharing, description, logo = logo, descriptionReserved = directors.isEmpty()) {
+    val gapBelow = TvTheme.detailGapBelow
+    Box(modifier.fillMaxWidth().layout { measurable, constraints ->
+        val placed = measurable.measure(constraints)
+        layout(placed.width, (placed.height + (gapBelow - heroTrim).roundToPx()).coerceAtLeast(0)) { placed.place(0, 0) }
+    }) {
+        // The picture is 350 high, the zone shorter: it does not size the zone (`matchParentSize`), measures unbounded and hangs from the top.
+        if (scrollingBackdrop != null) Box(Modifier.matchParentSize()) {
+            Backdrop(scrollingBackdrop, Modifier.align(Alignment.TopEnd).wrapContentHeight(Alignment.Top, unbounded = true))
+        }
+        Column(Modifier.padding(start = TvTheme.edgePage, top = TvTheme.contentTop)) {
+            // The description takes its own height, so the button row follows the text without a hole (tvOS `DetailView.block`).
+            HeaderInfo(title, null, yearRuntime, rating, sharing, description, logo = logo, descriptionReserved = false) {
                 // The normal case says nothing (tvOS `DetailView`, the Direct Play sign is gone): only a title the server
                 // converts gets the quiet "Umgewandelt".
                 if (!directPlayFlag && hint != null) TvMark(null, translated("Umgewandelt"), Theme.fontQuiet, Strength.Medium)
@@ -223,25 +235,54 @@ fun TvMoreButton(entries: List<Choice>, icons: Map<String, Glyph> = emptyMap(), 
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TvStrip(title: String, modifier: Modifier = Modifier, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+fun TvStrip(title: String, modifier: Modifier = Modifier, rowModifier: Modifier = Modifier,
+            state: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+            content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Column(modifier.padding(top = TvTheme.railsSpacing - TvTheme.railsPadding)) {
         TvRailsTitle(title)
-        CompositionLocalProvider(LocalBringIntoViewSpec provides TvRailsBringIntoView) {
-            LazyRow(contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
+        // **A row below the episodes starts at its left edge** (tvOS: a row only scrolls to bring the focused tile into view). Down from the
+        // episodes lands on the tile that lies under the one just left; the 30 % pivot of `TvRailsBringIntoView` then threw "Besetzung" and
+        // "Ähnliches" to the right on arrival, with the state of the row above. A tile that is already whole stays where it is.
+        CompositionLocalProvider(LocalBringIntoViewSpec provides TvStaticRail) {
+            LazyRow(modifier = rowModifier, state = state, contentPadding = PaddingValues(horizontal = TvTheme.edgePage, vertical = TvTheme.railsPadding),
                     horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing), content = content)
         }
     }
 }
 
+/**
+ * **"Besetzung", and where focus lands in it.** On tvOS every way into the cast row (Down from the episodes, Up from the rows below) lands
+ * on the tile that stands nearest the middle of the screen, whatever stood above (measured on tvOS: always "Rolle 4" of ten, from any
+ * episode); Compose alone would pick the tile under the one just left, a different one for every episode. So an entry from outside
+ * takes the visible tile whose centre is closest to the middle of the row's visible width.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun TvCastStrip(folks: List<WithAct>, modifier: Modifier = Modifier, open: (WithAct) -> Unit) {
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    val requesters = remember(folks) { List(folks.size) { FocusRequester() } }
+    TvStrip(translated("Besetzung"), modifier, state = state,
+            rowModifier = Modifier.focusProperties {
+                enter = {
+                    val info = state.layoutInfo
+                    val middle = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                    info.visibleItemsInfo.minByOrNull { kotlin.math.abs(it.offset + it.size / 2f - middle) }
+                        ?.let { requesters.getOrNull(it.index) } ?: FocusRequester.Default
+                }
+            }.focusGroup()) {
+        itemsIndexed(folks, key = { _, p -> p.rowKey }) { i, p -> TvCast(p, Modifier.focusRequester(requesters[i])) { open(p) } }
+    }
+}
+
 /** Mirrors `SwiftlyTile(person:)` on the TV: round, 66 dp (`tvPersonWidth`, 88 pt x 1.5 = 132 pt), name and role below. */
 @Composable
-fun TvCast(p: WithAct, perform: () -> Unit) {
+fun TvCast(p: WithAct, modifier: Modifier = Modifier, perform: () -> Unit) {
     // The same focus look as every tile (`TvTile`): magnification plus the lift shadow, and the name steps from quiet to white
     // and drops with it.
     var lit by remember { mutableStateOf(false) }
     val drop by animateFloatAsState(if (lit) TvTheme.captionDrop.value else 0f,
         if (motionReduced()) Motion.fadeReduced() else tween(TvTheme.focusDuration, easing = TvTheme.focusCurve), label = "castDrop")
-    Column(Modifier.width(TvSpec.castWidth), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.width(TvSpec.castWidth), horizontalAlignment = Alignment.CenterHorizontally) {
         FocusArea(focusChanged = { lit = it }, lift = true, liftCorner = 100.dp, perform = perform) {
             Box(Modifier.size(TvSpec.castWidth).clip(CircleShape).background(Theme.area), contentAlignment = Alignment.Center) {
                 Symbol(Glyph.PersonFilled, 30.dp, color = Theme.fontVeryQuiet)
@@ -261,13 +302,12 @@ fun TvCast(p: WithAct, perform: () -> Unit) {
  * with text, then three square ones (restart, watchlist, more); "Watched", "Watch together" (and "Shuffle" on series) sit in the row, not in the panel. Initial
  * focus is on the main button.
  *
- * The trailer is first in the extras, not a sixth pill: five labelled buttons were too many for
- * one row. `Kern.trailers` returns it separately from `titleField` because not every
- * title has one; `trailerShelf` puts the files in front of the extras.
+ * The trailer is not a tile of the extras row (tvOS lists only the server's extras there).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var t by remember(target.id) { mutableStateOf(app.titleCache[target.id] ?: de.paulherter.swiftly.titleSeed(app, target.id)) }
     var similar by remember(target.id) { mutableStateOf<List<GridTile>>(emptyList()) }
     var extras by remember(target.id) { mutableStateOf<List<Extra>>(emptyList()) }
@@ -299,8 +339,8 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
             val d = async { collectionRailsLoad(app.rk, target.id) }
             val e = async { watchersLoad(app, target.id) }
             val new = a.await(); val surroundings = b.await(); val rails = d.await(); val seen = e.await()
-            // The trailer lives in the extras, not as a sixth pill; see the doc comment above.
-            val newExtras = surroundings?.let { trailerShelf(app, target.id, it.fieldList("extras") { x -> Extra(x.getString("id"), x.getString("name"), x.fieldText("bild"), x.fieldText("laufzeit")) }) }
+            // Only what the server lists as extras; the trailer is not a tile of this row (tvOS `DetailView.extras` = `bottom.extras`).
+            val newExtras = surroundings?.let { it.fieldList("extras") { x -> Extra(x.getString("id"), x.getString("name"), x.fieldText("bild"), x.fieldText("laufzeit")) } }
             // No suspension point from here on: everything lands in the same frame.
             new?.let { t = it; app.titleCache[target.id] = it }
             disrupted = new == null && t == null
@@ -359,7 +399,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                              buttonAlpha = fadeInAlpha, modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header),
                              logo = if (app.settings.titleAsLogo) title?.logo else null, directors = title?.direction.orEmpty()) {
                     // Mirrors `DetailView.starte`: without a plan it reports instead of silently doing nothing.
-                    TvButton(translated(if (de.paulherter.swiftly.KernRules.begun(title?.resumeFrom)) "Fortsetzen" else "Abspielen"), Glyph.Play, Modifier.focusRequester(main),
+                    TvButton(translated(if (de.paulherter.swiftly.KernRules.begun(title?.resumeFrom)) "Fortsetzen" else "Abspielen"), Glyph.Play, Modifier.focusRequester(main), play = true,
                             // Long OK or the menu key: only the versions, the default checked. With one version the held OK is swallowed (a no-op),
                             // so only a normal press plays.
                             lengthy = de.paulherter.swiftly.versionMenu(app, title, target.id, title?.resumeFrom) ?: {}) {
@@ -401,6 +441,7 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         TvMoreButton(more.choices, more.icons) { choice ->
                             run.launch {
                                 when (choice) {
+                                    TV_MORE_TRAILER -> trailerStart(app, context, target.id, canOpenWeb = false)?.let { message = it }
                                     "vonvorn" -> if (tt.planPresent || tt.seed) de.paulherter.swiftly.playDefault(app, target.id, null)
                                                  else message = translated("Der Server hat keine Datei zu diesem Titel.")
                                     TV_MORE_TOGETHER -> tvCreateOpen(app, target.id, tt.name)
@@ -425,8 +466,8 @@ fun TvDetail(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 // tvOS `DetailView` (the iPad's order): cast, watched by, extras, collection, similar titles.
                 if (bottomPresent) {
                     val folks = title?.actors.orEmpty()
-                    if (folks.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvInFade(bottomAlpha).tvSection(a, "besetzung")) {
-                        items(folks, key = { it.rowKey }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
+                    if (folks.isNotEmpty()) TvCastStrip(folks, Modifier.tvInFade(bottomAlpha).tvSection(a, "besetzung")) { p ->
+                        open(Destination(p.id, p.name, "Person", p.role, name))
                     }
                     TvWatchedBy(watchers, Modifier.tvInFade(bottomAlpha).tvSection(a, "gesehenvon"))
                     if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(bottomAlpha).tvSection(a, "extras")) {
@@ -542,9 +583,7 @@ fun TvPerson(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     TvStrip(translated("Kann angefragt werden"), Modifier.tvSection(a, "anfragbar",
                                if (s?.title.isNullOrEmpty()) TvSectionKind.NearHeader else TvSectionKind.Flush)) {
                         items(list.distinctBy { it.key }, key = { it.key }) { t ->
-                            TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f) {
-                                seerrRun.launch { openSeerrCard(app, t, open) }
-                            }
+                            TvSeerrTile(t) { seerrRun.launch { openSeerrCard(app, t, open) } }
                         }
                     }
                 }

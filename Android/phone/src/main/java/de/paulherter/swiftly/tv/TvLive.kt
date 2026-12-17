@@ -447,9 +447,9 @@ private fun DayBox(live: TvLiveModel, current: LiveDayChip?, anchor: androidx.co
                               magnifier = 1f, perform = { choose(d) }) { focus ->
                         // tvOS `DayRowStyle`: quiet at rest, the day on screen in primary text, the focused row white with dark text.
                         Row(Modifier.fillMaxWidth().height(36.dp).clip(smoothRoundedShape(TvTheme.corner))
-                                .background(if (focus) Color.White else Color.Transparent).padding(horizontal = 12.dp),
+                                .background(if (focus) TvTheme.focusWhite else Color.Transparent).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text(d.title, style = TvTheme.button.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                            Text(d.title, style = TvTheme.button,
                                  color = if (focus) Color.Black else if (chosen) Theme.font else Theme.fontQuiet, maxLines = 1, modifier = Modifier.weight(1f))
                             if (chosen) Symbol(Glyph.Checkmark, 12.dp, color = if (focus) Color.Black else Theme.font, strength = Strength.Semibold)
                         }
@@ -776,7 +776,7 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
                     previous?.let { p ->
                         item(key = "__previous__") {
                             FocusArea(Modifier, magnifier = 1f, perform = { pick(p.id) }) { focus ->
-                                Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) Color.White else Color.Transparent)
+                                Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
                                         .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(Modifier.size(60.dp, 34.dp), contentAlignment = Alignment.Center) {
@@ -795,7 +795,7 @@ private fun TvLiveChannelSheet(live: TvLiveModel, playing: String?, close: () ->
                     itemsIndexed(channels, key = { _, c -> c.id }) { i, c ->
                         val now = c.id == playing
                         FocusArea(if (i == at) Modifier.focusRequester(current) else Modifier, magnifier = 1f, perform = { pick(c.id) }) { focus ->
-                            Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) Color.White else Color.Transparent)
+                            Row(Modifier.fillMaxWidth().clip(smoothRoundedShape(TvTheme.corner)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
                                     .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.size(60.dp, 34.dp).clip(smoothRoundedShape(TvTheme.cornerSmall))

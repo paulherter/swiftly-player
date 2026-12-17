@@ -448,6 +448,7 @@ extension AppModel {
             case ("tonJeTitel", .json(let d)): storeTrackMemory(d, forKey: "tonJeTitel")
             case ("startBibliotheken", .json(let d)): startLibraries = StartLibraries.read(d)
             case ("seerrServer", .json(let d)): store.set(d, forKey: "seerrServer" + (session?.serverSuffix ?? ""))
+            case ("droppedneedleServer", .json(let d)): store.set(d, forKey: "droppedneedleServer" + (session?.serverSuffix ?? ""))
             // The ones the views keep with `@AppStorage` (intro skip, remaining time as
             // end time, title as logo): the stored value is the setting.
             case (let name, .bool(let b)): store.set(b, forKey: name)

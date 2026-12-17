@@ -34,7 +34,11 @@ pub struct LegacyHomeArgs {
     pub film_library: String,
     pub series_library: String,
     pub genres: Vec<String>,
+    /// The stored choice "genres as chips above the rows". Read it through [`LegacyHomeArgs::chips_shown`], never
+    /// directly: a TV ignores it.
     pub as_chips: bool,
+    /// The device is a TV (Apple TV, Android TV; see `swiftly_library::home_state::set_device_is_tv`).
+    pub tv: bool,
     /// The stored choice of own library rows (JSON of `StartLibraries`).
     pub libraries: Vec<u8>,
     /// The libraries switched off (`bibliothekenAus`): their rows and the rows asked of every library leave them out
@@ -49,6 +53,18 @@ pub struct LegacyHomeArgs {
     /// The titles downloaded to this device, newest first, each as the server's own item JSON (bad ones are skipped).
     /// While the server does not answer they are the first row ("Geladen"), as in `HomeVm::set_downloaded`.
     pub downloaded: Vec<String>,
+}
+
+impl LegacyHomeArgs {
+    /// Whether the genres are drawn as chips: the stored choice, never on a TV.
+    pub fn chips_shown(&self) -> bool {
+        swiftly_library::home_state::effective_genre_chips(self.tv, self.as_chips)
+    }
+
+    /// The genres whose rows the page asks for: all of them unless chips are shown.
+    fn genre_rows_wanted(&self) -> Option<Vec<String>> {
+        (!self.chips_shown()).then(|| self.genres.clone())
+    }
 }
 
 /// `TileResponse`.
@@ -300,7 +316,7 @@ async fn home_with(
     let mut wish = LoadRequest::new(args.disconnected)
         .film_library(none_if_empty(&args.film_library).as_deref())
         .series_library(none_if_empty(&args.series_library).as_deref());
-    wish.genres = (!args.as_chips).then(|| args.genres.clone());
+    wish.genres = args.genre_rows_wanted();
     wish.next_up = swiftly_library::home_state::HomePrefs {
         next_up_skip_rewatched: args.next_up_skip_rewatched,
         next_up_max_days: args.next_up_max_days,
@@ -314,7 +330,9 @@ async fn home_with(
         futures_util::pin_mut!(library_rails, main);
         match futures_util::future::select(library_rails, main).await {
             futures_util::future::Either::Left((rows, main)) => (rows, main.await),
-            futures_util::future::Either::Right((state, _)) if state.unanswered => (Vec::new(), state),
+            futures_util::future::Either::Right((state, _)) if state.unanswered => {
+                (Vec::new(), state)
+            }
             futures_util::future::Either::Right((state, rows)) => (rows.await, state),
         }
     };
@@ -350,10 +368,19 @@ async fn home_with(
                 continue;
             };
             let jump = rail.library_jump();
-            let tiles: Vec<LegacyTile> = items
+            let mut tiles: Vec<LegacyTile> = items
                 .iter()
                 .map(|i| legacy_tile(i, new, mark, addresses, &words, &text))
                 .collect();
+            if rail == StartRail::ContinueWatching {
+                // A film whose time left is unknown still says its year, like the home tile of the VM (`build_tile`: the year
+                // is the subtitle of everything but an episode); an episode keeps its code in `subline`.
+                for (tile, item) in tiles.iter_mut().zip(items.iter()) {
+                    if item.kind() != ItemKind::Episode && tile.continue_watching_row.is_none() {
+                        tile.continue_watching_row = context_line(item, &text);
+                    }
+                }
+            }
             note_pictures(items, &tiles, landscape);
             shown.extend(items.iter().cloned());
             rails.push(LegacyRail {
@@ -428,6 +455,7 @@ async fn home_with(
                 0,
                 LegacyRail {
                     id: crate::home::DOWNLOADED_RAIL.to_owned(),
+                    // l10n:keep (rail title key: the host translates it)
                     title_key: Some("Geladen".to_owned()),
                     name: None,
                     landscape: false,
@@ -506,6 +534,32 @@ pub async fn legacy_home_json<T: HttpTransport + 'static>(
 mod tests {
     use super::*;
     use swiftly_net::ErrorTopic;
+
+    #[test]
+    fn a_tv_with_genre_chips_on_gets_genre_rows_and_no_chips() {
+        let genres = vec!["Drama".to_owned(), "Komödie".to_owned()];
+        let tv = LegacyHomeArgs {
+            as_chips: true,
+            tv: true,
+            genres: genres.clone(),
+            ..LegacyHomeArgs::default()
+        };
+        assert!(!tv.chips_shown());
+        assert_eq!(tv.genre_rows_wanted(), Some(genres.clone()));
+        // A phone with the same stored choice keeps its chips and asks for no genre rows.
+        let phone = LegacyHomeArgs {
+            tv: false,
+            ..tv.clone()
+        };
+        assert!(phone.chips_shown());
+        assert_eq!(phone.genre_rows_wanted(), None);
+        // Rows chosen: rows everywhere.
+        let rows = LegacyHomeArgs {
+            as_chips: false,
+            ..phone
+        };
+        assert_eq!(rows.genre_rows_wanted(), Some(genres));
+    }
 
     #[test]
     fn an_unreachable_server_with_no_rows_is_offline_and_a_refused_one_is_an_error() {

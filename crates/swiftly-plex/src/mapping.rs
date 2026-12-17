@@ -9,6 +9,8 @@
 //! - `image_tags` hold the **relative image path** the server gave, which already contains the
 //!   version stamp; [`crate::PlexPlayback::image_url`] turns it into an address.
 
+// l10n:key-fns text
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -62,11 +64,11 @@ impl PlexMapper {
             "season" => "Season",
             "episode" => "Episode",
             "collection" => "BoxSet",
-            "playlist" => "Playlist",
+            "playlist" => "Playlist", // l10n:keep (Jellyfin/Plex protocol value)
             "artist" => "MusicArtist",
             "album" => "MusicAlbum",
-            "track" => "Audio",
-            _ => "Video",
+            "track" => "Audio", // l10n:keep (Jellyfin/Plex protocol value)
+            _ => "Video",       // l10n:keep (Jellyfin/Plex protocol value)
         }
     }
 
@@ -319,7 +321,7 @@ impl PlexMapper {
             original_language: m.original_language.clone(),
             media_type: ["movie", "episode", "clip"]
                 .contains(&m.type_.as_str())
-                .then(|| "Video".to_string()),
+                .then(|| "Video".to_string()), // l10n:keep (Jellyfin/Plex protocol value)
             sort_name: Some(m.title_sort.as_ref().unwrap_or(&m.title).to_lowercase()),
             // Seconds since 1970; as ISO 8601 like Jellyfin's `DateCreated`.
             date_created: m.added_at.map(Self::iso_date),
@@ -383,8 +385,8 @@ impl PlexMapper {
     /// One stream (:187).
     pub fn stream(&self, s: &PlexStream) -> MediaStream {
         let type_ = match s.stream_type {
-            1 => Some("Video"),
-            2 => Some("Audio"),
+            1 => Some("Video"), // l10n:keep (Jellyfin/Plex protocol value)
+            2 => Some("Audio"), // l10n:keep (Jellyfin/Plex protocol value)
             3 => Some("Subtitle"),
             _ => None,
         };

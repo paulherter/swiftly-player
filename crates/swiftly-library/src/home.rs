@@ -225,7 +225,7 @@ const FETCH: i64 = 200;
 
 fn count_text(list: &Option<Vec<Item>>) -> String {
     list.as_ref().map_or_else(
-        || "kam nicht durch".to_string(),
+        || "did not come through".to_string(),
         |l| format!("{} Titel", l.len()),
     )
 }
@@ -417,7 +417,7 @@ impl HomeLoader {
             return series_list;
         }
         let rung = if series_list.is_none() {
-            "kam nicht durch"
+            "did not come through"
         } else {
             "leer"
         };
@@ -446,7 +446,7 @@ impl HomeLoader {
                 return Some(f.clone());
             }
             reason = if fetched.is_none() {
-                "Abruf der gewaehlten Bibliothek kam nicht durch".into()
+                "fetching the chosen library did not come through".into()
             } else {
                 "gewaehlte Bibliothek ohne Neuzugaenge".into()
             };
@@ -498,7 +498,7 @@ impl HomeLoader {
                 )
             };
         } else {
-            reason = "Bibliotheksliste nicht lesbar".into();
+            reason = "library list not readable".into();
         }
         let genre = if art == "movies" { "Movie" } else { "Episode" };
         let only_genre = source.new_arrivals(genre, FETCH, SHOW).await;
@@ -511,7 +511,7 @@ impl HomeLoader {
         }
         let mixed = source.last_added(None, FETCH, SHOW).await;
         let level1 = if only_genre.is_none() {
-            "kam nicht durch"
+            "did not come through"
         } else {
             "leer"
         };
@@ -542,10 +542,9 @@ impl HomeLoader {
     /// side; the genre rows are fetched afterwards from `wish.genres`.
     pub async fn load(source: &impl HomePageSource, wish: &LoadRequest) -> Home {
         let disconnected = wish.disconnected;
-        let asking = futures_util::future::join(
-            async { source.resume_items(20).await },
-            async { source.next_up_with(20, &wish.next_up).await },
-        );
+        let asking = futures_util::future::join(async { source.resume_items(20).await }, async {
+            source.next_up_with(20, &wish.next_up).await
+        });
         let new_rows = futures_util::future::join3(
             async {
                 if disconnected {
@@ -1212,7 +1211,10 @@ mod tests {
         };
         let home = run(&silent, &wish);
         assert!(home.disrupted);
-        assert!(home.genre_rails.is_empty(), "the genre rows are not asked of a silent server");
+        assert!(
+            home.genre_rails.is_empty(),
+            "the genre rows are not asked of a silent server"
+        );
         assert!(home.unanswered);
         // The new row is not waited for once both asking rows went unanswered.
         let silent_with_new = Source {

@@ -28,6 +28,10 @@ const UNSAFE_ALLOWED: &[&str] = &[
     "crates/swiftly-desktop/src/local_clock.rs",
     "crates/swiftly-desktop/src/quit_guard.rs",
     "crates/swiftly-desktop/src/live_downloads.rs",
+    // Windows API calls, each block carries a SAFETY comment: the display and system power requests while a title plays
+    // (`PowerCreateRequest`, `PowerSetRequest`) and the time zone conversion of the Live TV guide (`SystemTimeToTzSpecificLocalTime`, `localtime_r`).
+    "crates/swiftly-desktop/src/keep_awake.rs",
+    "crates/swiftly-desktop/src/live_tv.rs",
     // The Wayland window icon over winit's own connection: two pointer handles, each commented.
     "crates/swiftly-desktop/src/toplevel_icon.rs",
     // The Windows GPU video path: the Vulkan device's raw handles (wgpu hal) and the exported memory images, each block

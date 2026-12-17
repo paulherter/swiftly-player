@@ -61,7 +61,7 @@ impl ServerSystem {
     pub fn read(v: &Value) -> Self {
         Self {
             name: text(v, "ServerName").unwrap_or_default(),
-            version: text(v, "Version").unwrap_or_default(),
+            version: text(v, "Version").unwrap_or_default(), // l10n:keep (Jellyfin/Plex protocol value)
             pending_restart: flag(v, "HasPendingRestart").unwrap_or(false),
         }
     }
@@ -126,7 +126,7 @@ impl ResolutionCounts {
                 .sum()
         };
         Self {
-            uhd: sum("4K"),
+            uhd: sum("4K"), // l10n:keep (Jellyfin/Plex protocol value)
             hd: sum("1080p") + sum("720p"),
             sd: sum("SD"),
         }
@@ -265,7 +265,7 @@ impl ServerDisk {
         };
         if let Some(libraries) = storage.get("Libraries").and_then(Value::as_array) {
             for library in libraries {
-                let name = text(library, "Name").unwrap_or_default();
+                let name = text(library, "Name").unwrap_or_default(); // l10n:keep (Jellyfin/Plex protocol value)
                 if let Some(folders) = library.get("Folders").and_then(Value::as_array) {
                     for folder in folders {
                         add(Some(folder), DiskUse::Library(name.clone()));
@@ -303,7 +303,7 @@ impl ServerTask {
     pub fn read(v: &Value) -> Option<Self> {
         Some(Self {
             id: text(v, "Id")?,
-            name: text(v, "Name").unwrap_or_default(),
+            name: text(v, "Name").unwrap_or_default(), // l10n:keep (Jellyfin/Plex protocol value)
             category: text(v, "Category"),
             state: text(v, "State").unwrap_or_else(|| "Idle".into()),
             progress: float(v, "CurrentProgressPercentage"),
@@ -342,7 +342,7 @@ impl ServerLogFile {
     /// Reads one entry; `None` without a `Name`.
     pub fn read(v: &Value) -> Option<Self> {
         Some(Self {
-            name: text(v, "Name")?,
+            name: text(v, "Name")?, // l10n:keep (Jellyfin/Plex protocol value)
             size: int(v, "Size").unwrap_or(0),
             modified: text(v, "DateModified"),
         })
@@ -511,7 +511,7 @@ impl PlayingItem {
     fn read(v: &Value) -> Option<Self> {
         Some(Self {
             id: text(v, "Id")?,
-            name: text(v, "Name").unwrap_or_default(),
+            name: text(v, "Name").unwrap_or_default(), // l10n:keep (Jellyfin/Plex protocol value)
             kind: text(v, "Type"),
             media_type: text(v, "MediaType"),
             year: int(v, "ProductionYear"),
@@ -608,7 +608,7 @@ impl ServerStream {
                 season: item.season?,
                 episode: item.episode?,
             }),
-            Some("Audio") => item
+            Some("Audio") => item // l10n:keep (Jellyfin/Plex protocol value)
                 .album_artist
                 .clone()
                 .or_else(|| item.artists.first().cloned())
@@ -631,6 +631,7 @@ impl ServerStream {
                 item.series_id.clone().unwrap_or_default(),
                 item.series_image_tag.clone(),
             ),
+            // l10n:keep (Jellyfin/Plex protocol value)
             Some("Audio") if item.album_id.is_some() && item.album_image_tag.is_some() => (
                 item.album_id.clone().unwrap_or_default(),
                 item.album_image_tag.clone(),
@@ -646,8 +647,8 @@ impl ServerStream {
 
     /// A song or other audio.
     pub fn is_audio(&self) -> bool {
-        self.item.media_type.as_deref() == Some("Audio")
-            || self.item.kind.as_deref() == Some("Audio")
+        self.item.media_type.as_deref() == Some("Audio") // l10n:keep (Jellyfin/Plex protocol value)
+            || self.item.kind.as_deref() == Some("Audio") // l10n:keep (Jellyfin/Plex protocol value)
     }
 
     /// The first video track.
@@ -655,7 +656,7 @@ impl ServerStream {
         self.item
             .streams
             .iter()
-            .find(|t| t.kind.as_deref() == Some("Video"))
+            .find(|t| t.kind.as_deref() == Some("Video")) // l10n:keep (Jellyfin/Plex protocol value)
     }
 
     /// The audio track that plays: the chosen one, else the file's default, else the first.
@@ -664,7 +665,7 @@ impl ServerStream {
             self.item
                 .streams
                 .iter()
-                .filter(|t| t.kind.as_deref() == Some("Audio"))
+                .filter(|t| t.kind.as_deref() == Some("Audio")) // l10n:keep (Jellyfin/Plex protocol value)
         };
         if let Some(i) = self.audio_index
             && let Some(chosen) = audio().find(|t| t.index == Some(i))
@@ -685,7 +686,7 @@ impl ServerStream {
             .item
             .streams
             .iter()
-            .filter(|t| matches!(t.kind.as_deref(), Some("Video" | "Audio")))
+            .filter(|t| matches!(t.kind.as_deref(), Some("Video" | "Audio"))) // l10n:keep (Jellyfin/Plex protocol value)
             .filter_map(|t| t.bit_rate)
             .sum();
         (sum > 0).then_some(sum as f64)
@@ -746,7 +747,7 @@ impl ServerStream {
         Some(if w >= 7000 || h >= 4000 {
             "8K"
         } else if w >= 3200 || h >= 2000 {
-            "4K"
+            "4K" // l10n:keep (Jellyfin/Plex protocol value)
         } else if w >= 1800 || h >= 1000 {
             "1080p"
         } else if w >= 1200 || h >= 700 {

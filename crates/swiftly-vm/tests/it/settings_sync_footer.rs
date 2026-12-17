@@ -21,7 +21,8 @@ fn footer_text(store: MemoryStore, lang: &str, kind: ServerKind) -> Option<Strin
         sync: stored_sync_footer(&t, &store, NOW),
         ..TreeInput::default()
     };
-    let page = build_page(PageId::ServerSync, &Settings::new(store), &t, &input).expect("page");
+    let page = build_page(PageId::ServerSync, &Settings::new(store), &t, &input)
+        .unwrap_or_else(|| panic!("page"));
     page.sections
         .into_iter()
         .find(|s| s.title_key == "Abgleich")

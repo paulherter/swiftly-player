@@ -1,7 +1,5 @@
 //! Shared scenes of the UI tests: a page with one poster rail, button and long-press scenes.
 
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 use swiftly_design::tokens::{colour, touch};
 use swiftly_layout::{Align, Alignment, Size};

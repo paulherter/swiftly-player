@@ -14,19 +14,17 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 pub fn remaining_words(translator: &Translator, minutes: i64, capital: bool) -> String {
     let minutes = minutes.max(1);
     let (h, m) = (minutes / 60, minutes % 60);
-    let (min_key, hour_key, both_key) = if capital {
-        (
-            "Noch %lld Min.",
-            "Noch %lld Std.",
-            "Noch %lld Std. %lld Min.",
-        )
-    } else {
-        (
-            "noch %lld Min.",
-            "noch %lld Std.",
-            "noch %lld Std. %lld Min.",
-        )
-    };
+    const CAPITAL: [&str; 3] = [
+        "Noch %lld Min.",
+        "Noch %lld Std.",
+        "Noch %lld Std. %lld Min.",
+    ];
+    const LOWER: [&str; 3] = [
+        "noch %lld Min.",
+        "noch %lld Std.",
+        "noch %lld Std. %lld Min.",
+    ];
+    let [min_key, hour_key, both_key] = if capital { CAPITAL } else { LOWER };
     if h == 0 {
         translator.t_args(min_key, &[Arg::Int(m)])
     } else if m == 0 {
@@ -546,7 +544,7 @@ mod tests {
         assert_eq!(guide_updated_text(&t, &S::Live { fetched: 1 }, now), None);
         // The text moves with the clock (the 60 s tick) and speaks the user's language.
         let s = S::Stale {
-            fetched: 0 + MINUTE_MS,
+            fetched: MINUTE_MS,
             failure: fail,
         };
         assert_eq!(

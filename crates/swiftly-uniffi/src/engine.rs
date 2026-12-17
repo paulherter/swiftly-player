@@ -1099,6 +1099,7 @@ impl From<play::PlanResponse> for EnginePlan {
 
 /// One change of `GET /sync`.
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+#[allow(clippy::large_enum_variant)] // a uniffi enum: its shape is the foreign API, short-lived values
 pub enum EngineChange {
     /// An item was added or changed.
     Item {
@@ -1844,7 +1845,7 @@ mod tests {
     const MOVIE: &str = "00000000000000000000000000001007";
 
     fn model(host: &Arc<Host>) -> Arc<EngineModel> {
-        let http: Arc<dyn HttpClient> = host.clone();
+        let http: Arc<dyn HttpClient> = Arc::<Host>::clone(host);
         EngineModel::build(
             CoreTransport::new(http),
             "http://engine.test:18100",
@@ -2087,7 +2088,7 @@ mod tests {
             ..EngineItemsQuery::default()
         }))
         .unwrap();
-        assert_eq!(page.total as usize >= page.items.len(), true);
+        assert!(page.total as usize >= page.items.len());
         assert!(page.items.iter().all(|i| i.id.len() == 32));
         let home = run(m.home(Some(3))).unwrap();
         let _ = home;

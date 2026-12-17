@@ -474,7 +474,10 @@ pub fn rule_begun(position_ticks: Option<i64>) -> bool {
 /// or within a minute of the end, does not count. The tile menu words "Fortsetzen"/"Abspielen" from it as iOS
 /// `TileMenu` does with `item.resumeFrom`.
 #[uniffi::export]
-pub fn rule_resume_from(position_seconds: Option<f64>, runtime_seconds: Option<f64>) -> Option<f64> {
+pub fn rule_resume_from(
+    position_seconds: Option<f64>,
+    runtime_seconds: Option<f64>,
+) -> Option<f64> {
     swiftly_playback::resume_point::since(position_seconds, runtime_seconds)
 }
 

@@ -551,7 +551,7 @@ fn end_tick(core: &LegacyPlayback<Script>) -> serde_json::Value {
 fn three_automatic_episodes(core: &LegacyPlayback<Script>) {
     for round in 0..3 {
         block_on(core.open("e1", "")).unwrap();
-        after_the_ramp(&core);
+        after_the_ramp(core);
         assert!(
             (0..400).any(|_| tick(core)),
             "automatic episode {round} did not advance"

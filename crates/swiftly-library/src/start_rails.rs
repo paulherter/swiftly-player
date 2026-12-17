@@ -41,9 +41,9 @@ pub fn small_library(
     // A mixed small server has no row of its own: "Deine Mediathek" is no category,
     // the start shows Weiterschauen, Nächste Folge and the latest titles.
     let key = if is(&["Movie"]) {
-        "Deine Filme"
+        "Deine Filme" // l10n:keep (catalogue key: the host translates it)
     } else if is(&["Series", "Episode", "Season"]) {
-        "Deine Serien"
+        "Deine Serien" // l10n:keep (catalogue key: the host translates it)
     } else {
         return None;
     };
@@ -101,11 +101,11 @@ impl StartRail {
     /// The name in the settings list; German, because German is the catalog key (:36-43).
     pub fn lists_name(self) -> &'static str {
         match self {
-            Self::ContinueWatching => "Weiterschauen",
-            Self::NextEpisode => "Nächste Folge",
-            Self::NewMovies => "Neue Filme",
-            Self::NewSeries => "Neue Serien",
-            Self::NewArrivals => "Neu hinzugefügt",
+            Self::ContinueWatching => "Weiterschauen", // l10n:keep (catalogue key: the host translates it)
+            Self::NextEpisode => "Nächste Folge", // l10n:keep (catalogue key: the host translates it)
+            Self::NewMovies => "Neue Filme", // l10n:keep (catalogue key: the host translates it)
+            Self::NewSeries => "Neue Serien", // l10n:keep (catalogue key: the host translates it)
+            Self::NewArrivals => "Neu hinzugefügt", // l10n:keep (catalogue key: the host translates it)
         }
     }
     /// The icon in the settings list, Adwaita names (:48-55).
@@ -121,11 +121,11 @@ impl StartRail {
     /// The heading above the row on the home page itself (:58-65).
     pub fn rails_title(self) -> &'static str {
         match self {
-            Self::ContinueWatching => "Weiterschauen",
-            Self::NextEpisode => "Nächste Folge",
-            Self::NewMovies => "Zuletzt hinzugefügte Filme",
-            Self::NewSeries => "Zuletzt hinzugefügte Serien",
-            Self::NewArrivals => "Zuletzt hinzugefügt",
+            Self::ContinueWatching => "Weiterschauen", // l10n:keep (catalogue key: the host translates it)
+            Self::NextEpisode => "Nächste Folge", // l10n:keep (catalogue key: the host translates it)
+            Self::NewMovies => "Zuletzt hinzugefügte Filme", // l10n:keep (catalogue key: the host translates it)
+            Self::NewSeries => "Zuletzt hinzugefügte Serien", // l10n:keep (catalogue key: the host translates it)
+            Self::NewArrivals => "Zuletzt hinzugefügt", // l10n:keep (catalogue key: the host translates it)
         }
     }
     /// Where the heading of the row leads, `None` for a row with no library of its own (:75-80).

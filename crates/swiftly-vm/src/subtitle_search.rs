@@ -469,15 +469,18 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 // The server answers an empty list both for "no provider" and for "nothing found". Only a server that
                 // listed its plugins and has none that looks like a provider makes it "no provider"; a server that
                 // cannot say (Emby, a refused plugin list) gets the neutral "nothing found", never a guess.
-                let (phase, key) = if provider_known == Some(false) {
+                let (phase, text) = if provider_known == Some(false) {
                     (
                         SubtitleSearchPhase::NoProvider,
-                        "Auf dem Server ist kein Untertitel-Anbieter eingerichtet.",
+                        self.translator
+                            .t("Auf dem Server ist kein Untertitel-Anbieter eingerichtet."),
                     )
                 } else {
-                    (SubtitleSearchPhase::Empty, "Keine Untertitel gefunden.")
+                    (
+                        SubtitleSearchPhase::Empty,
+                        self.translator.t("Keine Untertitel gefunden."),
+                    )
                 };
-                let text = self.translator.t(key);
                 self.put(&mut live, phase, Vec::new(), Some(text), Vec::new(), 0);
             }
             Ok(mut hits) => {

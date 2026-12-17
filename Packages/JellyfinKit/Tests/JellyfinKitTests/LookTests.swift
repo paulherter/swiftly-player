@@ -12,9 +12,10 @@ struct LookTests {
         #expect(palette.accent.light.css == "#7AE6EA")
         #expect(palette.accent.quiet.css == "#113435")
         #expect(palette.accent.on.css == "#061212")
-        // Looks list round 3: the original's glow starts soft, the ground is `surface.base`.
-        #expect(palette.glow == .soft)
-        #expect(palette.glow.opacity == 0.20)
+        // Home glow setting (commit 6f4da80b7): every look starts on `.off` = "Dynamisch" (the colour of the page's
+        // picture, nothing of the look's own); `.soft` is the look's colour and only a choice. The ground is `surface.base`.
+        #expect(palette.glow == .off)
+        #expect(palette.glow.opacity == 0)
         #expect(palette.iconName == nil)
         #expect(palette.logoGradient == [LookColor(0x50D5DA)])
         #expect(palette.look.background.css == "#0A0A0B")
@@ -24,8 +25,8 @@ struct LookTests {
     func neonNight() {
         let palette = LookSelection(lookID: Look.neonNight.id).palette
         #expect(palette.accent == .violet)
-        #expect(palette.glow == .soft)
-        #expect(palette.glow.opacity == 0.20)
+        #expect(palette.glow == .off)
+        #expect(palette.glow.opacity == 0)
         #expect(palette.iconName == "AppIcon-NeonNight")
         #expect(palette.logoGradient.count == 3)
     }
@@ -37,7 +38,8 @@ struct LookTests {
         let palette = selection.palette
         #expect(palette.look == .neonNight)
         #expect(palette.accent == .coral)
-        #expect(palette.glow == .bright)
+        // `.bright` is only kept for old stored choices and is drawn as `.soft` (`LookSelection.palette`).
+        #expect(palette.glow == .soft)
         #expect(palette.iconName == nil)
     }
 
@@ -122,7 +124,7 @@ struct LookTests {
         let ground = luminance(LookColor(0x0A0A0B))
         for look in [Look.sunset, .aurora, .ice, .ember, .gold, .emerald, .silver] {
             #expect(!look.isGift && look.availability == nil)
-            #expect(look.defaultGlow == .soft)
+            #expect(look.defaultGlow == .off)
             #expect(look.background.css == "#0A0A0B")
             #expect(look.iconName?.hasPrefix("AppIcon-Look") == true)
             #expect(look.logoGradient.count >= 2)

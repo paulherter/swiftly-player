@@ -12,12 +12,15 @@ fn system(product: Option<&str>, features: &[&str]) -> EngineSystem {
     }
 }
 
+/// One case: (product, features, [(method, expected)]).
+type Case<'a> = (Option<&'a str>, Vec<&'a str>, Vec<(EngineMethod, bool)>);
+
 #[test]
 fn decision_table() {
     use EngineMethod::*;
     let engine = Some("swiftly-engine");
     // (product, features, [(method, expected)])
-    let cases: Vec<(Option<&str>, Vec<&str>, Vec<(EngineMethod, bool)>)> = vec![
+    let cases: Vec<Case> = vec![
         // Not an Engine: nothing goes to v1, whatever it lists.
         (
             None,

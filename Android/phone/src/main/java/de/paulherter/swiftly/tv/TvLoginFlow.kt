@@ -69,12 +69,18 @@ fun TvLoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (
     val canGoBack = s.step != LoginFlowStep.WELCOME_IN && s.step != LoginFlowStep.DONE && s.step != LoginFlowStep.SAVE_FAILED
     /** What was pressed on the welcome step; Back from the next step puts focus there again. */
     var cameFrom by rememberSaveable { mutableStateOf<String?>(null) }
+    /** The picture of the person who just signed in, shown on "Hallo, <Name>". */
+    var helloImage by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = !firstWelcome) {
         if (s.step == LoginFlowStep.WELCOME) back() else if (canGoBack) send(LoginFlowIntent.Back)
     }
     LaunchedEffect(s.step) {
         if (s.step == LoginFlowStep.FOUND) { delay(700); send(LoginFlowIntent.FoundShown) }
-        if (s.step == LoginFlowStep.WELCOME_IN) { delay(1200); send(LoginFlowIntent.Shown) }
+        if (s.step == LoginFlowStep.WELCOME_IN) {
+            // The picture the "Wer schaut?" page showed for the picked person, else the signed-in account's own (tvOS-less).
+            helloImage = s.publicUsers.firstOrNull { it.name == s.user }?.image ?: run.helloImage(384)
+            delay(1200); send(LoginFlowIntent.Shown)
+        }
     }
     val kind = (s.wrongKind ?: s.kind ?: s.serverCard?.kind).toShell()
     val showPill = s.step in setOf(LoginFlowStep.ADDRESS, LoginFlowStep.CHECKING, LoginFlowStep.FOUND, LoginFlowStep.INSECURE, LoginFlowStep.WRONG_KIND,
@@ -85,10 +91,23 @@ fun TvLoginFlowPage(app: SwiftlyApplication, entry: LoginFlowEntry, otherKind: (
     LaunchedEffect(sideOn) { run.setSideCode(sideOn) }
     val panel = sideOn && s.code != null
     val onWelcome = s.step == LoginFlowStep.WELCOME
+    val onHello = s.step == LoginFlowStep.WELCOME_IN || s.step == LoginFlowStep.DONE
     Box(Modifier.fillMaxSize().background(Theme.reason)) {
         // The page's light (design `.glow`): the look's colour from the top centre, the kind's tint from the right edge.
         TvLoginGlow(palette.glowColor, if (showPill) kind.tint else null, if (firstWelcome) 0.32f else 0.20f, Modifier.align(Alignment.TopCenter))
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        // "Hallo, <Name>": the picture of the person who signed in above the greeting (phone `LoginHelloPage`), the block alone in a
+        // box that fills the screen, so its middle is the screen's middle ("nicht mittig").
+        if (onHello) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(Modifier.width(TvSpec.messageWidth), horizontalAlignment = Alignment.CenterHorizontally) {
+                AccountCircle(s.user, helloImage, 80.dp)
+                if (s.title.isNotEmpty()) Text(s.title, style = TvTheme.titleLarge.copy(fontSize = 24.sp, letterSpacing = (-0.53).sp, lineHeight = 27.sp),
+                                               color = Theme.font, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
+                s.line?.takeIf { it.isNotEmpty() }?.let {
+                    Text(it, style = TvTheme.body, color = Theme.fontQuiet, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+        if (!onHello) BoxWithConstraints(Modifier.fillMaxSize()) {
             val minH = maxHeight
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = minH).padding(horizontal = 40.dp, vertical = 30.dp),
                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -160,13 +179,17 @@ internal fun KindWordmark(kind: ServerKind, jellyfin: Dp, plex: Dp, emby: Dp) {
     }
 }
 
-/** Design `.kpill`: the capsule above the title that says which server the page is about. */
+/**
+ * The kind of server the page is about: the brand's wordmark and, when the server has a name, the name beside it, both directly
+ * on the page. **No capsule, no fill, no border and no clip** ("keinen extra Hintergrund, das ist cleaner"; a clip
+ * cut the logo's corner).
+ */
 @Composable
 internal fun TvKindPill(kind: ServerKind, name: String? = null) {
-    Row(Modifier.height(28.dp).clip(CircleShape).background(Theme.area).padding(horizontal = 12.dp).semantics { contentDescription = kind.displayName },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.height(28.dp).semantics { contentDescription = kind.displayName },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KindWordmark(kind, 26.dp, 20.dp, 18.dp)
-        if (!name.isNullOrEmpty()) Text(name, style = TvTheme.small.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium), color = Theme.fontQuiet, maxLines = 1)
+        if (!name.isNullOrEmpty()) Text(name, style = TvTheme.tile, color = Theme.fontQuiet, maxLines = 1)
     }
 }
 
@@ -352,7 +375,7 @@ private fun TvQuickConnectPanel(s: de.paulherter.swiftly.rustcore.LoginFlowState
         Box(Modifier.padding(top = 16.dp).drawBehind {
             val w = 3.dp.toPx(); val inset = w / 2
             val rect = androidx.compose.ui.geometry.Rect(inset, inset, size.width - inset, size.height - inset)
-            val path = androidx.compose.ui.graphics.Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(rect, androidx.compose.ui.geometry.CornerRadius(15.dp.toPx()))) }
+            val path = de.paulherter.swiftly.design.smoothRoundRectPath(rect.topLeft, rect.size, 15.dp.toPx())
             drawPath(path, trackColor, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
             if (share > 0f) {
                 val len = androidx.compose.ui.graphics.PathMeasure().apply { setPath(path, false) }

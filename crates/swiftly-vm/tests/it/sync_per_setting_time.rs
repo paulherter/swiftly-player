@@ -66,11 +66,15 @@ fn run(server: &Arc<Server>, store: &Arc<MemoryStore>, who: &AccountRef, now: f6
     futures_executor::block_on(StoreSync::new(core, settings, SUFFIX, &who.key()).run(now))
 }
 
-
-fn desktop_phone_setup(server: &Arc<Server>, a: &AccountRef) -> (Arc<MemoryStore>, Arc<MemoryStore>) {
+fn desktop_phone_setup(
+    server: &Arc<Server>,
+    a: &AccountRef,
+) -> (Arc<MemoryStore>, Arc<MemoryStore>) {
     // Both devices start in sync with the same document: audio "Deutsch", back 15 s.
     let phone = Arc::new(MemoryStore::new());
-    phone.set("tonSprache", Value::Str("Deutsch".into())).unwrap();
+    phone
+        .set("tonSprache", Value::Str("Deutsch".into()))
+        .unwrap();
     phone.set("zurueckSek", Value::Int(15)).unwrap();
     stamp_change(&*phone, 100.0);
     assert_eq!(run(server, &phone, a, 101.0), SyncRan::Pushed);
@@ -87,7 +91,9 @@ fn an_old_value_does_not_overwrite_a_setting_another_device_changed_later() {
     let (phone, other) = desktop_phone_setup(&server, &a);
 
     // Device A (other) sets the audio language to English at t = 200 and syncs.
-    other.set("tonSprache", Value::Str("Englisch".into())).unwrap();
+    other
+        .set("tonSprache", Value::Str("Englisch".into()))
+        .unwrap();
     stamp_change(&*other, 200.0);
     assert_eq!(run(&server, &other, &a, 201.0), SyncRan::Pushed);
 
@@ -114,10 +120,15 @@ fn the_reverse_order_keeps_the_audio_language_the_phone_set() {
     other.set("zurueckSek", Value::Int(45)).unwrap();
     stamp_change(&*other, 200.0);
     assert_eq!(run(&server, &other, &a, 201.0), SyncRan::Pushed);
-    phone.set("tonSprache", Value::Str("Franzoesisch".into())).unwrap();
+    phone
+        .set("tonSprache", Value::Str("Franzoesisch".into()))
+        .unwrap();
     stamp_change(&*phone, 300.0);
     run(&server, &phone, &a, 301.0);
     run(&server, &other, &a, 400.0);
-    assert_eq!(other.get_string("tonSprache").as_deref(), Some("Franzoesisch"));
+    assert_eq!(
+        other.get_string("tonSprache").as_deref(),
+        Some("Franzoesisch")
+    );
     assert_eq!(other.get_int("zurueckSek"), Some(45));
 }

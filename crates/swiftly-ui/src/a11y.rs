@@ -8,6 +8,8 @@
 
 use std::ops::Range;
 
+use swiftly_l10n::{plural, tr};
+
 /// What a node is to the screen reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -211,27 +213,29 @@ pub fn spoken(n: &A11yNode) -> String {
         parts.push(n.label.clone());
     }
     let role = match n.role {
-        Role::Button => "Schaltfläche",
-        Role::TextField | Role::MultilineTextField => "Bearbeiten",
-        Role::PasswordField => "Passwort",
-        Role::SearchField => "Suchfeld",
-        Role::Heading => "Überschrift",
-        Role::Image => "Grafik",
-        Role::List => "Liste",
+        Role::Button => tr("Schaltfläche"),
+        Role::TextField | Role::MultilineTextField => tr("Bearbeiten"),
+        Role::PasswordField => tr("Passwort"),
+        Role::SearchField => tr("Suchfeld"),
+        Role::Heading => tr("Überschrift"),
+        Role::Image => tr("Grafik"),
+        Role::List => tr("Liste"),
         Role::ListItem => "",
-        Role::Tab => "Tab",
-        Role::TabList => "Tableiste",
-        Role::Switch => "Schalter",
-        Role::Slider => "Schieberegler",
-        Role::ProgressBar => "Fortschrittsanzeige",
-        Role::Dialog => "Dialog",
+        Role::Tab => tr("Tab"),
+        Role::TabList => tr("Tableiste"),
+        Role::Switch => tr("Schalter"),
+        Role::Slider => tr("Schieberegler"),
+        Role::ProgressBar => tr("Fortschrittsanzeige"),
+        Role::Dialog => tr("Dialog"),
         Role::Status | Role::Text | Role::Group | Role::Decorative => "",
     };
     if !role.is_empty() {
         parts.push(role.to_owned());
     }
     match (&n.value, n.role) {
-        (Some(v), Role::PasswordField) => parts.push(format!("{} Zeichen", v.chars().count())),
+        (Some(v), Role::PasswordField) => {
+            parts.push(plural("%lld Zeichen", v.chars().count() as i64, &[]))
+        }
         (Some(v), _) if !v.is_empty() => parts.push(v.clone()),
         (_, _) => {
             if let (Some(p), true) = (&n.placeholder, n.value.as_deref().is_none_or(str::is_empty))
@@ -243,18 +247,22 @@ pub fn spoken(n: &A11yNode) -> String {
     if let Some((now, min, max)) = n.range
         && max > min
     {
-        parts.push(format!("{:.0} Prozent", (now - min) / (max - min) * 100.0));
+        parts.push(plural(
+            "%lld Prozent",
+            ((now - min) / (max - min) * 100.0).round() as i64,
+            &[],
+        ));
     }
     if n.selected == Some(true) {
-        parts.push("ausgewählt".to_owned());
+        parts.push(tr("ausgewählt").to_owned());
     }
     match n.toggled {
-        Some(true) => parts.push("ein".to_owned()),
-        Some(false) => parts.push("aus".to_owned()),
+        Some(true) => parts.push(tr("ein").to_owned()),
+        Some(false) => parts.push(tr("aus").to_owned()),
         None => {}
     }
     if n.disabled {
-        parts.push("nicht verfügbar".to_owned());
+        parts.push(tr("nicht verfügbar").to_owned());
     }
     if let Some(h) = &n.hint {
         parts.push(h.clone());

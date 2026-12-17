@@ -300,11 +300,13 @@ impl DeviceProfile {
     pub fn vlc(max_bitrate: i64) -> Self {
         let mut direct: Vec<DirectPlayProfile> = VLC_CONTAINERS
             .iter()
+            // l10n:keep (Jellyfin media type)
             .map(|c| direct_entry(c, "Video"))
             .collect();
         direct.extend(
             VLC_AUDIO_CONTAINERS
                 .iter()
+                // l10n:keep (Jellyfin media type)
                 .map(|c| direct_entry(c, "Audio")),
         );
         Self {
@@ -314,6 +316,7 @@ impl DeviceProfile {
             direct_play_profiles: direct,
             transcoding_profiles: vec![TranscodingProfile {
                 container: "ts".to_owned(),
+                // l10n:keep (Jellyfin media type)
                 type_: "Video".to_owned(),
                 video_codec: "h264".to_owned(),
                 audio_codec: "aac".to_owned(),
@@ -343,6 +346,7 @@ impl DeviceProfile {
             .iter()
             .map(|c| DirectPlayProfile {
                 container: (*c).to_owned(),
+                // l10n:keep (Jellyfin media type)
                 type_: "Video".to_owned(),
                 video_codec: Some(video_codecs.to_owned()),
                 audio_codec: Some("aac,ac3,eac3,alac,flac,mp3".to_owned()),
@@ -362,6 +366,7 @@ impl DeviceProfile {
             direct_play_profiles: direct,
             transcoding_profiles: vec![TranscodingProfile {
                 container: "mp4".to_owned(),
+                // l10n:keep (Jellyfin media type)
                 type_: "Video".to_owned(),
                 video_codec: video_codecs.to_owned(),
                 audio_codec: "aac,ac3,eac3".to_owned(),
@@ -370,6 +375,7 @@ impl DeviceProfile {
             }],
             subtitle_profiles: subtitle,
             codec_profiles: vec![CodecProfile {
+                // l10n:keep (Jellyfin media type)
                 type_: "Video".to_owned(),
                 codec: Some("hevc".to_owned()),
                 conditions: {

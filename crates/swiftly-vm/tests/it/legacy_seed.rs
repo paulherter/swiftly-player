@@ -211,7 +211,9 @@ fn a_series_with_one_season_is_counted_not_named() {
         }
         if p.ends_with("Shows/ser/Seasons") {
             return Some(common::script::list(
-                &[serde_json::json!({"Id": "se2", "Name": "Staffel 2", "Type": "Season", "IndexNumber": 2})],
+                &[
+                    serde_json::json!({"Id": "se2", "Name": "Staffel 2", "Type": "Season", "IndexNumber": 2}),
+                ],
                 1,
             ));
         }

@@ -325,6 +325,7 @@ pub(crate) fn live_device_profile(max_streaming_bitrate: i64) -> serde_json::Val
     // An M3U tuner with public HLS addresses reports its container as `hls`; without this entry the server
     // refuses direct play and runs its own transcode, whose first playlist comes too late for the engine.
     if let Some(list) = profile["DirectPlayProfiles"].as_array_mut() {
+        // l10n:keep (Jellyfin device profile field names and values (protocol vocabulary))
         list.push(serde_json::json!({ "Container": "hls", "Type": "Video" }));
     }
     profile
@@ -1900,6 +1901,7 @@ impl From<gvm::CellDetail> for LiveCellDetail {
 
 /// What OK or a tap on a cell did.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // a uniffi enum: its shape is the foreign API, one short-lived value per tap
 pub enum LiveActivation {
     /// The program airs now: the channel is tuned (the core already told the session).
     Tune {
@@ -2679,7 +2681,7 @@ mod tests {
         let failure = lt::GuideFailure::Server;
         let never = LiveGuideState::from(S::Stale {
             fetched: 0,
-            failure: failure.clone(),
+            failure,
         });
         assert!(
             matches!(never, LiveGuideState::NeverUpdated { .. }),

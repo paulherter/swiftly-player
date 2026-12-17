@@ -247,6 +247,7 @@ impl LanguageIndex {
                 .flatten()
                 .flat_map(|s| s.media_streams.iter().flatten());
             for stream in streams {
+                // l10n:keep (Jellyfin/Plex protocol value)
                 if stream.type_.as_deref() != Some("Audio") {
                     continue;
                 }
@@ -546,10 +547,10 @@ fn loading_group(kind: FilterGroupKind, title: String) -> FilterGroup {
 /// The catalog key of a status filter's label (the same wording as `LibraryFilter.label`).
 pub fn status_key(filter: LibraryFilter) -> &'static str {
     match filter {
-        LibraryFilter::All => "Alle",
-        LibraryFilter::Begun => "Angefangen",
-        LibraryFilter::Watchlist => "Merkliste",
-        LibraryFilter::Unwatched => "Ungesehen",
+        LibraryFilter::All => "Alle", // l10n:keep (catalogue key: the host translates it)
+        LibraryFilter::Begun => "Angefangen", // l10n:keep (catalogue key: the host translates it)
+        LibraryFilter::Watchlist => "Merkliste", // l10n:keep (catalogue key: the host translates it)
+        LibraryFilter::Unwatched => "Ungesehen", // l10n:keep (catalogue key: the host translates it)
     }
 }
 

@@ -1,6 +1,8 @@
 //! [`Item`] and its small companions (JellyfinKit/Models.swift:117-504,
 //! ItemKind.swift).
 
+// l10n:key-fns text
+
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -480,6 +482,7 @@ impl ItemKind {
             Some("Season") => Self::Season,
             Some("Episode") => Self::Episode,
             Some("BoxSet") => Self::Collection,
+            // l10n:keep (Jellyfin item type word (protocol vocabulary))
             Some("Playlist") => Self::Playlist,
             Some("CollectionFolder" | "UserView" | "Folder") => Self::Folder,
             _ => Self::Other,

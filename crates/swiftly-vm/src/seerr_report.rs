@@ -283,15 +283,15 @@ impl SeerrReportVm {
     pub fn info(&self) -> ReportInfo {
         let t = Translator::new(self.locale.clone());
         let kinds = [
-            (IssueKind::Video, "Bild"),
-            (IssueKind::Audio, "Ton"),
-            (IssueKind::Subtitles, "Untertitel"),
-            (IssueKind::Other, "Sonstiges"),
+            (IssueKind::Video, t.t("Bild")),
+            (IssueKind::Audio, t.t("Ton")),
+            (IssueKind::Subtitles, t.t("Untertitel")),
+            (IssueKind::Other, t.t("Sonstiges")),
         ]
         .into_iter()
-        .map(|(kind, key)| ReportKindRow {
+        .map(|(kind, text)| ReportKindRow {
             kind,
-            text: t.t(key),
+            text,
             selected: kind == self.kind,
         })
         .collect();

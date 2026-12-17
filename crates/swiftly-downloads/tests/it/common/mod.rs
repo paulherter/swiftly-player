@@ -1,5 +1,4 @@
 //! Shared builders and the test double for the audio rules.
-#![allow(dead_code)]
 
 use swiftly_downloads::{Art, AudioStream, AudioTrackRules, DownloadItem, DownloadState};
 use swiftly_model::{Item, MediaSource, MediaStream};

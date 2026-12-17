@@ -209,6 +209,7 @@ pub struct CellDetail {
 
 /// What OK or a tap on a cell does.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one short-lived value per tap, boxing the detail would only add noise
 pub enum Activation {
     /// The program airs now: the channel is tuned (also queued as [`GuideOut::Tune`]).
     Tune(ChannelId),
@@ -801,9 +802,11 @@ impl<P: LiveTvProvider + 'static> GuideVm<P> {
         let state = list.snapshot();
         if state.view() == ListView::EmptyGroup {
             let group = state.active_group().to_owned();
+            // l10n:keep (key: the host translates `GuideBody::EmptyGroup.text_key`)
             let text_key = if group == swiftly_livetv::groups::FAVOURITES {
                 "Noch keine Favoriten."
             } else {
+                // l10n:keep (key: the host translates `GuideBody::EmptyGroup.text_key`)
                 "In „%@“ läuft gerade kein Sender."
             };
             return GuideBody::EmptyGroup { group, text_key };

@@ -118,8 +118,10 @@ pub fn software_from_start(video_codec: Option<&str>, method: DeliveryMethod) ->
 pub fn hint_key(rung: Level) -> Option<&'static str> {
     match rung {
         Level::No => None,
+        // l10n:keep (catalogue keys: the caller translates the notice)
         Level::OutputNew => Some("Kein Bild vom Dekoder – Wiedergabe neu aufgebaut"),
         Level::Software => Some("Kein Bild vom Dekoder – Software-Dekoder aktiv"),
+        // l10n:keep (catalogue keys: the caller translates the notice)
         Level::GivenUp => Some("Kein Bild vom Dekoder – auch Software-Dekoder ohne Bild"),
     }
 }

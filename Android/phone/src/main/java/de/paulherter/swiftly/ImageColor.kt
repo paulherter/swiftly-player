@@ -188,7 +188,7 @@ class ImageColorArea(val image: ImageBitmap, val columns: Int, val rows: Int) {
          * control rows, one column per mesh column. `AvComputation.points` is the other pages' mixed surface: lighter and
          * more saturated far from the picture, which kept the film page reddish while scrolling.
          */
-        fun classicMesh(tones: List<Double>, rows: Int, height: Double, colorHeight: Double, since: Double, runOut: Double): ImageColorArea? {
+        fun classicMesh(tones: List<Double>, rows: Int, height: Double, colorHeight: Double, since: Double, runOut: Double, fuller: Boolean = false): ImageColorArea? {
             if (tones.isEmpty()) return null
             val mesh = runCatching { moodMeshClassic(tones, height, colorHeight, since, runOut) }.getOrNull() ?: return null
             val cols = mesh.columns.toInt(); val n = mesh.rows.toInt()
@@ -211,6 +211,18 @@ class ImageColorArea(val image: ImageBitmap, val columns: Int, val rows: Int) {
                         val m1 = if (i + 2 < n) (channel(c, i + 2, k) - p0) / (ys[i + 2] - ys[i]) * h else p1 - p0
                         (((h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1).coerceIn(0.0, 1.0)) * 255.0).roundToInt()
                     }
+                    if (fuller) {
+                        // The TV's fuller colour (`ImageTone.network(fuller:)`): saturation x 1.15, the upper part screened once more
+                        // at 22 %, fading out by 60 % of the height so the page still ends dark.
+                        val r = rgb[0] / 255.0; val g = rgb[1] / 255.0; val b = rgb[2] / 255.0
+                        val lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        val lift = 0.22 * ((0.6 - y / height) / 0.35).coerceIn(0.0, 1.0)
+                        fun one(v: Double): Int {
+                            val sat = (lum + 1.15 * (v - lum)).coerceIn(0.0, 1.0)
+                            return (((sat + lift * (1 - (1 - sat) * (1 - sat) - sat)).coerceIn(0.0, 1.0)) * 255.0).roundToInt()
+                        }
+                        out[z * cols + c] = (0xFF shl 24) or (one(r) shl 16) or (one(g) shl 8) or one(b)
+                    } else
                     out[z * cols + c] = (0xFF shl 24) or (rgb[0] shl 16) or (rgb[1] shl 8) or rgb[2]
                 }
             }

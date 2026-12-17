@@ -3,6 +3,7 @@ package de.paulherter.swiftly.tv
 import de.paulherter.swiftly.KernRules
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -110,8 +111,8 @@ internal fun TvSearchKeyboard(term: String, change: (String) -> Unit, focus: Sea
     val rows = remember(speak != null) { searchKeyRows(speech = speak != null) }
     Column(modifier
             .width(SearchLayout.keyboardWidth)
-            .clip(smoothRoundedShape(TvTheme.cornerArea))
-            .background(TvTheme.groupsArea)
+            // tvOS: the keyboard card is the app's menu glass (`swiftlyGlass(.menue)`), the field the chip glass capsule.
+            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Menue, smoothRoundedShape(TvTheme.cornerArea))
             .padding(SearchLayout.keyboardInset)
             // A hardware keyboard on the TV (or a Bluetooth one) types into the field as well. Read after
             // the focused key had its turn, so Enter and the D-pad still press the key.
@@ -164,9 +165,8 @@ internal object SearchLayout {
 private fun Field(term: String) {
     val label = translated("Titel, Serie, Person")
     Row(Modifier.fillMaxWidth().height(SearchLayout.fieldHeight)
-            .clip(smoothRoundedShape(TvTheme.cornerSmall))
-            .background(Theme.area)
-            .padding(horizontal = 8.dp)
+            .tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Chip, CircleShape)
+            .padding(horizontal = 12.dp)
             .semantics(mergeDescendants = true) { contentDescription = if (term.isEmpty()) label else "$label, $term" },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Symbol(Glyph.Magnifier, 14.dp, color = Theme.fontQuiet, strength = Strength.Medium)  // tv-spec: unrelated
@@ -219,7 +219,7 @@ private fun KeyButton(key: SearchKey, term: String, change: (String) -> Unit, fo
                     .then(if (tall) Modifier.focusProperties { below()?.let { down = it } } else Modifier)
                     .focusRequester(focus.key(key.id))
                     .semantics(mergeDescendants = true) { contentDescription = description },
-        magnifier = TvTheme.focusMagnifierSmall, lift = true, liftCorner = TvTheme.cornerSmall,
+        magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = TvTheme.cornerSmall,
         focusChanged = { if (it) focus.lastKey = key.id },
         // Hold OK on "delete" for half a second: everything goes. No fourth key "clear all".
         lengthy = if (key.kind == "delete") ({ if (term.isNotEmpty()) change("") }) else null,
@@ -232,7 +232,7 @@ private fun KeyButton(key: SearchKey, term: String, change: (String) -> Unit, fo
             }
         }) { focused ->
         // A muted key in focus gets only the calm surface, not white, and keeps a readable character.
-        val surface = if (!focused) Color.Transparent else if (muted) TvTheme.focusArea else Color.White
+        val surface = if (!focused) Color.Transparent else if (muted) TvTheme.focusArea else TvTheme.focusWhite
         val character = if (focused) (if (muted) Theme.fontQuiet else Theme.reason)
                         else (if (muted) Theme.fontVeryQuiet else Theme.fontQuiet)
         Box(Modifier.fillMaxSize().clip(smoothRoundedShape(TvTheme.cornerSmall)).background(surface),

@@ -21,12 +21,12 @@ pub const TAG_PREFIX: &str = "tag:";
 /// resolves to itself.
 pub fn title_key(kind: &GroupKind) -> String {
     match kind {
-        GroupKind::All => "Alle Sender".to_owned(),
-        GroupKind::Favourites => "Favoriten".to_owned(),
-        GroupKind::Movies => "Filme".to_owned(),
-        GroupKind::Sports => "Sport".to_owned(),
-        GroupKind::News => "Nachrichten".to_owned(),
-        GroupKind::Kids => "Kinder".to_owned(),
+        GroupKind::All => "Alle Sender".to_owned(), // l10n:keep (catalogue key: the host translates it)
+        GroupKind::Favourites => "Favoriten".to_owned(), // l10n:keep (catalogue key: the host translates it)
+        GroupKind::Movies => "Filme".to_owned(), // l10n:keep (catalogue key: the host translates it)
+        GroupKind::Sports => "Sport".to_owned(), // l10n:keep (catalogue key: the host translates it)
+        GroupKind::News => "Nachrichten".to_owned(), // l10n:keep (catalogue key: the host translates it)
+        GroupKind::Kids => "Kinder".to_owned(), // l10n:keep (catalogue key: the host translates it)
         GroupKind::ServerTag(name) => name.clone(),
     }
 }

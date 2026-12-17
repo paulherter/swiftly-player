@@ -590,7 +590,7 @@ impl PlayerState {
             EngineEvent::Cues(cues) => self.cues = cues,
             EngineEvent::AudioDelivery(d) => {
                 if d == AudioDelivery::DroppedNoPipeline {
-                    self.failed("Ton nicht lieferbar", &mut out);
+                    self.failed(swiftly_l10n::tr("Ton nicht lieferbar"), &mut out);
                 }
             }
             EngineEvent::Route(r) => self.route = r,
@@ -659,7 +659,7 @@ impl PlayerState {
             }
             EngineEvent::StartWatchdog { attempt } => {
                 if attempt == self.attempt && !self.picture_shown {
-                    self.failed("kein Bild nach 30 s", &mut out);
+                    self.failed(swiftly_l10n::tr("kein Bild nach 30 s"), &mut out);
                 }
             }
             EngineEvent::SeekLanded { target } => {
@@ -885,6 +885,7 @@ impl PlayerState {
                 .iter()
                 .any(|s| s.type_.as_deref() == Some(ty))
         };
+        // l10n:keep (Jellyfin stream type)
         let want_audio = !kind("Audio");
         let want_subtitles = !kind("Subtitle");
         if !((want_audio && !self.engine_audio.is_empty())
@@ -905,6 +906,7 @@ impl PlayerState {
         };
         let mut streams = std::mem::take(&mut self.request.streams);
         if want_audio {
+            // l10n:keep (Jellyfin stream type)
             streams.extend(self.engine_audio.iter().map(|t| entry(t, "Audio")));
         }
         if want_subtitles {
@@ -1145,6 +1147,7 @@ impl PlayerState {
             self.request
                 .streams
                 .iter()
+                // l10n:keep (Jellyfin stream type)
                 .any(|s| s.type_.as_deref() == Some("Audio") && s.index == Some(*want))
         });
         self.audio_applied = first_audio;

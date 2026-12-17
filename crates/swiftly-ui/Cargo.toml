@@ -13,6 +13,7 @@ swiftly-motion = { path = "../swiftly-motion" }
 swiftly-render = { path = "../swiftly-render" }
 swiftly-text = { path = "../swiftly-text" }
 swiftly-design = { path = "../swiftly-design" }
+swiftly-l10n = { path = "../swiftly-l10n" }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]

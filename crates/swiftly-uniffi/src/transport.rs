@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn a_patch_request_reaches_the_host_as_patch() {
         let rec = Arc::new(Recorder(Mutex::new(vec![])));
-        let transport = ForeignTransport(rec.clone());
+        let transport = ForeignTransport(Arc::<Recorder>::clone(&rec));
         let mut req = HttpRequest::new(Method::Patch, Url::parse("https://x.test/a").unwrap());
         req.body = Some(b"{}".to_vec());
         let answer = futures_executor::block_on(transport.send(req)).unwrap();

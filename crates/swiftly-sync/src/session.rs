@@ -101,12 +101,12 @@ impl SyncPlayEvent {
         match &self.art {
             EventArt::Present(n) => format!("{n} ist dabei"),
             EventArt::Gone(n) => format!("{n} ist gegangen"),
-            EventArt::WaitsOnAll => "Wartet auf alle".into(),
-            EventArt::Halted => "Angehalten".into(),
-            EventArt::GoesNext => "Geht weiter".into(),
-            EventArt::Jumped => "Gesprungen".into(),
-            EventArt::NoAccess => "Einem in der Gruppe fehlt dieser Titel.".into(),
-            EventArt::NotPlayable => "Der Titel der Gruppe lässt sich hier nicht abspielen.".into(),
+            EventArt::WaitsOnAll => "Wartet auf alle".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            EventArt::Halted => "Angehalten".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            EventArt::GoesNext => "Geht weiter".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            EventArt::Jumped => "Gesprungen".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            EventArt::NoAccess => "Einem in der Gruppe fehlt dieser Titel.".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            EventArt::NotPlayable => "Der Titel der Gruppe lässt sich hier nicht abspielen.".into(), // l10n:keep (German source wording, the vm translates through its own table)
         }
     }
 }
@@ -139,10 +139,10 @@ impl SyncPlayError {
     /// German wording; `Other` gives a developer-readable line (wording lives in l10n).
     pub fn text(&self) -> String {
         match self {
-            Self::NotReleased => "Gemeinsam schauen ist für dein Konto auf dem Server nicht freigegeben.".into(),
-            Self::NoResponse => "Die Gruppe kam nicht zustande: vom Server kam keine Antwort über die Verbindung. Versuch es gleich noch einmal.".into(),
-            Self::DoesNotExist => "Diese Gruppe gibt es nicht mehr.".into(),
-            Self::ConnectionLost => "Die Verbindung zur Gruppe ist abgerissen und ließ sich nicht wiederherstellen. Tritt der Gruppe bitte erneut bei.".into(),
+            Self::NotReleased => "Gemeinsam schauen ist für dein Konto auf dem Server nicht freigegeben.".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            Self::NoResponse => "Die Gruppe kam nicht zustande: vom Server kam keine Antwort über die Verbindung. Versuch es gleich noch einmal.".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            Self::DoesNotExist => "Diese Gruppe gibt es nicht mehr.".into(), // l10n:keep (German source wording, the vm translates through its own table)
+            Self::ConnectionLost => "Die Verbindung zur Gruppe ist abgerissen und ließ sich nicht wiederherstellen. Tritt der Gruppe bitte erneut bei.".into(), // l10n:keep (German source wording, the vm translates through its own table)
             Self::Other(e) => format!("{e:?}"),
         }
     }
@@ -435,7 +435,11 @@ impl SyncPlaySession {
         }
         self.status.works = true;
         let name = name.trim();
-        let name = if name.is_empty() { "Filmabend" } else { name };
+        let name = if name.is_empty() {
+            swiftly_l10n::tr("Filmabend")
+        } else {
+            name
+        };
         self.api(SyncPlayCall::Create {
             name: name.to_string(),
         });

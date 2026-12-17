@@ -794,6 +794,7 @@ fn who_cell(cx: &Cx, icons: &Icons, f: &Fm, key: &str, name: &str, plus: bool, w
 }
 
 /// The desktop picture of the core's step.
+#[allow(clippy::too_many_arguments)] // one value per field of the screen, grouping them would only move the list
 pub(crate) fn view(
     v: &FlowView,
     p_edit: Option<&swiftly_text::Display>,
@@ -1157,7 +1158,7 @@ pub(crate) fn view(
                         cx,
                         "field:user",
                         "user",
-                        &swiftly_l10n::tr("Benutzername"),
+                        swiftly_l10n::tr("Benutzername"),
                         user,
                         false,
                         field == Field::User,
@@ -1199,7 +1200,7 @@ pub(crate) fn view(
                     f,
                     "field:pass",
                     "lock",
-                    &swiftly_l10n::tr("Passwort"),
+                    swiftly_l10n::tr("Passwort"),
                     &shown,
                     !v.reveal,
                     field == Field::Password,
@@ -1548,10 +1549,10 @@ pub(crate) fn tapped(s: &LoginFlowState, key: &str) -> Option<Vec<I>> {
                 vec![I::PlexPickProfile {
                     id: s.profiles.get(i)?.id.clone(),
                 }]
-            } else if let Some(i) = idx("server:") {
-                vec![I::PlexTapServer { index: i as u32 }]
             } else {
-                return None;
+                vec![I::PlexTapServer {
+                    index: idx("server:")? as u32,
+                }]
             }
         }
     })

@@ -202,7 +202,8 @@ fun MainScreen(app: SwiftlyApplication) {
 
     var sidebarMark by remember { mutableStateOf<SidebarMark?>(null) }
     val open: (Destination) -> Unit = { z ->
-        val from = zoomPick.take()
+        // The tap was on the top page: its tiles registered under its place (`LocalSwiftlyZoomLevel`).
+        val from = zoomPick.take(placeKey(stack[section].orEmpty().size))
         if (from != null) prefetchHeroPicture(app, pictureContext, z)
         // The watchlist is an area of the wide window (iOS `Region.watchlist`), a place sheet only on the phone.
         if (wide && z.type == "Merkliste") select(Region.Watchlist)
@@ -394,7 +395,9 @@ fun MainScreen(app: SwiftlyApplication) {
                         }, onPullDismiss = if (isTop) back else null) {
                             Box(Modifier.fillMaxSize().background(Theme.reason)) {
                                 stateHolder.SaveableStateProvider("${section.name}/$depth/${target?.id.orEmpty()}") {
-                                    SidebarSubpage(app, target!!, depth, sidebarMark, section, open, back)
+                                    CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyZoomLevel provides placeKey(depth)) {
+                                        SidebarSubpage(app, target!!, depth, sidebarMark, section, open, back)
+                                    }
                                 }
                             }
                         }
@@ -403,14 +406,18 @@ fun MainScreen(app: SwiftlyApplication) {
                         .graphicsLayer {
                             translationX = if (isTop) push.value * size.width
                                            else if (topZoomed) 0f else -0.25f * (1f - push.value) * size.width
-                            // The page under a zooming title recedes with the flight, as under the system zoom (it settles at
-                            // about 0.94 of its size); it grows back as the title flies home.
-                            if (!isTop && topZoomed) { val r = 1f - ZoomRecede * zoomPick.progress.coerceIn(0f, 1f); scaleX = r; scaleY = r }
                         }
                         .background(Theme.reason)) {
+                        // The page under a zooming title: only its content recedes with the flight, as under the system zoom (it settles at
+                        // about 0.94 of its size and grows back as the title flies home); ground, header, tab row and profile stay.
+                        val recede = remember(isTop, topZoomed) { { if (!isTop && topZoomed) ZoomRecede * zoomPick.progress.coerceIn(0f, 1f) else 0f } }
+                        CompositionLocalProvider(de.paulherter.swiftly.LocalPageRecede provides recede) {
                         stateHolder.SaveableStateProvider("${section.name}/$depth/${target?.id.orEmpty()}") {
-                            if (target == null) InitialPage(app, section, open, select, libraryJump, liveOn)
-                            else SidebarSubpage(app, target, depth, sidebarMark, section, open, back)
+                            CompositionLocalProvider(de.paulherter.swiftly.design.parts.LocalSwiftlyZoomLevel provides placeKey(depth)) {
+                                if (target == null) InitialPage(app, section, open, select, libraryJump, liveOn)
+                                else SidebarSubpage(app, target, depth, sidebarMark, section, open, back)
+                            }
+                        }
                         }
                         // The page below darkens while the top one covers it.
                         if (!isTop && !topZoomed) Box(Modifier.matchParentSize().graphicsLayer { alpha = 1f - push.value }
@@ -523,7 +530,7 @@ private fun InitialPage(app: SwiftlyApplication, section: Region, open: (Destina
                     Region.Series -> LibraryPage(app, "tvshows", translated("Serien"),
                                                       offeredFilters(listOf("alle", "angefangen", "merkliste"), app.settings.watchlist), open)
                     Region.Downloads -> DownloadsPage(app, open)
-                    Region.LiveTv -> LiveTvPage(app, open) { startLivePlayer(context) }
+                    Region.LiveTv -> LiveTvPage(app, open) { openPlayerInLiveMode(context) }
                     Region.Search -> SuchPage(app, open)
                     Region.Requests -> RequestsPlace(app, open)
                     Region.Watchlist -> WatchlistPage(app, open, back = { select(Region.Start) })

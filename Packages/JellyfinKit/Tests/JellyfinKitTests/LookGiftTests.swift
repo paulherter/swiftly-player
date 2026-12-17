@@ -243,7 +243,7 @@ struct LookGiftTests {
         let palette = LookSelection(lookID: Look.halloween.id).palette
         #expect(palette.accent.main.css == "#FF8A2B")
         #expect(palette.iconName == "AppIcon-Halloween")
-        #expect(palette.glow == .soft)
+        #expect(palette.glow == .off)
         #expect(Look.halloween.isGift)
         #expect(Look.free == [.original, .winter, .halloween])
         #expect(LookAccent.pumpkin.warning != nil)

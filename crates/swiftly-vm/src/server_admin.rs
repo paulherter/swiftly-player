@@ -749,9 +749,12 @@ impl<T: HttpTransport + 'static> Inner<T> {
                 let (result, done) = match act {
                     Act::Scan => (
                         c.scan_libraries().await,
-                        Some("Die Mediathek wird gescannt."),
+                        Some(inner.t.t("Die Mediathek wird gescannt.")),
                     ),
-                    Act::Restart => (c.restart_server().await, Some("Der Server startet neu.")),
+                    Act::Restart => (
+                        c.restart_server().await,
+                        Some(inner.t.t("Der Server startet neu.")),
+                    ),
                     Act::StopTask(id) => (c.stop_task(&id).await, None),
                     Act::StopStream(session, text) => {
                         let text = if text.trim().is_empty() {
@@ -764,7 +767,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
                     }
                 };
                 let notice = match result {
-                    Ok(()) => done.map(|key| inner.t.t(key)),
+                    Ok(()) => done,
                     Err(e) => Some(swiftly_l10n::error_text::page_error(&inner.t, &e)),
                 };
                 let mut live = inner.live();
@@ -832,6 +835,7 @@ impl<T: HttpTransport + 'static> Inner<T> {
         ];
         let resolutions = match once.resolutions {
             Resolutions::Known(Some(r)) => vec![
+                // l10n:keep (resolution names, the same in every language)
                 self.number("4K", r.uhd),
                 self.number("HD", r.hd),
                 self.number("SD", r.sd),

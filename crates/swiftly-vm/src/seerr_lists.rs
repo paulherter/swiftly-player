@@ -529,14 +529,7 @@ impl SeerrHubVm {
             ));
         }
         if let Some(n) = self.quota.tv.left().filter(|_| self.quota.tv.has_limit()) {
-            parts.push(t.t_args(
-                if n == 1 {
-                    "%lld Staffel"
-                } else {
-                    "%lld Staffeln"
-                },
-                &[Arg::Int(n)],
-            ));
+            parts.push(t.plural("%lld Staffeln", n, &[]));
         }
         if parts.is_empty() {
             return None;
@@ -969,18 +962,14 @@ impl SeerrSearchVm {
             }
         }
         [
-            (SearchGroupKind::Movies, "Filme", movies),
-            (SearchGroupKind::Series, "Serien", series),
-            (SearchGroupKind::People, "Personen", people),
-            (SearchGroupKind::Collections, "Sammlungen", collections),
+            (SearchGroupKind::Movies, t.t("Filme"), movies),
+            (SearchGroupKind::Series, t.t("Serien"), series),
+            (SearchGroupKind::People, t.t("Personen"), people),
+            (SearchGroupKind::Collections, t.t("Sammlungen"), collections),
         ]
         .into_iter()
         .filter(|(_, _, tiles)| !tiles.is_empty())
-        .map(|(kind, title, tiles)| SeerrSearchGroup {
-            kind,
-            title: t.t(title),
-            tiles,
-        })
+        .map(|(kind, title, tiles)| SeerrSearchGroup { kind, title, tiles })
         .collect()
     }
 
@@ -1342,17 +1331,17 @@ impl SeerrRequestsVm {
             .unwrap_or(0)
         };
         let pills = [
-            (RequestPill::All, "Alle"),
-            (RequestPill::Open, "Offen"),
-            (RequestPill::Running, "Läuft"),
-            (RequestPill::Done, "Fertig"),
-            (RequestPill::Declined, "Abgelehnt"),
-            (RequestPill::Failed, "Fehlgeschlagen"),
+            (RequestPill::All, t.t("Alle")),
+            (RequestPill::Open, t.t("Offen")),
+            (RequestPill::Running, t.t("Läuft")),
+            (RequestPill::Done, t.t("Fertig")),
+            (RequestPill::Declined, t.t("Abgelehnt")),
+            (RequestPill::Failed, t.t("Fehlgeschlagen")),
         ]
         .into_iter()
         .map(|(pill, title)| SeerrPillInfo {
             pill,
-            title: t.t(title),
+            title,
             count: count(pill),
             selected: pill == self.pill,
         })
@@ -2303,10 +2292,16 @@ mod tests {
         let mut hub = SeerrHubVm::new(Locale::parse(DE));
         hub.loaded(Ok(me(2)), None, None);
         hub.counts_answered(Some(3), Some(0), Some(3), Some(1));
-        assert_eq!(hub.info().admin_line.as_deref(), Some("3 Anfragen · 1 Problem"));
+        assert_eq!(
+            hub.info().admin_line.as_deref(),
+            Some("3 Anfragen · 1 Problem")
+        );
         // The server stops answering: no count comes back, the line stays as it was.
         hub.counts_answered(None, None, None, None);
-        assert_eq!(hub.info().admin_line.as_deref(), Some("3 Anfragen · 1 Problem"));
+        assert_eq!(
+            hub.info().admin_line.as_deref(),
+            Some("3 Anfragen · 1 Problem")
+        );
         // An answered zero is a real zero.
         hub.counts_answered(None, None, Some(0), Some(0));
         assert_eq!(hub.info().admin_line, None);

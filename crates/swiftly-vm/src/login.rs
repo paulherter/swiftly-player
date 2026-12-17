@@ -653,6 +653,7 @@ impl<S: KeyValueStore> LoginVm<S> {
                     .unwrap_or(host);
                 // `name ?? host ?? "Server"`, `version ?? "?"`.
                 let name = if name.is_empty() {
+                    // l10n:keep (default name of a server without one, as in the Swift twin)
                     "Server".to_string()
                 } else {
                     name

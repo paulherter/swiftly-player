@@ -186,6 +186,50 @@ pub fn legacy_user_image(session: String, border: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The poster of a library item for the stored session, token in the query under the name the server kind
+/// takes (`ApiKey` on Jellyfin, `api_key` on Emby); empty without a session or on Plex. `tag` may be empty.
+#[uniffi::export]
+pub fn legacy_item_image(session: String, id: String, tag: String, height: i64) -> String {
+    use swiftly_images::{ImageAddress, ImageKind, ImageMetric, Url};
+    let Some(a) = session_of(&session) else {
+        return String::new();
+    };
+    let s = &a.session;
+    if s.kind == ServerKind::Plex || id.is_empty() {
+        return String::new();
+    }
+    let Ok(base) = Url::parse(&s.server_url) else {
+        return String::new();
+    };
+    ImageAddress::new(base, Some(s.access_token.clone()), s.kind)
+        .construct(
+            &id,
+            ImageKind::Poster,
+            Some(tag.as_str()).filter(|t| !t.is_empty()),
+            ImageMetric::AtMostHigh(height),
+        )
+        .map(|u| u.to_string())
+        .unwrap_or_default()
+}
+
+/// The one `Authorization` header value for requests to a Jellyfin/Emby server with `token` (see
+/// `swiftly_jellyfin::authorization_value`). Every platform sends this and no other token header.
+#[uniffi::export]
+pub fn server_authorization(
+    token: String,
+    device_id: String,
+    device_name: String,
+    version: String,
+) -> String {
+    swiftly_jellyfin::authorization_value(
+        "Swiftly Player",
+        &device_name,
+        &device_id,
+        &version,
+        Some(token.as_str()),
+    )
+}
+
 /// `Kern.subtitleFileStyleAdjustable`: whether the server can hand out ASS as SRT (not Plex).
 #[uniffi::export]
 pub fn legacy_subtitle_file_style_adjustable(kind: String) -> bool {
@@ -346,5 +390,39 @@ mod tests {
         assert_eq!(v["bahn"].as_array().unwrap().len() % 3, 0);
         assert_eq!(v["ring"].as_array().unwrap().len(), 194);
         assert_eq!(legacy_quick_connect_deadline(), "[300,2]");
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    fn session(kind: &str) -> String {
+        format!(
+            r#"{{"accessToken":"TOK","userID":"u","userName":"n","serverURL":"https://s.test","kind":"{kind}"}}"#
+        )
+    }
+
+    #[test]
+    fn the_authorization_value_is_the_cores_one() {
+        let v = server_authorization("TOK".into(), "dev".into(), "Pixel".into(), "1.2".into());
+        assert_eq!(
+            v,
+            r#"MediaBrowser Client="Swiftly Player", Device="Pixel", DeviceId="dev", Version="1.2", Token="TOK""#
+        );
+    }
+
+    #[test]
+    fn item_images_name_the_token_as_the_kind_takes_it() {
+        let a = legacy_item_image(session("jellyfin"), "i1".into(), "tg".into(), 360);
+        assert!(a.contains("/Items/i1/Images/Primary"), "{a}");
+        assert!(a.contains("ApiKey=TOK") && !a.contains("api_key"), "{a}");
+        assert!(a.contains("maxHeight=360") && a.contains("tag=tg"), "{a}");
+        let e = legacy_item_image(session("emby"), "i1".into(), String::new(), 360);
+        assert!(e.contains("api_key=TOK") && !e.contains("tag="), "{e}");
+        assert_eq!(
+            legacy_item_image(session("plex"), "i1".into(), String::new(), 360),
+            ""
+        );
     }
 }

@@ -1,6 +1,7 @@
 //! The admin side of Seerr as view models (Sans-I/O): the queue tabs, the request detail rows and
 //! the issue list with its thread. The request queue itself is [`crate::seerr_lists::SeerrRequestsVm`] in
 //! the `Queue` scope; here are the rest and the permission gates.
+// l10n:key-fns row
 
 use swiftly_l10n::{Arg, Locale, Translator};
 use swiftly_seerr::issues::{Issue, IssueKind, IssueStatus};
@@ -413,14 +414,14 @@ impl SeerrIssuesVm {
         let n_open = i64::try_from(self.issues.iter().filter(open).count()).unwrap_or(0);
         let n_all = i64::try_from(self.issues.len()).unwrap_or(0);
         let pills = [
-            (IssuePill::Open, "Offen", n_open),
-            (IssuePill::Resolved, "Erledigt", n_all - n_open),
-            (IssuePill::All, "Alle", n_all),
+            (IssuePill::Open, t.t("Offen"), n_open),
+            (IssuePill::Resolved, t.t("Erledigt"), n_all - n_open),
+            (IssuePill::All, t.t("Alle"), n_all),
         ]
         .into_iter()
         .map(|(pill, title, count)| SeerrIssuePill {
             pill,
-            title: t.t(title),
+            title,
             count,
             selected: pill == self.pill,
         })

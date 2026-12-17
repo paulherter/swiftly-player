@@ -7,22 +7,22 @@
 //!
 //! * Role: `SWIFTLY_FIXTURE_SEERR_ROLE=user|admin`, or `POST /__seerr/role?admin` / `?user`.
 //! * Sign-in: `POST auth/jellyfin` takes any name and password except the password `falsch` (401); `POST auth/local`
-//! takes `lena@example.com` / `richtig` (else 403 "Access denied."); `POST auth/plex` takes the token `plex-ok` (else
+//!   takes `lena@example.com` / `richtig` (else 403 "Access denied."); `POST auth/plex` takes the token `plex-ok` (else
 //!   403). `POST /__seerr/signin?jellyfin=off&local=off&plex=off` switches a way off (500 "... is disabled", the
-//! answer of a Seerr in the other mode); `?jellyfin=on` etc. switches it back on; reset turns all on.
+//!   answer of a Seerr in the other mode); `?jellyfin=on` etc. switches it back on; reset turns all on.
 //! * `POST /__seerr/reset` rebuilds the world; `GET /__seerr/log` lists every call made (for checks);
 //!   `POST /__seerr/fail?step=jellyfin[&times=N]` makes the next Jellyfin refresh fail (500);
 //!   `POST /__seerr/title-down` makes every title page answer 503 until `POST /__seerr/title-up` (the retry state);
 //!   `POST /__seerr/online` ends the 503 answer of the search term `__off` and of `/__seerr/offline`;
 //!   `POST /__seerr/offline` makes every search answer 503 (library results next to the offline line);
 //!   `POST /__seerr/arrive[?id=N]` adds an approved request of the signed-in account for film 1001, which the library
-//! already has (the Home banner "<Titel> ist da").
+//!   already has (the Home banner "<Titel> ist da").
 //! * Delete: `DELETE media/{id}/file` marks the version gone; `POST /Library/Refresh` (the Jellyfin side)
-//! then hides it from the `--real-shapes` library. The running fixture server does this by itself
+//!   then hides it from the `--real-shapes` library. The running fixture server does this by itself
 //!   ([`follow_deletes`], called by `fixture-server`); the unit tests keep the library whole unless
 //!   `SWIFTLY_FIXTURE_SEERR_DELETE_JELLYFIN=1` is set.
 //! * The old routes of the Android comparisons (Tmdb 603, 1399, 77, 88, person 7) keep their answers; a
-//! search term that matches nothing of the new world still gets the old list (except `zzzz`).
+//!   search term that matches nothing of the new world still gets the old list (except `zzzz`).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;

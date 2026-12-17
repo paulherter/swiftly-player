@@ -6,6 +6,7 @@ import enum SwiftlyCore.PendingProgress
 import enum SwiftlyCore.HomeRowOrder
 import func SwiftlyCore.automaticSubtitlesDefault
 import func SwiftlyCore.maxBitrate
+import func SwiftlyCore.serverAuthorization
 import func SwiftlyCore.settingsSyncProfileSlots
 import struct SwiftlyCore.HomeLibraryChoice
 import class SwiftlyCore.PlayReporter
@@ -1073,16 +1074,19 @@ final class AppModel {
     #endif
 
     /// Is the signed-in Jellyfin account an administrator (`Policy.IsAdministrator` of `/Users/Me`)? Only an admin types
-    /// the Seerr address. Unknown (Plex, no answer, no policy block) counts as yes: the old way (everyone types it) is
-    /// better than leaving a user with no way in.
+    /// the Seerr address. Plex counts as yes (no admin concept here). No answer, a 401 or no policy block counts as NO (fail closed): a user
+    /// who is not sure to be an admin does not get the field.
     func isMediaServerAdmin() async -> Bool {
         guard let session, session.kind != .plex else { return true }
         var request = URLRequest(url: session.serverURL.appendingPathComponent("Users/Me"))
-        request.setValue(session.accessToken, forHTTPHeaderField: "X-Emby-Token")
+        // The core's one header: Jellyfin 12.4 answers `X-Emby-Token` with 401.
+        request.setValue(serverAuthorization(token: session.accessToken, deviceId: Self.deviceID,
+                                             deviceName: Self.deviceName, version: VersionNumber.outBundle),
+                         forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let policy = object["Policy"] as? [String: Any] else { return true }
+              let policy = object["Policy"] as? [String: Any] else { return false }
         return policy["IsAdministrator"] as? Bool ?? false
     }
 

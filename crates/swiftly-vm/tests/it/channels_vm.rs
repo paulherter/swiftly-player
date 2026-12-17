@@ -723,20 +723,33 @@ fn the_list_wakes_when_the_running_program_ends_and_asks_again_then() {
     // The same answer again does not arm a second wake.
     let fx = apply(
         &mut s,
-        In::NowNext(vec![now_next("1", Some(("A", -20, 10)), Some(("C", 40, 70)))]),
+        In::NowNext(vec![now_next(
+            "1",
+            Some(("A", -20, 10)),
+            Some(("C", 40, 70)),
+        )]),
     );
     assert!(!fx.iter().any(|e| matches!(e, Effect::WakeAt(_))), "{fx:?}");
     // The wake: the program has ended, so the row is asked again at once, not at the next 60 s tick.
     let fx = apply(&mut s, In::Clock(end + 500));
     assert!(
-        fx.iter().any(|e| matches!(e, Effect::FetchNowNext(ids) if ids.contains(&id("1")))),
+        fx.iter()
+            .any(|e| matches!(e, Effect::FetchNowNext(ids) if ids.contains(&id("1")))),
         "{fx:?}"
     );
     // The answer: the program that ran in parallel is what is on now.
     apply(
         &mut s,
-        In::NowNext(vec![now_next("1", Some(("B", -10, 30)), Some(("C", 40, 70)))]),
+        In::NowNext(vec![now_next(
+            "1",
+            Some(("B", -10, 30)),
+            Some(("C", 40, 70)),
+        )]),
     );
-    let row = s.rows(0, 100).into_iter().find(|r| r.channel.id == id("1")).unwrap();
+    let row = s
+        .rows(0, 100)
+        .into_iter()
+        .find(|r| r.channel.id == id("1"))
+        .unwrap();
     assert_eq!(row.now.map(|p| p.title), Some("B".to_owned()));
 }

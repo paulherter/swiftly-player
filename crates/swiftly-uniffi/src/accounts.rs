@@ -1359,7 +1359,7 @@ mod tests {
     async fn legacy_login_reports_the_failed_address_reason_once() {
         let http = Recording::new(|_| Err(HttpFailure::Network { code: -1004 }));
         let m = model_over(Arc::new(Secrets::default()), http);
-        let login = m.clone().legacy_login();
+        let login = Arc::clone(&m).legacy_login();
         assert!(
             login
                 .onboarding_connect("192.168.1.5:8096".into(), "[]".into())

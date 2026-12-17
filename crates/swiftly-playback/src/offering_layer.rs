@@ -62,7 +62,9 @@ pub enum Opening {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Occasion {
     Nobody,
-    Skip { to: f64 },
+    Skip {
+        to: f64,
+    },
     NextEpisode,
     /// "Next episode" without the automatic advance: a button above the picture that shows by itself for
     /// [`BUTTON_DURATION`] and then goes with the controls, exactly like a skip button.
@@ -606,11 +608,17 @@ mod tests {
     fn next_without_auto_shows_by_itself() {
         let mut e = OfferingLayer::new();
         rc(&mut e, 1.0, ButtonOffering::NextEpisode);
-        assert_eq!(e.display(), OfferingPresentation::Button(ButtonOffering::NextEpisode));
+        assert_eq!(
+            e.display(),
+            OfferingPresentation::Button(ButtonOffering::NextEpisode)
+        );
         rc(&mut e, 7.0, ButtonOffering::NextEpisode);
         assert_eq!(e.display(), OfferingPresentation::Nothing);
         open(&mut e);
-        assert_eq!(e.display(), OfferingPresentation::Button(ButtonOffering::NextEpisode));
+        assert_eq!(
+            e.display(),
+            OfferingPresentation::Button(ButtonOffering::NextEpisode)
+        );
         shut(&mut e);
         assert_eq!(e.display(), OfferingPresentation::Nothing);
         // Nothing continues by itself at the end of the file.
@@ -1474,8 +1482,14 @@ mod tests {
     #[test]
     fn skip_button_lives_as_long_as_the_intro_allows() {
         let short = skip_visible_for(2.0, 5.0);
-        assert!((short - 1.5).abs() < 0.25, "g1 intro 2..5 s showed {short} s");
+        assert!(
+            (short - 1.5).abs() < 0.25,
+            "g1 intro 2..5 s showed {short} s"
+        );
         let long = skip_visible_for(2.0, 30.0);
-        assert!((long - BUTTON_DURATION).abs() < 0.25, "intro 2..30 s showed {long} s");
+        assert!(
+            (long - BUTTON_DURATION).abs() < 0.25,
+            "intro 2..30 s showed {long} s"
+        );
     }
 }

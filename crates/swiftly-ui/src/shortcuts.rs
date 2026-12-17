@@ -193,12 +193,14 @@ fn key_name(k: Key) -> String {
         Key::Escape => "Esc".into(),
         Key::Backspace => "Backspace".into(),
         Key::Delete => "Delete".into(),
+        // l10n:keep (key-cap label of the physical key, the same in every language)
         Key::Tab => "Tab".into(),
         Key::Space => "Space".into(),
         Key::Left => "Left".into(),
         Key::Right => "Right".into(),
         Key::Up => "Up".into(),
         Key::Down => "Down".into(),
+        // l10n:keep (key-cap label of the physical key, the same in every language)
         Key::Home => "Home".into(),
         Key::End => "End".into(),
         Key::PageUp => "PgUp".into(),

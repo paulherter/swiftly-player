@@ -28,6 +28,7 @@ const TICKS: f64 = 10_000_000.0;
 /// Swiftly Music takes over nothing.
 pub fn takes_hint(s: &RemoteSession) -> bool {
     let p = s.program.as_deref().unwrap_or("");
+    // l10n:keep (client program name)
     p.starts_with("Swiftly") && p != "Swiftly Music"
 }
 
@@ -108,6 +109,7 @@ fn fits(s: &RemoteSession, own_device_id: &str, own_user_id: &str, now: f64) -> 
 fn is_video(title: &Item) -> bool {
     !matches!(
         title.type_.as_deref().unwrap_or(""),
+        // l10n:keep (Jellyfin item type)
         "Audio" | "AudioBook" | "MusicAlbum" | "Playlist"
     )
 }
@@ -123,30 +125,31 @@ pub fn why_not(
     now: f64,
 ) -> Option<String> {
     if s.device_id.as_deref() == Some(own_device_id) {
-        return Some("wir selbst".into());
+        return Some("ourselves".into());
     }
     let Some(whom) = s.user_id.as_deref() else {
-        return Some("kein Konto genannt".into());
+        return Some("no account named".into());
     };
     if whom != own_user_id {
-        return Some("fremdes Konto".into());
+        return Some("other account".into());
     }
     let Some(title) = s.running.as_ref() else {
-        return Some("spielt nichts".into());
+        return Some("plays nothing".into());
     };
     if title.id.is_empty() {
-        return Some("Titel ohne Kennung".into());
+        return Some("title without id".into());
     }
+    // l10n:keep (client program name)
     if !is_video(title) || s.program.as_deref() == Some("Swiftly Music") {
-        return Some("kein Video".into());
+        return Some("not a video".into());
     }
     if !s.takes_commands {
-        return Some("nimmt keine Befehle".into());
+        return Some("takes no commands".into());
     }
     if let Some(stir) = activity(s) {
         let older = now - stir;
         if older > IDLE_TIMEOUT {
-            return Some(format!("still seit {} s", older as i64));
+            return Some(format!("idle for {} s", older as i64));
         }
     }
     None
@@ -164,30 +167,31 @@ pub fn target_why_not(
 ) -> Option<String> {
     let device = s.device_id.as_deref().filter(|d| !d.is_empty());
     let Some(device) = device else {
-        return Some("ohne Geräte-ID".into());
+        return Some("no device id".into());
     };
     if device == own_device_id {
-        return Some("wir selbst".into());
+        return Some("ourselves".into());
     }
     let Some(whom) = s.user_id.as_deref() else {
-        return Some("kein Konto genannt".into());
+        return Some("no account named".into());
     };
     if whom != own_user_id {
-        return Some("fremdes Konto".into());
+        return Some("other account".into());
     }
     if !takes_hint(s) {
-        return Some("kein Swiftly".into());
+        return Some("not Swiftly".into());
     }
     if !s.takes_commands {
-        return Some("nimmt keine Befehle".into());
+        return Some("takes no commands".into());
     }
+    // l10n:keep (Jellyfin media type)
     if !s.playable_media_types.iter().any(|t| t == "Video") {
-        return Some("spielt kein Video".into());
+        return Some("plays no video".into());
     }
     if let Some(stir) = activity(s) {
         let older = now - stir;
         if older > IDLE_TIMEOUT {
-            return Some(format!("still seit {} s", older as i64));
+            return Some(format!("idle for {} s", older as i64));
         }
     }
     None
@@ -772,7 +776,7 @@ mod tests {
             }
             .build())
             .as_deref(),
-            Some("wir selbst")
+            Some("ourselves")
         );
         assert_eq!(
             why(&Make {
@@ -781,7 +785,7 @@ mod tests {
             }
             .build())
             .as_deref(),
-            Some("kein Konto genannt")
+            Some("no account named")
         );
         assert_eq!(
             why(&Make {
@@ -790,16 +794,16 @@ mod tests {
             }
             .build())
             .as_deref(),
-            Some("fremdes Konto")
+            Some("other account")
         );
-        assert_eq!(why(&Make::new().build()).as_deref(), Some("spielt nichts"));
+        assert_eq!(why(&Make::new().build()).as_deref(), Some("plays nothing"));
         let old = Make {
             running: Some(title("e1")),
             forward: Some(120.0),
             ..Make::new()
         }
         .build();
-        assert_eq!(why(&old).as_deref(), Some("still seit 120 s"));
+        assert_eq!(why(&old).as_deref(), Some("idle for 120 s"));
         let ok = Make {
             running: Some(title("e1")),
             ..Make::new()
@@ -1053,24 +1057,24 @@ mod tests {
         );
         assert_eq!(
             target_why_not(&list[2], "own", "u", NOW).as_deref(),
-            Some("wir selbst")
+            Some("ourselves")
         );
         assert_eq!(
             target_why_not(&list[3], "own", "u", NOW).as_deref(),
-            Some("fremdes Konto")
+            Some("other account")
         );
         assert_eq!(
             target_why_not(&list[4], "own", "u", NOW).as_deref(),
-            Some("kein Swiftly")
+            Some("not Swiftly")
         );
         assert_eq!(
             target_why_not(&list[5], "own", "u", NOW).as_deref(),
-            Some("spielt kein Video")
+            Some("plays no video")
         );
         assert!(
             target_why_not(&list[6], "own", "u", NOW)
                 .unwrap_or_default()
-                .starts_with("still seit")
+                .starts_with("idle for")
         );
         assert!(must_report(&list[..1], "own") && !must_report(&list, "own"));
         assert_eq!(target_name(&list[0]), "Wohnzimmer");

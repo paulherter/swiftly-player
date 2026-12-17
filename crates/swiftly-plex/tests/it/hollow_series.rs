@@ -94,10 +94,16 @@ fn lists_and_search_drop_the_show_without_episodes_unless_the_switch_is_off() {
         identity(),
         Stub::new(move |_| (200, seasons.to_owned())),
     );
-    let listed = block_on(swiftly_playback::media_server::MediaServer::seasons(&c, "1")).expect("seasons");
+    let listed = block_on(swiftly_playback::media_server::MediaServer::seasons(
+        &c, "1",
+    ))
+    .expect("seasons");
     assert_eq!(names(&listed), ["Season 1", "Season 3"]);
     switches::set_hide_empty_series(false);
-    let listed = block_on(swiftly_playback::media_server::MediaServer::seasons(&c, "1")).expect("seasons");
+    let listed = block_on(swiftly_playback::media_server::MediaServer::seasons(
+        &c, "1",
+    ))
+    .expect("seasons");
     assert_eq!(listed.len(), 3);
     switches::set_hide_empty_series(true);
 }

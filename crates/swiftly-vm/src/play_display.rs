@@ -2,6 +2,7 @@
 //! hand-over card, next-episode card, HDR badge, sound decision) read from the plan and the title. On Android this is
 //! the old `playbackOpen` answer (`PlayPlanResponse`), on Apple the computed properties of `PlayerScreen`
 //! (`titleLine`, `metaText`, the card images) and of the `PlaybackPlan`. One place, same words and pictures everywhere.
+// l10n:key-fns text
 
 use swiftly_images::{ImageAddress, ImageKind, ImageMetric, ImageSelection};
 use swiftly_model::{DeliveryMethod, Item, ItemKind, Localizer, MediaSource};
@@ -91,6 +92,7 @@ fn audio_codec(source: Option<&MediaSource>) -> Option<String> {
         .media_streams
         .iter()
         .flatten()
+        // l10n:keep (Jellyfin stream type)
         .filter(|s| s.type_.as_deref() == Some("Audio"))
         .collect();
     let Some(track) = audio
@@ -134,6 +136,7 @@ fn file_row(source: Option<&MediaSource>, words: &Words) -> Option<String> {
         .media_streams
         .iter()
         .flatten()
+        // l10n:keep (Jellyfin stream type)
         .find(|s| s.type_.as_deref() == Some("Audio"))
     {
         parts.push(audio.short_with(words));

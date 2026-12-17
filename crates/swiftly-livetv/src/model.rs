@@ -239,10 +239,10 @@ impl Program {
     /// colour alone (A7).
     pub fn flag_keys(&self) -> Vec<&'static str> {
         [
-            (self.is_live, "Live"),
-            (self.is_premiere, "Neu"),
-            (self.is_repeat, "Wiederholung"),
-            (self.is_hd, "HD"),
+            (self.is_live, "Live"),    // l10n:keep (catalogue key: the host translates it)
+            (self.is_premiere, "Neu"), // l10n:keep (catalogue key: the host translates it)
+            (self.is_repeat, "Wiederholung"), // l10n:keep (catalogue key: the host translates it)
+            (self.is_hd, "HD"),        // l10n:keep (catalogue key: the host translates it)
         ]
         .into_iter()
         .filter_map(|(on, key)| on.then_some(key))
@@ -423,18 +423,18 @@ impl PlayMethod {
             match r {
                 "ContainerBitrateExceedsLimit" => bitrate = true,
                 "ContainerNotSupported" => container = true,
-                r if r.starts_with("Video") || r.ends_with("VideoNotSupported") => video = true,
-                r if r.starts_with("Audio") => audio = true,
+                r if r.starts_with("Video") || r.ends_with("VideoNotSupported") => video = true, // l10n:keep (Jellyfin protocol value)
+                r if r.starts_with("Audio") => audio = true, // l10n:keep (Jellyfin protocol value)
                 "RefFramesNotSupported" => video = true,
                 _ => {}
             }
         }
         let key = match (video, audio, container, bitrate) {
-            (true, true, ..) => "Video und Ton werden umgewandelt",
-            (true, false, ..) => "Video wird umgewandelt",
-            (false, true, ..) => "Ton wird umgewandelt",
-            (false, false, true, _) => "Container wird umgewandelt",
-            (false, false, false, true) => "Bitrate zu hoch, wird umgewandelt",
+            (true, true, ..) => "Video und Ton werden umgewandelt", // l10n:keep (catalogue key: the host translates it)
+            (true, false, ..) => "Video wird umgewandelt", // l10n:keep (catalogue key: the host translates it)
+            (false, true, ..) => "Ton wird umgewandelt", // l10n:keep (catalogue key: the host translates it)
+            (false, false, true, _) => "Container wird umgewandelt", // l10n:keep (catalogue key: the host translates it)
+            (false, false, false, true) => "Bitrate zu hoch, wird umgewandelt", // l10n:keep (catalogue key: the host translates it)
             _ => Self::GENERIC,
         };
         Self::Transcode {
@@ -448,9 +448,9 @@ impl PlayMethod {
     pub fn from_plex_decisions(video: Option<&str>, audio: Option<&str>) -> Self {
         let on = |d: Option<&str>| d == Some("transcode");
         let key = match (on(video), on(audio)) {
-            (true, true) => "Video und Ton werden umgewandelt",
-            (true, false) => "Video wird umgewandelt",
-            (false, true) => "Ton wird umgewandelt",
+            (true, true) => "Video und Ton werden umgewandelt", // l10n:keep (catalogue key: the host translates it)
+            (true, false) => "Video wird umgewandelt", // l10n:keep (catalogue key: the host translates it)
+            (false, true) => "Ton wird umgewandelt", // l10n:keep (catalogue key: the host translates it)
             (false, false) => return Self::DirectPlay,
         };
         Self::Transcode {
@@ -462,7 +462,7 @@ impl PlayMethod {
     #[must_use]
     pub fn text_key(&self) -> &str {
         match self {
-            Self::DirectPlay => "Direkt abgespielt",
+            Self::DirectPlay => "Direkt abgespielt", // l10n:keep (catalogue key: the host translates it)
             Self::Transcode { reason_key } => reason_key,
         }
     }
@@ -503,8 +503,8 @@ impl EndFailure {
     #[must_use]
     pub fn text_key(self) -> &'static str {
         match self {
-            Self::NotOnThisServer => "Geht auf diesem Server nicht",
-            Self::Failed => "Konnte nicht beendet werden",
+            Self::NotOnThisServer => "Geht auf diesem Server nicht", // l10n:keep (catalogue key: the host translates it)
+            Self::Failed => "Konnte nicht beendet werden", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }

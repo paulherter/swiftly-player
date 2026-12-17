@@ -1766,6 +1766,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                     p,
                     ctx,
                     PageId::Playback,
+                    // l10n:keep (section title_keys of the core tree, translated by the callee)
                     &["Ablauf", "Im Player"],
                     false,
                 ),
@@ -1794,6 +1795,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                     // Live TV is switched in the core's profile group "Funktionen" now; the desktop shows that switch where it was.
                     // l10n:keep (catalogue keys, translated by the callee)
                     let mut right =
+                        // l10n:keep (section title_keys of the core tree, translated by the callee)
                         tree_sections(cx, f, p, ctx, PageId::Profile, &["Funktionen"], true);
                     // l10n:keep (catalogue keys, translated by the callee)
                     right.extend(tree_sections(
@@ -1802,6 +1804,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                         p,
                         ctx,
                         PageId::Home,
+                        // l10n:keep (section title_keys of the core tree, translated by the callee)
                         &["Anzeige", "Nächste Folge", ""],
                         true,
                     ));
@@ -1823,6 +1826,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                     p,
                     ctx,
                     PageId::HomeLibraries,
+                    // l10n:keep (section title_keys of the core tree, translated by the callee)
                     &["Filme", "Serien", "Gemischt"],
                     false,
                 ),
@@ -1851,6 +1855,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
             forms::Cols::Fixed,
             // l10n:keep (catalogue keys, translated by the callee)
             vec![
+                // l10n:keep (section title_keys of the core tree, translated by the callee)
                 tree_sections(cx, f, p, ctx, PageId::Advanced, &["", "Netzwerk"], false),
                 vec![],
             ],
@@ -1872,7 +1877,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                         ctx,
                         PageId::ServerSync,
                         &["serverInfo", "seerr"],
-                        &swiftly_l10n::tr("Server"),
+                        swiftly_l10n::tr("Server"),
                     )];
                     if let Some(sentence) = check_row(p).and_then(|c| c.1).filter(|x| !x.is_empty())
                     {
@@ -1883,6 +1888,7 @@ fn desktop_view(p: &Parts, env: &Env, cx: &Cx, ctx: &Rc<Ctx>, f: &Fm) -> Node {
                 {
                     // l10n:keep (catalogue keys, translated by the callee)
                     let mut right =
+                        // l10n:keep (section title_keys of the core tree, translated by the callee)
                         tree_sections(cx, f, p, ctx, PageId::ServerSync, &["Abgleich"], false);
                     right.push(tree_rows_pick(
                         cx,

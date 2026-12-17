@@ -370,7 +370,7 @@ impl<T: HttpTransport> PlexAccountService<T> {
         match self.send(url, Method::Post, Some(token)).await {
             Ok(value) => match loose::string(&value, "authToken").filter(|t| !t.is_empty()) {
                 Some(fresh) => Ok(fresh),
-                None => Err(ErrorKind::Decoding("Kein Token in der Antwort.".into()).into()),
+                None => Err(ErrorKind::Decoding("No token in the answer.".into()).into()),
             },
             Err(PlexError::Request(ErrorKind::Http { status, .. }))
                 if [401, 403, 429].contains(&status) =>

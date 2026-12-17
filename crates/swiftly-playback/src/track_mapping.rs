@@ -358,6 +358,7 @@ impl TrackMapping {
         streams: &[MediaStream],
         files: &[SubtitleFile],
     ) -> TrackMapping {
+        // l10n:keep (Jellyfin stream type)
         let audio_streams = of_type(streams, "Audio", Some(false));
         let audio_indices = arrange(&audio.iter().collect::<Vec<_>>(), &audio_streams);
 
@@ -437,6 +438,7 @@ impl TrackMapping {
         subtitle: Subtitle,
         files: &[SubtitleFile],
     ) -> (Option<usize>, Option<usize>) {
+        // l10n:keep (Jellyfin stream type)
         let audio_streams = of_type(streams, "Audio", Some(false));
         let ut_streams = of_type(streams, "Subtitle", Some(false));
         let audio_position =
@@ -557,6 +559,7 @@ impl TrackImprint {
     /// From a server stream (TrackMapping.swift:372-380).
     pub fn from_feed(feed: &MediaStream, streams: &[MediaStream], name: Option<&str>) -> Self {
         let art: Vec<&MediaStream> = streams.iter().filter(|s| s.type_ == feed.type_).collect();
+        // l10n:keep (Jellyfin stream type)
         let is_audio = feed.type_.as_deref() == Some("Audio");
         Self {
             language: feed.language.clone(),

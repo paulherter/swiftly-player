@@ -55,9 +55,9 @@ impl ItemCollection {
     /// German source strings `%lld Serien` / `%lld Filme`.
     pub fn count_text(art: &str, count: i64, l: &dyn Localizer) -> String {
         let key = if art.to_lowercase() == "tvshows" {
-            "%lld Serien"
+            "%lld Serien" // l10n:keep (catalogue key: the host translates it)
         } else {
-            "%lld Filme"
+            "%lld Filme" // l10n:keep (catalogue key: the host translates it)
         };
         l.text(key, &[count])
     }

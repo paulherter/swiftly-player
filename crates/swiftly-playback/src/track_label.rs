@@ -31,6 +31,7 @@ pub trait LabelText {
     fn file(&self) -> String;
     /// Catalog word "(Original)", appended to the audio track of the title's original language.
     fn original_suffix(&self) -> String {
+        // l10n:keep (German fallback of the catalogue word, implementors translate)
         "(Original)".to_owned()
     }
 }
@@ -47,7 +48,7 @@ const REPEATED_WORDS: &[&str] = &[
     "sdh",
     "cc",
     "hi",
-    "hörgeschädigt",
+    "hoergeschaedigt",
     "default",
     "standard",
     "full",
@@ -244,7 +245,11 @@ pub fn extra_title(title: Option<&str>) -> Option<String> {
         .split(|c: char| !c.is_alphabetic())
         .filter(|w| !w.is_empty())
         .any(|w| {
-            !repeated.contains(w) && language::detected(w).is_none() && !looks_like_language_code(w)
+            // The list is plain ASCII: German umlauts are folded ("hörgeschädigt" is "hoergeschaedigt").
+            let folded = w.replace('\u{f6}', "oe").replace('\u{e4}', "ae");
+            !repeated.contains(folded.as_str())
+                && language::detected(w).is_none()
+                && !looks_like_language_code(w)
         });
     remaining.then(|| title.to_owned())
 }
@@ -333,6 +338,7 @@ pub fn codec_name_value_vlc_id(identifier: u32) -> Option<String> {
 /// How many channels, in the notation everyone knows (TechDetails.swift:98-107).
 pub fn channel_word(count: Option<i64>) -> Option<String> {
     match count {
+        // l10n:keep (channel layout names, printed as in Swift)
         Some(1) => Some("Mono".to_owned()),
         Some(2) => Some("Stereo".to_owned()),
         Some(6) => Some("5.1".to_owned()),

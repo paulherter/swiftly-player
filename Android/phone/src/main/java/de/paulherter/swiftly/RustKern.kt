@@ -21,6 +21,7 @@ import de.paulherter.swiftly.rustcore.LegacyPlayback
 import de.paulherter.swiftly.rustcore.PlayerMenu
 import de.paulherter.swiftly.rustcore.LegacyLogin
 import de.paulherter.swiftly.rustcore.legacySubtitleFileStyleAdjustable
+import de.paulherter.swiftly.rustcore.legacyItemImage
 import de.paulherter.swiftly.rustcore.legacyUserImage
 import de.paulherter.swiftly.rustcore.LegacyPlexSignIn
 import de.paulherter.swiftly.rustcore.NetHeader
@@ -470,11 +471,7 @@ class RustKern(private val app: SwiftlyApplication) {
     /** The poster of a library item (Plex: none here), `null` without a session; `tag` is the picture's version mark so a changed poster reloads. */
     fun itemImage(id: String, tag: String?, height: Int): String? {
         if (plex || id.isEmpty()) return null
-        val o = runCatching { JSONObject(sessionJson ?: return null) }.getOrNull() ?: return null
-        val base = o.optString("serverURL").trimEnd('/'); val token = o.optString("accessToken")
-        if (base.isEmpty() || token.isEmpty()) return null
-        return "$base/Items/$id/Images/Primary?maxHeight=$height&quality=90" + (tag?.let { "&tag=$it" } ?: "") +
-            "&api_key=${java.net.URLEncoder.encode(token, "UTF-8")}"
+        return legacyItemImage(sessionJson ?: return null, id, tag.orEmpty(), height.toLong()).takeIf { it.isNotEmpty() }
     }
     fun subtitleFileStyleAdjustable(): Boolean = legacySubtitleFileStyleAdjustable(if (plex) "plex" else "jellyfin")
 

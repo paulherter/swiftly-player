@@ -49,11 +49,14 @@ impl Obstacle {
     /// (AirPlaySuitability.swift:55-63).
     pub fn key(&self) -> &'static str {
         match self.art {
+            // l10n:keep (catalogue keys: `text()` resolves them through the Localizer)
             Art::Video => "Das Bild liegt als %@ vor. AirPlay überträgt nur H.264 und HEVC.",
             Art::Audio => {
+                // l10n:keep (catalogue keys: `text()` resolves them through the Localizer)
                 "Der Ton liegt als %@ vor. Apple-Geräte nehmen das über AirPlay nicht an."
             }
             Art::Umpacken => {
+                // l10n:keep (catalogue keys: `text()` resolves them through the Localizer)
                 "Die Datei liegt als %@ vor. Für AirPlay müsste der Server sie umpacken — er bietet das nicht an. In den Servereinstellungen unter „Wiedergabe“ muss Transkodierung erlaubt sein."
             }
         }
@@ -126,6 +129,7 @@ impl AirPlaySuitability {
         let mut obstacles: Vec<Obstacle> = Vec::new();
 
         // Video. Without a video track it is an audio file; nothing stands in the way.
+        // l10n:keep (Jellyfin stream type)
         if let Some(video) = streams.iter().find(|s| s.type_.as_deref() == Some("Video")) {
             let codec = video.codec.as_deref().unwrap_or("").to_lowercase();
             if !VIDEO_CODECS.contains(&codec.as_str()) {
@@ -141,6 +145,7 @@ impl AirPlaySuitability {
         // Audio. Of all usable tracks the best one, not the first.
         let audio_streams: Vec<&MediaStream> = streams
             .iter()
+            // l10n:keep (Jellyfin stream type)
             .filter(|s| s.type_.as_deref() == Some("Audio"))
             .collect();
         let suitable: Vec<&MediaStream> = audio_streams

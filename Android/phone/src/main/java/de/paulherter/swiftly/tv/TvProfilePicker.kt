@@ -20,6 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -137,7 +139,25 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
     var shown by remember { mutableStateOf(false) }
     // Staged in from the first frame on: nothing covers the page at launch any more.
     LaunchedEffect(Unit) { shown = true }
-    LaunchedEffect(Unit) { delay(2 * TvTheme.focusDeadline); runCatching { requesters[lastAvatar]?.requestFocus() } }
+    // **Focus is asked for until it is inside the picker** (and again whenever it leaves): the old single request after 60 ms was
+    // swallowed by `runCatching` when the avatar was not attached or the window had no focus yet (slow first frame, a page
+    // below that grabbed focus after it), and nobody asked again: no avatar lit, keys did nothing. Same pattern as `TvStart`.
+    var inside by remember { mutableStateOf(false) }
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    LaunchedEffect(inside) {
+        android.util.Log.i("Swiftly", "[Profilwahl] Fokus im Bild: drin=$inside fenster=${windowInfo.isWindowFocused}")
+        if (inside) return@LaunchedEffect
+        delay(TvTheme.focusDeadline)
+        var tries = 0
+        while (!inside && tries++ < 200) {
+            // One line per request (result + window focus), so a picker without a lit avatar can be read from `adb logcat -s Swiftly`.
+            val result = runCatching { requesters[lastAvatar]?.requestFocus() }
+            android.util.Log.i("Swiftly", "[Profilwahl] Fokusanfrage $tries: ${result.fold({ "ergebnis=$it" }, { "fehler=$it" })} fenster=${windowInfo.isWindowFocused} drin=$inside")
+            withFrameNanos { }
+            if (inside) break
+            delay(TvTheme.focusDeadline)
+        }
+    }
     // The press: the still image lies on top by now, the picker goes away underneath it.
     val backState = remember { AccountSwitchTransition.back }
     LaunchedEffect(AccountSwitchTransition.back) { if (AccountSwitchTransition.back != backState) close() }
@@ -150,7 +170,7 @@ fun TvProfilePicker(app: SwiftlyApplication, close: () -> Unit, notice: (String)
         return Modifier.alpha(step).scale(if (calm) 1f else 0.97f + 0.03f * step)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onFocusChanged { inside = it.hasFocus }.focusGroup()) {
         Column(Modifier.fillMaxSize().padding(horizontal = TvTheme.edgePage).padding(top = 50.dp),
                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(32.dp)) {
             Text(translated("Wer schaut?"), style = TvTheme.titleLarge, color = Theme.font,

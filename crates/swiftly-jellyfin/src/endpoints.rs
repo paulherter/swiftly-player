@@ -264,7 +264,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             q.push("AlbumArtistIds", a.album_artist_ids.join(","));
         }
         if !a.genres.is_empty() {
-            q.push("Genres", a.genres.join("|"));
+            q.push("Genres", a.genres.join("|")); // l10n:keep (Jellyfin/Plex protocol value)
         }
         if !a.years.is_empty() {
             let years: Vec<String> = a.years.iter().map(i32::to_string).collect();
@@ -612,7 +612,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             .add("Recursive", "true")
             .add("SortBy", "SortName");
         Ok(self
-            .send::<ItemsResponse>(self.get("Genres", &q)?)
+            .send::<ItemsResponse>(self.get("Genres", &q)?) // l10n:keep (Jellyfin/Plex protocol value)
             .await?
             .items
             .into_iter()
@@ -986,7 +986,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             .add("userId", &s.user_id)
             .add("Limit", limit)
             .add("Fields", self.row_fields())
-            .add("MediaTypes", "Video");
+            .add("MediaTypes", "Video"); // l10n:keep (Jellyfin/Plex protocol value)
         if let Some(p) = parent_id {
             q.push("ParentId", p);
         }

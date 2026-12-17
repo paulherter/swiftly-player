@@ -571,6 +571,13 @@ impl Core {
         swiftly_vm::set_tile_image_sizes(poster_height, backdrop_width);
     }
 
+    /// Tells the core this device is a TV (Apple TV, Android TV); process-wide. Call once after creating the core on a
+    /// TV. There the genres are always their own rows (the chip form does not exist), also when the stored or synced
+    /// setting `genreChips` is on; the stored value stays untouched. Phones, tablets and desktops never call it.
+    pub fn set_device_is_tv(&self, tv: bool) {
+        swiftly_vm::set_device_is_tv(tv);
+    }
+
     /// The app's own version for the `Version=` of the `Authorization` header (the server's device list
     /// shows it); process-wide. Call once after creating the core. Without it the core's crate version is sent.
     pub fn set_client_version(&self, version: String) {
@@ -941,6 +948,7 @@ impl Core {
             series_library: options.series_library,
             genres: options.genres,
             as_chips: options.as_chips,
+            tv: swiftly_vm::device_is_tv(),
             libraries: options.libraries.into_bytes(),
         };
         let transport = Arc::new(self.transport.clone());
@@ -1859,12 +1867,17 @@ mod stale_tests {
             vec![],
         );
         let channels = vm.channels();
-        let tune = |id: &str| swiftly_livetv::TuneRef::Jellyfin { item_id: id.to_owned() };
+        let tune = |id: &str| swiftly_livetv::TuneRef::Jellyfin {
+            item_id: id.to_owned(),
+        };
         channels.loaded_for_test(vec![
             swiftly_livetv::Channel::new("ch1", "101", "One", tune("ch1")),
             swiftly_livetv::Channel::new("ch7", "107", "Seven", tune("ch7")),
         ]);
-        assert_eq!(channels.last_channel().map(|c| c.id), Some("ch7".to_owned()));
+        assert_eq!(
+            channels.last_channel().map(|c| c.id),
+            Some("ch7".to_owned())
+        );
     }
 
     /// The live player reports through the real reporter: one `Start` with the stream id, and the server's answer

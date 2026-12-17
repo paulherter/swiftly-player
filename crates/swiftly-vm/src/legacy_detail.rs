@@ -1,3 +1,4 @@
+// l10n:key-fns key title row
 #![allow(missing_docs)]
 //! The title, series and person calls of the old Android facade (`Kern.title`, `series`, `episodes`, `titleField`,
 //! `trailers`, `person`, `episodeAfter`, `shuffleStart`, `remember`, `watched`, `metadataRefresh`) as the finished JSON the

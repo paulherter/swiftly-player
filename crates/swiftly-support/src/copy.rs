@@ -251,12 +251,12 @@ impl SupporterIcon {
     /// The German name, also the catalogue key.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::Heart => "Herz",
-            Self::Aurora => "Aurora",
-            Self::Gold => "Gold",
-            Self::Light => "Hell",
-            Self::Night => "Nacht",
-            Self::Coffee => "Kaffee",
+            Self::Heart => "Herz",    // l10n:keep (catalogue key: the host translates it)
+            Self::Aurora => "Aurora", // l10n:keep (catalogue key: the host translates it)
+            Self::Gold => "Gold",     // l10n:keep (catalogue key: the host translates it)
+            Self::Light => "Hell",    // l10n:keep (catalogue key: the host translates it)
+            Self::Night => "Nacht",   // l10n:keep (catalogue key: the host translates it)
+            Self::Coffee => "Kaffee", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }

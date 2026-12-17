@@ -47,6 +47,7 @@ object TvSpec {
     val toggleInset = 2.5.dp
     val hairline = 1.dp
     val focusRim = 1.dp
+    val tileRim = 0.75.dp
     val tileCaptionDrop = 8.dp
     val formWidth = 380.dp
     val messageWidth = 450.dp
@@ -147,13 +148,19 @@ object TvSpec {
     const val focusMagnifier = 1.06f
     const val focusMagnifierWide = 1.03f
     const val focusMagnifierTile = 1.1f
+    /** A focused white pill does not grow; also in tv-spec.json, tvOS takes it over next round. */
+    const val focusPillMagnifier = 1f
     const val tileTiltDegrees = 4.5f
     const val pressScale = 0.97f
     const val valueDimmedAlpha = 0.5f
 
     const val focusAreaOpacity = 0.12f
+    /** The focused white pill's white, a calmer 88 %. */
+    const val focusPillWhiteOpacity = 0.88f
     const val focusRimTopOpacity = 0.55f
     const val focusRimBottomOpacity = 0.12f
+    const val tileRimTopOpacity = 0.08f
+    const val tileRimBottomOpacity = 0.02f
     const val tileSheenOpacity = 0.22f
     const val hiddenFieldOpacity = 0.02f
     const val sectionSelectedOpacity = 0.15f

@@ -1,6 +1,7 @@
 //! Pure rules of the detail page beyond the basics (`ItemDetailView`, `TitleActions`,
 //! `TileMenu`, `TrailerChoice`, `FileDetails`): the proof row, the file excerpt, the trailer
 //! order and the entries of the More panel and of the tile menu.
+// l10n:key-fns key with push*
 
 use swiftly_model::{Item, MediaSource, MediaStream, MediaUrl, codec_name};
 use swiftly_net::Url;
@@ -424,6 +425,7 @@ pub(crate) fn file_excerpt(text: &TitleText, source: &MediaSource, language: &st
             value,
         });
     }
+    // l10n:keep (Jellyfin stream type)
     if let Some(video) = of("Video").first() {
         let mut parts = Vec::new();
         if let Some(h) = source.height() {
@@ -441,6 +443,7 @@ pub(crate) fn file_excerpt(text: &TitleText, source: &MediaSource, language: &st
             },
         });
     }
+    // l10n:keep (Jellyfin stream type)
     for audio in of("Audio").into_iter().take(2) {
         rows.push(FileRow {
             label: text.key("Ton"),

@@ -21,6 +21,7 @@ pub const ADMIN_KEYS: [&str; 15] = [
     "Keine Meldungen",
     "Noch nichts angefragt",
     "Seerr antwortet gerade nicht",
+    // l10n:keep (key table: the hosts translate every entry)
     "Meldungen",
     "Server",
 ];

@@ -1,7 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 //! Shared test helpers: a transport that answers from a closure and records what was asked,
 //! a cooperative timer, and the fixtures (copied from the Swift tests, `PlexFixtures.swift`).
-#![allow(dead_code)]
 
 use std::future::Future;
 use std::pin::Pin;

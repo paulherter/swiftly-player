@@ -433,14 +433,64 @@ struct RustLit {
     start: usize,
     end: usize,
     value: String,
+    /// The nearest enclosing call that has a name (`section` for `section("x", rows(("y",)))` at "y"), any argument
+    /// position: brackets and unnamed tuples in between are looked through.
+    enclosing: Option<String>,
+}
+
+/// The identifier right before the `(` at `open` (`a::tr(` gives `tr`).
+fn name_before_paren(c: &[char], open: usize) -> Option<String> {
+    let mut j = open;
+    while j > 0 && c[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    let end = j;
+    while j > 0 && is_ident(c[j - 1]) {
+        j -= 1;
+    }
+    (j < end).then(|| c[j..end].iter().collect())
+}
+
+fn nearest_call(stack: &[(char, Option<String>)]) -> Option<String> {
+    stack.iter().rev().find_map(|(_, n)| n.clone())
+}
+
+/// The functions a file declares as taking catalogue keys (`// l10n:key-fns key section row`): the UI translates what
+/// they carry, so a catalogue text inside such a call is a key, not a bypass. `name` declares a function whose FIRST
+/// argument is a key (checked against en/ like `tr`); `name*` one that may carry keys in any argument (a text that is
+/// in en/ is accepted, others are not judged). Several lines add up; the `*` stays on the name.
+fn declared_key_fns(src: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for line in src.lines() {
+        if let Some(at) = line.find("l10n:key-fns") {
+            out.extend(
+                line[at + "l10n:key-fns".len()..]
+                    .split_whitespace()
+                    .map(|w| {
+                        w.trim_matches(|ch: char| !is_ident(ch) && ch != '*')
+                            .to_owned()
+                    })
+                    .filter(|w| !w.is_empty()),
+            );
+        }
+    }
+    out
 }
 
 fn rust_literals(c: &[char]) -> Vec<RustLit> {
     let mut out = Vec::new();
+    let mut stack: Vec<(char, Option<String>)> = Vec::new();
     let mut i = 0;
     while i < c.len() {
         let ch = c[i];
-        if ch == '/' && c.get(i + 1) == Some(&'/') {
+        if matches!(ch, '(' | '[' | '{') {
+            let name = (ch == '(').then(|| name_before_paren(c, i)).flatten();
+            stack.push((ch, name));
+            i += 1;
+        } else if matches!(ch, ')' | ']' | '}') {
+            stack.pop();
+            i += 1;
+        } else if ch == '/' && c.get(i + 1) == Some(&'/') {
             while i < c.len() && c[i] != '\n' {
                 i += 1;
             }
@@ -457,6 +507,7 @@ fn rust_literals(c: &[char]) -> Vec<RustLit> {
                         start: i,
                         end,
                         value,
+                        enclosing: nearest_call(&stack),
                     });
                     i = end;
                 }
@@ -499,6 +550,7 @@ fn rust_literals(c: &[char]) -> Vec<RustLit> {
                         start: i - word.chars().count(),
                         end,
                         value: c[body..j.min(c.len())].iter().collect(),
+                        enclosing: nearest_call(&stack),
                     });
                     i = end;
                 }
@@ -615,13 +667,16 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
     let c: Vec<char> = src.chars().collect();
     let starts = line_starts(&c);
     let lines: Vec<&str> = src.lines().collect();
+    let key_fns = declared_key_fns(src);
     let mut out = Vec::new();
     for lit in rust_literals(&c) {
         let line = line_of(&starts, lit.start);
         let norm = normalise(&lit.value);
         let after = skip_ws(&c, lit.end);
         let call = call_before(&c, lit.start);
-        let translated = call.as_deref().is_some_and(|f| RUST_FNS.contains(&f))
+        let translated = call
+            .as_deref()
+            .is_some_and(|f| RUST_FNS.contains(&f) || key_fns.contains(f))
             && matches!(c.get(after), Some(')' | ','));
         if translated {
             if has_letter(&norm) && !known.contains(&norm) {
@@ -656,7 +711,15 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
             continue;
         }
         if known.contains(&norm) {
-            if kept_as_key(&lines, line - 1) {
+            // A declared key function carries the key to the UI, which translates it: the text exists in en/, which is
+            // what makes it a valid key (a text that is not there is not matched by `known` and is judged below).
+            if kept_as_key(&lines, line - 1)
+                || lit.enclosing.as_deref().is_some_and(|f| {
+                    RUST_FNS.contains(&f)
+                        || key_fns.contains(f)
+                        || key_fns.contains(&format!("{f}*"))
+                })
+            {
                 continue;
             }
             out.push(finding(
@@ -667,7 +730,11 @@ pub fn scan_rust(src: &str, file: &str, known: &Known, literals: bool) -> Vec<Fi
                 &lit.value,
                 "literal equals a catalogue text but is not passed through a translation call",
             ));
-        } else if let Some(why) = super::german_reason(&lit.value, "xx") {
+        } else if let Some(why) =
+            super::german_reason(&lit.value, "xx").filter(|_| !src.contains("l10n:match-data-file"))
+        {
+            // `l10n:match-data-file (reason)`: the whole file is data that incoming texts are matched against (spellings
+            // of language names in track titles) and endonyms, never a text the app shows; only this finding is waived.
             out.push(finding(
                 Category::UntranslatedLiteral,
                 "rust",
@@ -724,6 +791,44 @@ fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether a Rust file under `crates` is compiled for tests only, so nothing in it reaches a screen: the hardening
+/// crate (generators of test inputs for the oracle and the fuzzers), or a module that its parent declares behind
+/// `#[cfg(test)]` (`#[cfg(test)] mod tests;` in `connect.rs` for `connect/tests.rs`). `scan_rust` already stops at an
+/// inline `#[cfg(test)]`, but cannot see that a whole file is one.
+fn test_only_rust_file(root: &Path, rel: &str) -> bool {
+    if rel.starts_with("crates/swiftly-hardening/") {
+        return true;
+    }
+    let path = Path::new(rel);
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+        return false;
+    };
+    // The parent module is `<dir>.rs`, or `<dir>/mod.rs`, or (for a crate root) `lib.rs` / `main.rs`.
+    let parents = [
+        dir.with_extension("rs"),
+        dir.join("mod.rs"),
+        dir.join("lib.rs"),
+        dir.join("main.rs"),
+    ];
+    parents.iter().filter(|p| p.as_path() != path).any(|p| {
+        let Ok(text) = std::fs::read_to_string(root.join(p)) else {
+            return false;
+        };
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        lines.iter().enumerate().any(|(i, l)| {
+            let declares = *l == format!("mod {stem};")
+                || *l == format!("pub mod {stem};")
+                || *l == format!("pub(crate) mod {stem};");
+            declares
+                && lines[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|a| a.starts_with("#["))
+                    .any(|a| *a == "#[cfg(test)]")
+        })
+    })
+}
+
 /// Scans the product code below `root`: Swift in `Sources` and `Packages`, Kotlin in `Android`, Rust in `crates`.
 /// Tests, generated files, build output and the Engine are skipped.
 pub fn scan_repo(root: &Path, known: &Known) -> Vec<Finding> {
@@ -743,6 +848,9 @@ pub fn scan_repo(root: &Path, known: &Known) -> Vec<Finding> {
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .into_owned();
+            if ext == "rs" && test_only_rust_file(root, &rel) {
+                continue;
+            }
             out.extend(f(&src, &rel));
         }
     };
@@ -923,5 +1031,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let platforms: Vec<&str> = f.iter().map(|f| f.platform.as_str()).collect();
         assert_eq!(platforms, ["kotlin", "rust", "swift"]);
+    }
+
+    #[test]
+    fn declared_key_fns_take_catalogue_texts_in_any_argument() {
+        let src = "// l10n:key-fns key section*\nfn f() { key(\"Filme\"); section(\"id\", vec![(1, \"%lld Folgen\")]); key(\"Nicht im Katalog\"); other(\"Filme\"); }";
+        let f = scan_rust(src, "a.rs", &known(), true);
+        let keys: Vec<_> = f.iter().map(|f| (f.category, f.key.as_str())).collect();
+        // `Filme` and `%lld Folgen` are keys carried by declared calls; an undeclared call is still a bypass; a first argument that
+        // is not in en/ is a code key error like for `tr`.
+        assert!(keys.contains(&(Category::CodeKey, "Nicht im Katalog")));
+        assert!(keys.contains(&(Category::UntranslatedLiteral, "Filme")));
+        assert_eq!(keys.len(), 2, "{keys:?}");
+    }
+
+    #[test]
+    fn match_data_file_waives_only_the_german_looking_finding() {
+        let body = "fn f() { m(\"dänisch\"); m(\"Filme\"); }";
+        let plain = scan_rust(body, "a.rs", &known(), true);
+        assert_eq!(plain.len(), 2, "{plain:?}");
+        let src = format!("// l10n:match-data-file (spellings matched in track names)\n{body}");
+        let f = scan_rust(&src, "a.rs", &known(), true);
+        assert_eq!(keys(&f), ["Filme"]);
+    }
+
+    #[test]
+    fn a_file_behind_cfg_test_in_its_parent_is_not_product_code() {
+        let dir = std::env::temp_dir().join(format!("l10n-testonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("crates/swiftly-x/src");
+        std::fs::create_dir_all(src.join("connect")).unwrap();
+        std::fs::write(
+            src.join("connect.rs"),
+            "mod model;\n#[cfg(test)]\nmod tests;\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("connect/tests.rs"), "").unwrap();
+        std::fs::write(src.join("connect/model.rs"), "").unwrap();
+        let t = |rel: &str| test_only_rust_file(&dir, rel);
+        assert!(t("crates/swiftly-x/src/connect/tests.rs"));
+        assert!(!t("crates/swiftly-x/src/connect/model.rs"));
+        assert!(t("crates/swiftly-hardening/src/inputs/a.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

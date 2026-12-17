@@ -184,8 +184,10 @@ impl ReasonKind {
     /// Swift `rawValue` (an identifier; the label is a catalog string).
     pub fn raw_value(self) -> &'static str {
         match self {
+            // l10n:keep (Jellyfin stream type, translated by the caller)
             Self::Video => "Video",
             Self::Audio => "Audio",
+            // l10n:keep (catalogue keys: the caller translates the label)
             Self::Subtitle => "Untertitel",
             Self::Container => "Container",
         }
@@ -204,12 +206,14 @@ pub enum ReasonDetail {
 }
 
 impl ReasonDetail {
-    /// German source text, which is also the catalog key (`{n}` stands for the count).
+    /// German source text, which is also the catalog key (`%lld` stands for the count).
     pub fn source_text(&self) -> &'static str {
         match self {
+            // l10n:keep (catalogue keys: the caller translates the sentence)
             Self::NotDeclared => "nicht im Profil deklariert",
             Self::WouldBurnIn => "würde eingebrannt",
-            Self::Channels(_) => "{n} Kanäle",
+            // l10n:keep (catalogue keys: the caller translates the sentence)
+            Self::Channels(_) => "%lld Kanäle",
         }
     }
 }
@@ -265,6 +269,7 @@ pub fn diagnose(source: &MediaSource, profile: &DeviceProfile) -> Vec<TranscodeR
             continue;
         };
         match stream.type_.as_deref() {
+            // l10n:keep (Jellyfin stream type)
             Some("Video") if !VLC_VIDEO_CODECS.contains(&codec.as_str()) => {
                 found.push(TranscodeReason {
                     kind: ReasonKind::Video,
@@ -272,6 +277,7 @@ pub fn diagnose(source: &MediaSource, profile: &DeviceProfile) -> Vec<TranscodeR
                     detail: None,
                 });
             }
+            // l10n:keep (Jellyfin stream type)
             Some("Audio") if !VLC_AUDIO_CODECS.contains(&codec.as_str()) => {
                 found.push(TranscodeReason {
                     kind: ReasonKind::Audio,

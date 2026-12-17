@@ -94,10 +94,10 @@ async fn v1_and_the_jellyfin_path_agree() {
     );
 
     // The library list of the first library.
-    let lib = engine.libraries().await.unwrap().libraries[0].id.clone();
+    let lib = engine.libraries().await.unwrap().libraries[0].id;
     let page = engine
         .items(&ItemsQuery {
-            library_id: Some(lib.clone()),
+            library_id: Some(lib),
             recursive: Some(true),
             limit: Some(200),
             ..ItemsQuery::default()

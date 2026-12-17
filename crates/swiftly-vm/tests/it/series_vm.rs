@@ -133,10 +133,22 @@ fn facts_line_takes_genres_from_the_fresh_series() {
         "Id": "ser", "Name": "Serie", "Type": "Series", "UserData": {"Played": false}
     }))
     .unwrap();
-    let vm = SeriesVm::new(net.clone(), host(), bare, SeriesSpec::default(), Some(account("TOKEN-A"))).unwrap();
+    let vm = SeriesVm::new(
+        net.clone(),
+        host(),
+        bare,
+        SeriesSpec::default(),
+        Some(account("TOKEN-A")),
+    )
+    .unwrap();
     vm.send(SeriesIntent::Load);
-    wait_for("genres", || vm.button().secondary_line.ends_with("Drama, Krimi"));
-    assert_eq!(vm.button().secondary_line, "2015 · 2 Staffeln · Drama, Krimi");
+    wait_for("genres", || {
+        vm.button().secondary_line.ends_with("Drama, Krimi")
+    });
+    assert_eq!(
+        vm.button().secondary_line,
+        "2015 · 2 Staffeln · Drama, Krimi"
+    );
 }
 
 #[test]
@@ -522,8 +534,16 @@ fn one_season_stays_one_season_in_the_facts_line() {
     .unwrap();
     vm.send(SeriesIntent::Load);
     wait_for("page", || ready(&vm));
-    assert!(vm.button().secondary_line.contains("1 Staffel"), "{}", vm.button().secondary_line);
-    assert!(!vm.button().secondary_line.contains("Staffeln"), "{}", vm.button().secondary_line);
+    assert!(
+        vm.button().secondary_line.contains("1 Staffel"),
+        "{}",
+        vm.button().secondary_line
+    );
+    assert!(
+        !vm.button().secondary_line.contains("Staffeln"),
+        "{}",
+        vm.button().secondary_line
+    );
 }
 
 #[test]
@@ -907,6 +927,14 @@ fn a_titled_season_is_named_by_its_number() {
     let vm = vm(&net, SeriesSpec::default());
     vm.send(SeriesIntent::Load);
     wait_for("seasons", || vm.seasons().seasons.len() == 4);
-    let names: Vec<_> = vm.seasons().seasons.iter().map(|s| s.name.clone()).collect();
-    assert_eq!(names, ["Specials", "Staffel 1", "Staffel 6", "Hinter den Kulissen"]);
+    let names: Vec<_> = vm
+        .seasons()
+        .seasons
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        ["Specials", "Staffel 1", "Staffel 6", "Hinter den Kulissen"]
+    );
 }

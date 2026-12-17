@@ -10,6 +10,7 @@
 //!   (`bottomPresent`); a failed "similar" fetch is told apart from an empty one.
 //! * What a press on Play does is decided by [`DetailVm::play`]: ask for a version, start, or
 //!   resolve the title first. The player itself is the host's business.
+// l10n:key-fns key with title
 
 use std::future::Future;
 use std::pin::Pin;

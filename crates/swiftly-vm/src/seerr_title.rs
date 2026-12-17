@@ -2,6 +2,7 @@
 //! of the `swiftly-seerr` client and feeds the answers in). One enum ([`TitleState`]) for the page,
 //! one ([`SheetState`]) for the sheet; every transition is a method here. Also the shared words:
 //! the status badge, the capsule on a tile, the text of a refused request, the quota line.
+// l10n:key-fns make choice
 
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -279,10 +280,10 @@ pub fn quota_line(t: &Translator, art: &str, part: &QuotaPart) -> Option<(String
         return Some((t.t_args("Nichts mehr frei %@", &[Arg::Str(period)]), true));
     }
     let unit = match (art == "tv", limit == 1) {
-        (true, true) => "Staffel",
-        (true, false) => "Staffeln",
-        (false, true) => "Film",
-        (false, false) => "Filme",
+        (true, true) => t.t("Staffel"),
+        (true, false) => t.t("Staffeln"),
+        (false, true) => t.t("Film"),
+        (false, false) => t.t("Filme"),
     };
     Some((
         t.t_args(
@@ -290,7 +291,7 @@ pub fn quota_line(t: &Translator, art: &str, part: &QuotaPart) -> Option<(String
             &[
                 Arg::Int(left),
                 Arg::Int(limit),
-                Arg::Str(t.t(unit)),
+                Arg::Str(unit),
                 Arg::Str(period),
             ],
         ),
@@ -1183,14 +1184,7 @@ fn secondary_line(t: &Translator, info: &TitleInfo) -> String {
     }
     if info.art == "tv" && !info.seasons.is_empty() {
         let n = i64::try_from(info.seasons.len()).unwrap_or(0);
-        parts.push(t.t_args(
-            if n == 1 {
-                "%lld Staffel"
-            } else {
-                "%lld Staffeln"
-            },
-            &[Arg::Int(n)],
-        ));
+        parts.push(t.plural("%lld Staffeln", n, &[]));
     } else if let Some(r) = info.runtime.filter(|r| *r > 0) {
         parts.push(t.t_args("%lld Min.", &[Arg::Int(r)]));
     }

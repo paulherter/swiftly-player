@@ -502,7 +502,7 @@ fun StartPage(app: SwiftlyApplication, open: (Destination) -> Unit,
             items(layout, key = ::homeRowKey) { row ->
                 when (row) {
                     is HomeRowItem.LiveRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) {
-                        LiveNowRail(liveHome, toLive) { id -> liveHome?.select(id); startLivePlayer(context) }
+                        LiveNowRail(liveHome, toLive) { id -> liveHome?.select(id); openPlayerInLiveMode(context) }
                     }
                     is HomeRowItem.SeerrRow -> Box(Modifier.animateItem(fadeInSpec = null, placementSpec = moveSpec, fadeOutSpec = null)) { SeerrHomePartView(app, seerr, row.part, open) }
                     is HomeRowItem.RailRow -> RailView(row.rail, open, libraryJump, { k -> if (KernRules.tileTarget(row.rail.key, k.type) == RuleTileTarget.PLAY) continueWatching(k) else open(Destination(k.id, k.name, k.type)) }, afterwards,

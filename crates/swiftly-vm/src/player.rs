@@ -6,10 +6,10 @@
 //! (seconds on any consistent clock). The host
 //! * feeds [`EngineEvent`]s through [`PlayerVm::engine_event`],
 //! * calls [`PlayerVm::tick`] every 500 ms and [`PlayerVm::display_tick`] on the 250 ms in
-//! between (Swift `PlaybackTick.displayTick`; the half tick only moves the shown time),
+//!   between (Swift `PlaybackTick.displayTick`; the half tick only moves the shown time),
 //! * sends [`PlayerIntent`]s, and
 //! * drains [`PlayerVm::take_effects`] (close the screen, switch the episode, fetch the next
-//! plan, prebuffer).
+//!   plan, prebuffer).
 //!
 //! Engine commands go out through the [`PlaybackEngine`] trait (all return `()`, results come
 //! back as events). Reports go to a [`Reporter`] on the Swift cadence: start once the first
@@ -1139,6 +1139,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             })
             .collect();
         ChaptersPart {
+            // l10n:keep (keys: the host translates `ChaptersPart` titles)
             title: "Kapitel",
             number_title: "Kapitel %lld",
             rows,
@@ -1874,7 +1875,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
             self.run(l, cmds, now);
             l.controls = true;
             l.controls_state = l.controls_state.reduce(ControlsEvent::Show { now });
-            l.say("Schlafzeit abgelaufen.", now);
+            l.say(swiftly_l10n::tr("Schlafzeit abgelaufen."), now);
         }
         if matches!(
             l.controls_state,
@@ -2676,6 +2677,7 @@ impl<E: PlaybackEngine, R: Reporter> PlayerVm<E, R> {
         for s in l.state.streams() {
             let Some(index) = s.index else { continue };
             match s.type_.as_deref() {
+                // l10n:keep (Jellyfin stream type)
                 Some("Audio") => audio.push(TrackRow {
                     index,
                     label: swiftly_playback::original_audio::label(

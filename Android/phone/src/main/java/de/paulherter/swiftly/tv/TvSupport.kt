@@ -58,9 +58,9 @@ import kotlinx.coroutines.delay
 fun TvSupportHeart(app: SwiftlyApplication) {
     val support = app.support
     if (!support.available && !support.isSupporter) return
-    FocusArea(magnifier = TvTheme.focusMagnifierSmall, perform = { tvSupportOpen(app) }) { focus ->
+    FocusArea(magnifier = TvTheme.focusPillMagnifier, perform = { tvSupportOpen(app) }) { focus ->
         // `SymbolStyle` (tvOS 1.1): no surface and no ring at rest, a white circle with the dark symbol on focus.
-        Box(Modifier.size(30.dp).background(if (focus) Color.White else Color.Transparent, CircleShape),
+        Box(Modifier.size(30.dp).background(if (focus) TvTheme.focusWhite else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center) {
             // Always filled; white at rest, as on Apple TV (`heart.fill`); being a supporter shows in the settings row.
             Symbol(Glyph.HeartFilled, 15.dp, color = if (focus) Theme.reason else Theme.font, strength = Strength.Medium,

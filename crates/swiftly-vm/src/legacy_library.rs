@@ -345,22 +345,22 @@ pub fn legacy_tile_menu_row(
 pub fn legacy_labels_json(locale: swiftly_l10n::Locale) -> String {
     let t = Translator::new(locale);
     let sorting: Vec<_> = [
-        ("name", "Nach Name"),
-        ("neueste", "Zuletzt"),
-        ("bewertung", "Bewertung"),
-        ("erscheinung", "Jahr"),
+        ("name", t.t("Nach Name")),
+        ("neueste", t.t("Zuletzt")),
+        ("bewertung", t.t("Bewertung")),
+        ("erscheinung", t.t("Jahr")),
     ]
     .into_iter()
-    .map(|(v, k)| serde_json::json!({"wert": v, "text": t.t(k)}))
+    .map(|(v, text)| serde_json::json!({"wert": v, "text": text}))
     .collect();
     let filter: Vec<_> = [
-        ("alle", "Alle"),
-        ("angefangen", "Angefangen"),
-        ("merkliste", "Merkliste"),
-        ("ungesehen", "Ungesehen"),
+        ("alle", t.t("Alle")),
+        ("angefangen", t.t("Angefangen")),
+        ("merkliste", t.t("Merkliste")),
+        ("ungesehen", t.t("Ungesehen")),
     ]
     .into_iter()
-    .map(|(v, k)| serde_json::json!({"wert": v, "text": t.t(k)}))
+    .map(|(v, text)| serde_json::json!({"wert": v, "text": text}))
     .collect();
     serde_json::json!({"sortierung": sorting, "filter": filter}).to_string()
 }
@@ -372,11 +372,11 @@ pub fn legacy_saved_genres_json(locale: swiftly_l10n::Locale) -> String {
         .into_iter()
         .map(|g| {
             let label = match g {
-                RememberGenre::All => "Alle",
-                RememberGenre::Movies => "Filme",
-                RememberGenre::SeriesList => "Serien",
+                RememberGenre::All => t.t("Alle"),
+                RememberGenre::Movies => t.t("Filme"),
+                RememberGenre::SeriesList => t.t("Serien"),
             };
-            serde_json::json!({"wert": g.art().unwrap_or(""), "text": t.t(label)})
+            serde_json::json!({"wert": g.art().unwrap_or(""), "text": label})
         })
         .collect();
     serde_json::Value::Array(rows).to_string()

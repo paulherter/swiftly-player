@@ -31,7 +31,6 @@
 ## "Anzeige" footer=None badge=None
 - neuGetrennt | "Neuzugänge trennen" | under=None | switch true
 - weiterschauenEineReihe | "Weiterschauen und Nächste Folge in einer Reihe" | under=None | switch false
-- genreChips | "Genres zeigen als" | under=None | choice rails (Reihen) [rails=Reihen, chips=Chips]
 ## "Nächste Folge" footer=None badge=None
 - naechsteWiederschauen | "Wiederholungen" | under=None | switch false
 - naechsteMaxTage | "Ausblenden nach" | under=None | choice 365 (1 Jahr) [30=30 Tage, 90=90 Tage, 365=1 Jahr, 1000=Nie]

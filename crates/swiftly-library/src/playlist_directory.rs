@@ -51,7 +51,7 @@ impl VideoPlaylist {
                 .collect()
         };
         match art {
-            Some("movies") => keep(&["Movie", "Video"]),
+            Some("movies") => keep(&["Movie", "Video"]), // l10n:keep (Jellyfin/Plex protocol value)
             Some("tvshows") => keep(&["Episode", "Series"]),
             _ => entries.to_vec(),
         }
@@ -60,13 +60,13 @@ impl VideoPlaylist {
     pub fn is_video_entry(entry: &Item) -> bool {
         match entry.type_.as_deref() {
             Some("Movie" | "Episode" | "Series" | "Video" | "MusicVideo") => true,
-            _ => entry.media_type.as_deref() == Some("Video"),
+            _ => entry.media_type.as_deref() == Some("Video"), // l10n:keep (Jellyfin/Plex protocol value)
         }
     }
     /// Whether the list is video at all (:58-60).
     pub fn is_video(playlist: &Item) -> bool {
-        playlist.type_.as_deref() == Some("Playlist")
-            && matches!(playlist.media_type.as_deref(), None | Some("Video"))
+        playlist.type_.as_deref() == Some("Playlist") // l10n:keep (Jellyfin/Plex protocol value)
+            && matches!(playlist.media_type.as_deref(), None | Some("Video")) // l10n:keep (Jellyfin/Plex protocol value)
     }
 }
 

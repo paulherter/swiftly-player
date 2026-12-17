@@ -169,11 +169,19 @@ fn checked_with(f: &LoginFlow, result: Result<CheckedServer, ErrorKind>) -> Even
     }
 }
 
+/// One row of the table: (name, how the flow is built, the event, where it ends).
+type Row<'a> = (
+    &'a str,
+    Build,
+    Box<dyn Fn(&LoginFlow) -> Event + 'a>,
+    &'a str,
+);
+
 /// Every (step, event) of the table in CORE-PLAN 3.3 and where it ends.
 #[test]
 fn transition_table() {
     let jf = ServerKind::Jellyfin;
-    let rows: Vec<(&str, Build, Box<dyn Fn(&LoginFlow) -> Event>, &str)> = vec![
+    let rows: Vec<Row<'_>> = vec![
         (
             "welcome pick jellyfin",
             fresh,

@@ -171,13 +171,13 @@ pub fn audio_device_profile(max_kbit: Option<i64>) -> Value {
         "MaxStaticBitrate": rate,
         "MusicStreamingTranscodingBitrate": rate.min(TRANSCODE_KBIT * 1000),
         "DirectPlayProfiles": [{
-            "Type": "Audio",
-            "Container": containers.join(","),
+            "Type": "Audio", // l10n:keep (Jellyfin/Plex protocol value)
+            "Container": containers.join(","), // l10n:keep (Jellyfin/Plex protocol value)
             "AudioCodec": codecs.join(","),
         }],
         "TranscodingProfiles": [{
-            "Type": "Audio",
-            "Container": TRANSCODE_CODEC,
+            "Type": "Audio", // l10n:keep (Jellyfin/Plex protocol value)
+            "Container": TRANSCODE_CODEC, // l10n:keep (Jellyfin/Plex protocol value)
             "AudioCodec": TRANSCODE_CODEC,
             "Protocol": "http",
             "Context": "Streaming",
@@ -286,7 +286,7 @@ impl Lyrics {
         let meta = v.get("Metadata").unwrap_or(&Value::Null);
         let metadata = LyricsMetadata {
             artist: text_of(meta, "Artist"),
-            album: text_of(meta, "Album"),
+            album: text_of(meta, "Album"), // l10n:keep (Jellyfin/Plex protocol value)
             title: text_of(meta, "Title"),
             author: text_of(meta, "Author"),
             by: text_of(meta, "By"),
@@ -302,7 +302,7 @@ impl Lyrics {
             .filter(|l| l.is_object())
             .map(|l| LyricLine {
                 text: text_of(l, "Text").unwrap_or_default(),
-                start_ticks: ticks_of(l, "Start"),
+                start_ticks: ticks_of(l, "Start"), // l10n:keep (Jellyfin/Plex protocol value)
             })
             .collect();
         Self { metadata, lines }
@@ -452,19 +452,19 @@ impl<T: HttpTransport> JellyfinClient<T> {
     ) -> Result<String, ErrorKind> {
         let s = self.require_session()?;
         let body = Self::json_body(&json!({
-            "Name": name,
+            "Name": name, // l10n:keep (Jellyfin/Plex protocol value)
             "Ids": track_ids,
             "UserId": s.user_id,
-            "MediaType": "Audio",
+            "MediaType": "Audio", // l10n:keep (Jellyfin/Plex protocol value)
         }))?;
-        let req = self.request("Playlists", Method::Post, &Query::new(), Some(body))?;
+        let req = self.request("Playlists", Method::Post, &Query::new(), Some(body))?; // l10n:keep (Jellyfin/Plex protocol value)
         Ok(self.send::<CreatedPlaylist>(req).await?.id)
     }
 
     /// `POST Playlists/{id}` with a new name (Jellyfin 10.9 and later).
     pub async fn playlist_rename(&self, playlist: &str, name: &str) -> Result<(), ErrorKind> {
         self.require_session()?;
-        let body = Self::json_body(&json!({ "Name": name }))?;
+        let body = Self::json_body(&json!({ "Name": name }))?; // l10n:keep (Jellyfin/Plex protocol value)
         let req = self.request(
             &format!("Playlists/{playlist}"),
             Method::Post,

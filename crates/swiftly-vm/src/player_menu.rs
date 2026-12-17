@@ -6,6 +6,8 @@
 //! that was pressed; it keeps no list of speeds, no step sizes and no number formatting of its own.
 //! Texts are German catalog keys (the host translates them), numbers carry the host's decimal separator.
 
+// l10n:key-fns key Key Count Pair* row*
+
 use crate::SeasonRow;
 use crate::player::{TrackRow, TracksPart};
 use crate::player_extra::Quality;
@@ -91,20 +93,20 @@ pub fn offset_label(milliseconds: i64, decimal_separator: &str) -> String {
 /// Builds the menu rows for the running speed and the current offset.
 pub fn build(tempo: f32, offset_ms: i64, decimal_separator: &str) -> PlayerMenu {
     PlayerMenu {
-        speed_title: "Geschwindigkeit",
+        speed_title: "Geschwindigkeit", // l10n:keep (catalogue key the host translates)
         speeds: SPEED_VALUES
             .iter()
             .map(|&value| SpeedRow {
                 value,
                 label: if (value - 1.0).abs() < f32::EPSILON {
-                    "Normal".to_owned()
+                    "Normal".to_owned() // l10n:keep (key, speed_words() maps it to a catalogue key)
                 } else {
                     speed_label(value, decimal_separator)
                 },
                 selected: (tempo - value).abs() < 1e-3,
             })
             .collect(),
-        offset_title: "Untertitel-Versatz",
+        offset_title: "Untertitel-Versatz", // l10n:keep (catalogue key the host translates)
         offset_ms,
         offset_text: offset_label(offset_ms, decimal_separator),
         offset_steps: OFFSET_STEPS_MS
@@ -114,7 +116,7 @@ pub fn build(tempo: f32, offset_ms: i64, decimal_separator: &str) -> PlayerMenu 
                 label: offset_label(i64::from(step_ms), decimal_separator),
             })
             .collect(),
-        reset_label: "Zurücksetzen",
+        reset_label: "Zurücksetzen", // l10n:keep (catalogue key the host translates)
         can_reset: offset_ms != 0,
     }
 }
@@ -208,14 +210,13 @@ pub enum TrackTab {
 /// The word on the player's list button and the head of its sheet: "Sender" for live TV, "Folgen" for an episode of a
 /// series, "Kapitel" for everything else (a film has no episodes, only chapters). One rule for every player, so no platform names the button itself.
 pub fn list_button_label(live: bool, episode: bool) -> String {
-    let key = if live {
-        "Sender"
+    if live {
+        swiftly_l10n::t("Sender")
     } else if episode {
-        "Folgen"
+        swiftly_l10n::t("Folgen")
     } else {
-        "Kapitel"
-    };
-    swiftly_l10n::t(key)
+        swiftly_l10n::t("Kapitel")
+    }
 }
 
 /// The two tabs of the episodes panel.
@@ -699,11 +700,11 @@ fn bitrate_levels() -> Vec<i64> {
 
 fn background_name(look: &SubtitleLook) -> &'static str {
     if look.background {
-        "Fläche"
+        "Fläche" // l10n:keep (key() translates it)
     } else if look.shadow {
-        "Schatten"
+        "Schatten" // l10n:keep (key() translates it)
     } else {
-        "Ohne"
+        "Ohne" // l10n:keep (key() translates it)
     }
 }
 
@@ -921,7 +922,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
     let subtitle_ms = state.tracks.subtitle_delay_ms;
     let audio_ms = state.tracks.audio_delay_ms;
     let mut subtitle_rows = vec![TrackChoice {
-        label: "Aus".to_owned(),
+        label: "Aus".to_owned(), // l10n:keep (label_is_key: the host translates it)
         label_is_key: true,
         selected: state.tracks.subtitles_off,
         forced: false,
@@ -1008,9 +1009,9 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
                 title: key("Hintergrund"),
                 choices: look_choices(&|| {
                     [
-                        ("Ohne", false, false),
-                        ("Schatten", true, false),
-                        ("Fläche", false, true),
+                        ("Ohne", false, false),    // l10n:keep (key() translates it)
+                        ("Schatten", true, false), // l10n:keep (key() translates it)
+                        ("Fläche", false, true),   // l10n:keep (key() translates it)
                     ]
                     .iter()
                     .map(|&(name, shadow, background)| {
@@ -1126,7 +1127,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
         state: hstate,
         rows,
         airplay: inputs.airplay.then(|| DeviceRow {
-            name: "AirPlay".to_owned(),
+            name: "AirPlay".to_owned(), // l10n:keep (brand name)
             kind: DevicesKind::Tv,
             detail: None,
             action: MenuAction::AirPlay,
@@ -1201,6 +1202,7 @@ pub fn build_menus(state: &MenuState, inputs: &MenuInputs) -> PlayerMenus {
 }
 
 fn speed_words(row: &SpeedRow) -> Words {
+    // l10n:keep (compares the key the speed rows carry)
     if row.label == "Normal" {
         key("Normal")
     } else {

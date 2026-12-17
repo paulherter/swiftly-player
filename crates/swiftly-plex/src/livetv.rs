@@ -677,7 +677,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
                 if !loose::boolean(m, "live").unwrap_or(false) {
                     return None;
                 }
-                let player = m.get("Player")?;
+                let player = m.get("Player")?; // l10n:keep (Jellyfin/Plex protocol value)
                 let machine = text(player, "machineIdentifier")?;
                 let user = m.get("User");
                 let user_id = user.and_then(|u| text(u, "id"));

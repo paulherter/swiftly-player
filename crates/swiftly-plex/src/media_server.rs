@@ -399,7 +399,7 @@ impl<T: HttpTransport + 'static> PlexClient<T> {
             .filter(|i| {
                 types.is_empty()
                     || i.type_.as_ref().is_some_and(|t| types.contains(t))
-                    || i.type_.as_deref() == Some("Video")
+                    || i.type_.as_deref() == Some("Video") // l10n:keep (Jellyfin/Plex protocol value)
             })
             .collect();
         let page = kept

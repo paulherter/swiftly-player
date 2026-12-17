@@ -1,6 +1,7 @@
 #![allow(missing_docs)]
 //! The search calls of the old Android facade: the flat result list (`Kern.search`) and the pure rules of the TV
 //! keyboard and the search screen (`SearchKeys`, `SearchGroups`, `SearchScreen` of JellyfinKit). Same JSON as before.
+// l10n:key-fns key counted
 
 use std::sync::Arc;
 

@@ -1,4 +1,5 @@
 //! The words for a failed tune, in the user's language, resolved in the core so every shell shows the same line.
+// l10n:key-fns plain
 
 use swiftly_l10n::{Arg, Translator};
 use swiftly_livetv::TuneFailure;

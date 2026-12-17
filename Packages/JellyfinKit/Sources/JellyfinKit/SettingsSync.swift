@@ -80,6 +80,9 @@ public enum SettingsSync {
         .init(name: "startBibliotheken", kind: .json, perServer: true),
         // Seerr: where it is (address, gateway headers; no session). Set up once by the admin of a server.
         .init(name: "seerrServer", kind: .json, perServer: true),
+        // The Droppedneedle server of Swiftly Music (core table, `settings.rs`): kept per server like the Seerr one, so the
+        // setting of another device is not dropped on Apple devices.
+        .init(name: "droppedneedleServer", kind: .json, perServer: true),
         // The player setting "end time"; was missing, so it never travelled between devices.
         .init(name: "endzeitImPlayer", kind: .bool, perServer: false),
         .init(name: "naechsteWiederschauen", kind: .bool, perServer: false),

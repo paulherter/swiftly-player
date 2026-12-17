@@ -343,6 +343,7 @@ pub fn audio_pick(
     can_decode: &dyn Fn(&MediaStream) -> bool,
 ) -> Option<AudioPick> {
     let pick = |index: Option<i64>, by: AudioBy| Some(AudioPick { index, by });
+    // l10n:keep (Jellyfin stream type)
     let all_tracks = tracks_of(streams, "Audio");
     if let Some(o) = ordered
         && all_tracks.iter().any(|t| t.index == Some(o))
@@ -351,9 +352,11 @@ pub fn audio_pick(
     }
     let usable: Vec<MediaStream> = streams
         .iter()
+        // l10n:keep (Jellyfin stream type)
         .filter(|s| s.type_.as_deref() != Some("Audio") || can_decode(s))
         .cloned()
         .collect();
+    // l10n:keep (Jellyfin stream type)
     let tracks = tracks_of(&usable, "Audio");
     if let Some(hit) = remembered.and_then(|r| r.best(&usable, "Audio")) {
         return pick(hit.index, AudioBy::Memory);
@@ -412,7 +415,6 @@ const EXTRA_AUDIO_WORDS: &[&str] = &[
     "audiodescripci",
     "audiodescri\u{e7}",
     "descriptive",
-    "h\u{f6}rfilm",
     "hoerfilm",
 ];
 
@@ -426,7 +428,8 @@ fn is_extra_audio(track: &MediaStream) -> bool {
             .into_iter()
             .flatten()
             .any(|text| {
-                let text = text.to_lowercase();
+                // German umlauts are folded ("hörfilm" is "hoerfilm" in the list).
+                let text = text.to_lowercase().replace('\u{f6}', "oe");
                 EXTRA_AUDIO_WORDS.iter().any(|word| text.contains(word))
                     || text
                         .split(|c: char| !c.is_alphanumeric())
@@ -521,6 +524,7 @@ pub fn subtitle(streams: &[MediaStream], input: &SubtitleInput<'_>) -> Subtitle 
     let audio_raw = streams
         .iter()
         .find(|s| {
+            // l10n:keep (Jellyfin stream type)
             s.type_.as_deref() == Some("Audio")
                 && s.index == input.audio_index
                 && input.audio_index.is_some()

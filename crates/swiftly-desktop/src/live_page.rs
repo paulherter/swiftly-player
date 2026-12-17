@@ -576,13 +576,13 @@ impl LivePage {
                     .send_channels(ChannelsIntent::ToggleFavourite(lt_id(id)));
             }
         } else if is("info.prog") {
-            if let Some((id, _)) = self.info.take() {
-                if let Some(r) = snap.rows.iter().find(|r| r.id == id) {
-                    self.field.editor.set_text(&r.name);
-                    self.searching = true;
-                    self.field.set_focused(true, self.now);
-                    self.search();
-                }
+            if let Some((id, _)) = self.info.take()
+                && let Some(r) = snap.rows.iter().find(|r| r.id == id)
+            {
+                self.field.editor.set_text(&r.name);
+                self.searching = true;
+                self.field.set_focused(true, self.now);
+                self.search();
             }
         } else if is("edit.open") {
             self.edit = true;
@@ -1052,15 +1052,6 @@ fn tile(
         }
         _ => initials(),
     }
-}
-
-fn hsl(h: f32, s: f32, l: f32) -> swiftly_render::Color {
-    let a = s * l.min(1.0 - l);
-    let f = |n: f32| {
-        let k = (n + h / 30.0) % 12.0;
-        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
-    };
-    swiftly_render::Color::new(f(0.0), f(8.0), f(4.0), 1.0)
 }
 
 fn note(cx: &Cx, line: &str, action: Option<(&str, &str)>) -> Node {

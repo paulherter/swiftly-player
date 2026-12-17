@@ -192,7 +192,8 @@ fun TvProfile(app: SwiftlyApplication, open: (Destination) -> Unit) {
     }
     val run = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
-    BackHandler(enabled = inside) { runCatching { left.requestFocus() } }
+    // Not while a value row is open: its own Back handler (`TvValueRow`) closes the choices first and keeps focus on the row.
+    BackHandler(enabled = inside && opened == null) { runCatching { left.requestFocus() } }
 
     var frameRateAdapt by remember { mutableStateOf(app.store.rememberValue("bildrateAnpassen") != "0") }
     val bitrates = remember { selectionRead(KernRules.bitrateLevels()) }
@@ -515,6 +516,9 @@ private fun TvValueRow(title: String, glyph: Glyph?, value: String?, opened: Str
                           enabled: Boolean = true, modifier: Modifier = Modifier, select: (String) -> Unit) {
     val open = opened == title
     val header = remember { FocusRequester() }
+    // Back with the choices open closes them and puts focus on the row that opened them (focus rule 4); before, Back jumped to the
+    // left column and left the choices open ("ist nach links gegangen").
+    BackHandler(enabled = open) { setOpened(null); runCatching { header.requestFocus() } }
     Column(Modifier.fillMaxWidth().onGloballyPositioned { report(title, it.positionInRoot().y) }) {
         TvAction(title, glyph, value = value ?: "", expanded = open, enabled = enabled,
                  modifier = modifier.focusRequester(header)) { setOpened(if (open) null else title) }

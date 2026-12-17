@@ -4,8 +4,8 @@
 
 use futures_executor::block_on;
 use swiftly_jellyfin::{ClientConfig, JellyfinClient, ServerKind, Session};
+use swiftly_livetv::GroupKind;
 use swiftly_livetv::groups::build_groups;
-use swiftly_livetv::{GroupKind, LiveTvProvider};
 use swiftly_net::MockTransport;
 
 const BASE: &str = "https://tv.example.de";

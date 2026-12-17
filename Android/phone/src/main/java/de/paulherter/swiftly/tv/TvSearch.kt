@@ -16,12 +16,15 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import de.paulherter.swiftly.rustcore.SeerrDiscoverRails
 import de.paulherter.swiftly.design.smoothRoundedShape
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,7 +70,7 @@ import de.paulherter.swiftly.key
 import de.paulherter.swiftly.openSeerrCard
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
-import de.paulherter.swiftly.tmdbImage
+import de.paulherter.swiftly.seerrOwnTile
 import de.paulherter.swiftly.SwiftlyApplication
 import de.paulherter.swiftly.GridTile
 import de.paulherter.swiftly.CountMark
@@ -229,7 +232,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
     Box(Modifier.fillMaxSize()) {
         // One glow behind the whole page, centred like Start, Filme and Merkliste; its colour from the first hit, else Start's first picture.
         TvGlow(app, scrolled = { scroll.value / density.density }, image = st.hit.firstOrNull()?.poster ?: tvStartGlowImage(app))
-        Row(Modifier.fillMaxSize().padding(start = TvTheme.edgePage), horizontalArrangement = Arrangement.spacedBy(SearchLayout.historyLeft - TvTheme.edgePage - SearchLayout.keyboardWidth)) {
+        Row(Modifier.fillMaxSize().padding(start = TvTheme.edgePage), horizontalArrangement = Arrangement.spacedBy(SearchLayout.historyLeft - TvTheme.edgePage - SearchLayout.keyboardWidth - TvTheme.railsPadding)) {
             // Design: keyboard card 80..540 pt, hits and history from 620 pt.
             TvSearchKeyboard(st.term, { st.term = it }, focus, speaking,
                 // Down from the bottom row (nothing lies below it) lands on the hits, as the way "down to the results".
@@ -238,14 +241,17 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
                     speaking = true
                     runCatching { speechResult.launch(speech) }.onFailure { speaking = false }
                 }) else null,
-                modifier = Modifier.padding(top = headerBottom + 14.dp)
+                modifier = Modifier.padding(top = TvTheme.contentTop)
                     // Down from the bar, Left from the hits and Up from the top row of the hits land on the last key, not on
                     // whichever key lies beside the tile.
                     .focusProperties { enter = { focus.key(focus.lastKey) } }
                     .onFocusChanged { if (it.hasFocus) zone[0] = 1 }
                     .focusGroup())
             CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
-                Column(Modifier.width(SearchLayout.resultsWidth).fillMaxHeight()
+                // The column starts `railsPadding` further left and its content is pushed back by the same: the scroll container clips at its
+                // edge, and the focused tile grows beyond its layout box (tvOS gives rows a leading inset and does not clip the scale).
+                Column(Modifier.width(SearchLayout.resultsWidth + TvTheme.railsPadding).fillMaxHeight()
+                        .tvFadeUnderBar(headerBottom + 10.dp)
                         .focusProperties {
                             enter = { landing ?: FocusRequester.Default }
                             exit = { dir -> if (dir == androidx.compose.ui.focus.FocusDirection.Left || dir == androidx.compose.ui.focus.FocusDirection.Up) focus.key(focus.lastKey) else FocusRequester.Default }
@@ -261,7 +267,7 @@ fun TvSearch(app: SwiftlyApplication, open: (Destination) -> Unit) {
                         }
                         .focusGroup()
                         .verticalScroll(scroll)
-                        .padding(top = headerBottom + 14.dp, bottom = 40.dp)) {
+                        .padding(start = TvTheme.railsPadding, top = TvTheme.contentTop, bottom = 40.dp)) {
                     Crossfade(screen, animationSpec = Motion.reveal(), label = "suche") { which ->
                         when (which) {
                             "blank" -> Box(Modifier.height(1.dp))
@@ -371,10 +377,9 @@ private fun Hits(st: SearchState, series: List<GridTile>, films: List<GridTile>,
     Column(verticalArrangement = Arrangement.spacedBy(TvTheme.railsSpacing)) {
         Block(translated("Serien"), series.size, titles) { Tiles(series) { HitTile(it, focus, open) } }
         Block(translated("Filme"), films.size, titles) { Tiles(films) { HitTile(it, focus, open) } }
-        Block(translated("Kann angefragt werden"), st.seerr.size, titles) {
+        Block(st.seerrInfo?.blockTitle ?: translated("Noch nicht auf deinem Server"), st.seerr.size, titles) {
             Tiles(st.seerr) { t ->
-                TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f,
-                       modifier = Modifier.focusRequester(focus.hit("seerr-" + t.key)),
+                TvSeerrTile(t, modifier = Modifier.focusRequester(focus.hit("seerr-" + t.key)),
                        focusChanged = { if (it) focus.lastHit = "seerr-" + t.key }) {
                     run.launch { openSeerrCard(app, t, open) }
                 }
@@ -392,6 +397,16 @@ private fun DiscoverRails(rails: SeerrDiscoverRails?, focus: SearchFocus, open: 
     val app = LocalContext.current.applicationContext as SwiftlyApplication
     val run = rememberCoroutineScope()
     val shown = rails?.rails?.filter { it.tiles.isNotEmpty() }.orEmpty()
+    // The library's tile of every film and series card (looked up four at a time, as the phone's rails do); a card it has none for stays a Seerr tile.
+    val own = remember { androidx.compose.runtime.mutableStateMapOf<String, GridTile>() }
+    LaunchedEffect(rails) {
+        val todo = shown.flatMap { it.tiles }.filter { (it.art == "movie" || it.art == "tv") && it.key !in own }.distinctBy { it.key }
+        todo.chunked(4).forEach { group ->
+            kotlinx.coroutines.coroutineScope {
+                group.map { card -> launch { seerrOwnTile(app, card)?.let { own[card.key] = it } } }
+            }
+        }
+    }
     Column(Modifier.width(SearchLayout.resultsWidth), verticalArrangement = Arrangement.spacedBy(TvTheme.railsSpacing - TvTheme.railsPadding)) {
         shown.forEachIndexed { r, rail ->
             Column(verticalArrangement = Arrangement.spacedBy((TvTheme.titleSpacing - TvTheme.railsPadding).coerceAtLeast(0.dp))) {
@@ -399,13 +414,18 @@ private fun DiscoverRails(rails: SeerrDiscoverRails?, focus: SearchFocus, open: 
                 // Room above and below: the focused tile grows beyond its layout size and must not be cut.
                 // Every title once: a key used twice in a lazy row crashes the app (the core also de-duplicates).
                 val tiles = rail.tiles.distinctBy { it.key }
-                LazyRow(contentPadding = PaddingValues(vertical = TvTheme.railsPadding), horizontalArrangement = Arrangement.spacedBy(TvTheme.gridColumn)) {
+                // A lazy row clips to its own bounds: it reaches `railsPadding` left of the tiles (and as far further right: `requiredWidth` centres the extra, `offset` moves half of it back), so the focused tile's growth is not cut.
+                LazyRow(Modifier.requiredWidth(SearchLayout.resultsWidth + TvTheme.railsPadding).offset(x = -TvTheme.railsPadding / 2),
+                        contentPadding = PaddingValues(start = TvTheme.railsPadding, top = TvTheme.railsPadding, bottom = TvTheme.railsPadding), horizontalArrangement = Arrangement.spacedBy(TvTheme.gridColumn)) {
                     items(tiles.size, key = { tiles[it].key }) { i ->
                         val t = tiles[i]
-                        TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = if (t.onServer) 1f else 0.45f,
-                               modifier = if (firstFocus && r == 0 && i == 0) Modifier.focusRequester(focus.rails) else Modifier) {
-                            run.launch { openSeerrCard(app, t, open) }
-                        }
+                        val first = if (firstFocus && r == 0 && i == 0) Modifier.focusRequester(focus.rails) else Modifier
+                        // A title the own server has is its normal tile (its watched tick or "4 offen", "Serie · 2021"), not a Seerr state
+                        // (tvOS `railTile`: `seerr.own` first, the Seerr tile only for the rest).
+                        val mine = own[t.key]
+                        if (mine != null) TvTile(mine.poster, mine.title, mine.subline, progress = mine.progress, mark = mine.mark, markCount = mine.markCount, modifier = first) {
+                            open(Destination(mine.id, mine.title, mine.type))
+                        } else TvSeerrTile(t, modifier = first) { run.launch { openSeerrCard(app, t, open) } }
                     }
                 }
             }
@@ -438,7 +458,7 @@ private fun <T> Tiles(items: List<T>, tile: @Composable (T) -> Unit) {
 @Composable
 private fun HitTile(k: GridTile, focus: SearchFocus, open: (Destination) -> Unit) {
     val menu = de.paulherter.swiftly.LocalTileMenu.current
-    TvTile(k.poster, k.title, k.subline, mark = k.mark, markCount = k.markCount,
+    TvTile(k.poster, k.title, k.subline, progress = k.progress, mark = k.mark, markCount = k.markCount,
            lengthy = menu?.let { m -> { m(de.paulherter.swiftly.TileMenuRequest(k.id, k.title, k.type, k.poster, false, k.subline)) } },
            modifier = Modifier.focusRequester(focus.hit(k.id)),
            focusChanged = { if (it) focus.lastHit = k.id }) {

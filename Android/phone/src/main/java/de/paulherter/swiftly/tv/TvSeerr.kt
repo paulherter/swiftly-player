@@ -252,7 +252,7 @@ fun TvSeerrDetailPage(app: SwiftlyApplication, target: Destination, open: (Desti
                 }
                 if (i.similar.isNotEmpty()) TvStrip(translated("Ähnliche Titel"), Modifier.tvSection(a, "aehnliche", similarKind)) {
                     items(i.similar.distinctBy { it.key }, key = { it.key }) { t ->
-                        TvTile(tmdbImage(t.poster, 342), t.title, t.badge?.word ?: t.year?.toString(), opacity = 0.45f) { run.launch { openSeerrCard(app, t, open) } }
+                        TvSeerrTile(t) { run.launch { openSeerrCard(app, t, open) } }
                     }
                 }
                 if (i.cast.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvSection(a, "besetzung", castKind)) {

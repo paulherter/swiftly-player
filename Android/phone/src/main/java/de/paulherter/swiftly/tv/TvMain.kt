@@ -461,10 +461,10 @@ private fun TvTakeoverStatus(app: SwiftlyApplication) {
                     w.offerings.forEachIndexed { i, a ->
                         // Each row is a different device: cool, like the badge (`AbzeichenStil(otherDevice: true)`).
                         FocusArea(modifier = if (i == 0) Modifier.focusRequester(firstOne) else Modifier,
-                                     magnifier = TvTheme.focusMagnifierWide, perform = { toward(); w.select(a) }) { focus ->
+                                     magnifier = TvTheme.focusPillMagnifier, perform = { toward(); w.select(a) }) { focus ->
                             val front = if (focus) Theme.reason else Theme.accent
                             Row(Modifier.widthIn(max = 380.dp).fillMaxWidth().height(44.dp).clip(RoundedCornerShape(50))
-                                    .background(Theme.reason).background(if (focus) Color.White else Theme.accent.copy(alpha = 0.18f))
+                                    .background(Theme.reason).background(if (focus) TvTheme.focusWhite else Theme.accent.copy(alpha = 0.18f))
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
@@ -481,9 +481,9 @@ private fun TvTakeoverStatus(app: SwiftlyApplication) {
                     }
                 }
                 // "Cancel" stays gray (`AbzeichenStil()`).
-                FocusArea(magnifier = TvTheme.focusMagnifierWide, perform = { toward() }) { focus ->
+                FocusArea(magnifier = TvTheme.focusPillMagnifier, perform = { toward() }) { focus ->
                     Box(Modifier.height(TvTheme.buttonHeight).clip(RoundedCornerShape(50))
-                            .background(if (focus) Color.White else Theme.raised).padding(horizontal = 18.dp),
+                            .background(if (focus) TvTheme.focusWhite else Theme.raised).padding(horizontal = 18.dp),
                         contentAlignment = Alignment.Center) {
                         Text(translated("Abbrechen"), style = TvTheme.button, color = if (focus) Theme.reason else Theme.font)
                     }
@@ -526,7 +526,7 @@ private fun TvBackdropsLayer(image: String?, shadow: Boolean) {
     val coverage by animateFloatAsState(if (shadow) 1f else 0f, tween(300), label = "kopfschatten")
     Box(Modifier.fillMaxSize()) {
         TvImageReason(stands)
-        Backdrop(stands, Modifier.align(Alignment.TopEnd))
+        if (!TvScrollingBackdrop.claimed) Backdrop(stands, Modifier.align(Alignment.TopEnd))
         Box(Modifier.fillMaxWidth().alpha(coverage)) { HeaderShadow() }
     }
 }
@@ -611,15 +611,11 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
             if (offerings.isNotEmpty() || groups.isNotEmpty()) TvTakeoverBadge(app, offerings, groups)
             // No heart in the bar: the TV shows no support entry here (tvOS E:5, E:153); it lives in the settings.
             if (app.settings.watchlist) WatchlistSymbol(active == TvSection.Watchlist) { select(TvSection.Watchlist) }
-            // The profile circle as tall as the tabs. The ring is the accent, drawn outside the image (`ProfileStyle` on
-            // tvOS). The account switch flies here; while the new image is on its way, none is shown.
+            // The profile circle as tall as the tabs, without a ring (`ProfileStyle` on tvOS). The account switch flies here; while the new image is on its way, none is shown.
             val transition = de.paulherter.swiftly.AccountSwitchTransition.transition
             val density = LocalDensity.current.density
             FocusArea(magnifier = TvTheme.focusMagnifierSmall, perform = profile) { focus ->
                 Box(Modifier.size(TvTheme.tabHeight)
-                        .drawBehind {
-                            if (focus) drawCircle(Theme.accent, radius = size.minDimension / 2 + (TvSpec.headerProfileRingGap + TvSpec.headerProfileRingWidth / 2).toPx(), style = Stroke(TvSpec.headerProfileRingWidth.toPx()))
-                        }
                         .onGloballyPositioned {
                             de.paulherter.swiftly.AccountSwitchTransition.targetReport(it.boundsInRoot(),
                                 it.findRootCoordinates().size.width.toFloat(), margin = TvSpec.accountSwitchTargetMargin * density)
@@ -628,6 +624,8 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
                     SubcomposeAsyncImage(model = app.rk.userImage(160), contentDescription = translated("Profil"),
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape).background(Theme.raised),
                         error = { AccountCircle(app.username(), null, TvTheme.tabHeight) })
+                    // tvOS `ProfileStyle`: no ring, never the accent; the picture rests under a light veil (`pictureDimIdle`) that opens on focus.
+                    if (!focus) Box(Modifier.fillMaxSize().background(Theme.reason.copy(alpha = 0.22f), CircleShape))
                 }
             }
         }
@@ -639,9 +637,9 @@ private fun HeaderBar(app: SwiftlyApplication, active: TvSection, select: (TvSec
 @Composable
 private fun WatchlistSymbol(open: Boolean, perform: () -> Unit) {
     val label = translated("Merkliste")
-    FocusArea(Modifier.semantics { contentDescription = label; selected = open }, magnifier = TvTheme.focusMagnifierSmall,
+    FocusArea(Modifier.semantics { contentDescription = label; selected = open }, magnifier = TvTheme.focusPillMagnifier,
               perform = perform) { focus ->
-        Box(Modifier.size(TvTheme.tabHeight).background(if (focus) Color.White else Color.Transparent, CircleShape),
+        Box(Modifier.size(TvTheme.tabHeight).background(if (focus) TvTheme.focusWhite else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center) {
             Symbol(Glyph.BookmarkFilled, TvTheme.tabGlyph, filled = true,
                    color = if (focus) Theme.reason else if (open) Theme.accent else Theme.font)
@@ -685,7 +683,7 @@ private fun TvTakeoverBadge(app: SwiftlyApplication, offerings: List<Offering>, 
     val count = offerings.size + groups.size
     // Mirrors `OfferingBadge.tapOn` (iOS): only a handover as before; only a group: "Join";
     // otherwise the selection with both.
-    FocusArea(magnifier = TvTheme.focusMagnifierWide, perform = {
+    FocusArea(magnifier = TvTheme.focusPillMagnifier, perform = {
         if (groups.isNotEmpty()) {
             if (offerings.isEmpty() && groups.size == 1) tvJoinOpen(app, groups.first())
             else tvSelectionOpen(app, ::adopt)
@@ -700,7 +698,7 @@ private fun TvTakeoverBadge(app: SwiftlyApplication, offerings: List<Offering>, 
         val foreground = if (focus) Theme.reason else Theme.accent
         Row(Modifier.onGloballyPositioned { center[0] = it.boundsInRoot().center }
                 .height(if (focus) 38.dp else 32.dp).clip(RoundedCornerShape(50))
-                .background(Theme.reason).background(if (focus) Color.White else Theme.accent.copy(alpha = 0.18f))
+                .background(Theme.reason).background(if (focus) TvTheme.focusWhite else Theme.accent.copy(alpha = 0.18f))
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Symbol(firstOne?.let { takeoverCharacter(it.art) } ?: Glyph.ClusterFilled, 13.dp, color = foreground, strength = Strength.Medium)
@@ -730,11 +728,11 @@ private fun TvTakeoverBadge(app: SwiftlyApplication, offerings: List<Offering>, 
  */
 @Composable
 private fun PageTab(text: String, glyph: Glyph, selected: Boolean, target: FocusRequester, perform: () -> Unit) {
-    FocusArea(Modifier.focusRequester(target).semantics { this.selected = selected }, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
+    FocusArea(Modifier.focusRequester(target).semantics { this.selected = selected }, magnifier = TvTheme.focusPillMagnifier, perform = perform) { focus ->
         val shape = smoothRoundedShape(TvTheme.tabCorner)
         val ink = if (focus) Theme.reason else if (selected) Theme.font else Theme.fontQuiet
         Row(Modifier.height(TvTheme.tabHeight).clip(shape)
-                .background(if (focus) Color.White else if (selected) SwiftlyTokens.Colors.surfaceSelected.color else Color.Transparent)
+                .background(if (focus) TvTheme.focusWhite else if (selected) SwiftlyTokens.Colors.surfaceSelected.color else Color.Transparent)
                 .padding(horizontal = TvTheme.tabPadding),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvTheme.tabGlyphGap)) {
             Symbol(glyph, TvTheme.tabGlyph, filled = selected, color = if (selected && !focus) Theme.accent else ink)

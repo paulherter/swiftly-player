@@ -393,8 +393,6 @@ private fun TvStepView(s: StepSpec, landing: Modifier, act: (TvAct) -> Unit) {
 
 // MARK: The bar: ONE capsule (Folgen, Untertitel, Einstellungen); Back closes, so no X and no Übergeben on TV
 
-private val scrimGlass = Color.Black.copy(alpha = 0.18f)
-private val glassEdge = Color.White.copy(alpha = 0.10f)
 
 /**
  * **One labelled glass pill of the row under the time bar** (tvOS `SwiftlyPlayerPill`, the TV size): symbol and name, glass at
@@ -409,14 +407,14 @@ internal fun TvPlayerPill(glyph: Glyph, label: String, focus: FocusRequester, be
     FocusArea(modifier.focusRequester(focus).focusProperties {
             left = before ?: FocusRequester.Cancel
             right = after ?: FocusRequester.Cancel
-        }, magnifier = TvTheme.focusMagnifierSmall, perform = perform) { lit ->
+        }, magnifier = TvTheme.focusPillMagnifier, perform = perform) { lit ->
         val ink = if (lit) Theme.reason else Theme.font.copy(alpha = 0.86f)
         Row(Modifier.height(TvPlayerPillMetric.height).clip(CircleShape)
-                .background(if (lit) Color.White else scrimGlass).border(BorderStroke(1.dp, if (lit) Color.Transparent else glassEdge), CircleShape)
+                .then(if (lit) Modifier.background(TvTheme.focusWhite) else Modifier.tvGlass(de.paulherter.swiftly.design.parts.SwiftlyGlass.Level.Knopf, CircleShape))
                 .padding(start = 12.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Symbol(glyph, TvPlayerPillMetric.glyph, color = ink, strength = Strength.Medium)
-            Text(label, style = TvTheme.tile.copy(fontSize = 13.sp), color = ink, maxLines = 1)
+            Text(label, style = TvTheme.tile, color = ink, maxLines = 1)
         }
     }
 }

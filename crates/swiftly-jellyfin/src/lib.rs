@@ -33,7 +33,7 @@ mod session;
 mod sessions;
 
 pub use address::{ADDRESS_CHECK_DEADLINE, CheckMark, CheckState};
-pub use client::{ClientConfig, JellyfinClient};
+pub use client::{ClientConfig, JellyfinClient, authorization_value};
 pub use device_kind::DeviceKind;
 pub use discovery::{DatagramSocket, FoundServer};
 pub use discovery_phase::{DiscoveryEvent, DiscoveryPhase};

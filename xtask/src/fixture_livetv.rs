@@ -211,7 +211,12 @@ fn many() -> &'static [(u32, &'static str)] {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         (0..n)
-            .map(|i| (1000 + i, &*Box::leak(format!("Kanal {}", 1000 + i).into_boxed_str())))
+            .map(|i| {
+                (
+                    1000 + i,
+                    &*Box::leak(format!("Kanal {}", 1000 + i).into_boxed_str()),
+                )
+            })
             .collect()
     })
 }

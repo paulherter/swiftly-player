@@ -23,6 +23,8 @@ import coil3.compose.AsyncImage
 import de.paulherter.swiftly.rustcore.BadgeKind
 import de.paulherter.swiftly.rustcore.LibraryFailure
 import de.paulherter.swiftly.rustcore.ListLoad
+import de.paulherter.swiftly.rustcore.legacyItemImage
+import de.paulherter.swiftly.rustcore.serverAuthorization
 import de.paulherter.swiftly.rustcore.OwnHeader
 import de.paulherter.swiftly.rustcore.PrimaryKind
 import de.paulherter.swiftly.rustcore.RequestPill
@@ -119,7 +121,7 @@ class AndroidSeerrLibrary(private val app: SwiftlyApplication) : SeerrLibrary {
         val s = session() ?: return null
         val c = java.net.URL(s.optString("serverURL").trimEnd('/') + path).openConnection() as java.net.HttpURLConnection
         c.requestMethod = method; c.connectTimeout = 8000; c.readTimeout = 8000
-        c.setRequestProperty("X-Emby-Token", s.optString("accessToken")); c.setRequestProperty("Accept", "application/json")
+        c.setRequestProperty("Authorization", serverAuthorization(s.optString("accessToken"), app.store.devicesIdentifier().lowercase(), android.os.Build.MODEL, SwiftlyApplication.BuildConfigVersion)); c.setRequestProperty("Accept", "application/json")
         return try { if (c.responseCode in 200..299) (if (method == "GET") JSONObject(c.inputStream.bufferedReader().readText()) else JSONObject()) else null } finally { c.disconnect() }
     }
 
@@ -166,11 +168,8 @@ class AndroidSeerrLibrary(private val app: SwiftlyApplication) : SeerrLibrary {
     /** The library item's own cover; the "ist da" banner shows it before the TMDB poster. */
     override suspend fun cover(id: String): String? {
         if (app.kind() == ServerKind.Plex.raw) return null
-        val s = session() ?: return null
-        val base = s.optString("serverURL").trimEnd('/')
-        val token = s.optString("accessToken")
-        if (base.isEmpty() || token.isEmpty()) return null
-        return "$base/Items/$id/Images/Primary?maxHeight=360&quality=90&api_key=${java.net.URLEncoder.encode(token, "UTF-8")}"
+        val json = app.store.accounts?.let { KernRules.bundleActive(it) } ?: return null
+        return legacyItemImage(json, id, "", 360).takeIf { it.isNotEmpty() }
     }
 
     override suspend fun refresh() {
@@ -300,6 +299,20 @@ fun SeerrOfflineBox(retry: () -> Unit) {
 }
 
 /**
+ * The library's own tile of a Seerr card (its search line, marks and picture as a normal title), or `null` when the server does not have it.
+ * One lookup for the phone's discover rails and the TV's (tvOS `SeerrSearchFlow.resolve` / `ownTarget`): the id by TMDB number, then the
+ * library search for the title finds the tile with its watched or open-count mark.
+ */
+suspend fun seerrOwnTile(app: SwiftlyApplication, card: SeerrTileCard): GridTile? = try {
+    val id = app.seerr.library.find(card.art, card.tmdb)
+    if (id == null) null else {
+        val json = withContext(Dispatchers.IO) { app.rk.search(card.title).await() }
+        val hits = JSONArray(json)
+        (0 until hits.length()).map { gridTileRead(hits.getJSONObject(it)) }.firstOrNull { it.id == id }
+    }
+} catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+/**
  * The rails of the empty search page (trending, popular, upcoming): the core's order and titles. A title the own server has (or has
  * in part) is a normal poster tile of the library and opens its normal page; every other one is a Seerr tile (iOS `SeerrDiscoverView.tile`,
  * `SeerrSearchFlow.resolve`).
@@ -316,14 +329,7 @@ fun SeerrDiscoverBlock(app: SwiftlyApplication, rails: SeerrDiscoverRails?, open
         kotlinx.coroutines.coroutineScope {
             todo.forEach { card ->
                 launch {
-                    val tile: GridTile? = try {
-                        val id = app.seerr.library.find(card.art, card.tmdb)
-                        if (id == null) null else {
-                            val json = withContext(Dispatchers.IO) { app.rk.search(card.title).await() }
-                            val hits = JSONArray(json)
-                            (0 until hits.length()).map { gridTileRead(hits.getJSONObject(it)) }.firstOrNull { it.id == id }
-                        }
-                    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    val tile = seerrOwnTile(app, card)
                     // The search line starts with the kind and ends with seasons or runtime; a library tile of a rail says the year (iOS `SwiftlyTile`).
                     if (tile != null) own[card.key] = tile.copy(subline = tile.subline?.split(" \u00b7 ")?.firstOrNull { p -> p.length == 4 && p.all(Char::isDigit) })
                 }

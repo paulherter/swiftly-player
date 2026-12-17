@@ -118,9 +118,8 @@ pub fn legacy_support_decide(
 pub fn legacy_support_history_after(history: String, answer: String, now_ms: i64) -> String {
     let s = store("", "", &history);
     let mut h = s.prompt_history();
-    match answer.as_str() {
-        "shown" => h.record_notice_shown(secs(now_ms)),
-        _ => {}
+    if answer.as_str() == "shown" {
+        h.record_notice_shown(secs(now_ms));
     }
     let _ = s.set_prompt_history(&h);
     text(&s, storage_key::PROMPT_HISTORY)
@@ -287,9 +286,24 @@ mod tests {
         );
         assert_eq!(legacy_support_count_launch(String::new()), "1");
         assert_eq!(legacy_support_count_launch("9".into()), "10");
-        assert!(!legacy_support_profile_intro_due("9".into(), true, false, false));
-        assert!(legacy_support_profile_intro_due("10".into(), true, false, false));
-        assert!(!legacy_support_profile_intro_due(String::new(), true, false, false));
+        assert!(!legacy_support_profile_intro_due(
+            "9".into(),
+            true,
+            false,
+            false
+        ));
+        assert!(legacy_support_profile_intro_due(
+            "10".into(),
+            true,
+            false,
+            false
+        ));
+        assert!(!legacy_support_profile_intro_due(
+            String::new(),
+            true,
+            false,
+            false
+        ));
         let st = legacy_support_store_status(0);
         assert_eq!(legacy_support_source(st), "store");
         assert_eq!(legacy_support_source(String::new()), "");

@@ -35,9 +35,9 @@ fn key_counts_match_the_sources() {
     } else {
         DIRECT_ONLY_KEYS
     };
-    assert_eq!(cat.entries().len(), 2049 - hidden);
+    assert_eq!(cat.entries().len(), 2076 - hidden);
     for lang in ["de", "en", "ru"] {
-        assert_eq!(cat.key_count(lang), 2049 - hidden, "{lang}");
+        assert_eq!(cat.key_count(lang), 2076 - hidden, "{lang}");
     }
     assert_eq!(cat.languages(), vec!["de", "en", "ru"]);
     assert_eq!(cat.info_plist().len(), 3);
@@ -57,7 +57,7 @@ fn key_counts_match_the_sources() {
         .filter(|e| e.origin == Origin::Package)
         .count();
     if cfg!(feature = "supporter-key") {
-        assert_eq!((app_only, both, package_only), (1910, 74, 65));
+        assert_eq!((app_only, both, package_only), (1937, 74, 65));
     }
 
     // The counts come from the translation files (the source of the catalogue), not from the Apple files.
@@ -70,7 +70,7 @@ fn key_counts_match_the_sources() {
         .iter()
         .map(|g| t.table(lang, *g).map_or(0, |table| table.len()))
         .sum();
-        assert_eq!(in_files, 2049, "translations/{lang}");
+        assert_eq!(in_files, 2076, "translations/{lang}");
         let info = t
             .table(lang, swiftly_l10n::files::Group::System)
             .map_or(0, |table| table.len());
@@ -81,7 +81,7 @@ fn key_counts_match_the_sources() {
     assert!(stats.contains(&SourceStat {
         source: "Localizable.xcstrings",
         lang: "ru",
-        keys: 2049 - 65
+        keys: 2076 - 65
     }));
 }
 

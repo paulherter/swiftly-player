@@ -164,6 +164,30 @@ fn authorization_header_has_no_token_at_login() {
 }
 
 #[test]
+fn every_platform_builds_the_header_with_the_one_function() {
+    // The client's header and the function the apps call are the same string, with and without a token.
+    assert_eq!(
+        swiftly_jellyfin::authorization_value("Swiftly Player", "Test", "dev", "1.0", None),
+        AUTH
+    );
+    let c = client_with(MockTransport::new(), ServerKind::Jellyfin, true);
+    assert_eq!(
+        c.authorization_header(),
+        swiftly_jellyfin::authorization_value(
+            "Swiftly Player",
+            "Test",
+            "dev",
+            "1.0",
+            Some("TOKEN")
+        )
+    );
+    assert!(c.authorization_header().ends_with(r#"Token="TOKEN""#));
+    // A quote in a device name cannot break out of the field.
+    let v = swiftly_jellyfin::authorization_value("p", "Pa\"ul\n", "d", "1", Some("t"));
+    assert!(v.contains(r#"Device="Pa'ul""#), "{v}");
+}
+
+#[test]
 fn authenticate_hits_the_right_endpoint() {
     let c = auth_client();
     block_on(c.authenticate("paul", "x")).expect("session");

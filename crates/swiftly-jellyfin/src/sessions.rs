@@ -89,7 +89,7 @@ impl ForeignCommand {
     /// The path part (`Pause`, `Unpause`, `Stop`).
     pub fn raw(self) -> &'static str {
         match self {
-            Self::Halt => "Pause",
+            Self::Halt => "Pause", // l10n:keep (Jellyfin/Plex protocol value)
             Self::Proceed => "Unpause",
             Self::Finish => "Stop",
         }
@@ -180,6 +180,7 @@ impl SocketMessage {
     /// The device name from a handover notice, `None` for any other `DisplayMessage`.
     fn handoff_hint(raw: &Value) -> Option<String> {
         let data = raw.get("Data")?;
+        // l10n:keep (Jellyfin/Plex protocol value)
         if data.get("Name")?.as_str()? != "DisplayMessage" {
             return None;
         }
@@ -308,7 +309,7 @@ impl<T: swiftly_net::HttpTransport> JellyfinClient<T> {
     /// but cannot be controlled (RemoteControl.swift:461).
     pub async fn report_capabilities(&self) -> Result<(), ErrorKind> {
         let body = Self::json_body(&json!({
-            "PlayableMediaTypes": ["Video", "Audio"],
+            "PlayableMediaTypes": ["Video", "Audio"], // l10n:keep (Jellyfin/Plex protocol value)
             "SupportedCommands": SUPPORTED_COMMANDS,
             "SupportsMediaControl": true,
             "SupportsPersistentIdentifier": true,
@@ -324,7 +325,7 @@ impl<T: swiftly_net::HttpTransport> JellyfinClient<T> {
             Ok(())
         } else {
             Err(ErrorKind::Transport(TransportReason::Other(
-                "Fähigkeiten konnten nicht gemeldet werden.".into(),
+                swiftly_l10n::tr("Fähigkeiten konnten nicht gemeldet werden.").into(),
             )))
         }
     }

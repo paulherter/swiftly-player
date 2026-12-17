@@ -232,7 +232,7 @@ class PlayerActivity : ComponentActivity() {
 private const val EXTRA_LIVE = "live"
 
 /** Opens the player in live mode on the tuned channel (the same screen as a film, landscape like it). */
-internal fun startLivePlayer(context: android.content.Context) {
+internal fun openPlayerInLiveMode(context: android.content.Context) {
     context.startActivity(Intent(context, PlayerActivity::class.java).putExtra(EXTRA_LIVE, true))
 }
 

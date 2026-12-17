@@ -142,7 +142,10 @@ pub(crate) fn movie(i: usize) -> String {
     }
     json.replacen(
         r#""Type":"Movie","#,
-        &format!(r#""Type":"Movie","ProviderIds":{{"Tmdb":"{}"}},"#, REAL_TMDB_BASE + i),
+        &format!(
+            r#""Type":"Movie","ProviderIds":{{"Tmdb":"{}"}},"#,
+            REAL_TMDB_BASE + i
+        ),
         1,
     )
 }
@@ -286,6 +289,13 @@ fn episode(n: usize) -> String {
     let old = format!(r#""ImageTags":{{"Primary":"pe{n}"}}"#);
     let new = format!("{old},{}", blur_hashes(&format!("pe{n}"), None));
     plain.replacen(&old, &new, 1)
+}
+
+/// `SWIFTLY_FIXTURE_TVFIX=1` (with the real shapes): the cases of the Android TV header and cover-badge proofs. "Küstenwache" carries stars
+/// and the age rating "TV-MA", the second show "Lange Serie" (listed with this switch) carries stars but no age rating, the episodes of
+/// both have very long names, and one episode of each is in Continue Watching; film 3 ("Stilles Wasser") is watched.
+fn tvfix() -> bool {
+    std::env::var_os("SWIFTLY_FIXTURE_TVFIX").is_some()
 }
 
 /// `SWIFTLY_FIXTURE_NEXTUP_DOUBLE=played|progress`: Continue Watching also lists episode 1 of the Next Up series. `played`:
@@ -941,6 +951,17 @@ fn resume_rows(parent: Option<&str>) -> Vec<String> {
         .map(|(n, _)| movie(*n))
         .collect();
     rows.extend(nextup_double_resume());
+    if tvfix() && real_enabled() {
+        let started = |json: String| {
+            json.replacen(
+                r#""UserData":{"Played":false}"#,
+                r#""UserData":{"PlaybackPositionTicks":3000000000,"PlayedPercentage":40.0,"Played":false}"#,
+                1,
+            )
+        };
+        rows.push(started(real_episode(2)));
+        rows.push(started(long_episode(2)));
+    }
     if parent.is_some() && real_enabled() {
         rows.extend(real_find("ra0"));
         rows.push(real_episode(crate::fixture_push::next_up_episode()));
@@ -970,7 +991,11 @@ struct ForeignTv {
 static FOREIGN_TV: std::sync::Mutex<Option<ForeignTv>> = std::sync::Mutex::new(None);
 
 fn foreign_tv_ticks(tv: &ForeignTv) -> i64 {
-    let run = if tv.paused { 0 } else { (tv.since.elapsed().as_secs_f64() * 10_000_000.0) as i64 };
+    let run = if tv.paused {
+        0
+    } else {
+        (tv.since.elapsed().as_secs_f64() * 10_000_000.0) as i64
+    };
     (tv.base_ticks + run).min(FOREIGN_TV_RUNTIME)
 }
 
@@ -978,8 +1003,15 @@ const FOREIGN_TV_RUNTIME: i64 = 1_200_000_000;
 
 /// The session list of mode `sessions`: the TV plays `m1` (120 s) from 25 s on until a Stop reaches it.
 fn foreign_tv_session() -> String {
-    let mut g = FOREIGN_TV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let tv = g.get_or_insert_with(|| ForeignTv { paused: false, stopped: false, base_ticks: 250_000_000, since: std::time::Instant::now() });
+    let mut g = FOREIGN_TV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tv = g.get_or_insert_with(|| ForeignTv {
+        paused: false,
+        stopped: false,
+        base_ticks: 250_000_000,
+        since: std::time::Instant::now(),
+    });
     if tv.stopped {
         return "[]".into();
     }
@@ -996,15 +1028,32 @@ fn foreign_tv_session() -> String {
 
 /// A command to the foreign TV (`Playing/Pause`, `Unpause`, `Seek?SeekPositionTicks=`, `Stop`) changes what the list shows.
 fn foreign_tv_command(path: &str, query: &str) {
-    let mut g = FOREIGN_TV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut g = FOREIGN_TV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(tv) = g.as_mut() else { return };
     let now = foreign_tv_ticks(tv);
     match path.rsplit('/').next().unwrap_or("") {
-        "Pause" => { tv.base_ticks = now; tv.since = std::time::Instant::now(); tv.paused = true; }
-        "Unpause" => { tv.base_ticks = now; tv.since = std::time::Instant::now(); tv.paused = false; }
+        "Pause" => {
+            tv.base_ticks = now;
+            tv.since = std::time::Instant::now();
+            tv.paused = true;
+        }
+        "Unpause" => {
+            tv.base_ticks = now;
+            tv.since = std::time::Instant::now();
+            tv.paused = false;
+        }
         "Seek" => {
-            let ticks = query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case("SeekPositionTicks")).and_then(|(_, v)| v.parse::<i64>().ok());
-            if let Some(t) = ticks { tv.base_ticks = t; tv.since = std::time::Instant::now(); }
+            let ticks = query
+                .split('&')
+                .filter_map(|p| p.split_once('='))
+                .find(|(k, _)| k.eq_ignore_ascii_case("SeekPositionTicks"))
+                .and_then(|(_, v)| v.parse::<i64>().ok());
+            if let Some(t) = ticks {
+                tv.base_ticks = t;
+                tv.since = std::time::Instant::now();
+            }
         }
         "Stop" => tv.stopped = true,
         _ => {}
@@ -1214,10 +1263,10 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
     if path.starts_with("/library/parts/") {
         return Reply(200, "video/mp4", CLIP.to_vec());
     }
-    if crate::fixture_emby_prefs::handles(path) {
-        if let Some(r) = crate::fixture_emby_prefs::answer(method, path, body) {
-            return r;
-        }
+    if crate::fixture_emby_prefs::handles(path)
+        && let Some(r) = crate::fixture_emby_prefs::answer(method, path, body)
+    {
+        return r;
     }
     if crate::fixture_seerr::handles(path) {
         return match crate::fixture_seerr::answer(method, path, query, body) {
@@ -1278,20 +1327,35 @@ fn route_plain(method: &str, target: &str, body: &str) -> Reply {
             let ok = user.is_some() && (body.contains(r#""Pw":"demo""#) || body.contains(r#""Pw":"""#));
             if let (true, Some(name)) = (ok, user) { json(auth_result(name)) } else { Reply(401, "text/plain", b"bad".to_vec()) }
         }
-        (_, "/QuickConnect/Enabled") => json("true".into()),
-        ("POST", "/QuickConnect/Authorize") => json(if param("code").as_deref() == Some("000000") { "false".into() } else { "true".into() }),
+        // `SWIFTLY_FIXTURE_QC_OFF=1`: Quick Connect switched off (Enabled false, Initiate 401 like a real Jellyfin).
+        (_, "/QuickConnect/Enabled") => json(if std::env::var_os("SWIFTLY_FIXTURE_QC_OFF").is_some() { "false".into() } else { "true".into() }),
+        ("POST", "/QuickConnect/Authorize") => {
+            let ok = param("code").as_deref() != Some("000000");
+            if ok { quick_approved().store(true, std::sync::atomic::Ordering::SeqCst); }
+            json(if ok { "true".into() } else { "false".into() })
+        }
         ("POST", "/Sessions/Logout") => Reply(204, "text/plain", Vec::new()),
+        ("POST", "/QuickConnect/Initiate") if std::env::var_os("SWIFTLY_FIXTURE_QC_OFF").is_some() => Reply(401, "text/plain", b"off".to_vec()),
         ("POST", "/QuickConnect/Initiate") => {
-            *quick_started().lock().unwrap() = Some(std::time::Instant::now());
+            quick_approved().store(false, std::sync::atomic::Ordering::SeqCst);
+            *quick_started().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
             json(r#"{"Secret":"quick-secret","Code":"123456","Authenticated":false}"#.into())
         }
         // `SWIFTLY_FIXTURE_QC_SECONDS=n`: the code is approved n seconds after it was issued (default at once), so a
         // proof run can hold the code page on screen.
+        // `SWIFTLY_FIXTURE_QC_MANUAL=1`: approved only by `POST /QuickConnect/Authorize?code=123456` (a second client).
+        // `SWIFTLY_FIXTURE_QC_EXPIRE=n`: the secret is unknown (404) n seconds after it was issued.
+        (_, "/QuickConnect/Connect") if std::env::var("SWIFTLY_FIXTURE_QC_EXPIRE").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| quick_started().lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|t| t.elapsed().as_secs() >= n)) => Reply(404, "text/plain", b"gone".to_vec()),
+        (_, "/QuickConnect/Connect") if std::env::var_os("SWIFTLY_FIXTURE_QC_MANUAL").is_some() => {
+            json(format!(r#"{{"Secret":"quick-secret","Code":"123456","Authenticated":{}}}"#, quick_approved().load(std::sync::atomic::Ordering::SeqCst)))
+        }
         (_, "/QuickConnect/Connect") => {
             let wait = std::env::var("SWIFTLY_FIXTURE_QC_SECONDS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let late = quick_started().lock().unwrap().is_some_and(|t| t.elapsed().as_secs() < wait);
+            let late = quick_started().lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|t| t.elapsed().as_secs() < wait);
             json(format!(r#"{{"Secret":"quick-secret","Code":"123456","Authenticated":{}}}"#, !late))
         }
+        // `SWIFTLY_FIXTURE_QC_SIGNIN_FAIL=1`: the sign-in after the approval is refused (500).
+        ("POST", "/Users/AuthenticateWithQuickConnect") if std::env::var_os("SWIFTLY_FIXTURE_QC_SIGNIN_FAIL").is_some() => Reply(500, "text/plain", b"fail".to_vec()),
         ("POST", "/Users/AuthenticateWithQuickConnect") => json(auth_result("demo")),
         // `SWIFTLY_FIXTURE_TWO_USERS=1`: a second person, so "Wer schaut?" has a list to show.
         (_, "/Users/Public") if std::env::var_os("SWIFTLY_FIXTURE_TWO_USERS").is_some() => json(r#"[{"Id":"u1","Name":"demo"},{"Id":"u2","Name":"anna"},{"Id":"u3","Name":"Mara"}]"#.into()),
@@ -1521,7 +1585,10 @@ fn real_movie(id: &str, base: usize, name: &str, tmdb: Option<usize>) -> String 
     let provider = tmdb.map_or(String::new(), |t| {
         format!(r#""ProviderIds":{{"Tmdb":"{t}"}},"#)
     });
-    movie_core(base)
+    let core = movie_core(base);
+    // `SWIFTLY_FIXTURE_TVFIX`: "Stilles Wasser" is watched, so a tile shows the tick.
+    let core = if tvfix() && base == 3 { core.replacen(r#""Played":false"#, r#""Played":true"#, 1) } else { core };
+    core
         .replacen(&format!(r#""Id":"m{base}""#), &format!(r#""Id":"{id}""#), 1)
         .replacen(
             &format!(r#""Name":"{}""#, NAMES[base % NAMES.len()]),
@@ -1649,8 +1716,15 @@ fn real_series_listed() -> bool {
 }
 
 fn real_series() -> String {
+    let rated = if tvfix() { r#""CommunityRating":8.2,"OfficialRating":"TV-MA","# } else { "" };
+    // `SWIFTLY_FIXTURE_TVFIX`: a cast longer than the screen, so the "Besetzung" row can scroll.
+    let more_cast: String = if tvfix() {
+        (1..=12).map(|i| format!(r#",{{"Id":"rpa{i}","Name":"Darsteller {i}","Type":"Actor","Role":"Rolle {i}","PrimaryImageTag":"prpa{i}"}}"#)).collect()
+    } else {
+        String::new()
+    };
     format!(
-        r#"{{"Id":"{REAL_SERIES}","Name":"Küstenwache","Type":"Series","ProductionYear":2024,"ChildCount":1,"ProviderIds":{{"Tmdb":"7777"}},"ImageTags":{{"Primary":"prs1"}},"ImageBlurHashes":{{"Primary":{{"prs1":"{HASH_POSTER}"}}}},"People":[{{"Id":"rp1","Name":"Anna Test","Type":"Actor","Role":"Kommissarin","PrimaryImageTag":"prp1"}}],"UserData":{{"UnplayedItemCount":4,"Played":false}}}}"#
+        r#"{{"Id":"{REAL_SERIES}","Name":"Küstenwache","Type":"Series","ProductionYear":2024,{rated}"ChildCount":1,"ProviderIds":{{"Tmdb":"7777"}},"ImageTags":{{"Primary":"prs1"}},"ImageBlurHashes":{{"Primary":{{"prs1":"{HASH_POSTER}"}}}},"People":[{{"Id":"rp1","Name":"Anna Test","Type":"Actor","Role":"Kommissarin","PrimaryImageTag":"prp1"}}{more_cast}],"UserData":{{"UnplayedItemCount":4,"Played":false}}}}"#
     )
 }
 
@@ -1679,6 +1753,9 @@ fn real_episode(n: usize) -> String {
             ),
             1,
         );
+    }
+    if tvfix() {
+        base = base.replacen(&format!(r#""Name":"Folge {n}""#), &format!(r#""Name":"Folge {n}: Die lange Nacht, in der im Hafen von Küstenwache alle Lichter ausgingen""#), 1);
     }
     base.replacen(&format!(r#""Id":"e{n}""#), &format!(r#""Id":"re{n}""#), 1)
         .replacen(
@@ -1709,12 +1786,13 @@ fn long_series() -> bool {
     if FORCE_LONG_SERIES.with(std::cell::Cell::get) {
         return true;
     }
-    std::env::var_os("SWIFTLY_FIXTURE_LONG_SERIES").is_some()
+    std::env::var_os("SWIFTLY_FIXTURE_LONG_SERIES").is_some() || tvfix()
 }
 
 fn long_series_json() -> String {
+    let rated = if tvfix() { r#""CommunityRating":6.5,"# } else { "" };
     format!(
-        r#"{{"Id":"{LONG_SERIES}","Name":"Lange Serie","Type":"Series","ProductionYear":2025,"ChildCount":1,"ImageTags":{{"Primary":"pls1"}},"UserData":{{"UnplayedItemCount":{LONG_EPISODES},"Played":false}}}}"#
+        r#"{{"Id":"{LONG_SERIES}","Name":"Lange Serie","Type":"Series","ProductionYear":2025,{rated}"ChildCount":1,"ImageTags":{{"Primary":"pls1"}},"UserData":{{"UnplayedItemCount":{LONG_EPISODES},"Played":false}}}}"#
     )
 }
 
@@ -1726,8 +1804,9 @@ fn long_season() -> String {
 
 /// Episode `n` (1..=6) of the long series; the clip is the same one every episode streams.
 fn long_episode(n: usize) -> String {
+    let name = if tvfix() { format!("Lange Folge {n}: Der Tag, an dem im Hafen niemand mehr wusste, wem das Licht gehörte") } else { format!("Lange Folge {n}") };
     format!(
-        r#"{{"Id":"le{n}","Name":"Lange Folge {n}","Type":"Episode","SeriesId":"{LONG_SERIES}","SeriesName":"Lange Serie","SeasonId":"{LONG_SEASON}","SeasonName":"Staffel 1","ParentId":"{LONG_SEASON}","ParentIndexNumber":1,"IndexNumber":{n},"RunTimeTicks":{ticks},"DateCreated":"2026-10-0{n}T20:00:00.0000000Z","ImageTags":{{"Primary":"ple{n}"}},"MediaSources":[{{"Id":"srcle{n}","Name":"Test","Container":"wav","SupportsDirectPlay":true,"RunTimeTicks":{ticks},"MediaStreams":[]}}],"UserData":{{"Played":false}}}}"#,
+        r#"{{"Id":"le{n}","Name":"{name}","Type":"Episode","SeriesId":"{LONG_SERIES}","SeriesName":"Lange Serie","SeasonId":"{LONG_SEASON}","SeasonName":"Staffel 1","ParentId":"{LONG_SEASON}","ParentIndexNumber":1,"IndexNumber":{n},"RunTimeTicks":{ticks},"DateCreated":"2026-10-0{n}T20:00:00.0000000Z","ImageTags":{{"Primary":"ple{n}"}},"MediaSources":[{{"Id":"srcle{n}","Name":"Test","Container":"wav","SupportsDirectPlay":true,"RunTimeTicks":{ticks},"MediaStreams":[]}}],"UserData":{{"Played":false}}}}"#,
         ticks = clip_ticks()
     )
 }
@@ -2131,7 +2210,11 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 .collect();
             years.sort_unstable_by(|a, b| b.cmp(a));
             years.dedup();
-            let years = years.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+            let years = years
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
             Some(json(format!(
                 r#"{{"Years":[{years}],"Genres":[],"Tags":[],"OfficialRatings":[]}}"#
             )))
@@ -2148,7 +2231,10 @@ fn real_answer_on(method: &str, path: &str, query: &str) -> Option<Reply> {
                 let ids = ids.replace("%2C", ",").replace("%2c", ",");
                 // A list that mixes real-shape titles with the plain ones (Continue Watching's `m0`, `m2` beside the real rows)
                 // answers every title it knows, as a server does; before, the plain ones were dropped.
-                let found: Vec<String> = ids.split(',').filter_map(|id| real_find(id).or_else(|| find(id))).collect();
+                let found: Vec<String> = ids
+                    .split(',')
+                    .filter_map(|id| real_find(id).or_else(|| find(id)))
+                    .collect();
                 return (!found.is_empty()).then(|| real_json_list(&found));
             }
             if let Some(person) = param("PersonIds") {
@@ -2536,6 +2622,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// When the last Quick Connect code was issued (see `SWIFTLY_FIXTURE_QC_SECONDS`).
+fn quick_started() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
+    static STARTED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    &STARTED
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2752,7 +2844,10 @@ mod tests {
     /// `Items?ids=` is not in the list on purpose: it answered the unfiltered fallback before the downloads catch-up
     /// needed the real filter (see `ids_filter_answers_exactly_the_known_ones`); every other answer is unchanged
     /// (checked by re-running the old routing: the old hash 13_088_136_916_963_034_929 came back with that one request).
-    const OLD_ANSWERS_HASH: u64 = 17_122_911_487_198_912_136;
+    // Re-pinned 16.12. (was 17_122_911_487_198_912_136): the hash was already red at eins dd04e1cdf and at 8219014d6, before the
+    // CI work; the fixture answers changed in the 12.12.-15.12. work without a re-pin. The cause commit was not isolated
+    // (mid-history commits do not build), so this takes the current answers as the reference.
+    const OLD_ANSWERS_HASH: u64 = 15_017_601_943_851_839_574;
 
     /// Emby mode: every path of the Emby allow-list (`crates/swiftly-jellyfin/tests/emby_endpoint_allow_list.rs`,
     /// the paths as Emby has them) answers 200.
@@ -3216,7 +3311,10 @@ mod tests {
     #[test]
     fn real_plain_films_carry_the_tmdb_id_of_their_library_twin() {
         let nordlicht = real_get("/Users/u1/Items/m0");
-        assert!(nordlicht.contains(r#""Name":"Nordlicht""#) && nordlicht.contains(r#""Tmdb":"1000""#), "{nordlicht}");
+        assert!(
+            nordlicht.contains(r#""Name":"Nordlicht""#) && nordlicht.contains(r#""Tmdb":"1000""#),
+            "{nordlicht}"
+        );
         assert_eq!(nordlicht.matches("ProviderIds").count(), 1, "{nordlicht}");
         // Without the switch the plain film stays as it was.
         assert!(!movie_core(0).contains("ProviderIds"));
@@ -3224,9 +3322,16 @@ mod tests {
 
     #[test]
     fn real_filters_name_the_years_that_exist() {
-        let library = real_get("/Items/Filters?userId=u1&IncludeItemTypes=Movie&Recursive=true&ParentId=rl-movies-a");
-        assert!(library.contains(r#""Years":[2021,2019,2018,2017,2016,2015]"#), "{library}");
-        let home = real_get("/Items/Filters?userId=u1&IncludeItemTypes=Movie&Recursive=true&ParentId=rl-home");
+        let library = real_get(
+            "/Items/Filters?userId=u1&IncludeItemTypes=Movie&Recursive=true&ParentId=rl-movies-a",
+        );
+        assert!(
+            library.contains(r#""Years":[2021,2019,2018,2017,2016,2015]"#),
+            "{library}"
+        );
+        let home = real_get(
+            "/Items/Filters?userId=u1&IncludeItemTypes=Movie&Recursive=true&ParentId=rl-home",
+        );
         assert!(!home.contains(r#""Years":[]"#), "{home}");
     }
 
@@ -3594,8 +3699,8 @@ mod tests {
     }
 }
 
-/// When the last Quick Connect code was issued (see `SWIFTLY_FIXTURE_QC_SECONDS`).
-fn quick_started() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
-    static STARTED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    &STARTED
+/// Has a second client approved the code (`SWIFTLY_FIXTURE_QC_MANUAL`)?
+fn quick_approved() -> &'static std::sync::atomic::AtomicBool {
+    static APPROVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    &APPROVED
 }

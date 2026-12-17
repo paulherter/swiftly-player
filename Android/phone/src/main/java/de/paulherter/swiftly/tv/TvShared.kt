@@ -125,10 +125,10 @@ fun TvReturnPathStrip(app: SwiftlyApplication) {
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(translated("%@ verlassen", remembered[0].orEmpty()), style = TvTheme.body, color = Theme.font,
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
-                FocusArea(Modifier.focusRequester(button).onFocusChanged { hasFocus = it.hasFocus }, magnifier = TvTheme.focusMagnifierSmall,
+                FocusArea(Modifier.focusRequester(button).onFocusChanged { hasFocus = it.hasFocus }, magnifier = TvTheme.focusPillMagnifier,
                     perform = { run.launch { withContext(Dispatchers.IO) { app.rk.syncPlayAgainJoin().await() } } }) { focus ->
                     Text(translated("Wieder beitreten"), style = TvTheme.button, color = if (focus) Theme.reason else Theme.accent,
-                         modifier = Modifier.clip(RoundedCornerShape(50)).background(if (focus) Color.White else Color.Transparent)
+                         modifier = Modifier.clip(RoundedCornerShape(50)).background(if (focus) TvTheme.focusWhite else Color.Transparent)
                              .padding(horizontal = 14.dp, vertical = 6.dp))
                 }
             }

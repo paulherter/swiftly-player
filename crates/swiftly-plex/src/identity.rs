@@ -151,16 +151,16 @@ impl PlexError {
     /// `None` for [`PlexError::Request`], whose text comes from the shared error.
     pub fn text_key(&self) -> Option<&'static str> {
         Some(match self {
-            Self::PinExpired => "Die Anmeldung bei Plex ist abgelaufen. Bitte noch einmal starten.",
-            Self::ProfilePinWrong => "Die PIN des Profils stimmt nicht.",
-            Self::NoServer => "Zu diesem Plex-Konto gehört kein Server.",
-            Self::ServerUnreachable => "Der Plex-Server antwortet unter keiner seiner Adressen.",
-            Self::WrongServer => "Unter dieser Adresse meldet sich ein anderer Server.",
+            Self::PinExpired => "Die Anmeldung bei Plex ist abgelaufen. Bitte noch einmal starten.", // l10n:keep (catalogue key: the host translates it)
+            Self::ProfilePinWrong => "Die PIN des Profils stimmt nicht.", // l10n:keep (catalogue key: the host translates it)
+            Self::NoServer => "Zu diesem Plex-Konto gehört kein Server.", // l10n:keep (catalogue key: the host translates it)
+            Self::ServerUnreachable => "Der Plex-Server antwortet unter keiner seiner Adressen.", // l10n:keep (catalogue key: the host translates it)
+            Self::WrongServer => "Unter dieser Adresse meldet sich ein anderer Server.", // l10n:keep (catalogue key: the host translates it)
             Self::RemoteAccessMissing => {
-                "Dieser Server erlaubt das Abspielen von unterwegs nicht. Der Besitzer braucht dafür Plex Pass oder den Remote Watch Pass."
+                "Dieser Server erlaubt das Abspielen von unterwegs nicht. Der Besitzer braucht dafür Plex Pass oder den Remote Watch Pass." // l10n:keep (catalogue key: the host translates it)
             }
-            Self::NoFile => "Zu diesem Titel gibt es keine Datei.",
-            Self::Unsupported => "Das kann ein Plex-Server nicht.",
+            Self::NoFile => "Zu diesem Titel gibt es keine Datei.", // l10n:keep (catalogue key: the host translates it)
+            Self::Unsupported => "Das kann ein Plex-Server nicht.", // l10n:keep (catalogue key: the host translates it)
             Self::Request(_) => return None,
         })
     }

@@ -40,9 +40,14 @@ pub struct LibraryList {
 pub fn selection_label(offering: &SectionOffering, selection: &SectionSelection) -> String {
     let series = offering.art.eq_ignore_ascii_case("tvshows");
     match selection {
-        SectionSelection::All => if series { "Alle Serien" } else { "Alle Filme" }.to_owned(),
-        SectionSelection::Collections => "Sammlungen".to_owned(),
-        SectionSelection::Playlists => "Wiedergabelisten".to_owned(),
+        SectionSelection::All => if series {
+            swiftly_l10n::tr("Alle Serien")
+        } else {
+            swiftly_l10n::tr("Alle Filme")
+        }
+        .to_owned(),
+        SectionSelection::Collections => swiftly_l10n::tr("Sammlungen").to_owned(),
+        SectionSelection::Playlists => swiftly_l10n::tr("Wiedergabelisten").to_owned(),
         SectionSelection::Library(id) => offering
             .library(id)
             .map(|l| l.name.clone())

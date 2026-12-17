@@ -148,6 +148,7 @@ impl LabelWords {
     }
 }
 
+// l10n:key-fns t_package
 impl LabelText for LabelWords {
     fn language_name(&self, code: &str) -> Option<String> {
         language_name(code, self.translator.locale().language())

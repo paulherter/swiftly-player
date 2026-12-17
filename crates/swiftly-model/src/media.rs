@@ -1,5 +1,7 @@
 //! Playback-side models (JellyfinKit/Models.swift:506-846).
 
+// l10n:key-fns text
+
 use serde::{Deserialize, Serialize};
 
 use crate::l10n::{Localizer, Source};
@@ -146,6 +148,7 @@ impl MediaSource {
         self.media_streams
             .iter()
             .flatten()
+            // l10n:keep (Jellyfin stream type word / play method key handed on to the UI, which translates it)
             .find(|s| s.type_.as_deref() == Some("Video"))
     }
 
@@ -214,6 +217,7 @@ impl DeliveryMethod {
     /// The UI spelling, Swift `rawValue`: "Direct Play", "Direct Stream", "Transcode".
     pub fn raw_value(self) -> &'static str {
         match self {
+            // l10n:keep (Jellyfin stream type word / play method key handed on to the UI, which translates it)
             Self::DirectPlay => "Direct Play",
             Self::DirectStream => "Direct Stream",
             Self::Transcode => "Transcode",
@@ -535,6 +539,7 @@ impl MediaStream {
         }
         // Below one channel the value is broken and is omitted.
         if let Some(channels) = self.channels.filter(|c| *c > 0)
+            // l10n:keep (Jellyfin stream type word, protocol vocabulary)
             && self.type_.as_deref() == Some("Audio")
         {
             parts.push(match channels {

@@ -12,8 +12,10 @@ use crate::errors::AskError;
 use crate::requests::PageInfo;
 use crate::types::{MediaInfo, SeerrUser, list, or_default};
 
-/// The separator before the position.
-const TIME_MARK: &str = " · bei ";
+/// The separator before the position, as it is stored in the issue text on the server (German "bei"). It must stay
+/// byte for byte as it is: older issues carry it. `concat!` marks it as stored data, not as a screen text.
+#[allow(clippy::useless_concat)] // the macro only tells the l10n scanner this is stored data
+const TIME_MARK: &str = concat!(" · bei ");
 
 /// `issueType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

@@ -487,10 +487,10 @@ fun TvGrowBody(app: SwiftlyApplication, close: () -> Unit, first: FocusRequester
 /** The pill under the mini screens (`TVPillStyle`): dark with a thin edge, white when focused. */
 @Composable
 private fun TvPill(text: String, perform: () -> Unit) {
-    FocusArea(Modifier.semantics { role = Role.Button }, magnifier = TvTheme.focusMagnifier, lift = true, liftCorner = 100.dp,
+    FocusArea(Modifier.semantics { role = Role.Button }, magnifier = TvTheme.focusPillMagnifier, lift = true, liftCorner = 100.dp,
               perform = perform) { focus ->
         Row(Modifier.height(36.dp).clip(CircleShape)
-                .background(if (focus) Color.White else Color(0xFF292929).copy(alpha = 0.92f))
+                .background(if (focus) TvTheme.focusWhite else Color(0xFF292929).copy(alpha = 0.92f))
                 .border(1.dp, Theme.font.copy(alpha = if (focus) 0f else 0.14f), CircleShape).padding(horizontal = 17.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (focus) Theme.reason else Theme.font, maxLines = 1)
@@ -623,8 +623,8 @@ private fun TvBuyButton(text: String, released: Boolean, perform: () -> Unit) {
 /** `TVLinkStyle`: a quiet underlined text link; focus puts a white capsule behind it. */
 @Composable
 private fun TvLinkButton(text: String, perform: () -> Unit) {
-    FocusArea(Modifier.semantics { role = Role.Button }, magnifier = TvTheme.focusMagnifier, perform = perform) { focus ->
-        Box(Modifier.height(30.dp).clip(CircleShape).background(if (focus) Color.White else Color.Transparent)
+    FocusArea(Modifier.semantics { role = Role.Button }, magnifier = TvTheme.focusPillMagnifier, perform = perform) { focus ->
+        Box(Modifier.height(30.dp).clip(CircleShape).background(if (focus) TvTheme.focusWhite else Color.Transparent)
                 .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
             Text(text, fontSize = 13.sp, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline,
                  color = if (focus) Theme.reason else Theme.fontQuiet, maxLines = 1)

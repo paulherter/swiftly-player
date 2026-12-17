@@ -56,6 +56,7 @@ impl Item {
             s.media_streams.iter().flatten().find(|m| {
                 m.type_
                     .as_deref()
+                    // l10n:keep (Jellyfin stream type word (protocol vocabulary))
                     .is_some_and(|t| t.eq_ignore_ascii_case("Audio"))
             })
         });

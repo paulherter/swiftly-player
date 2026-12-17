@@ -19,10 +19,11 @@ use swiftly_sync::{Effect, SyncPlayError, SyncPlayGroup, SyncPlaySession, SyncPl
 /// "A, B and C" in the language of the locale (`ListFormatter.localizedString(byJoining:)`).
 pub fn join_names(language: &str, names: &[String]) -> String {
     let (and, oxford) = match language {
-        "de" => (" und ", false),
-        "ru" => (" и ", false),
-        "en" => (" and ", true),
-        _ => (" & ", false),
+        "de" | "ru" | "en" => (
+            format!(" {} ", Translator::new(Locale::parse(language)).t("und")),
+            language == "en",
+        ),
+        _ => (" & ".to_owned(), false),
     };
     match names {
         [] => String::new(),
@@ -323,12 +324,13 @@ impl SharedVm {
             return self.translator.t("Noch niemand dabei");
         }
         let list = join_names(&self.language(), &names);
-        let key = if names.len() == 1 {
-            "%@ schaut gerade"
+        if names.len() == 1 {
+            self.translator
+                .t_args("%@ schaut gerade", &[Arg::Str(list)])
         } else {
-            "%@ schauen gerade"
-        };
-        self.translator.t_args(key, &[Arg::Str(list)])
+            self.translator
+                .t_args("%@ schauen gerade", &[Arg::Str(list)])
+        }
     }
 
     fn with_whom(&self, g: &SyncPlayGroup) -> String {
@@ -686,15 +688,23 @@ mod tests {
     #[test]
     fn the_same_answer_again_keeps_the_version() {
         let mut vm = vm();
-        let e = vm.session_mut().offerings_loaded(vec![group("a", &["Ben"], Some(Phase::Running))]);
+        let e = vm
+            .session_mut()
+            .offerings_loaded(vec![group("a", &["Ben"], Some(Phase::Running))]);
         vm.apply(e);
         let first = vm.part().version;
         for _ in 0..3 {
-            let e = vm.session_mut().offerings_loaded(vec![group("a", &["Ben"], Some(Phase::Running))]);
+            let e =
+                vm.session_mut()
+                    .offerings_loaded(vec![group("a", &["Ben"], Some(Phase::Running))]);
             vm.apply(e);
         }
         assert_eq!(vm.part().version, first);
-        let e = vm.session_mut().offerings_loaded(vec![group("a", &["Ben", "Cleo"], Some(Phase::Running))]);
+        let e = vm.session_mut().offerings_loaded(vec![group(
+            "a",
+            &["Ben", "Cleo"],
+            Some(Phase::Running),
+        )]);
         vm.apply(e);
         assert!(vm.part().version > first);
     }

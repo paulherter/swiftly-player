@@ -565,10 +565,10 @@ mod tests {
                 let mut series = HashSet::new();
                 for i in &row {
                     prop_assert!(ids.insert(i.id.clone()), "double id {}", i.id);
-                    if i.type_.as_deref() == Some("Episode") {
-                        if let Some(s) = &i.series_id {
-                            prop_assert!(series.insert(s.clone()), "double series {s}");
-                        }
+                    if i.type_.as_deref() == Some("Episode")
+                        && let Some(s) = &i.series_id
+                    {
+                        prop_assert!(series.insert(s.clone()), "double series {s}");
                     }
                 }
             }

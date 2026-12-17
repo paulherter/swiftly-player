@@ -48,6 +48,7 @@ import org.json.JSONObject
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var s by remember(target.id) { mutableStateOf(app.seriesCache[target.id] ?: de.paulherter.swiftly.seriesSeed(app, target.id)) }
     val playsNow = app.play.value != null
     val run = rememberCoroutineScope()
@@ -64,6 +65,9 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     var similar by remember(target.id) { mutableStateOf<List<GridTile>>(emptyList()) }
     var watchers by remember(target.id) { mutableStateOf<List<de.paulherter.swiftly.Watcher>>(emptyList()) }
     var extras by remember(target.id) { mutableStateOf<List<Extra>>(emptyList()) }
+    // **The Seerr titles inside "Ähnliches"**, as on the phone (`SeriesPage.seerrSimilar`): the same core list
+    // (`app.seerr.lists().similar`), filtered as on iOS (`missing(besides:)`): not on the server, not the series itself.
+    var seerrSimilar by remember(target.id) { mutableStateOf<List<de.paulherter.swiftly.rustcore.SeerrTileCard>>(emptyList()) }
 
     // **The plan arrives later, as on the phone** (`SeriesPage.planLoad`): `Kern.series` does not
     // deliver it, because `PlaybackInfo` takes seconds for a freshly probed file and the whole page
@@ -116,9 +120,8 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                 try { episodesRead(withContext(Dispatchers.IO) { app.rk.episodes(new.id, w).await() }) }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
-            // Trailer files lead the extras (same shelf as the title page); fetched before the landing frame.
+            // Only what the server lists as extras: the trailer is not a tile of this row (tvOS `SeriesView.extras` = `more.extras`).
             val newExtras = surroundings?.let { u -> runCatching { JSONObject(u).fieldList("extras") { Extra(it.getString("id"), it.getString("name"), it.fieldText("bild"), it.fieldText("laufzeit")) } }.getOrNull() }
-                ?.let { trailerShelf(app, target.id, it) }
             val newSimilar = surroundings?.let { runCatching { JSONObject(it).fieldList("aehnliche") { k -> gridTileRead(k) } }.getOrNull() }
             // From here without interruption: everything lands in the same frame.
             s = new
@@ -137,6 +140,14 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
             if (s != null) loadsEpisodes = false
             disrupted = s == null
         }
+    }
+    val seerrOn = app.seerrConnected.value
+    LaunchedEffect(s?.tmdb, seerrOn) {
+        val tmdb = s?.tmdb
+        if (!seerrOn || tmdb == null) { seerrSimilar = emptyList(); return@LaunchedEffect }
+        seerrSimilar = try {
+            withContext(Dispatchers.IO) { app.seerr.lists().similar("tv", tmdb) }.filter { !it.onServer && it.tmdb != tmdb }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
     }
     // Also after the end report: only then does the server know the position (`playbackEnded`).
     LaunchedEffect(target.id, playsNow, app.playbackEnded.intValue, app.watchStateChanged.intValue) {
@@ -169,6 +180,10 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
     val name = series?.name ?: preOff?.title ?: target.name
     // Backdrop and ground are drawn by `TvMain` (`TvBackdropsLayer`), same address as on home.
     TvBackdropReport(series?.let { it.backdrop ?: it.headerImage }, ready = series != null)
+    // **The picture scrolls with the page** (tvOS `DetailHeader.shell`: the backdrop hangs in the header's background, inside the
+    // scroll view): `TvMain` keeps the tinted ground and stops drawing its fixed copy, the header draws it in the content.
+    val backdropOwn = series?.let { it.backdrop ?: it.headerImage } ?: preOff?.backdrop
+    TvScrollingBackdrop.claim()
 
     // Mirrors `SeriesView.inFade` on tvOS, same approach as `TvDetail`: backdrop and header
     // info (title/details/description) show immediately, button row and rows fade in.
@@ -183,11 +198,12 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
 
     Box(Modifier.fillMaxSize()) {
         TvSectionPage { a ->
-                // The core's worded parts as one facts line, as tvOS reads it ("2020 · 2 Staffeln · Drama, Krimi").
-                // One season says its name, several their count (the core's rule in `SeriesVm::secondary_line`).
+                // The core's worded parts as one facts line, as tvOS reads it ("2020 · 2 Staffeln · Drama, Krimi"). One season is
+                // counted like any number ("1 Staffel"), not named: the core's rule in `SeriesVm::secondary_line`, the loaded seasons
+                // first, else the count the series came with.
                 TvDetailHeader(name, if (series != null) listOfNotNull(series.year,
-                                         if (series.seasons.size == 1) series.seasons[0].name
-                                         else series.seasons.size.takeIf { it > 1 }?.let { translated("%lld Staffeln", it) },
+                                         (if (series.seasons.isNotEmpty()) series.seasons.size else series.seasonCount)
+                                             ?.let { translated("%lld Staffeln", it) },
                                          series.genres)
                                          .filter { it.isNotBlank() }.joinToString(" · ") else preOff?.details.orEmpty(),
                              if (series != null) series.rating else preOff?.rating,
@@ -197,10 +213,11 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                              hint = if (series?.proofShown == true && !series.lossless) series.method else null,
                              buttonAlpha = fadeInAlpha, modifier = Modifier.tvSection(a, "kopf", TvSectionKind.Header),
                              logo = if (app.settings.titleAsLogo) series?.logo else null,
-                             heroTrim = 20.dp /* 40 pt: the series rail starts higher than the film one */) {
+                             heroTrim = 20.dp /* 40 pt: the series rail starts higher than the film one */,
+                             scrollingBackdrop = backdropOwn) {
                     // Never locked while loading: the button must stay a focus target.
                     // Mirrors `SeriesView.starte`: without a plan it reports instead of silently doing nothing.
-                    TvButton(series?.buttonText?.ifEmpty { null } ?: translated(if (disrupted) "Erneut versuchen" else "Lädt…"), Glyph.Play, Modifier.focusRequester(main),
+                    TvButton(series?.buttonText?.ifEmpty { null } ?: translated(if (disrupted) "Erneut versuchen" else "Lädt…"), Glyph.Play, Modifier.focusRequester(main), play = true,
                             // Long OK or the menu key: the versions of the episode this button starts, nothing else (tvOS `versionsNext`,
                             // phone `SeriesPage`). A series has no versions of its own, so the state episode is asked per press;
                             // with one version nothing opens and the held OK is swallowed.
@@ -250,6 +267,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                         TvMoreButton(more.choices, more.icons) { choice ->
                             run.launch {
                                 when (choice) {
+                                    TV_MORE_TRAILER -> trailerStart(app, context, target.id, canOpenWeb = false)?.let { message = it }
                                     "vonvorn" -> alt.state?.let { st ->
                                         if ((series?.planPresent == true || series?.seed == true)) de.paulherter.swiftly.playDefault(app, st.id, null)
                                         else message = translated("Der Server hat keine Datei zu dieser Folge.")
@@ -283,7 +301,8 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     }
                 }
 
-                Column(Modifier.tvSection(a, "folgen", TvSectionKind.NearHeader).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding).tvInFade(fadeInAlpha)) {
+                // `bottom = 16.dp`: tvOS `seasonRowRunOut` (32 pt), so the next row's title starts below the screen edge, not cut off at it.
+                Column(Modifier.tvSection(a, "folgen", TvSectionKind.NearHeader).padding(top = TvTheme.railsSpacing - TvTheme.railsPadding, bottom = 16.dp).tvInFade(fadeInAlpha)) {
                     Row(Modifier.padding(start = TvTheme.edgePage), verticalAlignment = Alignment.CenterVertically) {
                         val list = series?.seasons.orEmpty()
                         // Always shown, also for one season and before the list is there ("Staffel 1" as fallback): the
@@ -307,9 +326,9 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     val spaceHeight = TvTheme.landscapeHeight + TvTheme.railsPadding * 2 + 40.dp
                     when {
                         disrupted && series == null -> TvDisruption(app)
-                        loadsEpisodes -> Box(Modifier.padding(start = TvTheme.edgePage, top = TvTheme.titleSpacing).height(spaceHeight))
+                        loadsEpisodes -> Box(Modifier.padding(start = TvTheme.edgePage, top = TvTheme.titleSpacing - TvTheme.seasonTitleTuck).height(spaceHeight))
                         episodes.isEmpty() -> Text(translated("Keine Folgen in dieser Staffel"), style = TvTheme.body, color = Theme.fontQuiet,
-                             modifier = Modifier.padding(start = TvTheme.edgePage, top = 16.dp).height(spaceHeight))
+                             modifier = Modifier.padding(start = TvTheme.edgePage, top = 16.dp - TvTheme.seasonTitleTuck).height(spaceHeight))
                         // Own horizontal bring-into-view (the page turns off the vertical one): `TvStaticRail`. A
                         // fully visible episode does not move the row, otherwise it would drift one episode further out
                         // of the header line with every Down.
@@ -317,7 +336,7 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                             val resumeAt = episodes.indexOfFirst { it.id == series?.state?.id }
                             LazyRow(state = strip, modifier = Modifier.onFocusChanged { stripFocused = it.hasFocus; if (it.hasFocus) episodesLanded = true }
                                         .focusProperties { enter = { if (resumeAt >= 0 && strip.layoutInfo.visibleItemsInfo.any { v -> v.index == resumeAt }) resumeTile else FocusRequester.Default }
-                                            exit = { d -> if (d == androidx.compose.ui.focus.FocusDirection.Up && episodesLanded) seasonButton else FocusRequester.Default } }.focusGroup(), contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.titleSpacing, bottom = TvTheme.railsPadding),
+                                            exit = { d -> if (d == androidx.compose.ui.focus.FocusDirection.Up && episodesLanded) seasonButton else FocusRequester.Default } }.focusGroup(), contentPadding = PaddingValues(start = TvTheme.edgePage, end = TvTheme.edgePage, top = TvTheme.titleSpacing - TvTheme.seasonTitleTuck, bottom = TvTheme.railsPadding),
                                     horizontalArrangement = Arrangement.spacedBy(TvTheme.tileSpacing)) {
                                 items(episodes, key = { it.id }) { f ->
                                     // Long OK or the menu key: the tile menu, as on every other episode.
@@ -338,12 +357,16 @@ fun TvSeries(app: SwiftlyApplication, target: Destination, open: (Destination) -
                     }
                 }
                 val folks = series?.actors.orEmpty()
-                if (folks.isNotEmpty()) TvStrip(translated("Besetzung"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "besetzung")) {
-                    items(folks, key = { it.rowKey }) { p -> TvCast(p) { open(Destination(p.id, p.name, "Person", p.role, name)) } }
+                if (folks.isNotEmpty()) TvCastStrip(folks, Modifier.tvInFade(fadeInAlpha).tvSection(a, "besetzung")) { p ->
+                    open(Destination(p.id, p.name, "Person", p.role, name))
                 }
                 TvWatchedBy(watchers, Modifier.tvInFade(fadeInAlpha).tvSection(a, "gesehenvon"))
-                if (similar.isNotEmpty()) TvStrip(translated("Ähnliches"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "aehnliche")) {
+                if (similar.isNotEmpty() || seerrSimilar.isNotEmpty()) TvStrip(translated("Ähnliches"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "aehnliche")) {
                     items(similar, key = { it.rowKey }) { k -> TvTile(k.poster, k.title, k.subline) { open(Destination(k.id, k.title, k.type)) } }
+                    // What Seerr could fetch and the server lacks: faded, with the request state in the line (as "Kann angefragt werden" on the film page).
+                    items(seerrSimilar.distinctBy { it.key }, key = { "seerr-" + it.key }) { t ->
+                        TvSeerrTile(t) { run.launch { openSeerrCard(app, t, open) } }
+                    }
                 }
                 if (extras.isNotEmpty()) TvStrip(translated("Extras"), Modifier.tvInFade(fadeInAlpha).tvSection(a, "extras")) {
                     items(extras, key = { it.rowKey }) { x -> TvTile(x.image, x.name, x.runtime, landscape = true) { app.play.value = PlayRequest(x.id, null) } }
@@ -373,7 +396,8 @@ fun TvEpisodesTile(f: Episode, modifier: Modifier = Modifier, lengthy: (() -> Un
     TvTile(f.image, title, subline, landscape = true, progress = if (f.watched) null else f.progress,
              mark = if (f.watched) "gesehen" else null, modifier = modifier.alpha(recede),
              missingNote = if (f.missing) translated("Nicht auf dem Server") else null, lengthy = lengthy,
-             dimmed = f.watched || f.missing, titleQuiet = f.watched || f.missing,
+             // Watched = the tick top right and a quiet title, **the picture is not darkened** (tvOS `EpisodesStrip`: `watched:` only sets the badge state).
+             dimmed = f.missing, titleQuiet = f.watched || f.missing,
              // In the player the running episode carries "Läuft" on its picture (tvOS `EpisodesStrip(running:)`).
              leadingCorner = if (running) ({ TvRunningMark() }) else null, perform = perform)
 }

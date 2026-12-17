@@ -679,17 +679,9 @@ mod remembered_offer {
         let one = live_offer_scope("http://a", "u1");
         let two = live_offer_scope("http://a", "u2");
         assert!(resolve_live_offer(&kv, &one, &Ok(true)));
-        assert!(!resolve_live_offer(
-            &kv,
-            &two,
-            &Err(GuideFailure::Offline)
-        ));
+        assert!(!resolve_live_offer(&kv, &two, &Err(GuideFailure::Offline)));
         assert!(!resolve_live_offer(&kv, &two, &Ok(false)));
         // And profile one keeps its own answer.
-        assert!(resolve_live_offer(
-            &kv,
-            &one,
-            &Err(GuideFailure::Offline)
-        ));
+        assert!(resolve_live_offer(&kv, &one, &Err(GuideFailure::Offline)));
     }
 }

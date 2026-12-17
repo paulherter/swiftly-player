@@ -203,7 +203,12 @@ pub const PROFILE_INTRO_AFTER_LAUNCHES: u32 = 10;
 /// Whether the profile's welcome sheet may show now: never shown before (`shown`), not to a supporter, not in the very
 /// first session (`used_before_this_launch`), and only from the [`PROFILE_INTRO_AFTER_LAUNCHES`]th start on (Apple
 /// `SupportProfileIntro`, SupportProfileParts.swift:139).
-pub fn profile_intro_due(launches: u32, used_before_this_launch: bool, is_supporter: bool, shown: bool) -> bool {
+pub fn profile_intro_due(
+    launches: u32,
+    used_before_this_launch: bool,
+    is_supporter: bool,
+    shown: bool,
+) -> bool {
     !shown && !is_supporter && used_before_this_launch && launches >= PROFILE_INTRO_AFTER_LAUNCHES
 }
 

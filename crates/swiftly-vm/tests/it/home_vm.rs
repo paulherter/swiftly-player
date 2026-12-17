@@ -1027,7 +1027,10 @@ fn the_header_facts_of_the_last_start_are_there_before_the_server_answers() {
     assert!(!asked.is_empty());
     // The episode "e1" brings its series "s1" along: the header shows the series' facts for an episode.
     assert!(ids.iter().any(|i| i == "e1"));
-    let series = asked.iter().find(|d| d.id == "s1").expect("the episode's series is in the answer");
+    let series = asked
+        .iter()
+        .find(|d| d.id == "s1")
+        .expect("the episode's series is in the answer");
     assert_eq!(series.year, Some(2022));
 
     // Next launch, the server not answering yet: the facts come from the store.
@@ -1035,4 +1038,43 @@ fn the_header_facts_of_the_last_start_are_there_before_the_server_answers() {
     second.vm.send(HomeIntent::Load);
     until(&second.vm, "preview", |vm| vm.status().preview);
     assert_eq!(second.vm.cached_tile_details(), asked);
+}
+
+/// The one chip rule on the HomeVm path: stored "chips" shows no genre rows on a phone (the host draws chips), and on a
+/// TV the same stored value gives the genre rows. The stored value is the same in both runs.
+#[test]
+fn a_tv_with_genre_chips_stored_gets_genre_rows_and_a_phone_gets_chips() {
+    struct NotTv;
+    impl Drop for NotTv {
+        fn drop(&mut self) {
+            swiftly_vm::set_device_is_tv(false);
+        }
+    }
+    let run = |tv: bool| -> Vec<String> {
+        swiftly_vm::set_device_is_tv(tv);
+        let net = Net::new(true);
+        net.many.store(true, Ordering::SeqCst);
+        let prefs = swiftly_vm::HomePrefs {
+            genre_chips: true,
+            start_genres: vec!["Genre 1".into(), "Genre 2".into()],
+            ..swiftly_vm::HomePrefs::default()
+        };
+        let rig = common::rig_with(
+            net,
+            Arc::new(MemoryStore::new()),
+            "de",
+            Some("TOKEN-A"),
+            prefs,
+        );
+        let vm = &rig.vm;
+        vm.send(HomeIntent::Load);
+        until(vm, "ready", common::ready);
+        titles(vm)
+    };
+    let _reset = NotTv;
+    let phone = run(false);
+    assert!(!phone.iter().any(|t| t.starts_with("Genre ")), "{phone:?}");
+    let tv = run(true);
+    assert!(tv.contains(&"Genre 1".to_owned()), "{tv:?}");
+    assert!(tv.contains(&"Genre 2".to_owned()), "{tv:?}");
 }

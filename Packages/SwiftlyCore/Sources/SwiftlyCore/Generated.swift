@@ -2776,6 +2776,13 @@ public protocol CoreProtocol: AnyObject, Sendable {
     func setClientVersion(version: String) 
     
     /**
+     * Tells the core this device is a TV (Apple TV, Android TV); process-wide. Call once after creating the core on a
+     * TV. There the genres are always their own rows (the chip form does not exist), also when the stored or synced
+     * setting `genreChips` is on; the stored value stays untouched. Phones, tablets and desktops never call it.
+     */
+    func setDeviceIsTv(tv: Bool) 
+    
+    /**
      * The system's language names for track lists and file lines (process-wide; `None` removes it again and
      * leaves the built-in table). Call once after creating the core, before the first player opens.
      */
@@ -4133,6 +4140,20 @@ open func setClientVersion(version: String)  {try! rustCall() {
     uniffi_swiftly_uniffi_fn_method_core_set_client_version(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(version),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Tells the core this device is a TV (Apple TV, Android TV); process-wide. Call once after creating the core on a
+     * TV. There the genres are always their own rows (the chip form does not exist), also when the stored or synced
+     * setting `genreChips` is on; the stored value stays untouched. Phones, tablets and desktops never call it.
+     */
+open func setDeviceIsTv(tv: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_method_core_set_device_is_tv(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(tv),uniffiCallStatus
     )
 }
 }
@@ -104680,6 +104701,21 @@ public func legacyBundleSwitch(bundle: String, identifier: String) -> String  {
 })
 }
 /**
+ * The poster of a library item for the stored session, token in the query under the name the server kind
+ * takes (`ApiKey` on Jellyfin, `api_key` on Emby); empty without a session or on Plex. `tag` may be empty.
+ */
+public func legacyItemImage(session: String, id: String, tag: String, height: Int64) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_legacy_item_image(
+        FfiConverterString.lower(session),
+        FfiConverterString.lower(id),
+        FfiConverterString.lower(tag),
+        FfiConverterInt64.lower(height),uniffiCallStatus
+    )
+})
+}
+/**
  * `Kern.quickConnectDeadline`: `[seconds, tick]`.
  */
 public func legacyQuickConnectDeadline() -> String  {
@@ -104709,6 +104745,21 @@ public func legacyUserImage(session: String, border: Int64) -> String  {
     uniffi_swiftly_uniffi_fn_func_legacy_user_image(
         FfiConverterString.lower(session),
         FfiConverterInt64.lower(border),uniffiCallStatus
+    )
+})
+}
+/**
+ * The one `Authorization` header value for requests to a Jellyfin/Emby server with `token` (see
+ * `swiftly_jellyfin::authorization_value`). Every platform sends this and no other token header.
+ */
+public func serverAuthorization(token: String, deviceId: String, deviceName: String, version: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_swiftly_uniffi_fn_func_server_authorization(
+        FfiConverterString.lower(token),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(deviceName),
+        FfiConverterString.lower(version),uniffiCallStatus
     )
 })
 }
@@ -108200,6 +108251,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_swiftly_uniffi_checksum_func_legacy_bundle_switch() != 12313) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_swiftly_uniffi_checksum_func_legacy_item_image() != 41228) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_quick_connect_deadline() != 17072) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -108207,6 +108261,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_user_image() != 2526) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_func_server_authorization() != 21378) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_func_legacy_episode_card() != 51490) {
@@ -109296,6 +109353,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_set_client_version() != 3908) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_swiftly_uniffi_checksum_method_core_set_device_is_tv() != 42599) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_swiftly_uniffi_checksum_method_core_set_language_names() != 51555) {

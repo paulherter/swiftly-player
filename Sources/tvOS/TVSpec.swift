@@ -41,6 +41,7 @@ enum TVSpec {
     static let toggleInset: CGFloat = 5
     static let hairline: CGFloat = 2
     static let focusRim: CGFloat = 2
+    static let tileRim: CGFloat = 1.5
     static let tileCaptionDrop: CGFloat = 16
     static let formWidth: CGFloat = 760
     static let messageWidth: CGFloat = 900
@@ -148,6 +149,8 @@ enum TVSpec {
     static let focusAreaOpacity: Double = 0.12
     static let focusRimTopOpacity: Double = 0.55
     static let focusRimBottomOpacity: Double = 0.12
+    static let tileRimTopOpacity: Double = 0.08
+    static let tileRimBottomOpacity: Double = 0.02
     static let tileSheenOpacity: Double = 0.22
     static let hiddenFieldOpacity: Double = 0.02
     static let sectionSelectedOpacity: Double = 0.15

@@ -4,8 +4,6 @@
 
 //! Fixture scenes shared by the golden and benchmark tests. Colours and sizes come from `swiftly-design`.
 
-#![allow(dead_code)]
-
 use std::path::PathBuf;
 use swiftly_design::tokens::{colour, common::shadow, touch};
 use swiftly_render::{

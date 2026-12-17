@@ -127,14 +127,15 @@ pub fn set_locale(locale: Locale) {
 
 /// Starts the process in the language of the device: sets the process-wide locale from the device's language tag
 /// ([`Locale::for_device`]: the device's language, English when it names none) and returns it. Every app calls this once at
-/// start, before the first text; the German default of [`current_locale`] is the key language, not a start language.
+/// start, before the first text; [`current_locale`] is English until this is called.
 pub fn set_device_locale(tag: Option<&str>) -> Locale {
     let locale = Locale::for_device(tag);
     set_locale(locale.clone());
     locale
 }
 
-/// The process-wide locale; German until set.
+/// The process-wide locale; English until set (the fallback language is always English; the German key language is
+/// only used when a device asks for it).
 pub fn current_locale() -> Locale {
     if let Some(l) = THREAD_LOCALE.with(|l| l.borrow().clone()) {
         return l;
@@ -143,7 +144,19 @@ pub fn current_locale() -> Locale {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-        .unwrap_or_default()
+        .unwrap_or_else(unset_locale)
+}
+
+/// The language before any app has set one: English, the fallback language. `SWIFTLY_DEFAULT_LOCALE` (a language tag)
+/// overrides it; `.cargo/config.toml` sets it to `de` for `cargo test` and `cargo run` only, because the screen tests and
+/// goldens of this repository are German. An installed app never sees that variable.
+fn unset_locale() -> Locale {
+    locale_from_env(std::env::var("SWIFTLY_DEFAULT_LOCALE").ok().as_deref())
+}
+
+fn locale_from_env(tag: Option<&str>) -> Locale {
+    tag.and_then(Locale::try_parse)
+        .unwrap_or_else(Locale::english)
 }
 
 /// A fixed screen text of the source (the German wording, which is the key) in the process-wide language, as the
@@ -155,8 +168,13 @@ pub fn tr(key: &'static str) -> &'static str {
     let guard = CURRENT
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(locale) = thread.as_ref().or(guard.as_ref()) else {
-        return key;
+    let unset;
+    let locale = match thread.as_ref().or(guard.as_ref()) {
+        Some(l) => l,
+        None => {
+            unset = unset_locale();
+            &unset
+        }
     };
     if locale.language() == Locale::SOURCE_LANGUAGE {
         return key;
@@ -181,4 +199,15 @@ pub fn t_args(key: &str, args: &[Arg]) -> String {
 pub fn plural(key: &str, n: i64, args: &[Arg]) -> String {
     Translator::new(current_locale()).plural(key, n, args)
 }
-// touch2
+
+#[cfg(test)]
+mod default_language_tests {
+    use super::*;
+
+    #[test]
+    fn a_process_without_a_language_reads_english() {
+        assert_eq!(locale_from_env(None).language(), "en");
+        assert_eq!(locale_from_env(Some("")).language(), "en");
+        assert_eq!(locale_from_env(Some("de")).language(), "de");
+    }
+}

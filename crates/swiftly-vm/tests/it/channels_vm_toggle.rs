@@ -61,13 +61,6 @@ fn apply(s: &mut ChannelsState, i: In) -> Vec<Effect> {
     step(s, Msg::Input(i))
 }
 
-fn names(s: &ChannelsState) -> Vec<String> {
-    s.rows(0, 10_000)
-        .into_iter()
-        .map(|r| r.channel.name)
-        .collect()
-}
-
 fn set(ch: &str, on: bool, request: u64) -> Effect {
     Effect::SetServerFavourite {
         channel: id(ch),

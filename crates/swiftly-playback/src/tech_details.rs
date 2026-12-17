@@ -4,6 +4,7 @@
 //! The codec, VLC-id and channel pieces live in [`crate::track_label`] (the track rules need them
 //! too) and are re-exported here under the Swift names. Everything else is ported 1:1.
 //! German texts go through [`Localizer`] with the exact German key of the Swift catalog.
+// l10n:key-fns text*
 
 use swiftly_model::{ColorRange, DeliveryMethod, Localizer, MediaStream};
 
@@ -352,8 +353,10 @@ impl MeasuredBadge {
         l: &dyn Localizer,
     ) -> Vec<BadgeLine> {
         [
+            // l10n:keep (catalogue keys: `text()` below translates the names)
             ("Bild", image),
             ("Ton", audio),
+            // l10n:keep (catalogue keys: `text()` below translates the names)
             ("Untertitel", subtitle),
             ("Datei", file),
         ]

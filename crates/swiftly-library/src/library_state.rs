@@ -208,10 +208,14 @@ impl LibraryState {
             // the status first, then years and language. Read here once for every OS; the
             // separate keys, where a newer build wrote them, win.
             let stored = store.get(&format!("filter.{name}"));
-            let (status_raw, old_narrowing) = match stored.as_deref().and_then(|r| r.split_once('|')) {
-                Some((status, rest)) => (Some(status.to_string()), Narrowing::from_id(&format!("|{rest}"))),
-                None => (stored.clone(), Narrowing::default()),
-            };
+            let (status_raw, old_narrowing) =
+                match stored.as_deref().and_then(|r| r.split_once('|')) {
+                    Some((status, rest)) => (
+                        Some(status.to_string()),
+                        Narrowing::from_id(&format!("|{rest}")),
+                    ),
+                    None => (stored.clone(), Narrowing::default()),
+                };
             if let Some(v) = status_raw.and_then(|r| LibraryFilter::from_raw(&r)) {
                 s.filter = v;
             }
@@ -1033,18 +1037,36 @@ mod tests {
         kv.set("filter.movies", "alle|j2010-2019|sdeu");
         let s = LibraryState::new(Some("movies"), &kv);
         assert_eq!(s.filter, LibraryFilter::All);
-        assert_eq!(s.narrowing.years, Some(crate::narrowing::YearSpan { from: 2010, to: 2019 }));
+        assert_eq!(
+            s.narrowing.years,
+            Some(crate::narrowing::YearSpan {
+                from: 2010,
+                to: 2019
+            })
+        );
         assert_eq!(s.narrowing.language.as_deref(), Some("deu"));
         // Status and only years, and a status other than "all".
         kv.set("filter.series", "angefangen|j1990-1999");
         let t = LibraryState::new(Some("series"), &kv);
         assert_eq!(t.filter, LibraryFilter::Begun);
-        assert_eq!(t.narrowing.years, Some(crate::narrowing::YearSpan { from: 1990, to: 1999 }));
+        assert_eq!(
+            t.narrowing.years,
+            Some(crate::narrowing::YearSpan {
+                from: 1990,
+                to: 1999
+            })
+        );
         assert_eq!(t.narrowing.language, None);
         // The separate keys of a newer build win.
         kv.set("jahre.movies", "2000-2009");
         let u = LibraryState::new(Some("movies"), &kv);
-        assert_eq!(u.narrowing.years, Some(crate::narrowing::YearSpan { from: 2000, to: 2009 }));
+        assert_eq!(
+            u.narrowing.years,
+            Some(crate::narrowing::YearSpan {
+                from: 2000,
+                to: 2009
+            })
+        );
         assert_eq!(u.narrowing.language.as_deref(), Some("deu"));
     }
 

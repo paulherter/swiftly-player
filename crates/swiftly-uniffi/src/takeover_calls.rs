@@ -417,7 +417,9 @@ mod live_tests {
                 "NowPlayingItem":{"Id":"i","Name":"F","Type":"Movie","RunTimeTicks":54000000000}}"#,
         );
         assert_eq!(live_of(&s), (true, 90.0, 5400.0));
-        let s = session(r#"{"Id":"s","PlayState":{"PositionTicks":10000000},"NowPlayingItem":{"Id":"i","Name":"F"}}"#);
+        let s = session(
+            r#"{"Id":"s","PlayState":{"PositionTicks":10000000},"NowPlayingItem":{"Id":"i","Name":"F"}}"#,
+        );
         assert_eq!(live_of(&s), (false, 1.0, 0.0));
         assert_eq!(live_of(&session(r#"{"Id":"s"}"#)), (false, 0.0, 0.0));
     }

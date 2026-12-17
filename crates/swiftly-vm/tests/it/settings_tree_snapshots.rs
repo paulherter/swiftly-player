@@ -867,7 +867,11 @@ fn the_new_profile_opens_the_downloads_list_while_live_tv_holds_the_tab() {
         let top = profile.sections[1].rows[0].clone();
         assert_eq!(top.key, "downloadsListe");
         match top.control {
-            RowControl::Link { page: PageId::DownloadsList, value, badge } => (value, badge, top.under),
+            RowControl::Link {
+                page: PageId::DownloadsList,
+                value,
+                badge,
+            } => (value, badge, top.under),
             other => panic!("not the list link: {other:?}"),
         }
     };
@@ -884,7 +888,10 @@ fn the_new_profile_opens_the_downloads_list_while_live_tv_holds_the_tab() {
         ..input(Platform::Tablet, ServerKind::Jellyfin, true)
     };
     tablet.downloads_running = Some(2);
-    assert_eq!(top(&tablet), (None, Some(2), Some("2 laden gerade".to_owned())));
+    assert_eq!(
+        top(&tablet),
+        (None, Some(2), Some("2 laden gerade".to_owned()))
+    );
     let without = |i: &TreeInput| {
         build_tree(&s, &t, i)[0]
             .sections
@@ -892,7 +899,10 @@ fn the_new_profile_opens_the_downloads_list_while_live_tv_holds_the_tab() {
             .flat_map(|s| &s.rows)
             .all(|r| r.key != "downloadsListe")
     };
-    assert!(without(&TreeInput { live_tv: false, ..i.clone() }));
+    assert!(without(&TreeInput {
+        live_tv: false,
+        ..i.clone()
+    }));
     s.set(&swiftly_settings::keys::DOWNLOADS_AN, false).unwrap();
     assert!(without(&i));
     assert!(without(&tablet));

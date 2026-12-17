@@ -95,7 +95,7 @@ impl SyncPlayCall {
             Self::Leave => "Leave",
             Self::SetNewQueue { .. } => "SetNewQueue",
             Self::Unpause => "Unpause",
-            Self::Pause => "Pause",
+            Self::Pause => "Pause", // l10n:keep (Jellyfin/Plex protocol value)
             Self::Seek { .. } => "Seek",
             Self::State { ready: true, .. } => "Ready",
             Self::State { ready: false, .. } => "Buffering",

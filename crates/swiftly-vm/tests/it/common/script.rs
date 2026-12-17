@@ -14,13 +14,16 @@ use super::{Gate, Manual, Pool, pool};
 
 type Handler = Box<dyn Fn(&HttpRequest) -> Option<String> + Send + Sync>;
 
+/// Picks the requests to refuse: the status to answer with, or `None` to let the request through.
+pub type Refuse = fn(&HttpRequest) -> Option<u16>;
+
 pub struct Script {
     handler: Handler,
     pub offline: AtomicBool,
     /// Answer every request with this status and body instead (`401`: refused, `200` + junk: unreadable).
     pub force: Mutex<Option<(u16, String)>>,
     /// Answers the requests this picks out with its status and an empty body (a 404 for one route, not for all).
-    pub refuse: Mutex<Option<fn(&HttpRequest) -> Option<u16>>>,
+    pub refuse: Mutex<Option<Refuse>>,
     /// Answers requests whose path ends with the first field with this status and body.
     pub force_path: Mutex<Option<(String, u16, String)>>,
     pub gate: Arc<Gate>,

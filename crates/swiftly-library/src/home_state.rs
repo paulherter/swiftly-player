@@ -80,6 +80,25 @@ pub struct HomeRun {
     account: u64,
 }
 
+static DEVICE_IS_TV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the core this process runs on a TV (Apple TV, Android TV). A TV host calls it once after creating the core.
+pub fn set_device_is_tv(tv: bool) {
+    DEVICE_IS_TV.store(tv, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_device_is_tv`] said this device is a TV.
+pub fn device_is_tv() -> bool {
+    DEVICE_IS_TV.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// THE rule for the genre chips (the one place; every home path asks it): the stored choice "genres as chips above the
+/// rows", never on a TV. There the genres are always their own rows, whatever the stored (or synced) value says; the
+/// stored value itself stays untouched.
+pub fn effective_genre_chips(device_is_tv: bool, stored: bool) -> bool {
+    stored && !device_is_tv
+}
+
 /// The settings a step reads (`model.newAccessDisconnected`, `genreChips`, `startGenres`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HomePrefs {
@@ -97,6 +116,13 @@ pub struct HomePrefs {
     pub next_up_max_days: Option<i64>,
     /// `true`: "Continue Watching" and "Next Up" are one row (`weiterschauenEineReihe`, off by default).
     pub one_row: bool,
+}
+
+impl HomePrefs {
+    /// Whether the genres are drawn as chips on this device ([`effective_genre_chips`]); read this, never `genre_chips`.
+    pub fn chips_shown(&self) -> bool {
+        effective_genre_chips(device_is_tv(), self.genre_chips)
+    }
 }
 
 impl Default for HomePrefs {
@@ -544,7 +570,7 @@ impl HomeState {
         } else {
             Vec::new()
         };
-        self.genre_rails = if prefs.genre_chips {
+        self.genre_rails = if prefs.chips_shown() {
             Vec::new()
         } else {
             prefs
@@ -975,6 +1001,20 @@ mod tests {
         );
         assert_eq!(ids(&s.next_episode), ["n"]);
         assert_eq!(ids(&s.recent), ["r"]);
+    }
+
+    #[test]
+    fn the_chip_rule_never_shows_chips_on_a_tv() {
+        assert!(effective_genre_chips(false, true));
+        assert!(!effective_genre_chips(false, false));
+        assert!(!effective_genre_chips(true, true));
+        assert!(!effective_genre_chips(true, false));
+        // The stored value is not changed by asking.
+        let prefs = HomePrefs {
+            genre_chips: true,
+            ..HomePrefs::default()
+        };
+        assert!(prefs.genre_chips);
     }
 
     #[test]

@@ -1,5 +1,4 @@
 //! Helpers shared by the `props_*` and `fuzz_*` suites (not a test target itself).
-#![allow(dead_code)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;

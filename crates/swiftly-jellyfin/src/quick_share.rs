@@ -39,7 +39,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
         let clean = code.trim();
         if clean.graphemes(true).count() < 4 {
             return Err(ErrorKind::Transport(TransportReason::Other(
-                "Der Code ist zu kurz.".into(),
+                swiftly_l10n::tr("Der Code ist zu kurz.").into(),
             )));
         }
         let q = Query::new().add("code", clean);

@@ -89,6 +89,7 @@ pub trait AudioTrackRules {
 fn tracks(streams: &[AudioStream]) -> Vec<&AudioStream> {
     streams
         .iter()
+        // l10n:keep (Jellyfin stream type word (protocol vocabulary))
         .filter(|s| s.kind == "Audio" && s.index.is_some())
         .collect()
 }

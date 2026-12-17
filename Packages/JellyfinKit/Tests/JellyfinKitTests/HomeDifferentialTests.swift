@@ -109,21 +109,24 @@ struct HomeDifferentialTests {
             try FileManager.default.createDirectory(at: golden.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: golden)
         } else {
-            let want = try JSONSerialization.jsonObject(with: Data(contentsOf: golden)) as! NSDictionary
+            let want = try JSONSerialization.jsonObject(with: Data(contentsOf: golden))
+            // Both sides come through the same JSON text, so numbers have the same type on both and the comparison does
+            // not depend on how Foundation bridges dictionaries (swift-corelibs on Linux has no NSDictionary mutation).
+            let got = try JSONSerialization.jsonObject(with: data)
             // KNOWN DEVIATION (ledger f-home1, core commit 92d1605f24): the Swift `HomeLoader` still returns one
             // Next Up card per episode, the core and the golden one per series. macOS and tvOS still use the Swift
             // loader (as in 1.1.0); the move to the core follows 1.1.1. Only the "next" rail is left out here;
             // continue, recent and disrupted stay compared in every mode.
-            func withoutNext(_ any: Any) -> NSDictionary {
-                let modes = (any as! NSDictionary).mutableCopy() as! NSMutableDictionary
+            func withoutNext(_ any: Any) throws -> Data {
+                var modes = any as! [String: Any]
                 for (key, value) in modes {
-                    let rails = (value as! NSDictionary).mutableCopy() as! NSMutableDictionary
-                    rails.removeObject(forKey: "next")
+                    var rails = value as! [String: Any]
+                    rails.removeValue(forKey: "next")
                     modes[key] = rails
                 }
-                return modes
+                return try JSONSerialization.data(withJSONObject: modes, options: [.sortedKeys])
             }
-            #expect(withoutNext(want).isEqual(to: withoutNext(result)))
+            #expect(try withoutNext(want) == withoutNext(got))
         }
     }
 }

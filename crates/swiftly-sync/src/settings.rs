@@ -281,7 +281,12 @@ impl SettingsSync {
         Self::ENTRIES
             .iter()
             .filter_map(|e| {
-                let text = prefs.get(&format!("{}{}{}", Self::PREFIX, e.name, Self::KEY_TIME_SUFFIX))?;
+                let text = prefs.get(&format!(
+                    "{}{}{}",
+                    Self::PREFIX,
+                    e.name,
+                    Self::KEY_TIME_SUFFIX
+                ))?;
                 Some((e.name.to_string(), text.parse::<f64>().ok()? / 1000.0))
             })
             .collect()
@@ -302,7 +307,10 @@ impl SettingsSync {
         local
             .iter()
             .filter(|(name, mine)| {
-                remote.values.get(*name).is_some_and(|theirs| theirs != *mine)
+                remote
+                    .values
+                    .get(*name)
+                    .is_some_and(|theirs| theirs != *mine)
                     && times.get(*name).is_some_and(|t| ms(*t) > ms(seen))
             })
             .map(|(name, _)| name.clone())

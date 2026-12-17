@@ -1236,6 +1236,27 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         // Before the system decides: the engine must keep the pipeline for the window.
         pictureInPictureSubtitles(true)
         pip?.startPictureInPicture()
+        releaseUnusedPiPSubtitles()
+    }
+
+    /// **A window that never opens must not leave the picture-subtitle mode on.** `startPiP` switches it on before the system
+    /// decides; when the system declines (the app is back in front, nothing playing, no capability) no delegate method follows,
+    /// and the engine kept drawing every cue into the frames in the system's caption style, next to the app's own overlay
+    /// (reported on the Mac and iPad: subtitles "like the native Apple ones" until the player was left and opened again).
+    /// Two seconds after the start, with the app in front and no window open, the mode goes off again. In the background the
+    /// system may still open the window later: its own start switches the mode on again.
+    private func releaseUnusedPiPSubtitles() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !self.stopped, self.engine.pictureInPictureActive, self.pip?.isPictureInPictureActive != true else { return }
+            #if canImport(UIKit)
+            guard UIApplication.shared.applicationState == .active else { return }
+            #else
+            guard NSApp.isActive else { return }
+            #endif
+            AppLog.writeOut("[Untertitel] Fenster nicht geöffnet · Bildmodus der Untertitel wieder aus")
+            self.pictureInPictureSubtitles(false)
+        }
     }
     func stopPiP() { pip?.stopPictureInPicture() }
     func refreshPiP() { pip?.invalidatePlaybackState() }

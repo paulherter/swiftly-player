@@ -729,7 +729,7 @@ impl<T: HttpTransport> HomePageSource for JellyfinClient<T> {
             sort_by: "DateCreated".into(),
             sort_order: "Descending".into(),
             recursive: !collection,
-            include_item_types: vec!["Movie".into(), "Series".into(), "Video".into()],
+            include_item_types: vec!["Movie".into(), "Series".into(), "Video".into()], // l10n:keep (Jellyfin/Plex protocol value)
             ..ItemsQuery::default()
         })
         .await

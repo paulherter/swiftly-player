@@ -79,8 +79,8 @@ impl SeerrSection {
     /// The name in the settings list; German, because German is the catalog key.
     pub fn lists_name(self) -> &'static str {
         match self {
-            Self::Arrival => "Anfrage ist da",
-            Self::Requests => "Meine Anfragen",
+            Self::Arrival => "Anfrage ist da", // l10n:keep (catalogue key: the host translates it)
+            Self::Requests => "Meine Anfragen", // l10n:keep (catalogue key: the host translates it)
         }
     }
 

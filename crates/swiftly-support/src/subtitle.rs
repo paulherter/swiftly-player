@@ -39,10 +39,10 @@ impl Size {
     /// German name, also the catalogue key.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::Small => "Klein",
-            Self::Normal => "Normal",
-            Self::Large => "Groß",
-            Self::Huge => "Sehr groß",
+            Self::Small => "Klein",   // l10n:keep (catalogue key: the host translates it)
+            Self::Normal => "Normal", // l10n:keep (catalogue key: the host translates it)
+            Self::Large => "Groß",    // l10n:keep (catalogue key: the host translates it)
+            Self::Huge => "Sehr groß", // l10n:keep (catalogue key: the host translates it)
         }
     }
 
@@ -85,9 +85,9 @@ impl Colour {
     /// German name, also the catalogue key.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::White => "Weiß",
-            Self::Yellow => "Gelb",
-            Self::Grey => "Grau",
+            Self::White => "Weiß",  // l10n:keep (catalogue key: the host translates it)
+            Self::Yellow => "Gelb", // l10n:keep (catalogue key: the host translates it)
+            Self::Grey => "Grau",   // l10n:keep (catalogue key: the host translates it)
         }
     }
 }
@@ -120,9 +120,9 @@ impl Outline {
     /// German name, also the catalogue key.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::Off => "Aus",
-            Self::Thin => "Dünn",
-            Self::Normal => "Normal",
+            Self::Off => "Aus",       // l10n:keep (catalogue key: the host translates it)
+            Self::Thin => "Dünn",     // l10n:keep (catalogue key: the host translates it)
+            Self::Normal => "Normal", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }
@@ -155,9 +155,9 @@ impl BoxOpacity {
     /// German name, also the catalogue key.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::Light => "Leicht",
-            Self::Medium => "Mittel",
-            Self::Strong => "Stark",
+            Self::Light => "Leicht", // l10n:keep (catalogue key: the host translates it)
+            Self::Medium => "Mittel", // l10n:keep (catalogue key: the host translates it)
+            Self::Strong => "Stark", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }
@@ -176,8 +176,8 @@ impl Position {
     /// German name, also the catalogue key.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::Bottom => "Unten",
-            Self::Raised => "Höher",
+            Self::Bottom => "Unten", // l10n:keep (catalogue key: the host translates it)
+            Self::Raised => "Höher", // l10n:keep (catalogue key: the host translates it)
         }
     }
 }
@@ -343,9 +343,9 @@ impl SubtitleLook {
     /// The value of the entry row ("Untertitel-Stil"): German catalogue key.
     pub fn entry_value(&self) -> &'static str {
         if self.is_standard() {
-            "Standard"
+            "Standard" // l10n:keep (catalogue key: the host translates it)
         } else {
-            "Eigenes"
+            "Eigenes" // l10n:keep (catalogue key: the host translates it)
         }
     }
 
@@ -356,24 +356,24 @@ impl SubtitleLook {
             self.size.name_key(),
             self.colour.name_key(),
             match self.outline {
-                Outline::Off => "ohne Rand",
-                Outline::Thin => "Rand dünn",
-                Outline::Normal => "Rand normal",
+                Outline::Off => "ohne Rand", // l10n:keep (catalogue key: the host translates it)
+                Outline::Thin => "Rand dünn", // l10n:keep (catalogue key: the host translates it)
+                Outline::Normal => "Rand normal", // l10n:keep (catalogue key: the host translates it)
             },
             if self.shadow {
-                "mit Schatten"
+                "mit Schatten" // l10n:keep (catalogue key: the host translates it)
             } else {
-                "ohne Schatten"
+                "ohne Schatten" // l10n:keep (catalogue key: the host translates it)
             },
             if self.background {
-                "mit Hintergrund"
+                "mit Hintergrund" // l10n:keep (catalogue key: the host translates it)
             } else {
-                "ohne Hintergrund"
+                "ohne Hintergrund" // l10n:keep (catalogue key: the host translates it)
             },
             if self.position == Position::Bottom {
                 "unten"
             } else {
-                "höher"
+                "höher" // l10n:keep (catalogue key: the host translates it)
             },
         ]
     }
@@ -381,9 +381,9 @@ impl SubtitleLook {
     /// The line under the file switch: what applies now (German catalogue key).
     pub fn file_style_line(&self) -> &'static str {
         if self.keep_file_style {
-            "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild."
+            "Bei ASS und SSA bestimmt die Datei Schrift, Farbe und Position. Schilder und Karaoke bleiben im Bild." // l10n:keep (catalogue key: the host translates it)
         } else {
-            "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten."
+            "Auch ASS und SSA sehen dann aus wie oben. Schilder rutschen als Zeile nach unten." // l10n:keep (catalogue key: the host translates it)
         }
     }
 

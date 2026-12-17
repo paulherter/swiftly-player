@@ -181,16 +181,15 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// the first call (login) and added afterwards. The same value serves the control channel.
     pub fn authorization_header(&self) -> String {
         let c = &self.config;
-        let mut parts = vec![
-            format!("Client=\"{}\"", header_value(&c.program)),
-            format!("Device=\"{}\"", header_value(&c.device_name)),
-            format!("DeviceId=\"{}\"", header_value(&c.device_id)),
-            format!("Version=\"{}\"", header_value(&c.client_version)),
-        ];
-        if let Some(s) = self.current_session() {
-            parts.push(format!("Token=\"{}\"", header_value(&s.access_token)));
-        }
-        format!("MediaBrowser {}", parts.join(", "))
+        authorization_value(
+            &c.program,
+            &c.device_name,
+            &c.device_id,
+            &c.client_version,
+            self.current_session()
+                .as_ref()
+                .map(|s| s.access_token.as_str()),
+        )
     }
 
     /// Builds a request (`request(_:method:query:body:)`, JellyfinClient.swift:263-290).
@@ -300,6 +299,30 @@ impl<T: HttpTransport> JellyfinClient<T> {
         self.state().session = Some(session.clone());
         session
     }
+}
+
+/// THE `Authorization` header value of every request to a Jellyfin (or Emby) server, built in one place
+/// for every platform: `MediaBrowser Client=…, Device=…, DeviceId=…, Version=…[, Token=…]`.
+///
+/// Jellyfin 12.4 answers the old `X-Emby-Token`, `X-Emby-Authorization` and `X-MediaBrowser-Token`
+/// headers with 401 (login: 400); only this header carries the token. `token` is `None` at login.
+pub fn authorization_value(
+    program: &str,
+    device_name: &str,
+    device_id: &str,
+    version: &str,
+    token: Option<&str>,
+) -> String {
+    let mut parts = vec![
+        format!("Client=\"{}\"", header_value(program)),
+        format!("Device=\"{}\"", header_value(device_name)),
+        format!("DeviceId=\"{}\"", header_value(device_id)),
+        format!("Version=\"{}\"", header_value(version)),
+    ];
+    if let Some(token) = token {
+        parts.push(format!("Token=\"{}\"", header_value(token)));
+    }
+    format!("MediaBrowser {}", parts.join(", "))
 }
 
 /// A value that cannot break out of the header field (`headerValue`, JellyfinClient.swift:231-238):

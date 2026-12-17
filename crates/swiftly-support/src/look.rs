@@ -206,11 +206,11 @@ impl LookAccent {
     /// that is not one of the four named ones reads "Türkis", as in Swift.
     pub fn name_key(&self) -> &'static str {
         match self.id {
-            "violet" => "Violett",
-            "coral" => "Koralle",
-            "gold" => "Gold",
-            "emerald" => "Smaragd",
-            _ => "Türkis",
+            "violet" => "Violett",  // l10n:keep (catalogue key: the host translates it)
+            "coral" => "Koralle",   // l10n:keep (catalogue key: the host translates it)
+            "gold" => "Gold",       // l10n:keep (catalogue key: the host translates it)
+            "emerald" => "Smaragd", // l10n:keep (catalogue key: the host translates it)
+            _ => "Türkis",          // l10n:keep (catalogue key: the host translates it)
         }
     }
 }

@@ -147,7 +147,7 @@ impl MusicSession {
                 .get("SupportsRemoteControl")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            plays_audio: types.iter().any(|t| t == "Audio"),
+            plays_audio: types.iter().any(|t| t == "Audio"), // l10n:keep (Jellyfin/Plex protocol value)
             commands,
             running: v
                 .get("NowPlayingItem")
@@ -220,7 +220,7 @@ impl RemoteRequest {
         Self {
             path: format!("Sessions/{session}/Command"),
             query: Vec::new(),
-            body: Some(json!({"Name": name, "Arguments": args})),
+            body: Some(json!({"Name": name, "Arguments": args})), // l10n:keep (Jellyfin/Plex protocol value)
         }
     }
 
@@ -276,7 +276,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
     /// [`MUSIC_COMMANDS`]. Without it the session stays grey in Jellyfin Web and nobody can control it.
     pub async fn report_music_capabilities(&self) -> Result<(), ErrorKind> {
         let body = Self::json_body(&json!({
-            "PlayableMediaTypes": ["Audio"],
+            "PlayableMediaTypes": ["Audio"], // l10n:keep (Jellyfin/Plex protocol value)
             "SupportedCommands": MUSIC_COMMANDS,
             "SupportsMediaControl": true,
             "SupportsPersistentIdentifier": true,
@@ -291,7 +291,7 @@ impl<T: HttpTransport> JellyfinClient<T> {
             Ok(())
         } else {
             Err(ErrorKind::Transport(TransportReason::Other(
-                "Fähigkeiten konnten nicht gemeldet werden.".into(),
+                swiftly_l10n::tr("Fähigkeiten konnten nicht gemeldet werden.").into(),
             )))
         }
     }

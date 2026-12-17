@@ -20,19 +20,30 @@ pub const COLUMNS: usize = 6;
 /// Digits and the hyphen, on every layout after the letters.
 const DIGITS_HYPHEN: &str = "1234567890-";
 
+/// The Latin letters of the English and German layouts.
+const LATIN: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// The German keys after the letters: A, O, U with umlaut and the sharp s (as chars, they are keys, not a text).
+const UMLAUT_KEYS: [char; 4] = ['\u{c4}', '\u{d6}', '\u{dc}', '\u{df}'];
+
 /// The letter keys of the on-screen keyboard for an app language (the language code of the resolved
 /// locale, e.g. "de", "ru"; anything unknown gets English). English: A-Z; German adds the umlauts and
 /// the sharp s; Russian is the Cyrillic alphabet with Yo. Every layout ends with 0-9 and the hyphen.
 /// There is no second page, so Russian has no Latin keys (the hardware keyboard still types them).
 pub fn keys_for(language: &str) -> Vec<char> {
-    let letters = match language.split(['-', '_']).next().unwrap_or("") {
-        "de" => "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{d6}\u{dc}\u{df}",
-        "ru" => {
-            "\u{410}\u{411}\u{412}\u{413}\u{414}\u{415}\u{401}\u{416}\u{417}\u{418}\u{419}\u{41a}\u{41b}\u{41c}\u{41d}\u{41e}\u{41f}\u{420}\u{421}\u{422}\u{423}\u{424}\u{425}\u{426}\u{427}\u{428}\u{429}\u{42a}\u{42b}\u{42c}\u{42d}\u{42e}\u{42f}"
-        }
-        _ => "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    let (letters, extra): (&str, &[char]) = match language.split(['-', '_']).next().unwrap_or("") {
+        "de" => (LATIN, &UMLAUT_KEYS),
+        "ru" => (
+            "\u{410}\u{411}\u{412}\u{413}\u{414}\u{415}\u{401}\u{416}\u{417}\u{418}\u{419}\u{41a}\u{41b}\u{41c}\u{41d}\u{41e}\u{41f}\u{420}\u{421}\u{422}\u{423}\u{424}\u{425}\u{426}\u{427}\u{428}\u{429}\u{42a}\u{42b}\u{42c}\u{42d}\u{42e}\u{42f}",
+            &[],
+        ),
+        _ => (LATIN, &[]),
     };
-    letters.chars().chain(DIGITS_HYPHEN.chars()).collect()
+    letters
+        .chars()
+        .chain(extra.iter().copied())
+        .chain(DIGITS_HYPHEN.chars())
+        .collect()
 }
 
 /// The letter keys in rows of [`COLUMNS`]; the last row may be shorter, the space key goes there (or

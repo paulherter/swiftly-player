@@ -106,13 +106,13 @@ impl AskError {
         match self {
             Self::Network(k) => k,
             Self::SessionLost => ErrorKind::Transport(swiftly_net::TransportReason::Other(
-                "Deine Seerr-Anmeldung gilt nicht mehr.".into(),
+                swiftly_l10n::tr("Deine Seerr-Anmeldung gilt nicht mehr.").into(),
             )),
             Self::NoPermission => ErrorKind::Transport(swiftly_net::TransportReason::Other(
-                "Dafür fehlt deinem Konto die Berechtigung.".into(),
+                swiftly_l10n::tr("Dafür fehlt deinem Konto die Berechtigung.").into(),
             )),
             Self::Blocked => ErrorKind::Transport(swiftly_net::TransportReason::Other(
-                "Dieser Titel ist gesperrt.".into(),
+                swiftly_l10n::tr("Dieser Titel ist gesperrt.").into(),
             )),
             Self::QuotaExceeded(t) | Self::Conflict(t) => {
                 ErrorKind::Transport(swiftly_net::TransportReason::Other(t))

@@ -6,6 +6,8 @@
 
 pub mod derived;
 
+// l10n:key-fns row* switch* link* action* choice* section* page* pick* t_package
+
 use swiftly_jellyfin::ServerKind;
 use swiftly_l10n::{Arg, Translator};
 use swiftly_rules::playback_levels::MOBILE_LIMIT_FOLLOWS_WIFI;
@@ -1158,9 +1160,9 @@ impl<S: KeyValueStore> Builder<'_, S> {
             .into_iter()
             .map(|g| {
                 let (title_key, group) = match g.kind {
-                    ScopeKind::Movies => ("Filme", "movies"),
-                    ScopeKind::Shows => ("Serien", "shows"),
-                    ScopeKind::Mixed => ("Gemischt", "mixed"),
+                    ScopeKind::Movies => ("Filme", "movies"), // l10n:keep (section title key, section() translates it)
+                    ScopeKind::Shows => ("Serien", "shows"), // l10n:keep (section title key, section() translates it)
+                    ScopeKind::Mixed => ("Gemischt", "mixed"), // l10n:keep (section title key, section() translates it)
                 };
                 let all_on = g.rows.iter().all(|r| r.on);
                 let mut rows: Vec<Row> = g
@@ -1226,15 +1228,20 @@ impl<S: KeyValueStore> Builder<'_, S> {
                 );
                 one
             },
-            self.choice(
-                "genreChips",
-                "Genres zeigen als",
-                vec![
-                    Self::opt("rails", self.t.t("Reihen")),
-                    Self::opt("chips", self.t.t("Chips")),
-                ],
-                if chips { "chips" } else { "rails" },
-            ),
+            {
+                // Not on a TV: there the genres are always their own rows.
+                let mut form = self.choice(
+                    "genreChips",
+                    "Genres zeigen als",
+                    vec![
+                        Self::opt("rails", self.t.t("Reihen")),
+                        Self::opt("chips", self.t.t("Chips")),
+                    ],
+                    if chips { "chips" } else { "rails" },
+                );
+                form.shows_on = ShowsOn::NOT_TV;
+                form
+            },
         ];
         if swiftly_library::library_scope::offers_toggles(&c.libraries) {
             let all = swiftly_library::library_scope::eligible(&c.libraries);

@@ -72,6 +72,7 @@ string_enum! {
         Series => "Series",
         Season => "Season",
         Episode => "Episode",
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Video => "Video",
         BoxSet => "BoxSet",
         Folder => "Folder",
@@ -79,11 +80,13 @@ string_enum! {
         UserView => "UserView",
         MusicArtist => "MusicArtist",
         MusicAlbum => "MusicAlbum",
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Audio => "Audio",
         Person => "Person",
         Genre => "Genre",
         MusicGenre => "MusicGenre",
         Studio => "Studio",
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Playlist => "Playlist",
         Trailer => "Trailer",
         Year => "Year",
@@ -93,6 +96,7 @@ string_enum! {
 string_enum! {
     /// `MediaType`.
     MediaType {
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Video => "Video",
         Audio => "Audio",
         Photo => "Photo",
@@ -104,6 +108,7 @@ string_enum! {
 string_enum! {
     /// `MediaStreamType`.
     MediaStreamType {
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Audio => "Audio",
         Video => "Video",
         Subtitle => "Subtitle",
@@ -119,6 +124,7 @@ string_enum! {
         FileSystem => "FileSystem",
         Remote => "Remote",
         Virtual => "Virtual",
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Offline => "Offline",
     }
 }
@@ -267,6 +273,7 @@ string_enum! {
         DisplayPreferencesId => "DisplayPreferencesId",
         Etag => "Etag",
         ExternalUrls => "ExternalUrls",
+        // l10n:keep (Jellyfin enum wire value (protocol vocabulary))
         Genres => "Genres",
         ItemCounts => "ItemCounts",
         MediaSourceCount => "MediaSourceCount",
