@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-16 16:00 UTC
+Last reviewed: 2026-12-17 02:00 UTC
 
 ## In progress: the new design
 
@@ -79,17 +79,13 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-026 | 2 | Languages | Times, durations and ratings follow the chosen app language on every platform. (requested by `kadn.`, `rocoooking`) | done |
 | SP-036 | 2 | Apple TV | Apple TV has an optional focus outline that can be switched on or off in the settings, and the selected item is larger than today. (requested by `zqqqx`, `@whereareiam`) | done |
 | SP-063 | 3 | Android TV | The audio track menu lists every audio track of the server and switching works, also when the server transcodes. AC-3 audio in MKV files plays with sound and the menu no longer hangs on loading. (requested by `@andrey-lysikov`, `@Oxulyss`, `sosjaosh223823`) | in progress |
-| SP-097 | 3 | Playback | Playback comes back with picture and sound after a pause with the screen off. (requested by `bybrooklyn`) | planned |
+| SP-097 | 3 | Playback | Playback comes back with picture and sound after a pause with the screen off. The pipeline is rebuilt after a long background; it waits for a check on a device. (requested by `bybrooklyn`) | in progress |
 | SP-005 | 3 | Subtitles | Subtitles are sharp and always appear when selected, and look the same on every platform: on Android a thick outline no longer makes the letters look thin. (requested by the team) | in progress |
-| SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | planned |
-| SP-106 | 3 | Subtitles | Subtitles on Mac and iPad show in the subtitle look you chose in the settings. (requested by `2i60p`) | planned |
 | SP-110 | 3 | Subtitles | The subtitle appearance page in the player shows a live preview next to the settings. (requested by the team) | planned |
 | SP-011 | 3 | Android | Opening a large series no longer crashes on Android TV devices with little memory. (requested by `@yaead777-jpg`, `__veyro__`) | in progress |
 | SP-109 | 3 | Android TV | A downloaded movie plays at its full frame rate, and the quality label shows what is actually played. (requested by `rocoooking`) | planned |
-| SP-027 | 3 | Settings | The End time in the player setting stays in sync between devices when settings sync is on. (requested by `kadn.`) | planned |
 | SP-008 | 3 | Apple TV | Autoplay stops when the Apple TV goes to sleep, so it no longer starts the next episode and wakes the TV. The change is built and waits for a check on a real Apple TV. (requested by `@JamesTweak`) | in progress |
 | SP-009 | 3 | Apple TV | Sound from another app does not start again inside Swiftly Player after an episode ends. (requested by `mwansing`) | planned |
-| SP-012 | 3 | Apple | Handoff and AirPlay show up right away instead of after 10 to 60 seconds. (requested by the team) | planned |
 | SP-103 | 3 | Android | The picture no longer flickers when you change pages, open or close the settings, or leave the player. (requested by `@GamarraDiazOscar`) | planned |
 | SP-099 | 3 | Windows | Seerr requests work on Windows. (requested by `rocoooking`) | planned |
 | SP-030 | 3 | Seerr | The season picker sheet has even spacing and clean rounded corners at the bottom, also on phones. (requested by the team) | planned |
@@ -98,6 +94,10 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-150 | 3 | Mac | Scrolling on the Mac is smooth on every page. The Live TV guide is much smoother now (late frames in a large window went from 59 % to 14 %); the remaining stutters are being removed. (requested by the team) | in progress |
 | SP-169 | 3 | Reliability | A polish pass across iPhone, iPad, Mac and Apple TV: every page compared against the others, animation hitches measured at 60 Hz and 30 Hz, and only small fixes, no new designs. (requested by the team) | planned |
 | SP-170 | 3 | Library | Faster start: Continue Watching and Home load sooner after opening the app, measured and fixed where the time is lost. (requested by the team) | planned |
+| SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | done |
+| SP-106 | 3 | Subtitles | Subtitles on Mac and iPad show in the subtitle look you chose in the settings. (requested by `2i60p`) | done |
+| SP-027 | 3 | Settings | The End time in the player setting stays in sync between devices when settings sync is on. (requested by `kadn.`) | done |
+| SP-012 | 3 | Apple | Handoff and AirPlay show up right away instead of after 10 to 60 seconds. (requested by the team) | done |
 | SP-151 | 3 | Apple | The playback bar of another device shows at the bottom of the screen; tap it to steer that device, pause, resume or seek it, or continue here. The player of the other device closes when its playback ends. In the 1.2.0 beta for iPhone and iPad; the Mac follows. (requested by the team) | done |
 | SP-104 | 3 | Playback | With Direct Play, choosing an audio or subtitle track by hand picks the right one, also when external subtitle files sit next to the video. (requested by `@udondan`) | done |
 | SP-007 | 3 | Reliability | Leaving the player while a downloaded film plays offline and other downloads are running no longer crashes. (1.1.0) (requested by the team) | done |
@@ -119,6 +119,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-066 | 3 | Reliability | A rare crash on iPhone when a screen is opened very deep in a navigation chain is found and fixed. (requested by the team) | done |
 | SP-165 | 3 | Library | Series pages open complete after a restart on Android, a series seeds its picture before the answer arrives, and seasons without episodes stay out of the season list. Search says "1 Season" for a single season. (requested by the team) | done |
 | SP-166 | 3 | Playback | Live TV lists wake up when the running program ends and ask again at once, so overlapping programs no longer leave a row empty. The Live TV switch reads "Live TV (Beta)" on every platform. (requested by the team) | done |
+| SP-172 | 3 | Settings | Newer Jellyfin servers (12.4 and later) no longer reject the app's requests for the Seerr library check, library covers and external subtitle files on Windows and Linux: every platform now sends the sign-in token in one way, built once in the shared core. (requested by the team) | done |
 | SP-002 | 4 | Playback | The buffer size can be set on every device, and the buffer keeps filling while a video is paused. (requested by `sbly_ssuwance`) | in progress |
 | SP-003 | 4 | Playback | Picture in Picture on the Mac uses the native system player window. (requested by `_jasminemilktea`) | in progress |
 | SP-004 | 4 | Playback | Pressing and holding plays at double speed on every platform, with picture and sound in sync. (requested by the team) | in progress |
@@ -131,7 +132,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-115 | 4 | Playback | Sponsor and ad segments can be skipped automatically, like intros. (requested by `@skoch13`) | planned |
 | SP-116 | 4 | Android TV | 32-bit Android TV devices are supported. (requested by `foxypuma_`) | planned |
 | SP-152 | 4 | Playback | Skip intro and Next episode follow one rule on every platform: the button shows with a visible focus, with automatic skipping a countdown can be cancelled, without it the button fades out after a few seconds. Automatic intro skipping has its own setting next to the next-episode one. On iPhone the Next episode button also shows at the end chapter without opening the controls. (requested by the team) | planned |
-| SP-171 | 4 | Playback | The skip button for intros and credits: with auto-skip on it fills and skips at the end, with auto-skip off it shows full and fades out after a few seconds, and stays reachable while the player controls are open. (requested by the team) | planned |
+| SP-171 | 4 | Playback | The skip button for intros and credits: with auto-skip on it fills and skips at the end, with auto-skip off it shows full and fades out after a few seconds, and stays reachable while the player controls are open. (1.2.0 Beta 3 on iPhone and iPad, on TestFlight) (requested by the team) | done |
 | SP-041 | 4 | Playback | The Next Episode button in the player can be hidden in the settings. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
 | SP-167 | 4 | Playback | When Next Episode does not start by itself, it shows above the picture and fades out after a while, the same way on every platform. (requested by the team) | done |
 | SP-160 | 5 | Home | A Home setting merges "Next Up" into "Continue Watching": one row with both, sorted by when you last watched, so the next episode of a show sits where you left off. Switch it off and "Next Up" is its own row again. Planned for the update after 1.2.0. (requested by `2i60p`) | planned |
