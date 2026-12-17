@@ -532,6 +532,8 @@ struct TVKindWordmark: View {
 struct TVKindPlate: View {
     let kind: SwiftlyCore.ServerKind
     var size: CGFloat = 96
+    /// The mark alone, no plate behind it (the server chip above the sign-in pages).
+    var bare = false
     var body: some View {
         Group {
             switch kind {
@@ -541,7 +543,7 @@ struct TVKindPlate: View {
             }
         }
         .frame(width: size, height: size)
-        .background(Mark.markArea, in: RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous))
+        .background { if !bare { RoundedRectangle(cornerRadius: Theme.cornerArea, style: .continuous).fill(Mark.markArea) } }
         .accessibilityHidden(true)
     }
 }
@@ -633,7 +635,7 @@ extension AppParts {
     /// The server chip above "Wer schaut?" and the password: the kind's mark on a round plate, then the server's name; no capsule around them.
     static func tvServerChip(kind: SwiftlyCore.ServerKind, text: String) -> some View {
         HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-            TVKindPlate(kind: kind, size: 48).clipShape(Circle())
+            TVKindPlate(kind: kind, size: 48, bare: true)
             Text(text).font(.app(size: SwiftlyTokens.TV.Metrics.tileFont, weight: .medium)).foregroundStyle(Theme.font).lineLimit(2)
         }
         .appParts()

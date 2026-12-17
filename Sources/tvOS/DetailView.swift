@@ -377,6 +377,8 @@ struct DetailView: View {
         // The core loads the title with its plan, then cast, extras, similar and collections, and keeps
         // the page current. Cancelled (page covered) is not a failure; the task restarts on return.
         .task { await page?.run(app: model) }
+        // "Trailer" is listed only where a playable one exists (no browser here: files on the server only).
+        .task(id: current.id) { hasTrailer = !(await model.trailerCandidates(for: current, canOpenWeb: false)).isEmpty }
         .onChange(of: actions?.effectSeq) { _, _ in drain() }
         .onChange(of: actions?.message) { _, new in if let new { message = new } }
         .onChange(of: actions?.toggleError) { _, new in if let new { message = new } }
@@ -448,13 +450,14 @@ struct DetailView: View {
     /// The core's whole menu, with "Gesehen" (the host's toggle, not in the core's menu) before "Gemeinsam schauen"; the
     /// host runs what only it can.
     @State private var descriptionCut = false
+    @State private var hasTrailer = false
     @State private var descriptionOpen = false
 
     private var moreActions: [TitleAction] {
         guard let page else { return [] }
         let watched = actions?.watched ?? false
-        return TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }) + TitleAction.withWatched(page.model.moreMenu(), watched: watched,
-                                       toggle: { page.model.setWatched(!watched) }, trailer: { page.model.trailer() }) { entry in
+        var actions = TitleAction.withWatched(page.model.moreMenu(), watched: watched,
+                                       toggle: { page.model.setWatched(!watched) }, trailer: hasTrailer ? { page.model.trailer() } : nil) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 switch entry.kind {
                 case .playFromStart: launch(page.model.playFromStart(), since: nil, picked: nil)
@@ -462,6 +465,9 @@ struct DetailView: View {
                 }
             }
         }
+        // The trailer stays first; a cut description comes right after it.
+        actions.insert(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }), at: hasTrailer ? min(1, actions.count) : 0)
+        return actions
     }
 
     private static func symbol(of kind: MenuKind) -> String {

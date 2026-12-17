@@ -287,6 +287,15 @@ struct ImageTickMeasure: NSViewRepresentable {
 enum ScrollProbe {
     private static let log = Logger(subsystem: "de.paulherter.swiftly", category: "scrollprobe")
     private static var tick: Timer?
+    private static var link: CADisplayLink?
+    private static var meterRef: LinkMeter?
+    private static var linkNominal = 1.0 / 120
+    @MainActor final class LinkMeter: NSObject {
+        let body: () -> Void
+        var stamp: CFTimeInterval = 0
+        init(_ body: @escaping () -> Void) { self.body = body }
+        @objc func fire(_ l: CADisplayLink) { stamp = l.timestamp; ScrollProbe.linkNominal = l.targetTimestamp - l.timestamp; body() }
+    }
     private static var steps = 0
     private static weak var area: NSScrollView?
     private static var beginning: CGFloat = 0
@@ -294,6 +303,9 @@ enum ScrollProbe {
     private static var range: CGFloat = 0
     /// How often a scrollable page has been searched for already.
     private static var rampUps = 0
+    /// Frame pacing of the run (same numbers as the iOS `ScrollMeter`): a step later than 1.5 frames counts as late.
+    private static var lastAt: CFTimeInterval = 0
+    private static var lateCount = 0, lateSum = 0.0, longestStep = 0.0
 
     static var demanded: Bool {
         ProcessInfo.processInfo.environment["SWIFTLY_SCROLLPROBE"] != nil
@@ -373,12 +385,13 @@ enum ScrollProbe {
             """)
         log.notice("Fahrt beginnt bei \(Int(beginning))")
         steps = 0
+        lastAt = 0; lateCount = 0; lateSum = 0; longestStep = 0
         // 120 events per second, as dense as a trackpad delivers them.
-        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in
-            MainActor.assumeIsolated { step(window) }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        tick = t
+        // The display link of the window's own screen, so a late step is a late frame (a timer coalesces and lies).
+        let meter = LinkMeter { MainActor.assumeIsolated { step(window) } }
+        link = window.contentView?.displayLink(target: meter, selector: #selector(LinkMeter.fire(_:)))
+        link?.add(to: .main, forMode: .common)
+        meterRef = meter
     }
 
     /// **AppKit's own route, not a rebuilt event.**
@@ -390,9 +403,22 @@ enum ScrollProbe {
     /// 120 Hz.
     private static func step(_ window: NSWindow) {
         steps += 1
+        let now = meterRef?.stamp ?? CACurrentMediaTime()
+        if lastAt > 0 {
+            let dt = now - lastAt
+            longestStep = max(longestStep, dt)
+            if dt > 1.5 * linkNominal { lateCount += 1; lateSum += dt - linkNominal }
+        }
+        lastAt = now
         guard let f = area, let doc = f.documentView else { return }
         guard steps <= 720 else {
-            tick?.invalidate(); tick = nil
+            tick?.invalidate(); tick = nil; link?.invalidate(); link = nil
+            let line = String(format: "ScrollMeter(link %.1f ms): %d steps, late %d, hitch %.1f ms/s, longest %.1f ms, range %.0f",
+                              linkNominal * 1000, steps, lateCount, lateSum * 1000 / 6, longestStep * 1000, Double(range))
+            NSLog("%@", line)
+            if let out = ProcessInfo.processInfo.environment["SWIFTLY_SCROLLPROBE_OUT"] {
+                try? (line + "\n").write(toFile: out, atomically: true, encoding: .utf8)
+            }
             log.notice("""
                 Fahrt beendet nach \(steps) Bildern,                 weitester Weg \(Int(wideItTravel)) Punkt
                 """)

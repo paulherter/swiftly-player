@@ -110,6 +110,7 @@ struct SeriesView: View {
                 atPrimaryButton = true
                 await page?.run(app: model)
             }))
+            .task(id: current.id) { hasTrailer = !(await model.trailerCandidates(for: current, canOpenWeb: false)).isEmpty }
             .onChange(of: model.pagesRefresh) { _, _ in page?.model.refresh() }
             .onChange(of: button?.effectSeq) { _, _ in drain() }
             .onChange(of: button?.message) { _, new in if let new { message = new } }
@@ -378,6 +379,7 @@ struct SeriesView: View {
     /// The core's whole menu with "Gesehen", and "Von vorn" for a started next episode right after the trailer (it was a
     /// button of its own in the row); the host runs what only it can.
     @State private var descriptionCut = false
+    @State private var hasTrailer = false
     @State private var descriptionOpen = false
 
     private var moreActions: [TitleAction] {
@@ -385,17 +387,17 @@ struct SeriesView: View {
         let watched = button?.watched ?? false
         let menu = page.model.moreMenu()
         var actions = TitleAction.withWatched(menu, watched: watched,
-                                              toggle: { page.model.setWatched(!watched) }, trailer: { page.model.trailer() }) { entry in
+                                              toggle: { page.model.setWatched(!watched) }, trailer: hasTrailer ? { page.model.trailer() } : nil) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 page.model.menu(entry.kind)
             }
         }
         if begun, !menu.contains(where: { $0.kind == .playFromStart || $0.kind == .playEpisodeFromStart }) {
-            let at = 1   // the trailer is always first
+            let at = (hasTrailer || menu.contains(where: { $0.kind == .trailer })) ? 1 : 0   // right after the trailer, when there is one
             actions.insert(TitleAction(symbol: "gobackward", text: "Von vorn") { launch(page.model.playNext(), since: 0) }, at: at)
         }
-        // A cut description opens whole from here, as the iPad's "Mehr" under the text.
-        actions.insert(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }), at: 0)
+        // A cut description opens whole from here (right after the trailer), as the iPad's "Mehr" under the text.
+        actions.insert(contentsOf: TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }), at: hasTrailer ? min(1, actions.count) : 0)
         return actions
     }
 
