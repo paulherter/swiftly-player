@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-17 09:00 UTC
+Last reviewed: 2026-12-16 16:00 UTC
 
 ## In progress: the new design
 
@@ -119,7 +119,6 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-066 | 3 | Reliability | A rare crash on iPhone when a screen is opened very deep in a navigation chain is found and fixed. (requested by the team) | done |
 | SP-165 | 3 | Library | Series pages open complete after a restart on Android, a series seeds its picture before the answer arrives, and seasons without episodes stay out of the season list. Search says "1 Season" for a single season. (requested by the team) | done |
 | SP-166 | 3 | Playback | Live TV lists wake up when the running program ends and ask again at once, so overlapping programs no longer leave a row empty. The Live TV switch reads "Live TV (Beta)" on every platform. (requested by the team) | done |
-| SP-172 | 3 | Settings | Newer Jellyfin servers (12.4 and later) no longer reject the app's requests for the Seerr library check, library covers and external subtitle files on Windows and Linux: every platform now sends the sign-in token in one way, built once in the shared core. (requested by the team) | done |
 | SP-002 | 4 | Playback | The buffer size can be set on every device, and the buffer keeps filling while a video is paused. (requested by `sbly_ssuwance`) | in progress |
 | SP-003 | 4 | Playback | Picture in Picture on the Mac uses the native system player window. (requested by `_jasminemilktea`) | in progress |
 | SP-004 | 4 | Playback | Pressing and holding plays at double speed on every platform, with picture and sound in sync. (requested by the team) | in progress |
@@ -132,7 +131,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-115 | 4 | Playback | Sponsor and ad segments can be skipped automatically, like intros. (requested by `@skoch13`) | planned |
 | SP-116 | 4 | Android TV | 32-bit Android TV devices are supported. (requested by `foxypuma_`) | planned |
 | SP-152 | 4 | Playback | Skip intro and Next episode follow one rule on every platform: the button shows with a visible focus, with automatic skipping a countdown can be cancelled, without it the button fades out after a few seconds. Automatic intro skipping has its own setting next to the next-episode one. On iPhone the Next episode button also shows at the end chapter without opening the controls. (requested by the team) | planned |
-| SP-171 | 4 | Playback | The skip button for intros and credits: with auto-skip on it fills and skips at the end, with auto-skip off it shows full and fades out after a few seconds, and stays reachable while the player controls are open. (1.2.0 Beta 3 on iPhone and iPad, on TestFlight) (requested by the team) | done |
+| SP-171 | 4 | Playback | The skip button for intros and credits: with auto-skip on it fills and skips at the end, with auto-skip off it shows full and fades out after a few seconds, and stays reachable while the player controls are open. (requested by the team) | planned |
 | SP-041 | 4 | Playback | The Next Episode button in the player can be hidden in the settings. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
 | SP-167 | 4 | Playback | When Next Episode does not start by itself, it shows above the picture and fades out after a while, the same way on every platform. (requested by the team) | done |
 | SP-160 | 5 | Home | A Home setting merges "Next Up" into "Continue Watching": one row with both, sorted by when you last watched, so the next episode of a show sits where you left off. Switch it off and "Next Up" is its own row again. Planned for the update after 1.2.0. (requested by `2i60p`) | planned |
