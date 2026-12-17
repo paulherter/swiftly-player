@@ -100,7 +100,7 @@ jobs:
           fehlt=0
           while read -r pfad; do
             [ -e "$pfad" ] || { echo "FEHLT: $pfad"; fehlt=1; }
-          done < <(grep -oE '^[[:space:]]+- (path: )?[A-Za-z0-9_/.-]+\.swift' project.yml \
+          done < <(grep -oE '^[[:space:]]+- (path: )?[A-Za-z0-9_.-]+/[A-Za-z0-9_/.-]+\.swift' project.yml \
                    | sed -E 's/^[[:space:]]+- (path: )?//' | sort -u)
           exit $fehlt
 
