@@ -591,7 +591,6 @@ struct ProfileView: View {
             // **One list, two forms.** Which genres is set once; whether they show as rows
             // below or as chips on top is only the form.
             SettingGroup(title: "Genres") {
-                coreValueRow("genreChips")
                 ForEach(model.startGenres, id: \.self) { name in
                     SwiftlyRow(.choice, name: name, value: String(localized: "Entfernen")) {
                         withAnimation(Theme.reveal) {

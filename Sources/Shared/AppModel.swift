@@ -186,6 +186,15 @@ final class AppModel {
     /// own. Off by default and without genres, so the home page stays as it was
     /// until someone wants something.
     var genreChips: Bool { didSet { remember(genreChips, "genreChips") } }
+    /// What the home actually shows: on a TV the genres are always their own rows, whatever the stored (or synced) choice says.
+    /// The core makes the same call for its home steps (`setDeviceIsTv`); this is the Swift-side load that has to agree with it.
+    var genreChipsShown: Bool {
+        #if os(tvOS)
+        false
+        #else
+        genreChips
+        #endif
+    }
     /// Whether the Rust core is the source of Home, Library, Search and the title wording for the signed-in
     /// server. No switch: it is a fact of the session and the platform.
     // Plex is a core account like the others (the address in use and the server token; the address failover

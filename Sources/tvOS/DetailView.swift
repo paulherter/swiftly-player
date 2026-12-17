@@ -308,7 +308,9 @@ struct DetailView: View {
                                 railsSection {
                                     RailTitle(text: "Ähnliche Titel")
                                 } content: {
-                                    TitleStrip(model: model, items: similar)
+                                    TitleStrip(model: model, items: similar,
+                                               looks: Dictionary((bottom?.similar ?? []).map { ($0.id, RustTileLook($0)) },
+                                                                 uniquingKeysWith: { a, _ in a }))
                                 }
                             }
                         }
@@ -452,7 +454,7 @@ struct DetailView: View {
         guard let page else { return [] }
         let watched = actions?.watched ?? false
         return TitleAction.descriptionFirst(cut: descriptionCut, open: { descriptionOpen = true }) + TitleAction.withWatched(page.model.moreMenu(), watched: watched,
-                                       toggle: { page.model.setWatched(!watched) }) { entry in
+                                       toggle: { page.model.setWatched(!watched) }, trailer: { page.model.trailer() }) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 switch entry.kind {
                 case .playFromStart: launch(page.model.playFromStart(), since: nil, picked: nil)

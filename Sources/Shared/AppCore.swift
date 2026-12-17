@@ -69,6 +69,8 @@ final class AppCore {
         #if os(tvOS)
         // The TV's tiles are larger than a phone's: posters 600 high, wide pictures 900, what its tiles always asked for.
         raw.setTileImageSizes(posterHeight: 600, backdropWidth: 900)
+        // A TV: the core's home steps show genres as their own rows, never as chips, whatever the stored choice says.
+        raw.setDeviceIsTv(tv: true)
         #endif
     }
 

@@ -168,7 +168,9 @@ struct SeriesView: View {
                         railsSection {
                             RailTitle(text: "Ähnliches")
                         } content: {
-                            TitleStrip(model: model, items: similar)
+                            TitleStrip(model: model, items: similar,
+                                       looks: Dictionary((more?.similar ?? []).map { ($0.id, RustTileLook($0)) },
+                                                         uniquingKeysWith: { a, _ in a }))
                         }
                     }
                     if !extras.isEmpty {
@@ -383,13 +385,13 @@ struct SeriesView: View {
         let watched = button?.watched ?? false
         let menu = page.model.moreMenu()
         var actions = TitleAction.withWatched(menu, watched: watched,
-                                              toggle: { page.model.setWatched(!watched) }) { entry in
+                                              toggle: { page.model.setWatched(!watched) }, trailer: { page.model.trailer() }) { entry in
             TitleAction(symbol: Self.symbol(of: entry.kind), wording: entry.text) {
                 page.model.menu(entry.kind)
             }
         }
         if begun, !menu.contains(where: { $0.kind == .playFromStart || $0.kind == .playEpisodeFromStart }) {
-            let at = menu.first?.kind == .trailer ? 1 : 0
+            let at = 1   // the trailer is always first
             actions.insert(TitleAction(symbol: "gobackward", text: "Von vorn") { launch(page.model.playNext(), since: 0) }, at: at)
         }
         // A cut description opens whole from here, as the iPad's "Mehr" under the text.

@@ -620,23 +620,21 @@ private struct PinNumberField: UIViewRepresentable {
 }
 
 extension AppParts {
-    /// The server kind's own wordmark in a capsule (original brand files, never redrawn).
+    /// The server kind's own wordmark, no capsule behind it (original brand files, never redrawn).
     static func tvBrandPill(kind: SwiftlyCore.ServerKind) -> some View {
         let asset: String = { switch kind { case .jellyfin, .swiftly: "BrandJellyfin"; case .plex: "BrandPlex"; case .emby: "BrandEmbyWord" } }()
         let height: CGFloat = { switch kind { case .jellyfin, .swiftly: 52; case .plex: 40; case .emby: 36 } }()
-        return SwiftlyBadge(.plate, device: .tv) { Image(asset).resizable().scaledToFit().frame(height: height) }
+        return Image(asset).resizable().scaledToFit().frame(height: height)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: { switch kind { case .jellyfin, .swiftly: "Jellyfin"; case .plex: "Plex"; case .emby: "Emby" } }()))
             .appParts()
     }
 
-    /// The server chip above "Wer schaut?" and the password: the kind's mark on a round plate, then the server's name.
+    /// The server chip above "Wer schaut?" and the password: the kind's mark on a round plate, then the server's name; no capsule around them.
     static func tvServerChip(kind: SwiftlyCore.ServerKind, text: String) -> some View {
-        SwiftlyBadge(.plate, device: .tv, markLeading: true) {
-            HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
-                TVKindPlate(kind: kind, size: 48).clipShape(Circle())
-                Text(text).font(.app(size: SwiftlyTokens.TV.Metrics.tileFont, weight: .medium)).foregroundStyle(Theme.font).lineLimit(2)
-            }
+        HStack(spacing: SwiftlyTokens.TV.Spacing.sm) {
+            TVKindPlate(kind: kind, size: 48).clipShape(Circle())
+            Text(text).font(.app(size: SwiftlyTokens.TV.Metrics.tileFont, weight: .medium)).foregroundStyle(Theme.font).lineLimit(2)
         }
         .appParts()
     }

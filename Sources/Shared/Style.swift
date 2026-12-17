@@ -1063,6 +1063,17 @@ struct SubpageHeader<Right: View>: View {
     private var pushed: Bool { back != nil || holdsBackPlace }
     #endif
     private var inPlace: Bool { placeClose != nil && pushed }
+    @Environment(\.wide) private var pushedWide
+    /// **Where the arrow stands on a pushed page: on the page margin of the width it is shown in**, the same place as the film
+    /// and series pages' header (`DetailHeader`). It used the narrow margin everywhere, so on the iPad the arrow of a settings
+    /// page stood 8 pt left of the detail page's (gate: detail vs settings-playback, 47 against 39 pt).
+    private var pushedInset: CGFloat {
+        #if os(iOS)
+        Theme.margin(wide: pushedWide) - (SwiftlyTokens.Size.controlHeight - SwiftlyTokens.Size.playerGlass) / 2
+        #else
+        Theme.backInset
+        #endif
+    }
     #if os(tvOS)
     @Environment(\.wide) private var wide
     private var tvTop: CGFloat { Theme.edgeTop }
@@ -1083,7 +1094,7 @@ struct SubpageHeader<Right: View>: View {
         SwiftlyPageHeader(.pushed, scrolled: scrolled ?? 0, glass: false,
                           stacked: pushed && !title.isEmpty && !inPlace, pinned: inPlace,
                           compact: title.isEmpty ? nil : SwiftlyHeaderCompact(Text(verbatim: title)),
-                          leadingInset: tvSide ?? (!pushed ? Theme.rootHeaderInset : Theme.backInset), trailingInset: tvSide ?? (!pushed ? SwiftlyTokens.Spacing.md : Theme.backInset),
+                          leadingInset: tvSide ?? (!pushed ? Theme.rootHeaderInset : pushedInset), trailingInset: tvSide ?? (!pushed ? SwiftlyTokens.Spacing.md : pushedInset),
                           top: screenTopGap + (inPlace ? Theme.placeSheetTop : 0) + tvTop, bottom: bottom + tvBottom) {
             #if os(tvOS)
             Text(verbatim: title).font(.app(size: TVSpec.detailTitle * 0.6, weight: .bold)).foregroundStyle(Theme.font).lineLimit(1)

@@ -127,7 +127,7 @@ struct HomeView: View {
         // One `task`, not two. It carries both the run on appear and the one due when rows are
         // rearranged (toggling changes which rows exist, known only after a new query). A second,
         // plain `task` next to it made everything run twice on open.
-        .task(id: "\(model.newAccessDisconnected)|\(model.genreChips)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))") {
+        .task(id: "\(model.newAccessDisconnected)|\(model.genreChipsShown)|\(model.startGenres.joined(separator: "|"))|\(model.startLibraries.map(\.id).joined(separator: "|"))") {
             // While an account switch runs it does the loading, not the return to the page that
             // coincides with it.
             let counter = model.accountSwitch
@@ -431,12 +431,6 @@ struct HomeView: View {
     private var rails: some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
-                // Genres as chips at the very top, when enabled. An entry point, not content: a press
-                // opens the genre.
-                if model.genreChips, !model.startGenres.isEmpty {
-                    page(genreChips).railEntrance(1, present: showItem)
-                }
-
                 // No "Läuft gerade" on the TV's Start: Live TV is its own tab.
 
                 // The fixed rows, libraries and collections in ONE configured order (Settings >
@@ -561,24 +555,6 @@ struct HomeView: View {
                          looks: looks(rail))
             }
         }
-    }
-
-    /// Your genres as chips, the same ones that would otherwise appear as rows.
-    private var genreChips: some View {
-        strip {
-            ForEach(model.startGenres, id: \.self) { name in
-                NavigationLink(value: GenreRoute(name: name)) {
-                    // From the server, so not translated.
-                    //
-                    // One line. The pill has a fixed height; a long genre name wrapped and ran out of it
-                    // at top and bottom.
-                    Text(verbatim: name)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.tv(height: Theme.chipHeight))
-            }
-        }
-        .padding(.bottom, Theme.railsSpacing - Theme.railsPadding)
     }
 
     /// A row section. The spacing lives in `railsSection`, shared by the home, movie and

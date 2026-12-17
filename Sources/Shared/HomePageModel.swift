@@ -206,7 +206,7 @@ final class HomeModel {
         // "show first" is not the same as "fetch first". `async let` starts the fetch
         // immediately and is only collected below: the fixed rows appear first as
         // before, but the genres arrive a round trip earlier.
-        async let genres = model.genreChips ? [] :
+        async let genres = model.genreChipsShown ? [] :
             HomeLoader.genreRails(from: client, names: model.startGenres)
                 .map { GenreRail(name: $0.name, items: $0.items) }
 
@@ -275,7 +275,7 @@ final class HomeModel {
         } else {
             let freshOnes = await genres
             guard applies() else { return }
-            if !freshOnes.isEmpty || change || model.genreChips { genreRails = freshOnes }
+            if !freshOnes.isEmpty || change || model.genreChipsShown { genreRails = freshOnes }
         }
         if let preOffLibraries {
             libraryRails = preOffLibraries
@@ -337,7 +337,7 @@ final class HomeModel {
         // Only genres that are still chosen, in the chosen order.
         let je = Dictionary(store.genreRails.map { ($0.name, $0.items) },
                             uniquingKeysWith: { a, _ in a })
-        genreRails = model.genreChips ? [] : model.startGenres.compactMap { name in
+        genreRails = model.genreChipsShown ? [] : model.startGenres.compactMap { name in
             je[name].map { GenreRail(name: name, items: $0) }
         }
         markLoaded()

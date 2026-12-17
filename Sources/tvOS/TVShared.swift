@@ -367,11 +367,18 @@ extension TitleAction {
     /// "Gemeinsam schauen", or last when there is none.
     @MainActor
     static func withWatched(_ menu: [MenuEntry], watched: Bool, toggle: @escaping () -> Void,
+                            trailer: (() -> Void)? = nil,
                             entry: (MenuEntry) -> TitleAction) -> [TitleAction] {
         var actions = menu.map(entry)
+        // The trailer is always the first entry (phone and tablet put it there too): the core lists it only with the download
+        // field on, so a title without that field lost it on the TV.
+        if let trailer, !menu.contains(where: { $0.kind == .trailer }) {
+            actions.insert(TitleAction(symbol: "film", text: "Trailer", perform: trailer), at: 0)
+        }
         let watchedEntry = TitleAction(symbol: watched ? "eye.slash" : "checkmark.circle",
                                        text: watched ? "Als ungesehen markieren" : "Als gesehen markieren", perform: toggle)
-        let at = menu.firstIndex { $0.kind == .together } ?? actions.count
+        let shift = actions.count - menu.count
+        let at = menu.firstIndex { $0.kind == .together }.map { $0 + shift } ?? actions.count
         actions.insert(watchedEntry, at: at)
         return actions
     }
