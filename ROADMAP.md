@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-16 22:00 UTC
+Last reviewed: 2026-12-17 09:00 UTC
 
 ## In progress: the new design
 
@@ -119,6 +119,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-066 | 3 | Reliability | A rare crash on iPhone when a screen is opened very deep in a navigation chain is found and fixed. (requested by the team) | done |
 | SP-165 | 3 | Library | Series pages open complete after a restart on Android, a series seeds its picture before the answer arrives, and seasons without episodes stay out of the season list. Search says "1 Season" for a single season. (requested by the team) | done |
 | SP-166 | 3 | Playback | Live TV lists wake up when the running program ends and ask again at once, so overlapping programs no longer leave a row empty. The Live TV switch reads "Live TV (Beta)" on every platform. (requested by the team) | done |
+| SP-172 | 3 | Settings | Newer Jellyfin servers (12.4 and later) no longer reject the app's requests for the Seerr library check, library covers and external subtitle files on Windows and Linux: every platform now sends the sign-in token in one way, built once in the shared core. (requested by the team) | done |
 | SP-002 | 4 | Playback | The buffer size can be set on every device, and the buffer keeps filling while a video is paused. (requested by `sbly_ssuwance`) | in progress |
 | SP-003 | 4 | Playback | Picture in Picture on the Mac uses the native system player window. (requested by `_jasminemilktea`) | in progress |
 | SP-004 | 4 | Playback | Pressing and holding plays at double speed on every platform, with picture and sound in sync. (requested by the team) | in progress |
