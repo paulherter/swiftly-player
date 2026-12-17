@@ -10,7 +10,7 @@ struct SwiftlyApp: App {
         #if DEBUG && targetEnvironment(macCatalyst)
         // **The owner's own Mac app never starts a fixture or proof run** (the app came up in the demo account after a test
         // launch with the real bundle id). A test copy must carry its own bundle id, and with it its own settings and keychain.
-        if Bundle.main.bundleIdentifier == "de.paulherter.swiftly.catalysttest",
+        if ["de.paulherter.swiftly", "de.paulherter.swiftly.catalysttest"].contains(Bundle.main.bundleIdentifier ?? ""),
            ProofIsolation.isProofRun(ProcessInfo.processInfo.arguments) {
             NSLog("Swiftly: refusing a fixture/proof launch with the real bundle id; build a copy with its own PRODUCT_BUNDLE_IDENTIFIER")
             exit(64)

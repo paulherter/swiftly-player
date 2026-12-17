@@ -25,6 +25,14 @@ struct SwiftlyApp: App {
     @NSApplicationDelegateAdaptor(ApplicationDelegate.self) private var delegateObj
 
     init() {
+        #if DEBUG
+        // **A fixture or proof run never starts under the real bundle id**: its settings would land in the owner's real app (17.12.: a wrong
+        // Seerr address after test runs). Debug builds carry their own id (project.yml); this stops one that does not.
+        if Bundle.main.bundleIdentifier == "de.paulherter.swiftly", ProofIsolation.isProofRun(ProcessInfo.processInfo.arguments) {
+            NSLog("Swiftly: refusing a fixture/proof launch with the real bundle id")
+            exit(64)
+        }
+        #endif
         TestPublicHosts.apply()
         CorruptBundleHook.apply()
         // Page models of the core write their state through the slide gate (`InTravel`).

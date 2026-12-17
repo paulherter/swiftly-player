@@ -580,6 +580,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         if events == nil { host?.avRunning(go) }
         #if canImport(UIKit)
         if UIApplication.shared.isIdleTimerDisabled != go { UIApplication.shared.isIdleTimerDisabled = go }
+        #else
+        PlaybackWake.shared.hold(go)
         #endif
         #if os(iOS) || os(macOS)
         pip?.invalidatePlaybackState()
@@ -1323,6 +1325,8 @@ final class AetherPlayerEngine: NSObject, PlaybackBackend {
         engine.stop(resetDisplayCriteria: resetDisplay)
         #if canImport(UIKit)
         if UIApplication.shared.isIdleTimerDisabled { UIApplication.shared.isIdleTimerDisabled = false }
+        #else
+        PlaybackWake.shared.hold(false)
         #endif
         surface.removeFromSuperview()
         overlay.layer.removeFromSuperlayer()

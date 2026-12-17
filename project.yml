@@ -49,7 +49,7 @@ settings:
     CURRENT_PROJECT_VERSION: "7"
     # The one exception: Mac builds must be higher than every build ever uploaded for the Mac
     # app, across versions (Apple TN2420). Highest Mac build so far: 59. Keep it above that.
-    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "60"
+    "CURRENT_PROJECT_VERSION[sdk=macosx*]": "61"
     # Same identifier as in the free-account days: Apple converted the personal
     # team into the paid one instead of creating a second one.
     DEVELOPMENT_TEAM: 63L6TSM2Y9
@@ -435,6 +435,7 @@ targets:
       - path: Sources/Shared/SubtitleOverlay.swift
       - path: Sources/Shared/SubtitleScript.swift
       - path: Sources/Shared/AetherPlayerEngine.swift
+      - path: Sources/Shared/PlaybackWake.swift
       - path: Sources/Shared/LetterboxDetector.swift
       - path: Sources/Shared/PictureModeStore.swift
       - path: Sources/Shared/PlaybackBackend.swift
@@ -919,6 +920,7 @@ targets:
       - path: Sources/Shared/SubtitleOverlay.swift
       - path: Sources/Shared/SubtitleScript.swift
       - path: Sources/Shared/AetherPlayerEngine.swift
+      - path: Sources/Shared/PlaybackWake.swift
       - path: Sources/Shared/LetterboxDetector.swift
       - path: Sources/Shared/PictureModeStore.swift
       - path: Sources/Shared/PlaybackBackend.swift

@@ -1,6 +1,7 @@
 import JellyfinKit
 import SwiftlyDesign
 import SwiftUI
+import UIKit
 import SwiftlyDesign
 
 /// A library as a grid: seven columns at 1920 pt.
@@ -75,6 +76,8 @@ struct LibraryView: View {
     /// The jump under way; walking the letters quickly drops the older ones.
     @State private var jumpTask: Task<Void, Never>?
     @State private var lastAtTitle: String?
+    /// True while the system's fast-scroll bar holds focus (issue #96): the alphabet rail steps aside meanwhile.
+    @State private var systemBarShown = false
     #if DEBUG
     @State private var debugDone = false
     @State private var debugScroll = ScrollPosition()
@@ -155,6 +158,9 @@ struct LibraryView: View {
                              ? Theme.contentTop - Theme.edgeTop
                              : Theme.edgeTop)
                     .padding(.bottom, SwiftlyTokens.TV.Spacing.xl + SwiftlyTokens.TV.Spacing.xs)
+                    // The system's focus fast-scroll bar is no scroll indicator at all: it belongs to the scroll view and
+                    // `indexDisplayMode` controls it, so the content asks UIKit directly while the alphabet rail stands.
+                    .background(FastScrollBarSwitch(hidden: shownAlphabet != nil, systemBarShown: $systemBarShown))
                 }
                 // `.hidden` still lets tvOS show its fast-scrolling rail on an accelerated swipe, right over the
                 // alphabet rail (GitHub #96); `.never` keeps the right edge for the alphabet alone.
@@ -194,7 +200,7 @@ struct LibraryView: View {
         }
         // In the right margin, beside the grid; the 80 pt margin already fits it.
         .overlay(alignment: .trailing) {
-            if let alphabet = shownAlphabet {
+            if let alphabet = shownAlphabet, !systemBarShown {
                 TVAlphabetRail(index: alphabet, current: focusedLetter ?? topLetter,
                                preview: { letter in jumpTo(letter, focus: false) },
                                choose: { letter in jumpTo(letter, focus: true) })
@@ -783,5 +789,48 @@ struct CollectionMosaic: View {
                 }
             }
         }
+    }
+}
+
+
+/// The tvOS focus fast-scrolling index bar (issue #96) is no scroll indicator: `.scrollIndicators` does not reach it. Two layers:
+/// 1. `indexDisplayMode = .alwaysHidden` on the enclosing scroll view keeps it away from the edge swipe;
+/// 2. a run of fast swipes still puts the system's own bar view in focus (Apple forums, thread 131031: focus moves to a
+///    `_UIFocusFastScrollingIndexBarView`), so while it holds focus `systemBarShown` is true and the alphabet rail steps aside.
+private struct FastScrollBarSwitch: UIViewRepresentable {
+    let hidden: Bool
+    @Binding var systemBarShown: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(); v.isUserInteractionEnabled = false
+        context.coordinator.token = NotificationCenter.default.addObserver(
+            forName: UIFocusSystem.didUpdateNotification, object: nil, queue: .main) { note in
+            let next = (note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext)?.nextFocusedView
+            let onBar = next.map { String(describing: type(of: $0)).contains("FastScrolling") } ?? false
+            context.coordinator.set(onBar)
+        }
+        return v
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.report = { systemBarShown = $0 }
+        let wanted: UIScrollView.IndexDisplayMode = hidden ? .alwaysHidden : .automatic
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "SwiftlyNoFastScrollFix") { return }
+        #endif
+        // The probe sits inside the scroll view's content, so the scroll view is above it; look next turn, when the tree is built.
+        DispatchQueue.main.async {
+            var v = view.superview
+            while let s = v { if let sv = s as? UIScrollView { sv.indexDisplayMode = wanted; return }; v = s.superview }
+        }
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        if let t = coordinator.token { NotificationCenter.default.removeObserver(t) }
+    }
+    final class Coordinator {
+        var token: NSObjectProtocol?
+        var report: ((Bool) -> Void)?
+        private var last = false
+        func set(_ on: Bool) { guard on != last else { return }; last = on; report?(on) }
     }
 }

@@ -321,6 +321,7 @@ enum ScrollProbe {
         case "filme": .movies
         case "serien": .seriesList
         case "merkliste": .watchlist
+        case "livetv": .live
         case "downloads": .downloads
         case "einstellungen": .settings
         default: nil
