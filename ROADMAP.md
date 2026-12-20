@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-20
+Last reviewed: 2026-12-20 21:00 UTC
 
 ## In progress: the first 1.2.0 desktop beta
 
@@ -54,7 +54,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-140 | 1 | Apple TV | The Apple TV player gets the new design: title at the top, the same glass look, and the menus for settings, audio, subtitles and episodes as full-screen pages. (requested by the team) | planned |
 | SP-141 | 1 | Apple TV | Live TV on Apple TV shows the program guide with "Now", opens quickly and moves through the list in every direction. Smoother stepping between channels and opening the player from the guide are being finished. (requested by the team) | in progress |
 | SP-142 | 1 | Apple TV | Corners on Apple TV are as round as on the other devices, and the "Continue Watching" opening transition returns. (requested by the team) | planned |
-| SP-143 | 1 | Mac | On the Mac, the profile picture in the top bar is as large as the Movies, Series and Search bar, the page gradient has no visible edges from the background picture, and the Watchlist opened from the sidebar has no back button. (requested by the team) | in progress |
+| SP-143 | 1 | Mac | On the Mac, the profile picture in the top bar is as large as the Movies, Series and Search bar, the page gradient has no visible edges from the background picture, and the Watchlist opened from the sidebar has its cover colour at the top and no back button. (requested by the team) | in progress |
 | SP-144 | 1 | Mac | On the Mac, the remote player opens from the bottom and closes downward as on iPhone and iPad, and "Add season" opens a Mac menu instead of a touch menu. (requested by the team) | planned |
 | SP-145 | 1 | Mac | The Mac app (also available as an iPad app on Mac) is checked in a real window page by page: sign-in, search, settings, playback and the menu bar, before the new design update is released. (requested by the team) | in progress |
 | SP-146 | 1 | Apple | The iPad and iPhone pages are checked against each other one by one, for example Settings, Live TV and Add server, so every page has the same header, glow and spacing. (requested by the team) | in progress |
