@@ -92,7 +92,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-173 | 3 | Playback | Investigate Watch Together sessions that close a few seconds after joining on Jellyfin 12.4. (reported by `privateloris`, GitHub issue #106) | planned |
 | SP-174 | 3 | Apple TV | Investigate missed left and right edge presses on the first-generation Siri Remote during playback. (reported by `andrey-lysikov`, GitHub issue #107) | planned |
 | SP-175 | 3 | Android | Investigate missing dialogue with 5.1 audio on stereo headphones during streaming and offline playback. (reported by `malte9799`, GitHub issue #108) | planned |
-| SP-176 | 3 | Playback | Investigate why the Live TV channel list can show no upcoming programme after the first 40 channels when the full guide has data. (reported by `2i60p`, Discord message 1583880218454794403) | planned |
+| SP-176 | 3 | Playback | Investigate why the Live TV channel list can show no upcoming programme after the first 40 channels when the full guide has data. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-177 | 3 | Home | Investigate why Apple TV Home sometimes shows plain text where the title page displays a logo. (reported by `2i60p`, Discord message 1583880218454794403) | planned |
 | SP-178 | 3 | Apple TV | Investigate channels disappearing when using the TV search bar. (reported by `2i60p`, Discord message 1583973206845431900) | planned |
 | SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
