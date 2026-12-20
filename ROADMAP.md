@@ -5,18 +5,13 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-17 16:00 UTC
+Last reviewed: 2026-12-20
 
-## In progress: the new design
+## In progress: the first 1.2.0 desktop beta
 
-The whole app gets a new design, device by device. The iPhone and the iPad are done: both have the new design in the 1.2.0 beta on TestFlight,
-and the iPhone Duo (foldable) layout is finished and follows in the next beta. The Mac is built and being tested;
-window resizing and a few visual details are still open. Apple TV is well along: Home, detail pages and settings are redone, Live TV and the player are being finished.
-Android phones are nearly at the iPhone design, then comes the tablet layout, then Android TV, and last Windows and Linux.
-A polish pass over every device and a faster start follow.
-Every finished platform goes out as a beta first; the stores follow together. Alongside the redesign we are working on
-subtitles that look and behave the same everywhere, settings that sync between all your devices, one shared translation file for every platform,
-and a Downloads row at the top of the Profile with a reworked Downloads page. Many reported bugs are already fixed and ship with the next update.
+Local 1.2.0 candidates for Linux and Windows are being checked for the first desktop beta. Feedback from the Linux test is being worked through. Native Windows testing and desktop beta approval are pending.
+
+The iPhone, iPad, Mac and Apple TV betas are on TestFlight. The Android beta is under review on Google Play. The remaining 1.2.0 work on those platforms is focused on bug fixes, performance and reliability. New features are planned for later versions.
 
 ## How to read the table
 
@@ -44,12 +39,12 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 
 | ID | Priority | Area | Item | Status |
 | --- | --- | --- | --- | --- |
-| SP-087 | 1 | Mac | The Mac app gets the new design. It runs in the Mac window scaled to the iPad layout, with full screen, title-bar double-click and Esc/Command-[ to go back. Live TV scrolling is being smoothed and a few visual details are still open. It goes out as a beta once they are fixed. (requested by the team) | in progress |
-| SP-088 | 1 | Apple TV | The Apple TV app gets the new design, built from the same parts as iPhone, iPad and Mac and sized for the TV. Home and the detail pages are well along: smooth system scrolling, one row for Continue Watching and Next Up, and focus without tilt. Settings and search are being redone now; the player and Live TV follow. (requested by the team) | in progress |
-| SP-089 | 1 | Android | Android phones now follow the iPhone design page by page: title zoom, player sheets, Live TV guide, sign-in, Seerr pages, looks and settings rows. A last round on the player buttons, the mini player of another device and the Downloads row is open. The tablet layout follows, then Android TV. (requested by the team) | in progress |
-| SP-090 | 1 | Android TV | Android TV gets the new design next, built from the same parts as Apple TV and the Android phone, with full remote-control focus. (requested by the team) | planned |
-| SP-091 | 1 | Windows | The Windows app gets the new design. (requested by the team) | planned |
-| SP-092 | 1 | Linux | The Linux app gets the new design. (requested by the team) | planned |
+| SP-087 | 1 | Mac | The redesigned Mac app is in TestFlight. Release checks cover playback, resizing, full screen and scrolling in a real window. (requested by the team) | in progress |
+| SP-088 | 1 | Apple TV | The redesigned Apple TV app is in TestFlight. The remaining work focuses on remote control, focus, playback and Live TV reliability. (requested by the team) | in progress |
+| SP-089 | 1 | Android | The 1.2.0 Android beta is under review on Google Play. The remaining work focuses on playback, layout and reliability. (requested by the team) | in progress |
+| SP-090 | 1 | Android TV | Check the Android TV beta on a TV once it is available, including remote navigation, playback, subtitles and downloads. (requested by the team) | planned |
+| SP-091 | 1 | Windows | The first Windows 1.2.0 candidate has an installer and portable build. Desktop fixes and native installation and playback checks are pending. (requested by the team) | in progress |
+| SP-092 | 1 | Linux | The first Linux 1.2.0 candidate passed installation, playback and Downloads checks. Feedback from hands-on testing is being fixed before beta approval. (requested by the team) | in progress |
 | SP-078 | 1 | Settings | The welcome and sign-in pages have a new look, with a quiet moving shimmer in the background, and signing in on a new device works with a QR code. (requested by the team) | in progress |
 | SP-135 | 1 | Apple TV | Apple TV Home and detail pages use the same fonts, weights, glass buttons and icons as iPhone, iPad and Mac, so the apps look like one family. The glow around the focused tile gets softer, so it shows on bright covers without being too strong on dark ones. (requested by the team) | in progress |
 | SP-136 | 1 | Apple TV | On the Apple TV detail page the colours follow the cover again, long episode names are shortened, the description is shorter, and year, length, stars and age rating have balanced sizes. The Watchlist, Watched and More buttons sit in the same row as Play, so moving down goes straight to the episodes. (requested by the team) | in progress |
@@ -78,7 +73,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-095 | 2 | Apple TV | In the TV settings, pressing Right enters the list, the side without focus is dimmed, and Back returns to where you were. (requested by `@whereareiam`) | planned |
 | SP-026 | 2 | Languages | Times, durations and ratings follow the chosen app language on every platform. (requested by `kadn.`, `rocoooking`) | done |
 | SP-036 | 2 | Apple TV | Apple TV has an optional focus outline that can be switched on or off in the settings, and the selected item is larger than today. (requested by `zqqqx`, `@whereareiam`) | done |
-| SP-063 | 3 | Android TV | The audio track menu lists every audio track of the server and switching works, also when the server transcodes. AC-3 audio in MKV files plays with sound and the menu no longer hangs on loading. (requested by `@andrey-lysikov`, `@Oxulyss`, `sosjaosh223823`) | in progress |
+| SP-063 | 3 | Android TV | The audio track menu lists every audio track of the server and switching works, also when the server transcodes. AC-3 audio in MKV files plays with sound and the menu no longer hangs on loading. (requested by `@andrey-lysikov`, `@Oxulyss`, `sosjaosh223823`, `blissinterface`) | in progress |
 | SP-097 | 3 | Playback | Playback comes back with picture and sound after a pause with the screen off. The pipeline is rebuilt after a long background; it waits for a check on a device. (requested by `bybrooklyn`) | in progress |
 | SP-005 | 3 | Subtitles | Subtitles are sharp and always appear when selected, and look the same on every platform: on Android a thick outline no longer makes the letters look thin. (requested by the team) | in progress |
 | SP-110 | 3 | Subtitles | The subtitle appearance page in the player shows a live preview next to the settings. (requested by the team) | planned |
@@ -94,6 +89,19 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-150 | 3 | Mac | Scrolling on the Mac is smooth on every page. The Live TV guide is much smoother now (late frames in a large window went from 59 % to 14 %); the remaining stutters are being removed. (requested by the team) | in progress |
 | SP-169 | 3 | Reliability | A polish pass across iPhone, iPad, Mac and Apple TV: every page compared against the others, animation hitches measured at 60 Hz and 30 Hz, and only small fixes, no new designs. (requested by the team) | planned |
 | SP-170 | 3 | Library | Faster start: Continue Watching and Home load sooner after opening the app, measured and fixed where the time is lost. (requested by the team) | planned |
+| SP-173 | 3 | Playback | Investigate Watch Together sessions that close a few seconds after joining on Jellyfin 12.4. (reported by `privateloris`, GitHub issue #106) | planned |
+| SP-174 | 3 | Apple TV | Investigate missed left and right edge presses on the first-generation Siri Remote during playback. (reported by `andrey-lysikov`, GitHub issue #107) | planned |
+| SP-175 | 3 | Android | Investigate missing dialogue with 5.1 audio on stereo headphones during streaming and offline playback. (reported by `malte9799`, GitHub issue #108) | planned |
+| SP-176 | 3 | Playback | Investigate why the Live TV channel list can show no upcoming programme after the first 40 channels when the full guide has data. (reported by `2i60p`, Discord message 1583880218454794403) | planned |
+| SP-177 | 3 | Home | Investigate why Apple TV Home sometimes shows plain text where the title page displays a logo. (reported by `2i60p`, Discord message 1583880218454794403) | planned |
+| SP-178 | 3 | Apple TV | Investigate channels disappearing when using the TV search bar. (reported by `2i60p`, Discord message 1583973206845431900) | planned |
+| SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
+| SP-180 | 3 | Playback | Verify the thumbnail preview behaviour shown in a video report. (reported by `2i60p`, Discord message 1583515032933634048) | planned |
+| SP-181 | 3 | Desktop | Show the correct seasonal look, make the compact preview reopen and start previews with their own colour. Verify the Winter effect and the expiry behaviour on both desktop systems. (reported by the team during Linux testing) | in progress |
+| SP-182 | 3 | Desktop | Keep search, sidebar selection, scroll headers and Requests consistent when moving between pages. Keep film and series titles and ratings readable. (reported by the team during Linux testing) | in progress |
+| SP-183 | 3 | Desktop | Match the existing player menus for episodes, audio, subtitles and settings, and verify device handover. (reported by the team during Linux testing) | planned |
+| SP-184 | 3 | Desktop | Keep Seerr sign-in inside Server and Sync, allow password paste and submit with Enter. (reported by the team during Linux testing) | in progress |
+| SP-185 | 3 | Apple TV | Keep the fast-scrolling indicator clear of the alphabet index. (reported by `andrey-lysikov`, GitHub issue #96) | planned |
 | SP-006 | 3 | Subtitles | Subtitles that follow each other directly show without a gap or flicker in between. (requested by the team) | done |
 | SP-106 | 3 | Subtitles | Subtitles on Mac and iPad show in the subtitle look you chose in the settings. (requested by `2i60p`) | done |
 | SP-027 | 3 | Settings | The End time in the player setting stays in sync between devices when settings sync is on. (requested by `kadn.`) | done |
@@ -162,7 +170,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-071 | 5 | Mac | The director line on the Mac detail page matches the iPhone in size and spacing. (requested by the team) | planned |
 | SP-154 | 5 | Settings | A free Winter look from 20 December to 15 January, with snowfall on Home (idea by `@andrey-lysikov`, pull request #97). Seasonal looks come and go by date. (requested by the team) | planned |
 | SP-155 | 5 | Settings | A new list of looks with new names, colours and app icons, on every platform. (requested by the team) | planned |
-| SP-158 | 5 | Distribution | The iPhone and iPad versions with the new design are in the 1.2.0 beta on TestFlight. Each finished platform follows as a beta, then everything goes to the stores together. Apple TV, Android and the desktop apps follow once their design is finished. (requested by the team) | in progress |
+| SP-158 | 5 | Distribution | The iPhone, iPad, Mac and Apple TV betas are on TestFlight, and the Android beta is under review on Google Play. The first 1.2.0 desktop beta for Windows and Linux is next. (requested by the team) | in progress |
 | SP-159 | 5 | Distribution | Store pages and screenshots show Live TV and describe Swiftly as a player for Jellyfin, Plex and Emby. (requested by the team) | planned |
 | SP-084 | 5 | Settings | Live TV can be switched off in the Profile; the tab then disappears. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
 | SP-083 | 5 | Settings | The Home layout and the subtitle look can each be reset to their defaults, after a confirmation. (1.2.0 Beta, on TestFlight) (requested by the team) | done |
@@ -185,6 +193,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-050 | 6 | Home | Continue Watching and Next Up can be shown as one row. (requested by `gaetan20`) | planned |
 | SP-051 | 6 | Home | A media bar at the top of Home shows featured titles, possibly with Seerr. (requested by `kadn.`) | planned |
 | SP-128 | 6 | Apple | The iPad can act as a touch remote while a video plays on an external display. (requested by `stormbreaker976`) | planned |
+| SP-186 | 6 | Playback | Offer an optional setting to limit handover to devices on the same local network. (reported by `andrey-lysikov`, GitHub issue #105) | planned |
 | SP-049 | 6 | Library | Collections can use landscape covers, and each episode shows its own description and rating. (requested by `mcasillas916`) | done |
 | SP-001 | 7 | Subtitles | Subtitles move up while the player controls are showing, so the controls never cover them. (1.1.1) (requested by the team) | done |
 | SP-013 | 7 | Playback | Chapters and more subtitle languages are available in the player. (requested by `stormbreaker976`) | done |
