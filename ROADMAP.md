@@ -9,7 +9,7 @@ Last reviewed: 2026-12-20
 
 ## In progress: the first 1.2.0 desktop beta
 
-Local 1.2.0 candidates for Linux and Windows are being checked for the first desktop beta. Feedback from the Linux test is being worked through. Native Windows testing and desktop beta approval are pending.
+Local 1.2.0 candidates for Linux and Windows are being checked for the first desktop beta. Search, opening and closing the profile, and the player menus have passed the same test flow on Linux and in the Windows build under Wine. Native Windows testing and desktop beta approval are pending.
 
 The iPhone, iPad, Mac and Apple TV betas are on TestFlight. The Android beta is under review on Google Play. The remaining 1.2.0 work on those platforms is focused on bug fixes, performance and reliability. New features are planned for later versions.
 
@@ -98,7 +98,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
 | SP-180 | 3 | Playback | Verify the thumbnail preview behaviour shown in a video report. (reported by `2i60p`, Discord message 1583515032933634048) | planned |
 | SP-181 | 3 | Desktop | Show the correct seasonal look, make the compact preview reopen and start previews with their own colour. Verify the Winter effect and the expiry behaviour on both desktop systems. (reported by the team during Linux testing) | in progress |
-| SP-182 | 3 | Desktop | Keep search, sidebar selection, scroll headers and Requests consistent when moving between pages. Keep film and series titles and ratings readable. (reported by the team during Linux testing) | in progress |
+| SP-182 | 3 | Desktop | Keep search, sidebar selection, scroll headers and Requests consistent when moving between pages. Keep film and series titles and ratings readable. Search now opens on the first input in the test builds. (reported by the team during Linux testing) | in progress |
 | SP-183 | 3 | Desktop | Match the existing player menus for episodes, audio, subtitles and settings, and verify device handover. (reported by the team during Linux testing) | in progress |
 | SP-184 | 3 | Desktop | Keep Seerr sign-in inside Server and Sync, allow password paste and submit with Enter. (reported by the team during Linux testing) | in progress |
 | SP-185 | 3 | Apple TV | Keep the fast-scrolling indicator clear of the alphabet index. (reported by `andrey-lysikov`, GitHub issue #96) | planned |
