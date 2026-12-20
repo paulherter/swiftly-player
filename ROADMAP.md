@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-20 21:00 UTC
+Last reviewed: 2026-12-20 22:00 UTC
 
 ## In progress: the first 1.2.0 desktop beta
 
@@ -92,7 +92,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-173 | 3 | Playback | Keep Watch Together and remote playback commands on one Apple device connection. Group creation and player readiness passed with test data. A Jellyfin 12.4 device check is pending. (reported by `privateloris`, GitHub issue #106) | in progress |
 | SP-174 | 3 | Apple TV | Investigate missed left and right edge presses on the first-generation Siri Remote during playback. (reported by `andrey-lysikov`, GitHub issue #107) | planned |
 | SP-175 | 3 | Android | Keep the centre channel audible on stereo headphones. The corrected mix passed signal tests. Streaming and offline playback on Android 16 still need a device check. (reported by `malte9799`, GitHub issue #108) | in progress |
-| SP-176 | 3 | Playback | Keep upcoming programmes visible after scrolling past the first 40 channels. With a long test list, the Apple TV guide showed programme data after the first 40 channels, and the player channel list showed the current programme at channel 1044. The reported setup still needs a check. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
+| SP-176 | 3 | Playback | Keep upcoming programmes visible after scrolling past the first 40 channels. The Apple TV guide now refreshes the remaining time as channels enter view. After 43 navigation steps in the simulator, the guide still showed remaining time and upcoming programmes. The reported setup still needs a check. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-177 | 3 | Home | Show title logos on Apple TV Home when enabled. The tvOS simulator showed the logo with the option on and the title as text with it off or when no logo exists. A physical Apple TV check is pending. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-178 | 3 | Apple TV | Investigate channels disappearing in Apple TV search. A matching channel stayed visible when refining the query in the Live TV guide with a large test list. The original reported setup still needs a check. (reported by `2i60p`, Discord message 1583973206845431900) | in progress |
 | SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
