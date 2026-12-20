@@ -9,7 +9,7 @@ Last reviewed: 2026-12-20
 
 ## In progress: the first 1.2.0 desktop beta
 
-Local 1.2.0 candidates for Linux and Windows are being checked for the first desktop beta. Search, opening and closing the profile, and the player menus have passed the same test flow on Linux and in the Windows build under Wine. Native Windows testing and desktop beta approval are pending.
+The first Linux and Windows beta is still in testing. A hands-on Linux check found issues with scrolling, window controls, the profile transition and player menus. We are fixing those and checking the same flows on Linux and native Windows before the beta.
 
 The iPhone, iPad, Mac and Apple TV betas are on TestFlight. The Android beta is under review on Google Play. The remaining 1.2.0 work on those platforms is focused on bug fixes, performance and reliability. New features are planned for later versions.
 
@@ -91,16 +91,16 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-170 | 3 | Library | Faster start: Continue Watching and Home load sooner after opening the app, measured and fixed where the time is lost. (requested by the team) | planned |
 | SP-173 | 3 | Playback | Investigate Watch Together sessions that close a few seconds after joining on Jellyfin 12.4. (reported by `privateloris`, GitHub issue #106) | planned |
 | SP-174 | 3 | Apple TV | Investigate missed left and right edge presses on the first-generation Siri Remote during playback. (reported by `andrey-lysikov`, GitHub issue #107) | planned |
-| SP-175 | 3 | Android | Investigate missing dialogue with 5.1 audio on stereo headphones during streaming and offline playback. (reported by `malte9799`, GitHub issue #108) | planned |
+| SP-175 | 3 | Android | Keep the centre channel audible on stereo headphones. The corrected mix passed signal tests. Streaming and offline playback on Android 16 still need a device check. (reported by `malte9799`, GitHub issue #108) | in progress |
 | SP-176 | 3 | Playback | Investigate why the Live TV channel list can show no upcoming programme after the first 40 channels when the full guide has data. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-177 | 3 | Home | Investigate why Apple TV Home sometimes shows plain text where the title page displays a logo. (reported by `2i60p`, Discord message 1583880218454794403) | planned |
 | SP-178 | 3 | Apple TV | Investigate channels disappearing when using the TV search bar. (reported by `2i60p`, Discord message 1583973206845431900) | planned |
 | SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
 | SP-180 | 3 | Playback | Verify the thumbnail preview behaviour shown in a video report. (reported by `2i60p`, Discord message 1583515032933634048) | planned |
 | SP-181 | 3 | Desktop | Show the correct seasonal look, make the compact preview reopen and start previews with their own colour. Snowfall and the profile overlay passed on Linux and under Wine. Verify expiry and native Windows behaviour. (reported by the team during Linux testing) | in progress |
-| SP-182 | 3 | Desktop | Keep search, sidebar selection, scroll headers and Requests consistent when moving between pages. Keep film and series titles and ratings readable. Search opens on first input, series details fade in place, and the backdrop edge is fixed in the Linux and Wine tests. (reported by the team during Linux testing) | in progress |
-| SP-183 | 3 | Desktop | Match the existing player menus for episodes, audio, subtitles and settings. Device handover sent the correct episode and position in the Linux and Wine tests. (reported by the team during Linux testing) | in progress |
-| SP-184 | 3 | Desktop | Keep Seerr sign-in inside Server and Sync, allow password paste and submit with Enter. The profile pane and its Back button passed on Linux and under Wine. (reported by the team during Linux testing) | in progress |
+| SP-182 | 3 | Desktop | Fix the scroll headers and blur on Home, Films, Series and Requests. Open Live TV and Requests as normal sections. Keep the profile scale stable and keep the system window bar clear of app controls. Fade detail artwork and its gradient together. (reported by the team during Linux testing) | in progress |
+| SP-183 | 3 | Desktop | Match the Catalyst player menus for episodes, chapters, audio, subtitles and settings. Fix the active state of the season and More buttons and verify Skip Intro and device handover. (reported by the team during Linux testing) | in progress |
+| SP-184 | 3 | Desktop | Keep Seerr sign-in in the profile pane and align its header and form with the other settings. Check the Back button, password paste and Enter in the native desktop builds. (reported by the team during Linux testing) | in progress |
 | SP-185 | 3 | Apple TV | Keep the fast-scrolling indicator clear of the alphabet index. (reported by `andrey-lysikov`, GitHub issue #96) | planned |
 | SP-187 | 3 | Mac | Keep Winter snowfall behind the profile and let a claimed seasonal look use its own colour. (reported by the team during Mac testing) | in progress |
 | SP-188 | 3 | Languages | Use the chosen app language for the active download count on iPhone and the description action on Apple TV. The English download count passed on iPhone and iPad simulators. Android menu and loading accessibility labels now use the shared catalog. (reported by the team during beta testing) | in progress |
