@@ -5,11 +5,11 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-21 23:16 UTC
+Last reviewed: 2026-12-22 07:41 UTC
 
 ## In progress: the first 1.2.0 desktop beta
 
-The first Linux and Windows beta is still in testing. Build 9 of all platforms was checked hands-on, and the findings are being fixed now: snowfall, scrolling and stutter on the Mac, settings pages that open beside the list, page backgrounds, the sidebar, the desktop player, window controls and several Apple TV transitions. A new candidate for all eight platforms follows once the fixes are checked. Nothing new is uploaded yet.
+The first Linux and Windows beta is still in testing. It gets the same state as Beta 9 of the Apple apps, and new packages follow once the checks are green.
 
 The iPhone, iPad, Mac and Apple TV betas are on TestFlight. The Android beta is under review on Google Play. The remaining 1.2.0 work on those platforms is focused on bug fixes, performance and reliability. New features are planned for later versions.
 
@@ -92,9 +92,11 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-173 | 3 | Playback | Keep Watch Together and remote playback commands on one Apple device connection. A local socket test received the join, play, handover and pause messages on one connection. A device check with Jellyfin 12.4 is pending. (reported by `privateloris`, GitHub issue #106) | in progress |
 | SP-174 | 3 | Apple TV | Left and right edge presses on the first-generation Siri Remote jump again during playback, also when the finger slides just before the press. The fix is built and waits for a check with that remote. (reported by `andrey-lysikov`, GitHub issue #107) | in progress |
 | SP-175 | 3 | Android | Keep the centre channel audible on stereo headphones. The corrected mix passed signal tests. Streaming and offline playback on Android 16 still need a device check. (reported by `malte9799`, GitHub issue #108) | in progress |
-| SP-176 | 3 | Playback | Keep upcoming programmes visible after scrolling past the first 40 channels. The Apple TV guide now refreshes the remaining time as channels enter view. After 43 navigation steps in the simulator, the guide still showed remaining time and upcoming programmes. The reported setup still needs a check. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
+| SP-176 | 3 | Playback | The Live TV guide shows programmes on every row of a long channel list. The cause is found: the app asked only for the first rows, and rows further down stayed empty. The fix is written and being tested, and follows in a later beta. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-177 | 3 | Home | Show title logos on Apple TV Home when enabled. The tvOS simulator showed the logo with the option on and the title as text with it off or when no logo exists. A physical Apple TV check is pending. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-178 | 3 | Apple TV | Investigate channels disappearing in Apple TV search. A matching channel stayed visible when refining the query in the Live TV guide with a large test list. The original reported setup still needs a check. (reported by `2i60p`, Discord message 1583973206845431900) | in progress |
+| SP-204 | 3 | Library | On iPad and Mac, your Downloads open from the profile, with Live TV on or off. (requested by the team) | in progress |
+| SP-205 | 3 | Apple TV | Every left or right press seeks, also a second one shortly after the first, and skipping while paused shows the new picture. (requested by the team) | in progress |
 | SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
 | SP-180 | 3 | Playback | Keep the scrub time in place when a TV preview thumbnail loads. The recording shows the time moving sideways as the thumbnail appears. The fix is in the next beta. (reported by `2i60p`, Discord message 1583515032933634048) | in progress |
 | SP-181 | 3 | Desktop | Show the correct seasonal look, make the compact preview reopen and start previews with their own colour. Winter activation and snowfall behind the profile passed in native Linux and Windows builds. Android tests verified restoring the previous look after the season. Apple gift screens now show the end date. Apple and desktop expiry, the Android device check and reopening the compact preview still need verification. Snowfall is being rebuilt on all platforms, see SP-189. (reported by the team during Linux testing) | in progress |
