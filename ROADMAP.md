@@ -5,7 +5,7 @@ This page lists everything that is in progress, planned or done for the player, 
 Finished items name the release that brought them. Nothing has a date: things ship when they work.
 Each item names who asked for it: a Discord user name, a GitHub handle, or the team.
 
-Last reviewed: 2026-12-22 07:41 UTC
+Last reviewed: 2026-12-22 12:53 UTC
 
 ## In progress: the first 1.2.0 desktop beta
 
@@ -96,7 +96,7 @@ Status is one of `planned`, `in progress` or `done`. `done` without a release me
 | SP-177 | 3 | Home | Show title logos on Apple TV Home when enabled. The tvOS simulator showed the logo with the option on and the title as text with it off or when no logo exists. A physical Apple TV check is pending. (reported by `2i60p`, Discord message 1583880218454794403) | in progress |
 | SP-178 | 3 | Apple TV | Investigate channels disappearing in Apple TV search. A matching channel stayed visible when refining the query in the Live TV guide with a large test list. The original reported setup still needs a check. (reported by `2i60p`, Discord message 1583973206845431900) | in progress |
 | SP-204 | 3 | Library | On iPad and Mac, your Downloads open from the profile, with Live TV on or off. (requested by the team) | in progress |
-| SP-205 | 3 | Apple TV | Every left or right press seeks, also a second one shortly after the first, and skipping while paused shows the new picture. (requested by the team) | in progress |
+| SP-205 | 3 | Apple TV | Every left or right press seeks, also a second one shortly after the first, several fast presses add up, and skipping while paused shows the new picture. (requested by the team) | in progress |
 | SP-179 | 3 | Playback | Investigate the seek bar animation glitch. The platform and build still need to be verified. (reported by `2i60p`, Discord message 1583515408131162204) | planned |
 | SP-180 | 3 | Playback | Keep the scrub time in place when a TV preview thumbnail loads. The recording shows the time moving sideways as the thumbnail appears. The fix is in the next beta. (reported by `2i60p`, Discord message 1583515032933634048) | in progress |
 | SP-181 | 3 | Desktop | Show the correct seasonal look, make the compact preview reopen and start previews with their own colour. Winter activation and snowfall behind the profile passed in native Linux and Windows builds. Android tests verified restoring the previous look after the season. Apple gift screens now show the end date. Apple and desktop expiry, the Android device check and reopening the compact preview still need verification. Snowfall is being rebuilt on all platforms, see SP-189. (reported by the team during Linux testing) | in progress |
